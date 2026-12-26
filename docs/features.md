@@ -1858,6 +1858,12 @@ standard puts it (RFC 8098). Sending one or ignoring the request answers it for
 good, and IMAP and JMAP servers usually keep that answer, so your other devices
 don't ask again.
 
+On a personal Microsoft account connected through Microsoft Graph, a message
+whose sender asked for a receipt stays unread on the server and your other
+devices, even once you read it here. Microsoft doesn't let Flectar Mail take
+back such a request there, so marking the message read could send the receipt
+without asking you.
+
 To ask for a receipt yourself, choose **Request a read receipt** under **More
 options** next to **Discard** in the composer. The message then asks to send
 the receipt to the address it's from. **Request read receipts** in the

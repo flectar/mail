@@ -16,6 +16,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
 use url::Url;
 
 mod batch;
@@ -24,6 +25,7 @@ mod delta;
 mod upload;
 
 pub(crate) use batch::BATCH_MOST;
+pub(crate) use changes::Marked;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.
@@ -62,6 +64,9 @@ pub(crate) struct Mail {
     tokens: TokenProvider,
     submission: Option<crate::SendPermission>,
     deadline: Option<i64>,
+    /// Whether the mailbox was seen to refuse a change to
+    /// `isReadReceiptRequested`, as personal accounts do.
+    keeps_receipts: AtomicBool,
 }
 
 fn invalid(what: &str) -> CoreError {
@@ -105,6 +110,7 @@ impl Mail {
             shared: None,
             submission: None,
             deadline: None,
+            keeps_receipts: AtomicBool::new(false),
         }
     }
 
@@ -122,6 +128,7 @@ impl Mail {
             shared: Some(address),
             submission: None,
             deadline: None,
+            keeps_receipts: AtomicBool::new(false),
             tokens,
         })
     }

@@ -1097,6 +1097,9 @@ pub fn set_read(conn: &Connection, id: i64, is_read: bool) -> Result<()> {
         "UPDATE messages SET is_read = ?2 WHERE id = ?1",
         params![id, is_read as i64],
     )?;
+    if !is_read {
+        super::ews::forget_read_only_here(conn, id)?;
+    }
     Ok(())
 }
 

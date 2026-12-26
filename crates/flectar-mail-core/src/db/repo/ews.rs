@@ -578,8 +578,8 @@ pub fn set_message_id(conn: &Connection, id: i64, ews_id: &str) -> Result<()> {
 
 /// The message is in `folder_id` on the server, read or not and flagged or
 /// not as it says, and its folder's listing met it. Work queued on it keeps
-/// what it changes, as that is still on its way to the server. Returns
-/// whether that changed what shows.
+/// what it changes, as that is still on its way to the server. A message read
+/// only here stays read. Returns whether that changed what shows.
 pub fn keep_message(
     conn: &Connection,
     message: &KeptMessage,
@@ -588,6 +588,14 @@ pub fn keep_message(
     is_starred: bool,
 ) -> Result<bool> {
     let pending = super::actions::has_pending_for_message(conn, message.id)?;
+    let mut is_read = is_read;
+    if message.is_read {
+        if is_read {
+            forget_read_only_here(conn, message.id)?;
+        } else {
+            is_read = is_read_only_here(conn, message.id)?;
+        }
+    }
     let (folder_id, is_read, is_starred) = if pending {
         (message.folder_id, message.is_read, message.is_starred)
     } else {
@@ -601,6 +609,30 @@ pub fn keep_message(
     Ok(folder_id != message.folder_id
         || is_read != message.is_read
         || is_starred != message.is_starred)
+}
+
+/// Notes that the message is read here and stays unread on the server, unless
+/// it was marked unread here since.
+pub fn note_read_only_here(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO read_only_here (message_id)
+         SELECT id FROM messages WHERE id = ?1 AND is_read = 1",
+    )?
+    .execute([id])?;
+    Ok(())
+}
+
+fn is_read_only_here(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM read_only_here WHERE message_id = ?1)")?
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// The message is read on the server too, or unread here again.
+pub fn forget_read_only_here(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("DELETE FROM read_only_here WHERE message_id = ?1")?
+        .execute([id])?;
+    Ok(())
 }
 
 /// The message was marked read or unread on the server. Returns whether

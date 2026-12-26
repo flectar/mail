@@ -28,7 +28,7 @@ use crate::db::repo::ews::Removed;
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, SAME_ID_MOST};
 use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
-use crate::graph::mail::{BATCH_MOST, Mail};
+use crate::graph::mail::{BATCH_MOST, Mail, Marked};
 use crate::sync::exchange::{Mailbox, publish, read_items};
 use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -88,6 +88,8 @@ enum Change {
 enum Outcome {
     /// It is changed. Once moved, it has this id, if the server told.
     Done(Option<String>),
+    /// Its marks are made, but it stays unread on the server.
+    LeftUnread,
     /// The server doesn't have it under its id any more.
     Gone,
     /// It wasn't deleted, as another client had moved it to this folder.
@@ -574,7 +576,8 @@ impl OnExchange<'_> {
             Change::Mark => {
                 let answers = graph.mark(&marks(mail)).await?.into_iter();
                 let outcomes = answers.map(|answer| match answer {
-                    Ok(()) => Outcome::Done(None),
+                    Ok(Marked::Done) => Outcome::Done(None),
+                    Ok(Marked::LeftUnread) => Outcome::LeftUnread,
                     Err(CoreError::NotFound(_)) => Outcome::Gone,
                     Err(error) => Outcome::Failed(error),
                 });
@@ -716,6 +719,7 @@ impl OnExchange<'_> {
                         let new = new.as_deref();
                         removed.extend(repo::ews::moved(&tx, account_id, here, &there, new)?);
                     }
+                    (Outcome::LeftUnread, _) => repo::ews::note_read_only_here(&tx, here)?,
                     (Outcome::Gone, _) => {
                         tracing::info!(
                             message_id = here,

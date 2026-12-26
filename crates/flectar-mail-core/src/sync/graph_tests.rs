@@ -928,3 +928,211 @@ async fn undo_during_a_try_without_a_sign_in_goes_out_last() {
     f.try_again().await;
     is_back(&mut f, 0).await;
 }
+
+/// Whether a message is read only here.
+async fn only_here(f: &Fixture<MockGraph>) -> bool {
+    let known = f.ctx.db.read(|conn| {
+        let any = "SELECT EXISTS (SELECT 1 FROM read_only_here)";
+        Ok(conn.query_row(any, [], |row| row.get(0))?)
+    });
+    known.await.unwrap()
+}
+
+fn refused() -> Response {
+    Response {
+        status: 400,
+        body: Value::Null,
+    }
+}
+
+/// What the server says of a message that asks for a read receipt.
+fn asks_for_receipt() -> Response {
+    Response::json(json!({"id":"stable","isRead":false,"isReadReceiptRequested":true}))
+}
+
+/// The message in `folder`, not flagged, and read or not there.
+fn unflagged(folder: &str, read: bool) -> Value {
+    let mut it = message(folder);
+    it["flag"]["flagStatus"] = json!("notFlagged");
+    it["isRead"] = json!(read);
+    it
+}
+
+#[tokio::test]
+async fn mail_left_unread_on_the_server_stays_read_here() {
+    let removed = json!({"id":"stable","@removed":{"reason":"deleted"}});
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("archive", "Archive")],
+        ),
+        delta(INBOX, vec![message("inbox")]),
+        delta(ARCHIVE, vec![]),
+        count(1),
+        count(0),
+        // The mark, whether it asks for a receipt, the request alone, the flag.
+        refused(),
+        asks_for_receipt(),
+        refused(),
+        Response::json(json!({})),
+        // The flag brings it back as unread.
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![unflagged("inbox", false)]),
+        delta(ARCHIVE, vec![]),
+        count(1),
+        // So does a move on another device.
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(ARCHIVE, vec![unflagged("archive", false)]),
+        count(1),
+        // Another device reads it, and then marks it unread.
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![removed]),
+        delta(ARCHIVE, vec![unflagged("archive", true)]),
+        count(0),
+        count(0),
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(ARCHIVE, vec![unflagged("archive", false)]),
+        count(1),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::MarkRead, None).await;
+    f.act(id, ActionKind::Unstar, None).await;
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert!(only_here(&f).await);
+
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, false)]);
+    let unread = f.unread_on_server("Inbox").await;
+    assert_eq!(unread, (Some(1), Some(0)), "it isn't unread mail elsewhere");
+
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Archive", "Plan", true, false)]);
+    let unread = f.unread_on_server("Archive").await;
+    assert_eq!(unread, (Some(1), Some(0)), "nor after the move");
+    assert!(only_here(&f).await);
+
+    f.pass().await;
+    assert!(!only_here(&f).await, "read on the server too");
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Archive", "Plan", false, false)]);
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn mail_read_only_here_can_be_marked_unread_again() {
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+        refused(),
+        asks_for_receipt(),
+        refused(),
+        Response::json(json!({})),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::MarkRead, None).await;
+    f.actions().await;
+    assert!(only_here(&f).await);
+    f.act(id, ActionKind::MarkUnread, None).await;
+    assert!(!only_here(&f).await);
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+    let requests = f._server.finish().await;
+    assert_eq!(requests.last().unwrap().body, json!({"isRead":false}));
+}
+
+#[tokio::test]
+async fn marking_a_folder_read_notes_what_stays_unread_on_the_server() {
+    let list = |ids: &[&str]| {
+        let ids = ids.iter().map(|id| json!({"id":id}));
+        Response::json(json!({"value": ids.collect::<Vec<_>>()}))
+    };
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+        list(&["stable"]),
+        refused(),
+        asks_for_receipt(),
+        refused(),
+        list(&["stable"]),
+        list(&[]),
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+    ])
+    .await;
+    f.pass().await;
+    let (account, inbox) = (f.config.id, f.folder_id("Inbox").await);
+    let queued = f.ctx.db.write(move |conn| {
+        conn.execute("UPDATE messages SET is_read = 1", [])?;
+        let payload = json!({"folderId":inbox,"before":now_ms() + 60_000});
+        repo::actions::enqueue(
+            conn,
+            account,
+            "mark_folder_read",
+            None,
+            None,
+            &payload,
+            None,
+        )?;
+        Ok(())
+    });
+    queued.await.unwrap();
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, true)]);
+    assert_eq!(f.unread_on_server("Inbox").await, (Some(1), Some(0)));
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn a_receipt_agreed_to_goes_out_where_the_request_is_kept() {
+    let mut asking = message("inbox");
+    asking["internetMessageHeaders"] = json!([
+        {"name":"From","value":"Jo <jo@example.com>"},
+        {"name":"To","value":"ana@example.com"},
+        {"name":"Disposition-Notification-To","value":"jo@example.com"}
+    ]);
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, vec![asking]),
+        count(1),
+        refused(),
+        Response {
+            status: 202,
+            body: Value::Null,
+        },
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    let account = f.config.id;
+    let queued = f.ctx.db.write(move |conn| {
+        let payload = json!({"send":true,"userAgreed":true});
+        repo::actions::enqueue(
+            conn,
+            account,
+            "read_receipt",
+            Some(id),
+            None,
+            &payload,
+            None,
+        )?;
+        Ok(())
+    });
+    queued.await.unwrap();
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    let requests = f._server.finish().await;
+    assert_eq!(requests.last().unwrap().path, "/v1.0/me/sendMail");
+}
