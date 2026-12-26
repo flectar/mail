@@ -13,7 +13,10 @@
 //!   launcher's busy cursor; focus is then requested as usual.
 
 use slint::winit_030::winit;
-use std::{error::Error, sync::OnceLock};
+use std::{
+    error::Error,
+    sync::{Mutex, PoisonError},
+};
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
@@ -21,8 +24,9 @@ use winit::raw_window_handle::{
 /// Where launchers put the token: Wayland, then X11 startup notification.
 const TOKEN_VARIABLES: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
 
-/// The token this process was launched with, and the variable it came in.
-static LAUNCH_TOKEN: OnceLock<Option<(&'static str, String)>> = OnceLock::new();
+/// The token of the last launch, this process's own or one it was handed, and
+/// the variable it came in.
+static LAUNCH_TOKEN: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
 
 /// Keep the launcher's token and remove it from the environment, as the
 /// xdg-activation and startup-notification specifications ask: a browser or
@@ -43,18 +47,32 @@ pub(crate) unsafe fn take_launch_token() {
         // SAFETY: the caller guarantees no other thread is running.
         unsafe { std::env::remove_var(name) };
     }
-    let _ = LAUNCH_TOKEN.set(token);
+    keep(token);
 }
 
-/// The token this process was launched with, if any.
+fn keep(token: Option<(&'static str, String)>) {
+    *LAUNCH_TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = token;
+}
+
+/// A later launch was handed to this process with `token`. Its start is the
+/// one that waits for a window now, also for that of a process that replaces
+/// this one.
+pub(crate) fn launched_again(token: Option<String>) {
+    keep(token.map(|token| (TOKEN_VARIABLES[0], token)));
+}
+
+/// The token of the last launch, if any.
 pub(crate) fn launch_token() -> Option<String> {
-    Some(LAUNCH_TOKEN.get()?.as_ref()?.1.clone())
+    launch_token_variable().map(|(_, token)| token)
 }
 
-/// The launch token as the environment variable it arrived in, for a process
-/// that replaces this one.
+/// The launch token as an environment variable, for a process that replaces
+/// this one.
 pub(crate) fn launch_token_variable() -> Option<(&'static str, String)> {
-    LAUNCH_TOKEN.get()?.clone()
+    LAUNCH_TOKEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Use `token` for the window. Returns true when the compositor was asked to
@@ -218,5 +236,25 @@ mod x11 {
                 b"remove: ID=\"app\\\"1\\\\2_TIME3\"\0"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window of the first launch opened long ago, so a process that
+    /// takes over while a later one waits opens the window for that.
+    #[test]
+    fn a_replacing_process_gets_the_token_of_the_last_launch() {
+        let token = "gnome-shell/Flectar Mail/2741-3-fedora_TIME1234567";
+        keep(Some(("DESKTOP_STARTUP_ID", "first".into())));
+        launched_again(Some(token.into()));
+        assert_eq!(
+            launch_token_variable(),
+            Some(("XDG_ACTIVATION_TOKEN", token.into()))
+        );
+        launched_again(None);
+        assert_eq!(launch_token_variable(), None);
     }
 }
