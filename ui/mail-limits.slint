@@ -13,6 +13,9 @@ export struct MailLimits {
     no_starring: bool,
     // Not a limit: all of it is in Trash already, so Delete is for good.
     deletes_for_good: bool,
+    // Not a limit: nothing of it is where Archive takes mail from in this
+    // list. no_archive is set with it.
+    archives_nothing: bool,
 }
 
 export global MailLimitsUi {

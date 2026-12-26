@@ -62,6 +62,12 @@ def workspace_keys(manifest):
     return found
 
 
+# A git hook sets GIT_DIR and more for what it runs, and with those every git
+# call here would work in the caller's repository.
+for name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[name]
+
+
 def git(root, *args):
     """Run git in a test repository, away from the user's git configuration."""
     environment = {

@@ -994,7 +994,7 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
         access_token,
         url,
         None,
-        Some(r#"outlook.body-content-type="html""#),
+        Some(r#"outlook.body-content-type="html", odata.maxpagesize=50"#),
     )
     .await?;
     if status == 410 {

@@ -22,6 +22,7 @@ import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { FormCard } from "../components/form-card.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
@@ -375,6 +376,10 @@ export component FilesView inherits Rectangle {
     private property <length> status-height: status-layout.preferred-height;
     private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
     private property <length> list-bottom-cover: root.bars-overlay ? root.end-cover + root.status-height : 0px;
+    // Nothing to list, which a page says instead. It scrolls on a phone held
+    // sideways, which has less room than the page takes.
+    private property <bool> lists-nothing: FilesUi.rows.length == 0 && !FilesUi.list-loading;
+    private property <length> empty-page-y;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
     public function close-navigation() -> bool {
         if root.setup { root.setup = false; return true; }
@@ -650,7 +655,7 @@ export component FilesView inherits Rectangle {
                 background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
                 // On phones, pulling the list down from its top refreshes it.
                 enabled: root.bars-overlay && !FilesUi.busy && !root.search-pending;
-                at-top: file-list.content-y >= -1px;
+                at-top: (root.lists-nothing ? root.empty-page-y : file-list.content-y) >= -1px;
                 refreshing: FilesUi.busy;
                 refresh => { FilesUi.command("refresh", "", ""); }
 
@@ -674,26 +679,38 @@ export component FilesView inherits Rectangle {
                         highlight-color: AppTheme.surface;
                     }
                 }
-                if FilesUi.rows.length == 0 && !FilesUi.list-loading : VerticalBox {
+                if root.lists-nothing : ScrollView {
                     y: root.bars-room;
+                    width: parent.width;
                     height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
-                    alignment: center; padding: 24px; spacing: 12px;
-                    Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
-                    Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
-                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
-                    if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: @tr("Connect OneDrive");
-                        primary: true;
-                        enabled: !FilesUi.busy;
-                        clicked => { FilesUi.command("connect", "", "onedrive"); }
-                    }
-                    if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
-                        authorization-url: root.oauth-authorization-url;
-                        browser-error: root.oauth-browser-error;
-                        retry => { root.retry-oauth-browser(); }
-                        copy-link => { root.copy-oauth-link(); }
-                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    mouse-drag-pan-enabled: root.compact;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: empty-page.height;
+                    init => { root.empty-page-y = self.content-y; }
+                    changed content-y => { root.empty-page-y = self.content-y; }
+
+                    empty-page := VerticalBox {
+                        width: parent.visible-width;
+                        height: max(parent.visible-height, self.preferred-height);
+                        alignment: center; padding: 24px; spacing: 12px;
+                        Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
+                        Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
+                        Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                        if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
+                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                            text: @tr("Connect OneDrive");
+                            primary: true;
+                            enabled: !FilesUi.busy;
+                            clicked => { FilesUi.command("connect", "", "onedrive"); }
+                        }
+                        if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
+                            authorization-url: root.oauth-authorization-url;
+                            browser-error: root.oauth-browser-error;
+                            retry => { root.retry-oauth-browser(); }
+                            copy-link => { root.copy-oauth-link(); }
+                            submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                        }
                     }
                 }
                 file-list := ListView {
@@ -861,7 +878,7 @@ export component FilesView inherits Rectangle {
         }
         if root.detail-visible : Rectangle {
             horizontal-stretch: 1; min-width: 0px; background: TabStripMetrics.layered ? transparent : AppTheme.surface;
-            if WindowChrome.controls-visible : WindowDragArea { width: parent.width; height: WindowChrome.band-height; }
+            if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
             VerticalBox {
                 width: parent.width; height: parent.height;
                 padding: root.compact ? 12px : 24px; spacing: 16px; cross-axis-alignment: stretch;
@@ -1100,10 +1117,12 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         InputShield {}
-        DialogSurface {
+        FormCard {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
-            foot: storage-answers.foot;
+            width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
+            form-height: storage-column.preferred-height;
+            least-height: storage-column.min-height;
+            form-foot: storage-answers.foot;
             flat: true;
             FocusScope {
                 init => { self.focus(); }
@@ -1117,7 +1136,7 @@ export component FilesView inherits Rectangle {
                     FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
-                ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
             storage-form := VerticalBox {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;

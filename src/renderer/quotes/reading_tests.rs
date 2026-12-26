@@ -726,12 +726,13 @@ fn items_are_numbered_by_the_element_they_stand_in() {
 
 /// Nobody can tell from its address what a picture shows.
 #[test]
-fn a_picture_behind_the_text_keeps_the_message_whole() {
+fn a_picture_behind_the_text_or_in_its_place_keeps_the_message_whole() {
     for style in [
         "background:url(cid:a)",
         "background-image:url(https://example.com/a.png)",
         "background-image:linear-gradient(red,red)",
         "list-style-image:url(cid:a)",
+        "content:url(https://example.com/a.png)",
     ] {
         let message = format!("<ul style='{style}'><li>100 euros</li></ul>");
         assert!(!is_quote_of(&message, &message), "{style}");
@@ -1010,6 +1011,7 @@ fn the_exceptions_are_these_and_no_others() {
             "clip",
             "clip-path",
             "color-scheme",
+            "content",
             "list-style-image",
             "mask-image",
             "position",

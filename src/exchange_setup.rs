@@ -121,7 +121,7 @@ pub(super) fn install(
                         crate::oauth_browser::begin(browser, url, opener)
                     })
                     .await
-                    .map_err(|error| UiMessage::detail("Account setup failed: {}", error))
+                    .map_err(setup_failed)
                 }
                 Err(message) => Err(message),
             };
@@ -245,7 +245,7 @@ fn install_device_sign_in(
                 Ok(()) => core
                     .add_exchange_account_device(args)
                     .await
-                    .map_err(|error| UiMessage::detail("Account setup failed: {}", error)),
+                    .map_err(setup_failed),
                 Err(message) => Err(message),
             };
             let update = match added {
@@ -318,7 +318,12 @@ pub(super) fn reconnect_device(
     app.set_sync_status(UiMessage::detail("Signing in as {}…", principal));
     let updates = ui_tasks.clone();
     runtime.spawn(async move {
-        let result = core.reauth_account(i64::from(account_id), |_| Ok(())).await;
+        let result = core
+            .reauth_account(i64::from(account_id), |_| Ok(()))
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(account_id, %error, "an account could not be signed in again")
+            });
         let update = match result {
             Ok(account) => UiTaskUpdate {
                 message: UiMessage::detail(
@@ -485,12 +490,22 @@ pub(super) async fn find_web_services(
             });
             Ok(())
         }
-        Ok(None) => Err(UiMessage::detail(
-            "No Exchange server was found for {}. Enter its server address.",
-            domain(email),
-        )),
-        Err(error) => Err(UiMessage::detail("Account setup failed: {}", error)),
+        Ok(None) => {
+            tracing::warn!("no Exchange server was found for a new account");
+            Err(UiMessage::detail(
+                "No Exchange server was found for {}. Enter its server address.",
+                domain(email),
+            ))
+        }
+        Err(error) => Err(setup_failed(error)),
     }
+}
+
+/// What the form says when it couldn't add an account or save its changes. The
+/// log gets a line too, since the form closes with its message.
+pub(crate) fn setup_failed(error: impl std::fmt::Display) -> UiMessage {
+    tracing::warn!(%error, "an account could not be set up");
+    UiMessage::detail("Account setup failed: {}", error)
 }
 
 /// Fills in `ews_url`, the web services address of an Exchange account that
@@ -519,10 +534,13 @@ async fn find_web_services_unsigned(
             });
             Ok(())
         }
-        Ok(None) => Err(UiMessage::detail(
-            "No Exchange server was found for {}. Enter its server address.",
-            domain(email),
-        )),
-        Err(error) => Err(UiMessage::detail("Account setup failed: {}", error)),
+        Ok(None) => {
+            tracing::warn!("no Exchange server was found for a new account");
+            Err(UiMessage::detail(
+                "No Exchange server was found for {}. Enter its server address.",
+                domain(email),
+            ))
+        }
+        Err(error) => Err(setup_failed(error)),
     }
 }

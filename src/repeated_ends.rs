@@ -135,6 +135,19 @@ impl RepeatedEnds {
         }
     }
 
+    /// Every message was deleted, and new ones get their numbers.
+    pub(crate) fn forget_messages(&self) {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, search)) = opened.take() {
+            search.abort();
+        }
+        self.found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        *self.unread.lock().unwrap_or_else(PoisonError::into_inner) = Unread::default();
+    }
+
     /// The reader shows message `id`, whose end folds as `end` tells, or none
     /// while its body isn't there. One that doesn't fold shows the text of the
     /// message that it repeats, too.

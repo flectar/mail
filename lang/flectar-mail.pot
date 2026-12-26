@@ -113,37 +113,6 @@ msgid "Address books"
 msgstr ""
 
 #: ui/address-books.slint
-#: ui/calendars.slint
-#: ui/components/account-mail-preferences.slint
-#: ui/components/calendar.slint
-#: ui/components/composer-fields.slint
-#: ui/components/email-templates.slint
-#: ui/components/notice-toast.slint
-#: ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint
-#: ui/components/search-picker.slint
-#: ui/device-sync.slint
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint
-#: ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint
-#: ui/folder-visibility.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/files-view.slint
-#: ui/window-chrome.slint
-msgid "Close"
-msgstr ""
-
-#: ui/address-books.slint
 msgid ""
 "The address books shared along with this mailbox. Contacts only in address "
 "books that don't sync stay on the server."
@@ -165,6 +134,15 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Sync"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -193,16 +171,8 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
-msgstr ""
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr ""
-
-#: ui/address-books.slint
-#: ui/dialogs/folder-dialog.slint
-msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -2373,6 +2343,10 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr ""
+
+#: ui/app.slint
 msgid "Copies saved."
 msgstr ""
 
@@ -2557,6 +2531,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Saved to contacts."
+msgstr ""
+
+#: ui/app.slint
+msgid "This contact no longer exists."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not open contact: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3062,6 +3044,26 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid "The mail server didn't make the change. It said: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The mail server didn't make the change."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+
+#: ui/app.slint
 msgid "Message action failed: {}"
 msgstr ""
 
@@ -3081,6 +3083,11 @@ msgstr ""
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
 msgstr ""
 
 #: ui/app.slint
@@ -3320,6 +3327,10 @@ msgid "This can no longer be undone."
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not undo: {}"
 msgstr ""
 
@@ -3353,6 +3364,20 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the choice: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Replies to this message are ignored."
 msgstr ""
 
 #: ui/app.slint
@@ -3528,6 +3553,21 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not open draft: {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/account-status.slint
+msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/app.slint
@@ -4918,17 +4958,17 @@ msgid "Reading the calendars…"
 msgstr ""
 
 #: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr ""
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr ""
 
 #: ui/calendars.slint
 #: ui/dialogs/folder-dialog.slint
 msgid "New calendar"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
 msgstr ""
 
 #: ui/calendars.slint
@@ -5197,6 +5237,34 @@ msgstr ""
 msgid "Add CalDAV calendar"
 msgstr ""
 
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/calendar.slint
+#: ui/components/composer-fields.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/picker-card.slint
+#: ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/files-view.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr ""
+
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint
 #: ui/views/mail-reading-pane.slint
@@ -5375,10 +5443,12 @@ msgid "alias@example.com"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Sender name"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr ""
 
@@ -5720,10 +5790,6 @@ msgstr ""
 
 #: ui/components/account-status.slint
 msgid "Checking again {}"
-msgstr ""
-
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/components/account-status.slint
@@ -8058,6 +8124,15 @@ msgstr ""
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Print Screen"
+msgstr ""
+
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr ""
+
+#: ui/components/label-row.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Edit label"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -10401,6 +10476,7 @@ msgid "Write email"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr ""
 
@@ -11227,9 +11303,15 @@ msgstr ""
 msgid "Move to"
 msgstr ""
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Search folders"
+msgstr ""
+
+#: ui/dialogs/move-dialog.slint
+#: ui/folder-visibility.slint
+msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/move-dialog.slint
@@ -11237,11 +11319,6 @@ msgstr ""
 #: ui/folder-visibility.slint
 #: ui/views/files-view.slint
 msgid "Folders"
-msgstr ""
-
-#: ui/dialogs/move-dialog.slint
-#: ui/folder-visibility.slint
-msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -15439,6 +15516,12 @@ msgid "Message"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Reply to list"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
@@ -15486,6 +15569,12 @@ msgstr ""
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
 msgstr ""
 
 #: ui/network.slint
@@ -16986,6 +17075,16 @@ msgstr ""
 msgid "Open in new tab"
 msgstr ""
 
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
+msgstr ""
+
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -17011,6 +17110,11 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "No reply yet"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgctxt "conversation"
+msgid "Ignored"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -17048,6 +17152,18 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Open in contacts"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
 msgstr ""
 
 #. A label: the addresses Reply sends an answer to.
@@ -17100,19 +17216,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
-msgstr ""
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17205,11 +17308,23 @@ msgid "Unsubscribe…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Open sender in contacts"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Add sender to contacts"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Unblock sender"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore replies to this message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17241,14 +17356,6 @@ msgid "Available labels"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr ""
 
@@ -17277,15 +17384,11 @@ msgid "Retry images"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images can't be shown here because of their size or number."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17313,7 +17416,7 @@ msgid "Blocked image"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Image exceeds limits"
+msgid "Image can't be shown here"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17348,7 +17451,7 @@ msgstr ""
 msgid "Save…"
 msgstr ""
 
-#. A picture in the message, opened or saved like an attachment.
+#. A picture opens and saves like an attachment, or opens in the browser.
 #: ui/views/mail-reading-pane.slint
 msgid "Open image"
 msgstr ""

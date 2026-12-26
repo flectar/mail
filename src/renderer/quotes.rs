@@ -44,6 +44,11 @@ pub(crate) fn set_opened(message_id: i32, open: bool) {
     });
 }
 
+/// Every message was deleted, and new ones get their numbers.
+pub(crate) fn forget_messages() {
+    OPENED.take();
+}
+
 /// The UI language changed.
 pub(crate) fn set_name(name: &str) {
     NAME.with(|current| *current.borrow_mut() = Rc::from(name));

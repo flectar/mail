@@ -163,6 +163,9 @@ struct MockJmap {
     /// The server gets to an earlier Email/import, as Email `E-late`, only
     /// right before the next one.
     late_import: Arc<AtomicBool>,
+    /// That one is a save of another device, not the import whose answer was
+    /// lost.
+    late_is_anothers: bool,
     /// It got to that one, which changed the state of its mail.
     late_arrived: AtomicBool,
     /// Mail arrives before each Email/import that names a state.
@@ -181,6 +184,9 @@ struct MockJmap {
     /// of each, as Email/get reports them and Email/set changes them. Null
     /// once destroyed.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// The messages of its Emails by their blobs, which a test may add to.
+    /// They go before `blobs`.
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     /// Each change to these, for a server that keeps track of them: what
     /// Email/changes tells then, in place of `changes`.
     mail_log: Option<MailLog>,
@@ -257,6 +263,11 @@ enum Trouble {
     Refused,
     /// The server makes it, and its answer never arrives.
     AnswerLost,
+    /// Another device changes mail at that moment, so the server refuses all
+    /// of a call that has more than one change, as Stalwart does.
+    Conflict,
+    /// The same, but a change by itself comes too fast then.
+    ConflictThenBusy,
 }
 
 impl Default for MockJmap {
@@ -289,6 +300,7 @@ impl Default for MockJmap {
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
+            late_is_anothers: false,
             late_arrived: AtomicBool::new(false),
             never_rests: false,
             pages_overlap: false,
@@ -296,6 +308,7 @@ impl Default for MockJmap {
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
+            originals: Arc::default(),
             mail_log: None,
             filed_meanwhile: None,
             submitted_meanwhile: Arc::default(),
@@ -331,6 +344,7 @@ struct Mock {
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where the server keeps the Emails it tracks, and what changed there.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     mail_log: Option<MailLog>,
 }
 
@@ -440,6 +454,7 @@ impl MockJmap {
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
         let places = self.places.clone();
+        let originals = self.originals.clone();
         let mail_log = self.mail_log.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
@@ -478,6 +493,7 @@ impl MockJmap {
             submissions,
             downloads,
             places,
+            originals,
             mail_log,
         }
     }
@@ -530,11 +546,14 @@ impl MockJmap {
             let mut hold = Duration::ZERO;
             let response = if download {
                 downloads.lock().unwrap().push(blob.clone());
-                match self.blobs.iter().find(|(id, _)| *id == blob) {
-                    Some((_, content)) => (*content).to_owned(),
-                    None => "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
-                        .to_owned(),
-                }
+                let original = self.originals.lock().unwrap().get(&blob).cloned();
+                let listed = self.blobs.iter().find(|(id, _)| *id == blob);
+                original
+                    .or(listed.map(|(_, content)| (*content).to_owned()))
+                    .unwrap_or_else(|| {
+                        "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
+                            .to_owned()
+                    })
             } else if get {
                 if self.session_down.load(Ordering::SeqCst) {
                     status = "500 Internal Server Error";
@@ -704,6 +723,13 @@ impl MockJmap {
                 let before = condition("before").map(|value| received(&value));
                 let mailbox = condition("inMailbox");
                 let other_than = condition("inMailboxOtherThan");
+                // The mailboxes of a NOT.
+                let none_of = conditions
+                    .iter()
+                    .filter(|c| c["operator"] == "NOT")
+                    .flat_map(|c| c["conditions"].as_array().unwrap())
+                    .map(|c| c["inMailbox"].as_str().unwrap())
+                    .collect::<Vec<_>>();
                 let not_keywords = conditions
                     .iter()
                     .filter_map(|c| c.get("notKeyword")?.as_str())
@@ -749,6 +775,7 @@ impl MockJmap {
                             && mailbox.as_ref().is_none_or(|mailbox| {
                                 email["mailboxIds"][mailbox.as_str().unwrap()] == true
                             })
+                            && none_of.iter().all(|id| email["mailboxIds"][id] != true)
                             && outside(email)
                             && named(email)
                             && not_keywords.iter().all(|keyword| {
@@ -804,7 +831,14 @@ impl MockJmap {
                 {
                     let mut places = self.places.lock().unwrap();
                     places.insert("E-late".to_owned(), draft_in("drafts-remote"));
-                    imported.lock().unwrap().push(plans_draft("E-late"));
+                    let mut imported = imported.lock().unwrap();
+                    let mut late = plans_draft("E-late");
+                    if !self.late_is_anothers
+                        && let Some(lost) = imported.last()
+                    {
+                        late["receivedAt"] = lost["receivedAt"].clone();
+                    }
+                    imported.push(late);
                     self.late_arrived.store(true, Ordering::SeqCst);
                 }
                 let state = self.mail_state();
@@ -839,7 +873,9 @@ impl MockJmap {
                         }
                         let id = format!("E-{blob}");
                         places.insert(id.clone(), draft_in("drafts-remote"));
-                        imported.lock().unwrap().push(plans_draft(&id));
+                        let mut email = plans_draft(&id);
+                        email["receivedAt"] = import["receivedAt"].clone();
+                        imported.lock().unwrap().push(email);
                     }
                     created.insert(
                         create_id.clone(),
@@ -1083,7 +1119,15 @@ impl MockJmap {
             .iter()
             .find(|mailbox| mailbox["role"] == "scheduled")
             .and_then(|mailbox| mailbox["id"].as_str());
-        let refused = *self.trouble.lock().unwrap() == Some(Trouble::Refused);
+        let count = args["update"].as_object().map_or(0, |update| update.len())
+            + args["destroy"].as_array().map_or(0, Vec::len);
+        let trouble = *self.trouble.lock().unwrap();
+        let refused = match trouble {
+            Some(Trouble::Refused) => true,
+            Some(Trouble::Conflict | Trouble::ConflictThenBusy) => count > 1,
+            _ => false,
+        };
+        let busy = trouble == Some(Trouble::ConflictThenBusy) && count == 1;
         let mut places = self.places.lock().unwrap();
         let mut updated = serde_json::Map::new();
         let mut not_updated = serde_json::Map::new();
@@ -1105,7 +1149,7 @@ impl MockJmap {
                 );
                 continue;
             }
-            if self.updates_too_fast {
+            if self.updates_too_fast || busy {
                 not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }
@@ -3695,6 +3739,57 @@ async fn mailboxes_past_the_get_limit_are_all_listed() {
     mock.task.abort();
 }
 
+/// Without a mailbox the server marks as the archive, one at the top level
+/// with that name is it. One the server marks takes its place, also later.
+#[tokio::test]
+async fn a_mailbox_named_archive_is_the_archive_until_the_server_marks_one() {
+    let (_dir, ctx, _config) = fixture().await;
+    let inbox = || mailbox("inbox-remote", "Inbox", Some("inbox"));
+    let mut nested = mailbox("nested-remote", "Archive", None);
+    nested["parentId"] = json!("inbox-remote");
+    let named = |role| mailbox("named-remote", "archive", role);
+    let old = |role| mailbox("old-remote", "Old mail", role);
+    let everything = mailbox("all-remote", "Archives", Some("all"));
+    let mut closed = named(None);
+    closed["myRights"]["mayAddItems"] = json!(false);
+    for (mailboxes, archive) in [
+        (vec![inbox(), nested.clone(), everything], None),
+        (vec![inbox(), closed], None),
+        (
+            vec![inbox(), nested, old(None), named(None)],
+            Some("named-remote"),
+        ),
+        (
+            vec![inbox(), old(Some("archive")), named(None)],
+            Some("old-remote"),
+        ),
+        (vec![inbox(), old(None), named(None)], Some("named-remote")),
+        (vec![inbox(), old(None)], None),
+    ] {
+        let mock = MockJmap {
+            mailboxes,
+            ..MockJmap::default()
+        }
+        .start()
+        .await;
+        sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+        let found = ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT jmap_id FROM folders WHERE role = 'archive' AND selectable = 1
+                     AND jmap_id IS NOT NULL",
+                )?;
+                let found = statement.query_map([], |row| row.get(0))?;
+                Ok(found.collect::<rusqlite::Result<Vec<String>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(found, Vec::from_iter(archive.map(str::to_owned)));
+        mock.task.abort();
+    }
+}
+
 #[tokio::test]
 async fn mailboxes_within_the_get_limit_take_one_request() {
     let (_dir, ctx, _config) = fixture().await;
@@ -5367,7 +5462,7 @@ async fn marking_a_mailbox_read_marks_its_unread_mail_from_before_the_request() 
     let before = chrono::DateTime::parse_from_rfc3339("2026-10-09T00:00:00Z")
         .unwrap()
         .timestamp_millis();
-    mark_mailbox_read(&mock.connected, "inbox-remote", before)
+    mark_mailbox_read(&mock.connected, "inbox-remote", &[], before)
         .await
         .unwrap();
     let seen = mock.calls("Email/set");
@@ -5375,6 +5470,46 @@ async fn marking_a_mailbox_read_marks_its_unread_mail_from_before_the_request() 
     assert_eq!(seen[0]["update"], json!({"a1": {"keywords/$seen": true}}));
     // It asked again until nothing was left.
     assert_eq!(mock.calls("Email/query").len(), 2);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn marking_sent_read_leaves_its_deleted_mail_unread() {
+    let filed = |id, mailboxes| {
+        let mut email = email(id, id);
+        email["mailboxIds"] = mailboxes;
+        email
+    };
+    let (_dir, ctx, config) = fixture().await;
+    let mock = MockJmap {
+        emails: vec![
+            filed("sent", json!({"sent-remote": true})),
+            filed("both", json!({"sent-remote": true, "trash-remote": true})),
+        ],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    for (folder, marked) in [(7, "sent"), (8, "both")] {
+        ctx.db
+            .write(move |conn| {
+                conn.execute_batch(
+                    "INSERT OR IGNORE INTO folders (id, account_id, path, role, jmap_id) VALUES
+                       (7, 1, 'Sent', 'sent', 'sent-remote'),
+                       (8, 1, 'Trash', 'trash', 'trash-remote');",
+                )?;
+                let payload = json!({"folderId": folder});
+                repo::actions::enqueue(conn, 1, "mark_folder_read", None, None, &payload, None)
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        let seen = mock.calls("Email/set").pop().unwrap();
+        assert_eq!(seen["update"], json!({marked: {"keywords/$seen": true}}));
+    }
+    assert_eq!(mock.calls("Email/set").len(), 2);
     mock.task.abort();
 }
 
@@ -5389,7 +5524,7 @@ async fn a_server_that_keeps_mail_unread_stops_the_marking() {
     let before = chrono::DateTime::parse_from_rfc3339("2026-10-09T00:00:00Z")
         .unwrap()
         .timestamp_millis();
-    let result = mark_mailbox_read(&mock.connected, "inbox-remote", before).await;
+    let result = mark_mailbox_read(&mock.connected, "inbox-remote", &[], before).await;
     assert!(matches!(result, Err(CoreError::Jmap(_))), "{result:?}");
     assert_eq!(mock.calls("Email/set").len(), 1);
     mock.task.abort();
@@ -5636,6 +5771,7 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
     );
     letter["header:List-Unsubscribe:all"] = json!([" <https://news.example/unsubscribe>"]);
     letter["header:List-Unsubscribe-Post:all"] = json!([" List-Unsubscribe=One-Click"]);
+    letter["header:List-Post:all"] = json!([" <mailto:users@news.example>"]);
     let note = with_bodies(email("email-b", "thread-b"), "Just a note", None);
     let mock = MockJmap {
         emails: vec![letter, note],
@@ -5708,6 +5844,12 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
         Some("<https://news.example/unsubscribe>")
     );
     assert!(letter.has_attachments);
+    let detail = ctx
+        .db
+        .read(move |conn| repo::messages::detail(conn, letter.id))
+        .await
+        .unwrap();
+    assert_eq!(detail.list_post.as_deref(), Some("users@news.example"));
 
     let calls = mock.calls("Email/get").len();
     assert!(!download_once(&ctx, &config, &mock.connected).await);
@@ -8276,7 +8418,7 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            repo::carddav::save_discovery(&tx, &config, &found.addressbooks)?;
+            repo::carddav::save_discovery(&tx, &config, &found.addressbooks, &[], found.is_own)?;
             tx.commit()?;
             Ok(())
         })
@@ -11605,6 +11747,8 @@ mod draft_tests;
 mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+#[path = "mute_tests.rs"]
+mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
 #[path = "shared_mailbox_tests.rs"]
