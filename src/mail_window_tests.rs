@@ -1267,6 +1267,30 @@ fn a_reply_quotes_the_chosen_message() {
     app.hide().unwrap();
 }
 
+/// The first words of a message that is still loading would pass for all of it on paper.
+#[test]
+fn a_message_prints_once_its_body_is_here() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.choose(Scope::UNIFIED_INBOX);
+    {
+        let mut state = mail.state.borrow_mut();
+        state.selected_id = Some(29);
+        state.conversation_owner_id = None;
+        let message = state.messages.iter_mut().find(|message| message.id == 29);
+        let message = message.unwrap();
+        message.html = None;
+        message.body_pending = true;
+    }
+    let printed = crate::account_controller::print_shown_message(
+        &mail.app,
+        &mail.state,
+        crate::reader_host::ReaderKey::Main,
+    );
+    let loading = "This message is still loading. Print it again in a moment.";
+    assert_eq!(printed, Err(UiMessage::plain(loading)));
+    mail.app.hide().unwrap();
+}
+
 /// Select all takes in the rows the list hasn't loaded, but neither those
 /// unchecked nor mail that arrives before the action (#710).
 #[test]

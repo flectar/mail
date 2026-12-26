@@ -3661,6 +3661,10 @@ msgid "Could not print message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This message is still loading. Print it again in a moment."
+msgstr ""
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr ""
 

@@ -153,6 +153,7 @@ mod plain_text_view;
 pub mod platform;
 mod popup_back;
 mod preview_controls;
+mod print_page;
 pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
@@ -2423,6 +2424,12 @@ fn spawn_startup_load(
             let result = load_startup_mail_metadata(&metadata_core, scope).await;
             let _ = metadata_tx.send(StartupUpdate::MailMetadata(result)).await;
         });
+        // Once the mail is there, so that nothing waits for it.
+        if cfg!(desktop) {
+            tokio::task::spawn_blocking(|| {
+                account_controller::delete_left_temporary_html(&std::env::temp_dir());
+            });
+        }
     });
 }
 
@@ -8329,11 +8336,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match print_shown_message(&state_for_print, ReaderKey::Main) {
+        match print_shown_message(&app, &state_for_print, ReaderKey::Main) {
             Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not print message: {}", error))
-            }
+            Err(error) => undo::tell(&app, error),
         }
     });
 
