@@ -379,6 +379,7 @@ fn suggest_replies(reader: &ReaderRef) {
 /// The card's actions in a reader, and the prompts its selection menu lists.
 pub(super) fn attach(reader: &ReaderRef) {
     let card = reader.global::<AiSummary>();
+    card.set_offered(flectar_mail_core::ai::offered());
     card.set_prompts(prompt_names());
     let host = reader.host();
     card.on_summarize(move || {
@@ -648,6 +649,7 @@ pub(super) fn install(
         runtime: runtime.clone(),
     }));
     let ui = app.global::<Ai>();
+    ui.set_offered(flectar_mail_core::ai::offered());
     ui.on_refresh(refresh);
     let weak = app.as_weak();
     ui.on_save(move |key| {

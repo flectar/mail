@@ -124,8 +124,8 @@ render_selected() {
   fi
 }
 
-render_selected desktop-light 1320 800 light
-render_selected desktop-dark 1320 800 dark
+# desktop-light and desktop-dark are photographs of the released app, as are
+# frameless/macos-* and frameless/windows-* (scripts/photographs).
 render_selected desktop-profiles-light 1320 800 light default default mail false true
 render_selected desktop-profiles-dark 1320 800 dark default default mail false true
 render_selected desktop-thread-light 1320 800 light default default mail true

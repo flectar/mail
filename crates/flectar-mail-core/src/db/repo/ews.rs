@@ -270,7 +270,8 @@ pub fn rename_in_tree(conn: &Connection, account_id: i64, ews_id: &str, name: &s
     Ok(())
 }
 
-fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
+/// The account's folder with this id on the server, by its id here.
+pub fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND ews_id = ?2",
@@ -472,6 +473,17 @@ pub fn narrow_listing(conn: &Connection, folder_id: i64, history_from: Option<i6
     Ok(())
 }
 
+/// Whether the sync of `folder` can go on from where it was: its listing can
+/// have started over meanwhile, which then goes first.
+pub fn goes_on(conn: &Connection, folder: &SyncedFolder) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM folders
+                        WHERE id = ?1 AND ews_item_state IS ?2 AND ews_listing = ?3)",
+        params![folder.id, folder.item_state, folder.listing],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn set_item_state(conn: &Connection, folder_id: i64, state: &str) -> Result<()> {
     conn.execute(
         "UPDATE folders SET ews_item_state = ?2 WHERE id = ?1",
@@ -531,7 +543,11 @@ pub struct KeptMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
+    /// The version the server gave the draft. One that came over Exchange Web
+    /// Services in an earlier version of the app has none.
     pub graph_draft_key: Option<String>,
+    /// It is a draft written on this device.
+    pub edited_here: bool,
     pub has_attachments: bool,
     /// What the server said the message takes, attachments included.
     pub size: Option<i64>,
@@ -541,7 +557,9 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
     Ok(conn
         .prepare_cached(
             "SELECT id, folder_id, thread_id, raw_path, subject, is_read, is_starred, is_draft,
-                    has_attachments, size, graph_draft_key
+                    has_attachments, size, graph_draft_key,
+                    is_draft = 1 AND EXISTS (SELECT 1 FROM drafts_meta d
+                                             WHERE d.message_id = messages.id)
              FROM messages WHERE account_id = ?1 AND ews_id = ?2",
         )?
         .query_row(params![account_id, ews_id], |row| {
@@ -557,6 +575,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
                 has_attachments: row.get(8)?,
                 size: row.get(9)?,
                 graph_draft_key: row.get(10)?,
+                edited_here: row.get(11)?,
             })
         })
         .optional()?)
@@ -598,6 +617,17 @@ pub fn keep_message(
         || is_starred != message.is_starred)
 }
 
+/// Notes the version that the draft `id` has on the server once a change from
+/// here is made there.
+pub fn set_draft_version(conn: &Connection, id: i64, version: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET graph_draft_key = ?2
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL",
+        params![id, version],
+    )?;
+    Ok(())
+}
+
 /// The message was marked read or unread on the server. Returns whether
 /// that changed it here.
 pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Result<bool> {
@@ -612,16 +642,41 @@ pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Resu
 }
 
 /// A server draft edited on this device has a drafts_meta row. If Outlook
-/// changes or deletes its copy, leave the user's work as a local draft.
+/// changes or deletes its copy, leave the user's work as a local draft, unless
+/// it was thrown away.
 fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn
         .prepare_cached(
             "UPDATE messages SET ews_id = NULL, graph_draft_key = NULL, ews_unlisted = 0
-         WHERE id = ?1 AND is_draft = 1 AND graph_draft_key IS NOT NULL
-           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM folders f
+                           WHERE f.id = messages.folder_id AND f.role = 'trash')",
         )?
         .execute([id])?
         == 1)
+}
+
+/// The draft `id` stood for the copy in Sent of what it was when it went out,
+/// and is another message now. The copy comes as one of its own with the next
+/// listing of Sent.
+pub fn leave_copy(conn: &Connection, id: i64) -> Result<()> {
+    let account_id: Option<i64> = conn
+        .query_row(
+            "UPDATE messages SET ews_id = NULL, ews_unlisted = 0
+             WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+             RETURNING account_id",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(account_id) = account_id else {
+        return Ok(());
+    };
+    match super::folders::by_role(conn, account_id, crate::models::roles::SENT)? {
+        Some(sent) => list_again(conn, sent.id),
+        None => Ok(()),
+    }
 }
 
 /// Removes a message that is no longer on the server, unless work queued on

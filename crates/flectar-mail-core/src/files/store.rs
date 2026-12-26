@@ -1,6 +1,6 @@
 //! Durable projections and operation history. Every projection update and its
 //! sync cursor commit in the same SQLite transaction.
-use super::{ConnectionSettings, FileNode, jmap::StateMove};
+use super::{ConnectionSettings, FileNode, dav::Contents, jmap::StateMove};
 use crate::{Core, db::Db, error::Result};
 use rusqlite::{OptionalExtension, params};
 use std::fmt::Write as _;
@@ -200,6 +200,34 @@ pub async fn cached(
         }
         Ok(nodes)
     }).await
+}
+/// All that is known to be in a WebDAV folder, or None when one of the folders
+/// in it was never listed.
+pub async fn contents(db: &Db, space: i64, folder: String) -> Result<Option<Contents>> {
+    db.read(move |c| {
+        let mut listed = c.prepare(
+            "SELECT 1 FROM collections WHERE space_id=?1 AND parent_id=?2 AND complete=1",
+        )?;
+        let mut children =
+            c.prepare("SELECT node_json FROM nodes WHERE space_id=?1 AND parent_id=?2")?;
+        let mut nodes = Vec::new();
+        let mut folders = vec![folder];
+        while let Some(folder) = folders.pop() {
+            if !listed.exists(params![space, folder])? {
+                return Ok(None);
+            }
+            let mut rows = children.query(params![space, folder])?;
+            while let Some(row) = rows.next()? {
+                let node: FileNode = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                if node.is_directory() {
+                    folders.push(node.id.clone());
+                }
+                nodes.push(node);
+            }
+        }
+        Ok(Contents::of(&nodes))
+    })
+    .await
 }
 pub async fn selected_space(db: &Db, account: i64) -> Result<Option<i64>> {
     db.read(move |c|Ok(c.query_row("SELECT s.id FROM spaces s JOIN connections c ON c.account_id=s.account_id AND c.selected_space=s.remote_id WHERE s.account_id=?1",[account],|r|r.get(0)).optional()?)).await

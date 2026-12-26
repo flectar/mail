@@ -580,7 +580,8 @@ impl Mailbox {
         self.state().refusals.push((operation.into(), code.into()));
     }
 
-    /// Turns down the next change to the item `id` with `code`.
+    /// Turns down the next change to the item `id` with `code`, which may
+    /// have the server's words after it, as in "ErrorItemSave: It is locked.".
     pub(crate) fn refuse_item(&self, id: &str, code: &str) {
         let refused = (id.into(), code.into(), false);
         self.state().refused_items.push(refused);
@@ -2050,14 +2051,16 @@ fn refused(operation: &str, code: &str) -> String {
 }
 
 fn error(operation: &str, code: &str, empty: &str) -> String {
+    let (code, words) = code.split_once(": ").unwrap_or((code, code));
     format!(
         concat!(
             r#"<m:{operation}ResponseMessage ResponseClass="Error">"#,
-            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:MessageText>{words}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
             "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey><m:{empty}/>",
             "</m:{operation}ResponseMessage>",
         ),
         operation = operation,
+        words = words,
         code = code,
         empty = empty,
     )

@@ -1,9 +1,10 @@
 //! Thin HTTP layer for WebDAV verbs. The `Transport` trait is the seam that
 //! makes discovery/sync/push unit-testable against canned responses.
 
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
+use crate::net::retry_after::NamedWait;
 
 use super::origins::Origins;
 
@@ -103,6 +104,7 @@ pub struct HttpTransport {
     auth: DavAuth,
     /// Boxed, as it is several times the size of the others.
     origins: Box<Origins>,
+    wait: NamedWait,
 }
 
 impl HttpTransport {
@@ -134,6 +136,7 @@ impl HttpTransport {
             client,
             auth,
             origins: Box::new(Origins::new(base_url)),
+            wait: NamedWait::default(),
         })
     }
 
@@ -144,6 +147,12 @@ impl HttpTransport {
             self.origins.follow_home_set(&home_set);
         }
         self
+    }
+
+    /// The server's word to wait, while the wait it named goes on. No
+    /// request goes out until it is over.
+    pub(crate) fn asked_to_wait(&self) -> Option<CoreError> {
+        self.wait.goes_on()
     }
 
     /// Whether a request to `url` would go out.
@@ -183,6 +192,9 @@ impl Transport for HttpTransport {
                 "calendar URL changed origin; refusing to forward credentials".into(),
             ));
         }
+        if let Some(wait) = self.wait.goes_on() {
+            return Err(wait);
+        }
         // A calendar object is stored as iCalendar (RFC 4791 §5.3.2); every
         // other body is a WebDAV XML request.
         let content_type = if method == reqwest::Method::PUT {
@@ -215,6 +227,9 @@ impl Transport for HttpTransport {
         if status == 401 {
             return Err(CoreError::NeedsReauth);
         }
+        if let Some(wait) = self.wait.asked_by(&resp) {
+            return Err(wait);
+        }
         let etag = resp
             .headers()
             .get("etag")
@@ -229,6 +244,14 @@ impl Transport for HttpTransport {
         let dav = (!dav.is_empty()).then(|| dav.join(", "));
         let body =
             http_body::text(resp, MAX_DAV_RESPONSE_BODY_BYTES, "CalDAV response body").await?;
+        if status == 403 && crate::carddav::google::over_calendar_limit(&body) {
+            return Err(CoreError::RateLimited {
+                service: "Google".into(),
+                kind: LimitKind::Requests,
+                retry_after: None,
+                detail: "HTTP 403".into(),
+            });
+        }
         Ok(DavResponse {
             status,
             etag,

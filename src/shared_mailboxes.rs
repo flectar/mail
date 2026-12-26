@@ -60,7 +60,10 @@ pub(super) fn install(
                         });
                         crate::oauth_browser::begin(browser_app, url, opener)
                     })
-                    .await;
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(account_id = owner_id, %error, "a shared mailbox could not be added")
+                    });
                 if let Ok(Ok(account)) = &result {
                     let _ = updates
                         .send(UiTaskUpdate {

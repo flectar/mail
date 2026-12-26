@@ -138,7 +138,8 @@ export component RemoteImageSettings inherits VerticalLayout {
         Button {
             text: @tr("Allowed senders ({})", root.count);
             width: min(parent.width, self.content-width);
-            height: root.control-height;
+            height: max(root.control-height, self.label-height + 8px);
+            wrap-label: true;
             accessible-expandable: true;
             accessible-expanded: RemoteImages.expanded;
             has-icon: true;

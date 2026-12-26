@@ -36,6 +36,10 @@ when it first needs a function:
     scripts/link-in-order.py --list $(ls -v launch.*) -- mail views > packaging/linux/used-functions.txt
 
 X11 and Wayland have code of their own, so pass on a launch and mail on each.
+
+A new list also changes what a start needs in memory, so update the usual
+`program_pages` in `packaging/linux/expected-memory.toml` with the figures from
+its first CI run.
 """
 
 import os

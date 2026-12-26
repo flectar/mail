@@ -41,6 +41,10 @@ struct Window {
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// Whether the window has the stored settings. Until then it says that
+    /// notifications are on, whatever the user chose.
+    #[cfg(any(mobile, test))]
+    static SETTINGS_KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Give the dispatcher the window, and handle clicks and buttons on
@@ -318,15 +322,21 @@ pub(crate) fn came_to_front() {
 /// On a phone, ask the user to allow notifications while the app is in
 /// front with an account to tell of, rather than once mail arrives: a check
 /// in the background can't ask. Called when the accounts change, and as the
-/// app comes to the front where the system wakes it to check. Each system
-/// shows its prompt only until the user answers it.
-#[cfg(mobile)]
+/// app comes to the front where the system wakes it to check. The accounts
+/// saved from the last run show before the stored settings are read, so it
+/// waits for those. Each system shows its prompt only until the user answers
+/// it.
+#[cfg(any(mobile, test))]
 pub(crate) fn ask_for_permission(app: &AppWindow) {
     use slint::Model;
-    if !app.get_notifications_enabled()
+    if !SETTINGS_KNOWN.get()
+        || !app.get_notifications_enabled()
         || app.get_connected_accounts().row_count() == 0
-        || !crate::platform::app_is_active()
     {
+        return;
+    }
+    #[cfg(mobile)]
+    if !crate::platform::app_is_active() {
         return;
     }
     let Some((host, runtime)) = WINDOW.with(|window| {
@@ -342,6 +352,14 @@ pub(crate) fn ask_for_permission(app: &AppWindow) {
             let _ = slint::invoke_from_event_loop(refresh_availability);
         }
     });
+}
+
+/// The window has the stored settings: ask now if they and the accounts it
+/// already shows call for it.
+#[cfg(any(mobile, test))]
+pub(crate) fn settings_applied(app: &AppWindow) {
+    SETTINGS_KNOWN.set(true);
+    ask_for_permission(app);
 }
 
 /// The UI's language changed: relabel what the system keeps registered, and

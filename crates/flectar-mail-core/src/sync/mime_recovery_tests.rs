@@ -659,6 +659,93 @@ async fn background_isolates_bad_uid_and_caches_both_siblings() {
     assert_eq!(f.commands.lock().unwrap().len(), command_count);
 }
 
+async fn foreground_busy(ctx: &SyncCtx) -> bool {
+    let pace = ctx.pace.clone();
+    ctx.db
+        .read(move |conn| repo::messages::foreground_busy(conn, &pace))
+        .await
+        .unwrap()
+}
+
+/// Work in the background waits while bodies download ahead, and not for
+/// bodies that wait for a download no one makes now.
+#[tokio::test]
+async fn the_foreground_is_busy_only_while_bodies_download() {
+    let (f, session) = fixture(Behavior::Broken).await;
+    drop(session);
+    let mut settings = f.config.settings.clone();
+    settings.mail_history = MailHistory::All;
+    let drained = |settings: crate::models::AccountSettings| {
+        let f = &f;
+        async move {
+            let (_settings, mut rx) = watch::channel(settings);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                drain_missing_bodies(&f.ctx, &f.config, &mut rx),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert!(!foreground_busy(&f.ctx).await);
+
+    // The download waits for a connection, as the account has none left.
+    let account = f.ctx.pace.account(f.config.id);
+    let mut taken = Vec::new();
+    for _ in 0..account.bulk_allowed() {
+        taken.push(account.bulk().await);
+    }
+    // An account that downloads only headers starts none.
+    let mut only_headers = settings.clone();
+    only_headers.download = crate::models::DownloadPolicy::Headers;
+    drained(only_headers).await.unwrap();
+    assert!(!foreground_busy(&f.ctx).await);
+
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !foreground_busy(&f.ctx).await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(taken);
+    };
+    let (result, ()) = tokio::join!(drained(settings.clone()), release);
+    result.unwrap();
+    // The message that couldn't be read waits for its next try.
+    assert!(!foreground_busy(&f.ctx).await);
+
+    // The server is gone, and every body is to be downloaded again.
+    f.server.abort();
+    f.ctx
+        .db
+        .write(|conn| {
+            conn.execute("DELETE FROM sync_failures", [])?;
+            conn.execute("UPDATE messages SET body_state = 'none'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(drained(settings).await.is_err());
+    assert!(!foreground_busy(&f.ctx).await);
+
+    // One that someone opened counts until it is here or has failed.
+    let id = f.ids[0];
+    f.ctx
+        .db
+        .write(move |conn| repo::messages::begin_body_fetch(conn, id))
+        .await
+        .unwrap();
+    assert!(foreground_busy(&f.ctx).await);
+    f.ctx
+        .db
+        .write(move |conn| repo::messages::cancel_body_fetch(conn, id))
+        .await
+        .unwrap();
+    assert!(!foreground_busy(&f.ctx).await);
+}
+
 #[tokio::test]
 async fn rejected_fetch_does_not_trigger_compatibility_fallback() {
     let (f, mut session) = fixture(Behavior::Denied).await;

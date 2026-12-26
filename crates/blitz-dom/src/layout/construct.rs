@@ -246,6 +246,7 @@ fn holds_block_inline(node: &Node) -> bool {
     display.outside() == DisplayOutside::Inline
         && display.inside() == DisplayInside::Flow
         && !is_inline_box_element(&element.name.local)
+        && !element.has_loaded_content_image()
         && node.is_or_contains_block()
 }
 
@@ -721,6 +722,17 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
+    if let Some(element) = doc.nodes[container_node_id].data.downcast_element_mut()
+        && element.has_loaded_content_image()
+    {
+        // A table laid out before its image came would still paint its
+        // collapsed borders and its rows' backgrounds.
+        if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
+            element.special_data = SpecialElementData::None;
+        }
+        return;
+    }
+
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
@@ -1140,6 +1152,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             node.insert_damage(ALL_DAMAGE);
 
             doc.pending_style_image_nodes.push(new_node_id);
+            doc.flush_content_image_from_style(new_node_id);
         }
 
         // Else: Update psuedo element
@@ -1181,17 +1194,25 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                 (None, None) => {}
             }
 
-            let mut node_styles = doc.nodes[pe_node_id]
-                .try_stylo_element_data_mut()
-                .and_then(|s| s.get_mut());
-            let node_styles = &mut node_styles.as_mut().unwrap();
-            node_styles.damage.insert(ALL_DAMAGE);
-            let primary_styles = &mut node_styles.styles.primary;
+            let restyled = {
+                let mut node_styles = doc.nodes[pe_node_id]
+                    .try_stylo_element_data_mut()
+                    .and_then(|s| s.get_mut());
+                let node_styles = &mut node_styles.as_mut().unwrap();
+                node_styles.damage.insert(ALL_DAMAGE);
+                let primary_styles = &mut node_styles.styles.primary;
 
-            if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
-                *primary_styles = Some(pe_style);
-                node_styles.set_restyled();
+                if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
+                    *primary_styles = Some(pe_style);
+                    node_styles.set_restyled();
+                    true
+                } else {
+                    false
+                }
+            };
+            if restyled {
                 doc.pending_style_image_nodes.push(pe_node_id);
+                doc.flush_content_image_from_style(pe_node_id);
             }
         }
     }
@@ -1350,12 +1371,13 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     inline_context_root_node_id: NodeId,
     layout_children: &mut ThinVec<NodeId>,
 ) {
-    flush_inline_pseudos_recursive(doc, inline_context_root_node_id);
-
     let slices = doc.nodes[inline_context_root_node_id]
         .element_data()
         .map(|element| element.inline_slices.clone())
         .unwrap_or_default();
+    doc.iter_children_mut(inline_context_root_node_id, |child_id, doc| {
+        flush_inline_pseudos_recursive(doc, child_id, &slices);
+    });
     iter_children_and_pseudos!(doc.nodes[inline_context_root_node_id], |child_id| {
         find_inline_layout_embedded_boxes_recursive(
             &mut doc.nodes,
@@ -1367,21 +1389,43 @@ pub(crate) fn find_inline_layout_embedded_boxes(
         );
     });
 
-    fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
-        doc.iter_children_mut(node_id, |child_id, doc| {
-            flush_pseudo_elements(doc, child_id);
-            let display = doc.nodes[node_id]
-                .display_style()
-                .unwrap_or(Display::inline());
-            let do_recurse = match (display.outside(), display.inside()) {
-                (DisplayOutside::None, DisplayInside::Contents) => true,
-                (DisplayOutside::Inline, DisplayInside::Flow) => true,
-                (_, _) => false,
-            };
-            if do_recurse {
-                flush_inline_pseudos_recursive(doc, child_id);
+    /// Goes the way of `find_inline_layout_embedded_boxes_recursive`, so it
+    /// makes no pseudo-elements in content that isn't laid out, and meets each
+    /// box of an element once, however many parts blocks split it into.
+    fn flush_inline_pseudos_recursive(
+        doc: &mut BaseDocument,
+        node_id: NodeId,
+        slices: &[InlineSlice],
+    ) {
+        #[cfg(test)]
+        nested_pseudo_element_tests::VISITS.set(nested_pseudo_element_tests::VISITS.get() + 1);
+
+        flush_pseudo_elements(doc, node_id);
+        let node = &doc.nodes[node_id];
+        let display = node.display_style().unwrap_or(Display::inline());
+        let goes_inside = match (display.outside(), display.inside()) {
+            (DisplayOutside::None, DisplayInside::Contents) => true,
+            (DisplayOutside::Inline, DisplayInside::Flow) => {
+                node.element_data().is_some_and(|element| {
+                    !is_inline_box_element(&element.name.local)
+                        && !element.has_loaded_content_image()
+                })
             }
-        });
+            (_, _) => false,
+        };
+        if !goes_inside {
+            return;
+        }
+        if slices.iter().any(|slice| slice.element == node_id) {
+            let boxes: Vec<NodeId> = sliced_box_children(node, slices).collect();
+            for box_id in boxes {
+                flush_inline_pseudos_recursive(doc, box_id, slices);
+            }
+        } else {
+            doc.iter_children_mut(node_id, |child_id, doc| {
+                flush_inline_pseudos_recursive(doc, child_id, slices);
+            });
+        }
     }
 
     fn find_inline_layout_embedded_boxes_recursive(
@@ -1445,7 +1489,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             layout_children.push(node_id);
                         } else if *tag_name == local_name!("br") {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1720,7 +1766,9 @@ pub(crate) fn build_inline_layout_into(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             if box_kind == InlineBoxKind::InFlow {
                                 text_transformer.word_break(builder);
                                 edges.push_scopes(builder);
@@ -2598,5 +2646,158 @@ mod inside_marker_tests {
     fn empty_summary_still_shows_its_marker() {
         let (doc, summary) = summary_holding(|_| Vec::new());
         assert_eq!(inline_text(&doc, summary).as_deref(), Some("▸"));
+    }
+}
+
+#[cfg(test)]
+mod nested_pseudo_element_tests {
+    use crate::{
+        Attribute, BaseDocument, DocumentConfig, DocumentMutator, NodeId, UserAgentStylesheet,
+        qual_name,
+    };
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The boxes that looked for pseudo-elements to make.
+        pub(super) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A `<div>` that holds a `<b>` with what `content` builds, laid out with
+    /// the rules of `css`.
+    fn bold_holding(
+        css: &str,
+        content: impl FnOnce(&mut DocumentMutator) -> Vec<NodeId>,
+    ) -> (BaseDocument, NodeId) {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(UserAgentStylesheet::parse(css));
+        let root_id = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html", html), vec![]);
+        let body = mutator.create_element(qual_name!("body", html), vec![]);
+        let container = mutator.create_element(qual_name!("div", html), vec![]);
+        let bold = mutator.create_element(qual_name!("b", html), vec![]);
+        let children = content(&mut mutator);
+        mutator.append_children(bold, &children);
+        mutator.append_children(container, &[bold]);
+        mutator.append_children(body, &[container]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+        doc.resolve(0.0);
+        (doc, container)
+    }
+
+    const DAY: &str = ".day::before { content: \"by \"; } .day::after { content: \"!\"; }";
+
+    fn day(mutator: &mut DocumentMutator) -> NodeId {
+        let day = mutator.create_element(
+            qual_name!("span", html),
+            vec![Attribute {
+                name: qual_name!("class"),
+                value: "day".into(),
+            }],
+        );
+        let monday = mutator.create_text_node("Monday");
+        mutator.append_children(day, &[monday]);
+        day
+    }
+
+    fn inline_text(doc: &BaseDocument, id: NodeId) -> Option<String> {
+        let element = doc.nodes[id].element_data()?;
+        Some(element.inline_layout_data.as_ref()?.text.clone())
+    }
+
+    #[test]
+    fn inline_elements_inside_others_show_their_pseudo_elements() {
+        let (doc, container) = bold_holding(DAY, |m| vec![m.create_text_node("Ships "), day(m)]);
+        assert_eq!(
+            inline_text(&doc, container).as_deref(),
+            Some("Ships by Monday!")
+        );
+    }
+
+    #[test]
+    fn pseudo_elements_show_after_a_block_that_splits_their_line() {
+        let (doc, container) = bold_holding(DAY, |m| {
+            let block = m.create_element(qual_name!("div", html), vec![]);
+            let text = m.create_text_node("Block");
+            m.append_children(block, &[text]);
+            vec![m.create_text_node("Ships"), block, day(m)]
+        });
+        let parts: Vec<_> = doc.nodes[container]
+            .layout_children
+            .borrow()
+            .iter()
+            .flatten()
+            .map(|&id| inline_text(&doc, id).unwrap_or_default())
+            .collect();
+        assert_eq!(parts, ["Ships", "Block", "by Monday!"]);
+    }
+
+    #[test]
+    fn each_box_of_a_split_element_looks_for_pseudo_elements_once() {
+        const BLOCKS: usize = 500;
+        VISITS.set(0);
+        bold_holding("", |m| {
+            (0..BLOCKS)
+                .flat_map(|_| {
+                    let block = m.create_element(qual_name!("div", html), vec![]);
+                    [block, m.create_text_node("text")]
+                })
+                .collect()
+        });
+        // Each part meets the split element and the text in it.
+        let visits = VISITS.get();
+        assert!(visits >= BLOCKS, "too few visits: {visits}");
+        assert!(visits <= 3 * BLOCKS, "too many visits: {visits}");
+    }
+
+    #[test]
+    fn no_pseudo_elements_are_made_behind_a_content_image() {
+        const URL: &str = "https://a.example/logo.png";
+        let mut logo = None;
+        let css = format!("{DAY} .logo {{ content: url(\"{URL}\"); }}");
+        let (mut doc, _) = bold_holding(&css, |m| {
+            let element = m.create_element(
+                qual_name!("span", html),
+                vec![Attribute {
+                    name: qual_name!("class"),
+                    value: "logo".into(),
+                }],
+            );
+            logo = Some(element);
+            vec![element]
+        });
+        let logo = logo.unwrap();
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(URL.into()),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                2,
+                2,
+                std::sync::Arc::new(vec![255; 2 * 2 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[logo]
+                .element_data()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+
+        // What comes in behind the image isn't laid out.
+        let mut mutator = doc.mutate();
+        let day = day(&mut mutator);
+        mutator.append_children(logo, &[day]);
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(doc.nodes[day].before(), None);
     }
 }

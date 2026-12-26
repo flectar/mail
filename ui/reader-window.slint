@@ -93,7 +93,7 @@ export component ReaderWindow inherits Window {
         capture-key-pressed(event) => {
             if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
             if event.text == Key.Escape && !EmailReader.find-open && !ReaderUi.has_selection
-                && !EmailReader.caret-mode && !ReaderUi.rendering_info_open && !root.trash-delete-open
+                && !EmailReader.caret-mode && !pane.dialog-open && !root.trash-delete-open
                 && !MovePickerUi.open && !WhenUi.open && Unsubscribe.stage == "" && BlockSender.stage != "confirm" && !RemoteImages.choosing
                 && !MailAttachments.open && !AccountMailPreferences.reader-open {
                 root.request-close();

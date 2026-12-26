@@ -1,0 +1,161 @@
+diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+index a1bae6d91..f9138fb14 100644
+--- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -30,8 +30,12 @@ use std::rc::Rc;
+ use std::sync::Arc;
+ 
+ struct LongPressDetection {
+-    _timer: Timer,
++    timer: Timer,
+     position: LogicalPosition,
++    /// Whether the text has taken the press, so that its cursor is there.
++    reached_text: Cell<bool>,
++    /// Whether the finger has rested for long enough, but the text hadn't taken the press yet.
++    waits_for_text: Cell<bool>,
+ }
+ 
+ /// A finger that went down outside the open popup, where its press would close
+@@ -147,6 +151,15 @@ impl WindowAdapter for AndroidWindowAdapter {
+ }
+ 
+ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
++    fn text_pressed(&self) {
++        if let Some(press) = &*self.long_press.borrow() {
++            press.reached_text.set(true);
++            if press.waits_for_text.get() {
++                press.timer.start(TimerMode::SingleShot, Duration::ZERO, long_press_timeout);
++            }
++        }
++    }
++
+     #[cfg(feature = "native-activity")]
+     fn input_method_request(&self, request: InputMethodRequest) {
+         let set_client = |props: &i_slint_core::window::InputMethodProperties| {
+@@ -575,16 +588,20 @@ impl AndroidWindowAdapter {
+                                 }
+                                 touch => {
+                                     self.held_touch.set(None);
+-                                    let _timer = Timer::default();
+-                                    _timer.start(
++                                    let timer = Timer::default();
++                                    timer.start(
+                                         TimerMode::SingleShot,
+                                         self.java_helper
+                                             .long_press_timeout()
+                                             .unwrap_or_else(|e| print_jni_error(&self.app, e)),
+                                         long_press_timeout,
+                                     );
+-                                    self.long_press
+-                                        .replace(Some(LongPressDetection { position, _timer }));
++                                    self.long_press.replace(Some(LongPressDetection {
++                                        timer,
++                                        position,
++                                        reached_text: Cell::new(false),
++                                        waits_for_text: Cell::new(false),
++                                    }));
+                                     if let Some(touch) = touch {
+                                         self.touch_started(touch);
+                                     }
+@@ -640,11 +657,12 @@ impl AndroidWindowAdapter {
+                         MotionAction::Move if !from_pressed_mouse => {
+                             let position = position_for_event(motion_event, offset, scale);
+ 
++                            // Slint scrolls from 8px on, as Android's own views do.
+                             let mut lp = self.long_press.borrow_mut();
+                             let sq = |x| x * x;
+                             if lp.as_ref().map_or(false, |lp| {
+                                 sq(lp.position.x - position.x) + sq(lp.position.y - position.y)
+-                                    > 100.
++                                    > 64.
+                             }) {
+                                 *lp = None;
+                             }
+@@ -947,33 +965,24 @@ impl AndroidWindowAdapter {
+ 
+ fn long_press_timeout() {
+     let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) else { return };
+-    let Some(current) = adaptor.long_press.take() else { return };
+-    if let Some(focus_item) =
+-        i_slint_core::window::WindowInner::from_pub(&adaptor.window).focus_item.borrow().upgrade()
+-    {
+-        if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
+-            let text_input = text_input.as_pin_ref();
+-            let geometry = focus_item
+-                .geometry()
+-                .translate(focus_item.map_to_window(Default::default()).to_vector());
+-            if !geometry.contains(i_slint_core::lengths::logical_point_from_api(current.position)) {
+-                return;
+-            };
+-            // The handles show for a selection made by touch, even if the input method moved the
+-            // cursor and hid them since the finger went down.
+-            adaptor.show_cursor_handles.set(true);
+-            text_input.select_word_on_long_press(
+-                &(adaptor.clone() as Rc<dyn WindowAdapter>),
+-                &focus_item,
+-            );
+-            // Like in native text fields, the menu shows once the finger lifts.
+-            adaptor.show_menu_on_release.set(true);
+-            adaptor
+-                .java_helper
+-                .defer_action_menu(true)
+-                .unwrap_or_else(|e| print_jni_error(&adaptor.app, e))
+-        }
+-    };
++    let Some(press) = adaptor.long_press.take() else { return };
++    // The word to select is the one at the cursor, which the press moves there.
++    if !press.reached_text.get() {
++        press.waits_for_text.set(true);
++        adaptor.long_press.replace(Some(press));
++        return;
++    }
++    let focus_item = WindowInner::from_pub(&adaptor.window).focus_item.borrow().upgrade();
++    let Some(focus_item) = focus_item else { return };
++    let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() else { return };
++    let text_input = text_input.as_pin_ref();
++    // The handles show for a selection made by touch, even if the input method moved the
++    // cursor and hid them since the finger went down.
++    adaptor.show_cursor_handles.set(true);
++    text_input.select_word_on_long_press(&(adaptor.clone() as Rc<dyn WindowAdapter>), &focus_item);
++    // Like in native text fields, the menu shows once the finger lifts.
++    adaptor.show_menu_on_release.set(true);
++    adaptor.java_helper.defer_action_menu(true).unwrap_or_else(|e| print_jni_error(&adaptor.app, e))
+ }
+ 
+ /// Convert raw pointer coordinates to a LogicalPosition, applying the
+diff --git a/crates/i-slint-backend-android-activity/lib.rs b/crates/i-slint-backend-android-activity/lib.rs
+index d4e19f1a1..fdbf79fe2 100644
+--- a/crates/i-slint-backend-android-activity/lib.rs
++++ b/crates/i-slint-backend-android-activity/lib.rs
+@@ -25,7 +25,7 @@ use ndk_08 as ndk;
+ use ndk_09 as ndk;
+ 
+ pub use android_activity::AndroidApp;
+-use android_activity::PollEvent;
++use android_activity::{MainEvent, PollEvent};
+ use androidwindowadapter::AndroidWindowAdapter;
+ use core::ops::ControlFlow;
+ use core::time::Duration;
+@@ -133,8 +133,21 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
+             }
+             let mut r = Ok(ControlFlow::Continue(()));
+             self.app.poll_events(timeout, |e| {
++                let input = matches!(e, PollEvent::Main(MainEvent::InputAvailable));
++                if input {
++                    // As in Android's own loop, touches that wait come before the timers that are
++                    // due. A finger that moved on or lifted during a slow frame would otherwise
++                    // count as one that still rests.
++                    let now = i_slint_core::animations::Instant::now(&ctx);
++                    i_slint_core::animations::update_animations(now);
++                    r = self.window.process_event(&e);
++                    // These stop the timers that the touches have ended.
++                    i_slint_core::properties::ChangeTracker::run_change_handlers();
++                }
+                 ctx.update_timers_and_animations();
+-                r = self.window.process_event(&e);
++                if !input {
++                    r = self.window.process_event(&e);
++                }
+                 if let Some(event_listener) = &self.event_listener {
+                     event_listener(&e)
+                 }

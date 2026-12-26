@@ -1,4 +1,5 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
+import { FindInText } from "composer-find.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
@@ -137,6 +138,8 @@ export component RecipientRow inherits Rectangle {
     callback move-suggestion(int);
     callback accept-suggestion();
     callback dismiss-suggestions();
+    // Return with nothing typed, which goes on to the next field.
+    callback finished();
 
     // The text, split into the chips' entries and the one being typed.
     private property <string> committed-text: "";
@@ -396,6 +399,10 @@ export component RecipientRow inherits Rectangle {
                         root.notify-edited();
                     }
                     key-pressed(event) => {
+                        if (self.preedit-text == "" && FindInText.is-asked-by(event)) {
+                            FindInText.show();
+                            return accept;
+                        }
                         if (root.suggestions-open && event.text == Key.DownArrow) {
                             root.move-suggestion(1);
                             return accept;
@@ -449,7 +456,11 @@ export component RecipientRow inherits Rectangle {
                         // Return makes a chip of what's typed, and Tab moves on
                         // once losing the focus has made one.
                         if (event.text == Key.Return) {
-                            root.commit-draft();
+                            if (root.draft == "") {
+                                root.finished();
+                            } else {
+                                root.commit-draft();
+                            }
                             return accept;
                         }
                         reject

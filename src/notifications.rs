@@ -67,6 +67,9 @@ mod platform {
     }
 }
 
+#[cfg(linux_desktop)]
+pub(crate) use platform::session_bus;
+
 /// The platform's notification service, if this system offers one the app
 /// can use. Called once, before the window is created.
 #[cfg(any(desktop, user_notifications))]
@@ -578,7 +581,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
                 {
                     let sent = tokio::time::timeout(ACT_LIMIT, async {
                         core.start_accounts_now().await;
-                        core.sync_calendars_now().await;
+                        core.check_calendars_now().await;
                     })
                     .await;
                     if sent.is_err() {
@@ -786,7 +789,7 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
         let core = Arc::clone(core);
         runtime.spawn(async move {
             let checked = tokio::select! {
-                checked = check_accounts(core) => checked,
+                checked = check_accounts(core, crate::platform::metered::cost()) => checked,
                 _ = cancelled.wait_for(|&cancelled| cancelled) => false,
             };
             done(checked);
@@ -796,7 +799,15 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
 }
 
 #[cfg_attr(not(background_checks), allow(dead_code))]
-async fn check_accounts(core: Arc<Core>) -> bool {
+async fn check_accounts(
+    core: Arc<Core>,
+    network: Option<flectar_mail_core::connectivity::Report>,
+) -> bool {
+    // The system tells of the network only while the app is in front, and
+    // downloads may wait on mobile data.
+    if let Some(network) = network {
+        core.network_report(network);
+    }
     core.start_accounts_now().await;
     // On the phones, where reminders come while the app is closed, the
     // calendars sync alongside the mail: an event moved or cancelled on
@@ -1910,9 +1921,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (caught_up_at, arrived) = (now - 60 * minute, now - 10 * minute);
@@ -1980,6 +1989,40 @@ mod tests {
         assert_eq!(shown[0].title, "Ana");
     }
 
+    /// The device may have left its Wi-Fi since the app was in front.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_check_knows_what_the_connection_costs() {
+        use flectar_mail_core::connectivity::Report;
+        let profile = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            flectar_mail_core::config::Paths::for_tests(profile.path()),
+            Arc::new(
+                flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                    profile.path().join("credentials.json"),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        let core = Arc::new(core);
+        for metered in [true, false] {
+            let cost = Report {
+                metered: Some(metered),
+                ..Report::default()
+            };
+            // With no window to show anything, the check itself goes on.
+            let check = tokio::spawn(check_accounts(Arc::clone(&core), Some(cost)));
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while core.connection_metered() != metered {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the check read the cost");
+            check.abort();
+        }
+    }
+
     /// A button acts on the message its notification was shown for, and on
     /// no message that has that one's number since.
     #[tokio::test(flavor = "multi_thread")]
@@ -1988,9 +2031,7 @@ mod tests {
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let store = paths.db_file();
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (arrived, caught_up_at) = (now - 60 * minute, now - 10 * minute);
