@@ -21,6 +21,9 @@ const MAX_JWKS_KEYS: usize = 128;
 const DEFAULT_KEY_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_KEY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CLOCK_SKEW_SECONDS: i64 = 60;
+/// The provider made the token a moment ago, so one that is over already, or
+/// not valid yet, means that this device's clock is off.
+const WRONG_CLOCK: &str = "this device's date or time is wrong; set it and sign in again";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct VerifiedIdentity {
@@ -178,7 +181,7 @@ fn validate_claims(
         .and_then(Value::as_i64)
         .ok_or_else(|| CoreError::Auth("identity token has no expiry".into()))?;
     if expires_at.saturating_add(CLOCK_SKEW_SECONDS) < now {
-        return Err(CoreError::Auth("identity token has expired".into()));
+        return Err(CoreError::Auth(WRONG_CLOCK.into()));
     }
     let subject = claims.get("sub").and_then(Value::as_str);
     if subject.is_none_or(|subject| subject.is_empty() || subject.len() > 255) {
@@ -196,9 +199,7 @@ fn validate_claims(
         .is_some_and(|not_before| not_before > now.saturating_add(CLOCK_SKEW_SECONDS))
         || issued_at > now.saturating_add(CLOCK_SKEW_SECONDS)
     {
-        return Err(CoreError::Auth(
-            "identity token is not valid at the current time".into(),
-        ));
+        return Err(CoreError::Auth(WRONG_CLOCK.into()));
     }
 
     let issuer = issuer(claims)?;
@@ -556,6 +557,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_token_from_another_time_names_the_clock() {
+        let now = 1_800_000_000;
+        let claims = google_claims(now);
+        for clock in [now + 4000, now - 3600] {
+            let error = validate_claims(
+                Provider::Gmail,
+                &claims,
+                "desktop-client",
+                "one-time",
+                clock,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("date or time is wrong"), "{error}");
+        }
     }
 
     #[test]

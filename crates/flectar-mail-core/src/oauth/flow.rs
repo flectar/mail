@@ -25,6 +25,22 @@ pub struct OAuthOutcome {
     pub refresh_token: Option<String>,
     pub client_id: String,
     pub client_secret: Option<String>,
+    /// What Google granted, separated by spaces, where it said so. People can
+    /// leave out single permissions on its page.
+    pub granted: Option<String>,
+}
+
+impl OAuthOutcome {
+    /// Whether the person left out the permission `scope`, a whole address.
+    pub(crate) fn left_out(&self, scope: &str) -> bool {
+        left_out(self.granted.as_deref(), scope)
+    }
+}
+
+/// Whether `scope` isn't in what was `granted`. An answer that doesn't say
+/// what was granted leaves nothing out (RFC 6749, section 5.1).
+fn left_out(granted: Option<&str>, scope: &str) -> bool {
+    granted.is_some_and(|granted| !granted.split_whitespace().any(|one| one == scope))
 }
 
 pub(crate) fn random_string(len: usize) -> String {
@@ -45,6 +61,8 @@ struct ExchangeResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     id_token: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,6 +166,7 @@ pub(crate) async fn authorize_mail(
             refresh_token: Some(marker),
             client_id: crate::oauth::tokens::PLATFORM_GOOGLE_CLIENT.to_owned(),
             client_secret: None,
+            granted: None,
         });
     }
 
@@ -249,6 +268,15 @@ pub(crate) async fn authorize_mail(
         "oauth: token exchange succeeded"
     );
 
+    // Microsoft grants all it was asked for, and names it in other words.
+    let granted = tok.scope.filter(|_| provider == Provider::Gmail);
+    if left_out(granted.as_deref(), providers::GMAIL_SCOPE) {
+        return Err(CoreError::Auth(
+            "Google didn't let this app reach your mail; sign in again and allow access to Gmail on Google's page"
+                .into(),
+        ));
+    }
+
     let id_token = tok.id_token.as_deref().ok_or_else(|| {
         CoreError::Auth(format!(
             "{} did not return an identity token",
@@ -291,17 +319,41 @@ pub(crate) async fn authorize_mail(
         refresh_token: tok.refresh_token,
         client_id,
         client_secret,
+        granted,
     })
 }
 
 fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
     serde_json::from_str(body).map_err(|_| {
+        if let Some(code) = refused_keys(body) {
+            return CoreError::Auth(format!(
+                "the provider turned down the app keys ({code}); check the client ID and the client secret in Sign-in settings"
+            ));
+        }
         super::tokens::token_response_error(
             body,
             "OAuth provider rejected the token exchange",
             "token exchange returned an invalid response",
         )
     })
+}
+
+/// The error code of a refusal that the client ID or secret causes. Google
+/// calls a missing secret an invalid request, and names it in the description.
+fn refused_keys(body: &str) -> Option<&'static str> {
+    let answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    match answer["error"].as_str()? {
+        "invalid_client" => Some("invalid_client"),
+        "unauthorized_client" => Some("unauthorized_client"),
+        "invalid_request"
+            if answer["error_description"]
+                .as_str()
+                .is_some_and(|text| text.contains("client_secret")) =>
+        {
+            Some("invalid_request")
+        }
+        _ => None,
+    }
 }
 
 async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthIdentity> {
@@ -624,6 +676,38 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn refused_app_keys_say_where_to_look() {
+        for body in [
+            r#"{"error":"invalid_client","error_description":"reader@example.test"}"#,
+            r#"{"error":"unauthorized_client"}"#,
+            r#"{"error":"invalid_request","error_description":"client_secret is missing."}"#,
+        ] {
+            let error = parse_exchange_response(body).err().unwrap().to_string();
+            assert!(error.contains("client ID and the client secret"), "{error}");
+            assert!(!error.contains("reader@example.test"), "{error}");
+        }
+        let other = r#"{"error":"invalid_request","error_description":"code is missing."}"#;
+        assert_eq!(
+            parse_exchange_response(other).err().unwrap().to_string(),
+            "auth failed: OAuth provider rejected the token exchange (invalid_request)"
+        );
+    }
+
+    #[test]
+    fn a_permission_the_answer_does_not_name_is_left_out() {
+        let calendar = providers::GOOGLE_CALENDAR_SCOPE;
+        let mail = providers::GMAIL_SCOPE;
+        let both = format!("openid {calendar} {mail}");
+        assert!(!left_out(Some(&both), mail));
+        assert!(!left_out(Some(&both), calendar));
+        assert!(left_out(Some(mail), calendar));
+        // A narrower calendar permission isn't the one that was asked for.
+        let narrower = format!("{mail} {calendar}.readonly");
+        assert!(left_out(Some(&narrower), calendar));
+        assert!(!left_out(None, mail));
     }
 
     #[test]
