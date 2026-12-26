@@ -136,6 +136,13 @@ separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
 to the caret. Return doesn't start a new line.
 
+**Text menu** (`TextMenu` in `text-menu.slint`) is the menu of these fields, of
+the recipient row, the composer's subject and an event's description, with Cut,
+Copy, Paste and Select all. A right click opens it, and the Menu key and
+Shift+F10 open it under the cursor. A password can be pasted but not copied.
+The menu has the focus while it is open. A field's `has-focus` stays true
+meanwhile, so it keeps its focus ring and doesn't save or make a chip yet.
+
 **Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
 composer's To, Cc and Bcc. Each address is a chip that shows the person's name
 when it has one, and a chip that isn't an email address takes the destructive

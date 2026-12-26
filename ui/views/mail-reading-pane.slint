@@ -271,9 +271,6 @@ component PersonMenu {
     in property <bool> saved;
     // On a phone, where the entries take a finger's size.
     in property <bool> compact;
-    // Where the popup it is in starts in the window.
-    in property <length> popup-x: 0px;
-    in property <length> popup-y: 0px;
     callback copy-text(string);
     // Contacts shows their contact.
     callback contact-opened();
@@ -292,8 +289,6 @@ component PersonMenu {
     menu := PopupMenu {
         label: root.address;
         compact: root.compact;
-        popup-x: root.popup-x;
-        popup-y: root.popup-y;
         entries: [
             { id: "contact", title: root.saved ? @tr("Open in contacts") : @tr("Add to contacts"), hidden: !root.offered },
             { id: "address", title: @tr("Copy email address"), group: 1 },
@@ -433,9 +428,6 @@ component MessageDetailRow inherits HorizontalLayout {
     in property <color> label-color;
     in property <color> value-color;
     in property <bool> compact: false;
-    // Where the details start in the window.
-    in property <length> popup-x;
-    in property <length> popup-y;
     // The menu of the person at `index`.
     callback open-menu-below(index: int, x: length, y: length, width: length, height: length, keyboard: bool);
     callback open-menu-at(index: int, x: length, y: length);
@@ -469,16 +461,12 @@ component MessageDetailRow inherits HorizontalLayout {
             color: root.value-color;
             font-size: TypeScale.secondary;
             compact: root.compact;
-            popup-x: root.popup-x;
-            popup-y: root.popup-y;
         }
         if root.text != "" : SelectableText {
             text: root.text;
             color: root.value-color;
             font-size: TypeScale.secondary;
             compact: root.compact;
-            popup-x: root.popup-x;
-            popup-y: root.popup-y;
         }
     }
 }
@@ -646,10 +634,6 @@ component MessageDetailsPopup {
                     root.details.cc.length > 0 ? cc-label.preferred-width : 0px,
                     root.details.reply_to.length > 0 ? reply-to-label.preferred-width : 0px));
 
-            // Where the details start in the window, for the menus in them.
-            property <length> window-x: root.absolute-position.x + popup.x;
-            property <length> window-y: root.absolute-position.y + popup.y;
-
             ground: AppTheme.surface;
             edge: root.border;
             corner: LayoutMetrics.container-radius;
@@ -684,8 +668,6 @@ component MessageDetailsPopup {
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
-                        popup-x: card.window-x;
-                        popup-y: card.window-y;
                         open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(0, index, x, y, width, height, keyboard); }
                         open-menu-at(index, x, y) => { popup.open-menu-at(0, index, x, y); }
                     }
@@ -696,8 +678,6 @@ component MessageDetailsPopup {
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
-                        popup-x: card.window-x;
-                        popup-y: card.window-y;
                         open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(1, index, x, y, width, height, keyboard); }
                         open-menu-at(index, x, y) => { popup.open-menu-at(1, index, x, y); }
                     }
@@ -708,8 +688,6 @@ component MessageDetailsPopup {
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
-                        popup-x: card.window-x;
-                        popup-y: card.window-y;
                         open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(2, index, x, y, width, height, keyboard); }
                         open-menu-at(index, x, y) => { popup.open-menu-at(2, index, x, y); }
                     }
@@ -720,8 +698,6 @@ component MessageDetailsPopup {
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
-                        popup-x: card.window-x;
-                        popup-y: card.window-y;
                     }
                     MessageDetailRow {
                         label: date-label.text;
@@ -730,8 +706,6 @@ component MessageDetailsPopup {
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
-                        popup-x: card.window-x;
-                        popup-y: card.window-y;
                     }
                 }
             }
@@ -744,8 +718,6 @@ component MessageDetailsPopup {
             offered: root.menu-person.offered;
             saved: root.menu-person.saved;
             compact: root.compact;
-            popup-x: card.window-x;
-            popup-y: card.window-y;
             copy-text(text) => { root.copy-text(text); }
             // Contacts takes the reader's place.
             contact-opened => { popup.close(); }

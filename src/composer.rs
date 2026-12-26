@@ -837,6 +837,9 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         crate::look::apple::show(&window);
         crate::look::apple::serve(&window);
     }
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
