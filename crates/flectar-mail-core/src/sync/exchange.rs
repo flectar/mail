@@ -350,6 +350,9 @@ async fn actor(
         if this == Scope::Everything {
             push::forget(&signal.pushed);
         }
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
         // The account's settings as they are now. A folder synced again
         // goes on from where it was, so nothing more is needed for one.
         let stored = current_settings(&ctx, config.id, &mut settings).await;
@@ -372,7 +375,6 @@ async fn actor(
                     folders: None,
                 },
             };
-            let started = now_ms();
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
