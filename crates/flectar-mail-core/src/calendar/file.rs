@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use sha2::{Digest, Sha256};
 
 use super::{
-    CalendarParts, Component, IcsEvent, line_tzid, parse_duration, parse_ics, property_is,
-    split_prop, unescape,
+    CalendarParts, Component, EventKey, IcsEvent, line_tzid, parse_duration, parse_ics,
+    property_is, split_prop, unescape,
 };
 use crate::error::{CoreError, Result};
 
@@ -30,11 +30,18 @@ pub(crate) struct CalendarFile {
 
 pub(crate) fn read(text: &str) -> Result<CalendarFile> {
     let text = text.trim_start_matches('\u{feff}');
-    let is_calendar = text
-        .lines()
-        .any(|line| line.trim_end().eq_ignore_ascii_case("BEGIN:VCALENDAR"));
-    if !is_calendar {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let begins = |line: &str| line.eq_ignore_ascii_case("BEGIN:VCALENDAR");
+    if !lines.next().is_some_and(begins) {
         return Err(CoreError::NotACalendar);
+    }
+    // The events after a break would count as taken out of the calendar.
+    let whole = lines
+        .rev()
+        .find(|line| begins(line) || line.eq_ignore_ascii_case("END:VCALENDAR"))
+        .is_some_and(|line| !begins(line));
+    if !whole {
+        return Err(CoreError::Network("the calendar breaks off".into()));
     }
     let file = CalendarParts::parse(text);
     let value = |names: &[&str]| {
@@ -51,10 +58,14 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
     // Whether descriptions are HTML goes by who wrote the file.
     let prod_id =
         value(&["PRODID"]).unwrap_or_else(|| "-//FlectarMail//FlectarMail Calendar//EN".to_owned());
+    let zone = value(&["X-WR-TIMEZONE"]).filter(|zone| {
+        jiff::tz::db().get(zone).is_ok() || file.zones().contains_key(zone.as_str())
+    });
     let mut zones: HashMap<String, Component> = HashMap::new();
     let mut occurrences: Vec<(String, Component)> = Vec::new();
     let mut grouped: Vec<Vec<Component>> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
+    let mut starts: HashMap<String, String> = HashMap::new();
     for mut component in file.components {
         match component.kind.as_str() {
             "VTIMEZONE" => {
@@ -63,12 +74,33 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                 }
             }
             "VEVENT" => {
-                let uid = uid(&mut component);
+                let mut uid = uid(&mut component);
+                if let Some(zone) = &zone {
+                    place_in(&mut component, zone);
+                }
                 if own_value(&component, "RECURRENCE-ID").is_some() {
                     occurrences.push((uid, component));
-                } else if let Entry::Vacant(place) = places.entry(uid) {
-                    place.insert(grouped.len());
-                    grouped.push(vec![component]);
+                    continue;
+                }
+                // Some files give every event the same UID.
+                let start = own_value(&component, "DTSTART").unwrap_or_default();
+                let first = starts.entry(uid.clone()).or_insert_with(|| start.clone());
+                if *first != start {
+                    uid = format!("{uid}/{start}");
+                    set_uid(&mut component, &uid);
+                }
+                match places.entry(uid) {
+                    Entry::Vacant(place) => {
+                        place.insert(grouped.len());
+                        grouped.push(vec![component]);
+                    }
+                    // Of two versions of an event, the newer.
+                    Entry::Occupied(place) => {
+                        let there = &mut grouped[*place.get()];
+                        if !version(&there[0]).supersedes(&version(&component)) {
+                            *there = vec![component];
+                        }
+                    }
                 }
             }
             _ => {}
@@ -162,8 +194,45 @@ fn stand_alone(occurrence: &mut Component, series: &str) {
     };
     occurrence
         .lines
-        .retain(|line| !property_is(line, &["UID", "RECURRENCE-ID"]));
-    occurrence.lines.insert(1, format!("UID:{series}/{start}"));
+        .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
+    set_uid(occurrence, &format!("{series}/{start}"));
+}
+
+fn set_uid(component: &mut Component, uid: &str) {
+    component.lines.retain(|line| !property_is(line, &["UID"]));
+    component.lines.insert(1, format!("UID:{uid}"));
+}
+
+/// Which version of its event a component is. The time zones of the file only
+/// matter for which occurrence it changes.
+fn version(component: &Component) -> EventKey {
+    CalendarParts::event_key(component, &HashMap::new()).unwrap_or_default()
+}
+
+/// Give the times that name no time zone the one the file says it is in
+/// (X-WR-TIMEZONE). Without it they would be at the same hour wherever the
+/// calendar is read (RFC 5545 section 3.3.5), which the start of a game isn't.
+fn place_in(component: &mut Component, zone: &str) {
+    let times = ["DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE", "RDATE"];
+    let mut depth = 0usize;
+    for line in &mut component.lines {
+        let Some((name, _, value)) = split_prop(line) else {
+            continue;
+        };
+        match name.as_str() {
+            "BEGIN" => depth += 1,
+            "END" => depth = depth.saturating_sub(1),
+            name if depth == 1
+                && times.contains(&name)
+                && value.contains('T')
+                && !value.contains('Z')
+                && line_tzid(line).is_none() =>
+            {
+                line.insert_str(name.len(), &format!(";TZID={zone}"));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A digest of an event's lines, the same for every copy that says the same:
@@ -266,7 +335,74 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     #[test]
     fn a_page_is_not_a_calendar() {
         let page = "<!DOCTYPE html><title>Sign in</title>";
-        assert!(matches!(read(page), Err(CoreError::NotACalendar)));
+        for page in [page.to_owned(), format!("{page}<pre>\r\n{LEAGUE}</pre>")] {
+            assert!(matches!(read(&page), Err(CoreError::NotACalendar)));
+        }
+    }
+
+    #[test]
+    fn a_calendar_may_be_empty_but_not_break_off() {
+        let empty = read("\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n").unwrap();
+        assert!(empty.events.is_empty());
+        let end = LEAGUE.rfind("END:VCALENDAR").unwrap();
+        for broken in [&LEAGUE[..end], &LEAGUE[..end - 30]] {
+            assert!(matches!(read(broken), Err(CoreError::Network(_))));
+        }
+        // Two calendars in a file are one here.
+        assert!(read(&format!("{LEAGUE}{LEAGUE}")).is_ok());
+        assert!(read(&format!("{LEAGUE}{}", &LEAGUE[..end])).is_err());
+    }
+
+    #[test]
+    fn events_with_one_uid_are_told_apart_by_their_start() {
+        let event = |start: &str, sequence: u32, summary: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:game\r\nDTSTART:{start}\r\nSEQUENCE:{sequence}\r\n\
+                 SUMMARY:{summary}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let file = read(&format!(
+            "BEGIN:VCALENDAR\r\n{}{}{}{}{}END:VCALENDAR\r\n",
+            event("20270601T180000Z", 1, "First"),
+            event("20270608T180000Z", 0, "Second"),
+            event("20270601T180000Z", 2, "First, at home"),
+            event("20270601T180000Z", 0, "First, planned"),
+            event("20270608T180000Z", 1, "Second, away"),
+        ))
+        .unwrap();
+        let events: Vec<_> = file
+            .events
+            .iter()
+            .map(|(event, _)| (event.uid.as_str(), event.summary.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("game", "First, at home"),
+                ("game/20270608T180000Z", "Second, away")
+            ]
+        );
+    }
+
+    #[test]
+    fn times_without_a_zone_are_in_that_of_the_file() {
+        let file = |zone: &str| {
+            let text = format!(
+                "BEGIN:VCALENDAR\r\nX-WR-TIMEZONE:{zone}\r\nBEGIN:VEVENT\r\nUID:a\r\n\
+                 DTSTART:20270601T180000\r\nDTEND:20270601T180000Z\r\nRRULE:FREQ=DAILY\r\n\
+                 EXDATE:20270602T180000,20270603T180000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\n\
+                 UID:b\r\nDTSTART;VALUE=DATE:20270601\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            read(&text).unwrap().events
+        };
+        let events = file("Asia/Tokyo");
+        let (event, copy) = &events[0];
+        let start = super::super::parse_dt("20270601T090000Z").unwrap().0;
+        assert_eq!(event.starts_at_ms, start);
+        assert!(copy.contains("EXDATE;TZID=Asia/Tokyo:20270602T180000,20270603T180000"));
+        assert!(copy.contains("DTEND:20270601T180000Z"));
+        assert!(events[1].1.contains("DTSTART;VALUE=DATE:20270601"));
+        assert!(!file("Nowhere/At all")[0].1.contains("TZID"));
     }
 
     #[test]
