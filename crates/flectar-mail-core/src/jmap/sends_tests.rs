@@ -498,7 +498,8 @@ async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
 }
 
 /// "Send now" takes the message back first, and then sends it, though the
-/// server has no room for the question after the cancel.
+/// server has no room for the question after the cancel, and the worker none
+/// for another command.
 #[tokio::test]
 async fn issue_1704_a_held_message_is_sent_now_during_a_long_pass() {
     let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
@@ -508,6 +509,7 @@ async fn issue_1704_a_held_message_is_sent_now_during_a_long_pass() {
     .await;
     let send = held_send(&ctx, &config, &mock, draft).await;
     let (_taken, mut wake) = busy_worker(&core).await;
+    core.handles.read().await[&1].send(SyncCmd::SyncNow { complete: None });
     let now = async {
         asked(&mock, "Email/get", whole_page).await;
         assert!(core.send_now(send).await.unwrap());

@@ -9630,11 +9630,24 @@ impl Core {
                     // A sync of the account runs the cancel, beside the rest
                     // of its work, and says whether it reached the server.
                     Some(account_id) => {
-                        if let Some(handle) = self.handles.read().await.get(&account_id) {
-                            handle.wake_sender();
-                        }
+                        let woken = self
+                            .handles
+                            .read()
+                            .await
+                            .get(&account_id)
+                            .is_some_and(|handle| handle.wake_sender());
+                        let synced = async {
+                            let synced = self.sync_account_once(account_id, left).await;
+                            // A long sync takes no more commands once enough
+                            // wait, and the cancel still runs beside it.
+                            if woken && synced.is_err() {
+                                let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
+                                tokio::time::sleep(left.min(UNHOLD_BESIDE_WAIT)).await;
+                            }
+                            synced
+                        };
                         tokio::select! {
-                            synced = self.sync_account_once(account_id, left) => synced.err(),
+                            synced = synced => synced.err(),
                             () = self.unsend_tried(action_id) => None,
                         }
                     }
@@ -18936,6 +18949,8 @@ fn schedule_shared_send(
 
 /// How long cancelling a send the mail server holds waits for the server.
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// How much of it is left to a cancel whose account takes no sync now.
+const UNHOLD_BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Remove the `originals` no message in `store` refers to, returning how
 /// many. One that did not read as the store started over is none of them:
