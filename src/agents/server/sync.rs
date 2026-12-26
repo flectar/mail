@@ -77,6 +77,7 @@ impl SyncReport {
                     "account_id": sync.account_id,
                     "state": sync.state.name(),
                     "last_complete_sync": sync.last_complete_sync.map(date),
+                    "checks_only_when_asked": sync.only_when_asked,
                     "history_from": sync.history_from.map(|from| from.to_string()),
                     "folders_not_synced": sync.folders_not_synced,
                 });
@@ -285,6 +286,14 @@ mod tests {
             only_when_asked: true,
             ..synced(2)
         };
+        let report = SyncReport {
+            accounts: vec![synced(1), asked.clone()],
+            folder: None,
+        };
+        let fields = report.structured();
+        assert_eq!(fields[0]["checks_only_when_asked"], false);
+        assert_eq!(fields[1]["checks_only_when_asked"], true);
+        assert_eq!(fields[1]["state"], "up_to_date");
         let last = format!("Its last complete sync started at {}.", date(AT));
         let [text, _] = texts(vec![asked.clone()]);
         assert_eq!(
