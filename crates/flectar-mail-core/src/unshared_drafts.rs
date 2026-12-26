@@ -246,7 +246,10 @@ pub(crate) fn move_unsent(
     )?;
     // What the user's other devices scheduled in it is theirs to keep. The
     // mailbox syncs no more from here on, so a run until it is gone doesn't
-    // take those on again.
+    // take those on again. If the removal stops here and the mailbox is shared
+    // again before the next Session is read, it stays and syncs no more: one
+    // without an id may also be one that the user removed on another device,
+    // so it can't simply get a new one.
     device_sync::forget_sends_of_others(conn, mailbox.id)?;
     conn.execute(
         "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
