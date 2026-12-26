@@ -268,6 +268,15 @@ fn respond(
             .keys()
             .map(|name| format!("* LIST () \"/\" \"{name}\"\r\n"))
             .collect()
+    } else if let Some(name) = command.strip_prefix("CREATE ") {
+        let name = name.trim_matches('"');
+        if mailboxes.contains_key(name) {
+            return refuse("[ALREADYEXISTS] Mailbox exists");
+        }
+        mailboxes.insert(name.into(), (1, Vec::new()));
+        String::new()
+    } else if command.starts_with("SUBSCRIBE ") {
+        String::new()
     } else if let Some(name) = command.strip_prefix("SELECT ") {
         let name = name.trim_matches('"');
         let (next, messages) = match mailboxes.get(name) {

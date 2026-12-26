@@ -154,7 +154,6 @@ fixture_row!(MailLabelRow {
     has_children,
     expanded,
     can_create_children,
-    name_has_emoji,
     color,
     applied,
     is_auto,
@@ -162,7 +161,8 @@ fixture_row!(MailLabelRow {
     role,
     count,
     gmail,
-    listing
+    listing,
+    place
 });
 fixture_row!(MailboxRow {
     account_id,
@@ -177,7 +177,6 @@ fixture_row!(MailboxRow {
     can_rename,
     can_delete,
     can_hide,
-    label_has_emoji,
     label,
     scope,
     context,

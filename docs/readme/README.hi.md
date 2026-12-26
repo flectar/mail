@@ -161,6 +161,35 @@ Flectar Mail का अपना एक लुक है, जो ऊपर क�
 
 ### दूसरे क्लाइंट से तुलना
 
+ऊपर के चार्ट मेमोरी और गति की तुलना करते हैं। यह तालिका सुविधाओं की तुलना Thunderbird 162, Evolution 3.62, Geary 51 और Mailspring 2.0.3 से करती है, दिसंबर 2026 की स्थिति के अनुसार। पाँचों ओपन सोर्स हैं, Linux पर चलते हैं और IMAP के साथ काम करते हैं।
+
+| सुविधा | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows और macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone और iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| खातों और सेटिंग का एन्क्रिप्टेड सिंक | ✅² | ❌ | ❌ | ❌ | ❌ |
+| ब्राउज़र इंजन के बिना चलता है | ✅ | ❌ | ❌ | ❌ | ❌ |
+| कैलेंडर और पता पुस्तिका | ✅ | ✅ | ✅ | ❌ | ✅ |
+| कार्य | ❌ | ✅ | ✅ | ❌ | ❌ |
+| संयुक्त इनबॉक्स | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| स्नूज़ | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| बाद में भेजना | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| दूरस्थ चित्र डिफ़ॉल्ट रूप से ब्लॉक | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Windows और macOS पर नेटिव लुक (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| ऐड-ऑन | ❌ | ✅ | ✅ | ❌ | ✅ |
+| स्थिर संस्करण | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 ऐड-ऑन के साथ। ¹ साइडलोड करके। ² [Flectar Mail Sync](../features.md#flectar-mail-sync) मुफ़्त ट्रायल वाली सशुल्क सेवा है, जो हस्ताक्षर, स्नूज़ और शेड्यूल किए गए ईमेल भी सिंक करती है। ³ खोज फ़ोल्डर के रूप में, जिसे आप खुद बनाते हैं। ⁴ Pro के बिना हर हफ़्ते 15 स्नूज़ और 5 शेड्यूल किए गए ईमेल तक। ⁵ डेस्कटॉप पर। ⁶ सेटिंग में चुनें, iOS और Android पर भी ([तस्वीरें](#-लुक))।
+
+यह दूसरी तालिका दिखाती है कि कुछ क्लाइंट किससे बने हैं और ईमेल कैसे रेंडर करते हैं।
+
 | ईमेल क्लाइंट | इंटरफ़ेस | ईमेल किससे रेंडर होता है | प्लेटफ़ॉर्म |
 | --- | --- | --- | --- |
 | **Flectar Mail** | नेटिव Rust ऐप | Blitz, Rust में बना HTML/CSS रेंडरर; कोई WebView नहीं | Windows, macOS, Linux, Android, iOS (साइडलोड करके) |
@@ -399,6 +428,7 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-hi.svg" height="56" alt="इसे Google Play पर पाएं"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store.svg" height="56" alt="इसे Snap Store से पाएं"></a>
 </p>
 
 > [!WARNING]
@@ -406,7 +436,7 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 | प्लेटफ़ॉर्म | डाउनलोड | टिप्पणी |
 | --- | --- | --- |
-| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm` या Flatpak पैकेज | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
+| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज या [snap](https://snapcraft.io/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
 | macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |

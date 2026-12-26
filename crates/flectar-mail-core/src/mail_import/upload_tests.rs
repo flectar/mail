@@ -150,6 +150,11 @@ impl ImapServer {
                                 ),
                                 None => format!("{tag} NO no such mailbox\r\n"),
                             }
+                        } else if upper.starts_with("UID ")
+                            && !shared.lock().unwrap().boxes.contains_key(&selected)
+                        {
+                            // A SELECT that fails leaves no folder open.
+                            format!("{tag} BAD no folder is open\r\n")
                         } else if upper.starts_with("UID SEARCH ")
                             && shared.lock().unwrap().searches_refused
                         {
@@ -490,6 +495,47 @@ async fn mail_is_uploaded_where_the_server_refuses_to_search() {
     assert_eq!(report.already_present, 0);
     assert_eq!(report.refused, 0);
     assert_eq!(server.appends(), 3);
+}
+
+/// A folder the server refuses to open closes the one before it. That one is
+/// opened again for its next message, or the copy there wouldn't be found.
+#[tokio::test]
+async fn mail_after_a_refused_folder_is_not_uploaded_twice() {
+    let server = ImapServer::start(false, None).await;
+    let (_directory, core, account_id) = imap_account(server.port).await;
+    let config = core.folder_account_config(account_id).await.unwrap();
+    server.create("Kept");
+    let target = |folder_id, path: &str| Target {
+        folder_id,
+        path: path.into(),
+        jmap_id: None,
+        ews_id: None,
+        gmail_labels: None,
+    };
+    let (kept, gone) = (target(1, "Kept"), target(2, "Gone"));
+    let message = incoming(0, message("a", "Here", "").into_bytes(), None, None, 0).unwrap();
+    let (mut session, mut selected, mut first_uids) = (None, None, HashMap::new());
+    let mut outcomes = Vec::new();
+    for target in [&kept, &gone, &kept] {
+        let outcome = core
+            .imap_upload(
+                &config,
+                &mut session,
+                &mut selected,
+                &mut first_uids,
+                &message,
+                target,
+                Some("a@example.org"),
+                imap::AppendOptions::default(),
+            )
+            .await;
+        outcomes.push(outcome);
+    }
+
+    assert!(matches!(outcomes[0], Ok(Outcome::Uploaded)));
+    assert!(matches!(outcomes[1], Err(CoreError::ImapRefused(_))));
+    assert!(matches!(outcomes[2], Ok(Outcome::Present)), "a second copy");
+    assert_eq!(server.appends(), 1);
 }
 
 #[tokio::test]
@@ -866,6 +912,9 @@ struct JmapState {
     mailboxes: Vec<(String, String, Option<String>, Option<&'static str>)>,
     blobs: HashMap<String, Vec<u8>>,
     emails: Vec<JmapEmail>,
+    /// How it answers the next uploads, whatever is in them, last first: the
+    /// status and the problem details.
+    problems: Vec<(u16, Value)>,
 }
 
 #[derive(Debug, Clone)]
@@ -936,6 +985,9 @@ fn jmap_answer(
         return (200, json, session.to_string());
     }
     if request.target == "/upload/mail" {
+        if let Some((status, problem)) = state.problems.pop() {
+            return (status, "application/problem+json", problem.to_string());
+        }
         if String::from_utf8_lossy(&request.body).contains(refuse) {
             let problem = json!({
                 "type": "urn:ietf:params:jmap:error:limit", "status": 400,
@@ -1113,4 +1165,49 @@ async fn mail_is_imported_into_a_jmap_account_once() {
             .count(),
         1
     );
+}
+
+/// A refused sign-in is about the account, so the import ends with it.
+#[tokio::test]
+async fn an_import_stops_when_a_jmap_server_refuses_the_sign_in() {
+    let (server, state) = jmap_server("Subject: Nothing").await;
+    let (_directory, core, account_id) =
+        account(MailProtocol::Jmap, server.origin.clone(), 0).await;
+    let (_store, source) = thunderbird_store();
+    state.lock().unwrap().problems = vec![(401, json!({ "type": "about:blank", "status": 401 }))];
+    let (progress, _) = watch::channel(MailImportProgress::default());
+
+    let request = MailImportRequest {
+        folders: (0..source.folders.len()).collect(),
+        source,
+        destination: Destination::Account(account_id),
+        parent_folder: Some("Local Folders".into()),
+        loose_folder_name: "Imported".into(),
+        own_addresses: Vec::new(),
+    };
+    let ended = core
+        .import_mail(request, progress, Arc::new(AtomicBool::new(false)))
+        .await;
+
+    assert!(matches!(ended, Err(CoreError::Auth(_))), "{ended:?}");
+    assert!(state.lock().unwrap().emails.is_empty());
+}
+
+/// A message goes up again when the server has too many requests at once.
+#[tokio::test]
+async fn an_import_waits_when_a_jmap_server_has_too_many_requests() {
+    let (server, state) = jmap_server("Subject: Nothing").await;
+    let (_directory, core, account_id) =
+        account(MailProtocol::Jmap, server.origin.clone(), 0).await;
+    let (_store, source) = thunderbird_store();
+    let too_many = json!({
+        "type": "urn:ietf:params:jmap:error:limit", "status": 400,
+        "limit": "maxConcurrentRequests"
+    });
+    state.lock().unwrap().problems = vec![(400, too_many)];
+
+    let report = import_into(&core, &source, account_id).await;
+
+    assert_eq!((report.imported, report.refused), (3, 0));
+    assert_eq!(state.lock().unwrap().emails.len(), 3);
 }

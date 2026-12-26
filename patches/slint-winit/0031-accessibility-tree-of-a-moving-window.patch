@@ -1,0 +1,354 @@
+diff --git a/crates/i-slint-backend-winit/accesskit.rs b/crates/i-slint-backend-winit/accesskit.rs
+index 7c886b33d..3904e3d72 100644
+--- a/crates/i-slint-backend-winit/accesskit.rs
++++ b/crates/i-slint-backend-winit/accesskit.rs
+@@ -5,6 +5,7 @@ use std::collections::HashMap;
+ use std::pin::Pin;
+ use std::ptr::NonNull;
+ use std::rc::Weak;
++use std::time::Instant;
+ 
+ use accesskit::{
+     Action, ActionRequest, Live, Node, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo,
+@@ -20,11 +21,13 @@ use i_slint_core::input::FocusReason;
+ use i_slint_core::item_tree::{ItemTreeRc, ItemTreeRef, ItemTreeWeak};
+ use i_slint_core::items::{ItemRc, WindowItem};
+ use i_slint_core::lengths::{LogicalPoint, ScaleFactor};
++use i_slint_core::timers::{Timer, TimerMode};
+ use i_slint_core::window::{PopupWindowLocation, WindowInner};
+ use i_slint_core::{properties::PropertyTracker, window::WindowAdapter};
+ 
+ use super::WinitWindowAdapter;
+ use crate::SlintEvent;
++use crate::accesskit_pace::wait;
+ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+ 
+ /// The AccessKit adapter tries to keep the given window adapter's item tree in sync with accesskit's node tree.
+@@ -51,6 +54,12 @@ pub struct AccessKitAdapter {
+     global_property_tracker: Pin<Box<AccessibilityPropertyTracker>>,
+     pending_update: bool,
+     initial_tree_sent: bool,
++    /// Runs while a change waits for its turn (see `accesskit_pace`).
++    update_timer: Timer,
++    last_update: Option<Instant>,
++    /// Depends on the node with the focus, whose changes don't wait: a screen reader reads the
++    /// text and the cursor there right after a key.
++    focused_node_changes: Pin<Box<PropertyTracker<false, FocusedNodeDirtyHandler>>>,
+ }
+ 
+ impl AccessKitAdapter {
+@@ -88,6 +97,11 @@ impl AccessKitAdapter {
+             )),
+             pending_update: false,
+             initial_tree_sent: false,
++            update_timer: Timer::default(),
++            last_update: None,
++            focused_node_changes: Box::pin(PropertyTracker::new_with_dirty_handler(
++                FocusedNodeDirtyHandler { window_adapter_weak },
++            )),
+         }
+     }
+ 
+@@ -98,7 +112,9 @@ impl AccessKitAdapter {
+     ) {
+         if matches!(event, winit::event::WindowEvent::Focused(_)) {
+             self.global_property_tracker.set_dirty();
+-            self.invoke_later(|self_cell, _| self_cell.borrow_mut().rebuild_tree_of_dirty_nodes());
++            // The control with the focus is named only while the window has it, so this is a
++            // change of focus too.
++            self.invoke_later(|self_cell, _| self_cell.borrow_mut().update());
+         }
+         self.inner.process_event(window, event);
+     }
+@@ -116,11 +132,16 @@ impl AccessKitAdapter {
+                     )
+                 });
+                 self.initial_tree_sent = true;
++                self.pending_update = false;
++                self.updated();
+                 None
+             }
+             accesskit_winit::WindowEvent::ActionRequested(r) => self.handle_request(r),
+             accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                 self.initial_tree_sent = false;
++                self.pending_update = false;
++                self.update_timer.stop();
++                self.last_update = None;
+                 self.nodes.text_state.clear_all();
+                 None
+             }
+@@ -134,8 +155,10 @@ impl AccessKitAdapter {
+         }
+         // Don't send a tree update now with an empty tree/node list when we know that the structure
+         // if the tree has changed. It might be that the focus node is not known yet to AccessKit.
+-        // The pending update will take care of setting the focus node.
+-        if self.pending_update {
++        // The pending update will take care of setting the focus node, and a screen reader reads
++        // that node out, so neither it nor the changes of single nodes wait any longer.
++        if self.pending_update || self.global_property_tracker.is_dirty() {
++            self.invoke_later(|self_cell, _| self_cell.borrow_mut().update());
+             return;
+         }
+         self.inner.update_if_active(|| TreeUpdate {
+@@ -143,7 +166,8 @@ impl AccessKitAdapter {
+             tree: None,
+             tree_id: TreeId::ROOT,
+             focus: self.nodes.focus_node(&self.window_adapter_weak),
+-        })
++        });
++        self.watch_focused_node();
+     }
+ 
+     fn handle_request(&self, request: ActionRequest) -> Option<DeferredAccessKitAction> {
+@@ -206,21 +230,84 @@ impl AccessKitAdapter {
+     }
+ 
+     pub fn reload_tree(&mut self) {
+-        if self.pending_update {
++        // The initial tree has everything, and until someone asks for it there is nothing to do.
++        if self.initial_tree_sent {
++            self.pending_update = true;
++            self.update_in_turn();
++        }
++    }
++
++    /// Updates at once after a pause, and in a moving window at the pace of `accesskit_pace`.
++    fn update_in_turn(&self) {
++        if !self.initial_tree_sent || self.update_timer.running() {
+             return;
+         }
+-        self.pending_update = true;
+-
+-        self.invoke_later(|self_cell, win| {
+-            let mut self_ = self_cell.borrow_mut();
+-            let self_ = &mut *self_;
+-            self_.pending_update = false;
+-            self_.inner.update_if_active(|| {
+-                self_.nodes.build_new_tree(&win, self_.global_property_tracker.as_ref())
+-            })
++        let win = self.window_adapter_weak.clone();
++        self.update_timer.start(
++            TimerMode::SingleShot,
++            wait(self.last_update.map(|last| last.elapsed())),
++            move || {
++                WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
++                    win.clone(),
++                    |self_cell| self_cell.borrow_mut().update(),
++                );
++            },
++        );
++    }
++
++    fn update(&mut self) {
++        if !self.initial_tree_sent {
++            return;
++        }
++        if std::mem::take(&mut self.pending_update) {
++            self.inner.update_if_active(|| {
++                self.nodes.build_new_tree(
++                    &self.window_adapter_weak,
++                    self.global_property_tracker.as_ref(),
++                )
++            });
++        } else {
++            self.rebuild_tree_of_dirty_nodes();
++        }
++        self.updated();
++    }
++
++    fn updated(&mut self) {
++        self.update_timer.stop();
++        // From its end, so that a slow computer has time for the window as well.
++        self.last_update = Some(Instant::now());
++        self.watch_focused_node();
++    }
++
++    fn watch_focused_node(&mut self) {
++        let focus = self.nodes.focus_node(&self.window_adapter_weak);
++        let node = self.nodes.all_nodes.iter().find(|node| node.id == focus);
++        self.focused_node_changes.as_ref().evaluate_as_dependency_root(|| {
++            if let Some(node) = node {
++                node.tracker.as_ref().register_as_dependency_to_current_binding();
++            }
+         });
+     }
+ 
++    fn handle_focused_node_change(&mut self) {
++        if !self.initial_tree_sent {
++            return;
++        }
++        let Some(window_adapter) = self.window_adapter_weak.upgrade() else { return };
++        let focus = self.nodes.focus_node(&self.window_adapter_weak);
++        // AccessKit doesn't know a node that waits for the next tree. That one comes with the
++        // change of focus.
++        if let Some(node) = self.nodes.all_nodes.iter().find(|node| node.id == focus) {
++            self.inner.update_if_active(|| TreeUpdate {
++                nodes: self.nodes.rebuild_node_if_dirty(node, &window_adapter),
++                tree: None,
++                tree_id: TreeId::ROOT,
++                focus,
++            });
++        }
++        self.watch_focused_node();
++    }
++
+     pub fn unregister_item_tree(&mut self, component: ItemTreeRef) {
+         self.nodes.forget_component(ItemTreeRef::as_ptr(component));
+         self.reload_tree();
+@@ -245,7 +332,6 @@ impl AccessKitAdapter {
+         }
+ 
+         let Some(window_adapter) = self.window_adapter_weak.upgrade() else { return };
+-        let window = window_adapter.window();
+ 
+         self.inner.update_if_active(|| {
+             self.global_property_tracker.as_ref().evaluate_as_dependency_root(|| {
+@@ -254,40 +340,7 @@ impl AccessKitAdapter {
+                     .all_nodes
+                     .iter()
+                     .flat_map(|cached_node| {
+-                        cached_node
+-                            .tracker
+-                            .as_ref()
+-                            .evaluate_if_dirty(|| {
+-                                let scale_factor = ScaleFactor::new(window.scale_factor());
+-                                let Some(item) = self.nodes.item_rc_for_node_id(cached_node.id)
+-                                else {
+-                                    return Vec::new();
+-                                };
+-
+-                                let mut node = self.nodes.build_node_without_children(
+-                                    &item,
+-                                    scale_factor,
+-                                    Default::default(),
+-                                );
+-                                node.set_children(cached_node.children.clone());
+-
+-                                let mut emitted: Vec<(NodeId, Node)> = Vec::new();
+-                                self.nodes.try_emit_text_input_accessibility(
+-                                    &item,
+-                                    &mut node,
+-                                    cached_node.id,
+-                                    scale_factor,
+-                                    Default::default(),
+-                                    &mut emitted,
+-                                    &window_adapter,
+-                                );
+-
+-                                let mut out = Vec::with_capacity(1 + emitted.len());
+-                                out.push((cached_node.id, node));
+-                                out.extend(emitted);
+-                                out
+-                            })
+-                            .unwrap_or_default()
++                        self.nodes.rebuild_node_if_dirty(cached_node, &window_adapter)
+                     })
+                     .collect();
+ 
+@@ -557,6 +610,44 @@ impl NodeCollection {
+         id
+     }
+ 
++    /// The node and its TextRun children again, if one of the properties they show has changed.
++    fn rebuild_node_if_dirty(
++        &self,
++        cached_node: &CachedNode,
++        window_adapter: &std::rc::Rc<WinitWindowAdapter>,
++    ) -> Vec<(NodeId, Node)> {
++        cached_node
++            .tracker
++            .as_ref()
++            .evaluate_if_dirty(|| {
++                let scale_factor = ScaleFactor::new(window_adapter.window().scale_factor());
++                let Some(item) = self.item_rc_for_node_id(cached_node.id) else {
++                    return Vec::new();
++                };
++
++                let mut node =
++                    self.build_node_without_children(&item, scale_factor, Default::default());
++                node.set_children(cached_node.children.clone());
++
++                let mut emitted: Vec<(NodeId, Node)> = Vec::new();
++                self.try_emit_text_input_accessibility(
++                    &item,
++                    &mut node,
++                    cached_node.id,
++                    scale_factor,
++                    Default::default(),
++                    &mut emitted,
++                    window_adapter,
++                );
++
++                let mut out = Vec::with_capacity(1 + emitted.len());
++                out.push((cached_node.id, node));
++                out.extend(emitted);
++                out
++            })
++            .unwrap_or_default()
++    }
++
+     /// Emits the TextRun children of a text input, and the value and selection on `wrapper_node`.
+     fn try_emit_text_input_accessibility(
+         &self,
+@@ -963,7 +1054,25 @@ impl i_slint_core::properties::PropertyDirtyHandler for AccessibilityPropertyDir
+             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                 win,
+                 |self_cell| {
+-                    self_cell.borrow_mut().rebuild_tree_of_dirty_nodes();
++                    self_cell.borrow_mut().update_in_turn();
++                },
++            );
++        })
++    }
++}
++
++struct FocusedNodeDirtyHandler {
++    window_adapter_weak: Weak<WinitWindowAdapter>,
++}
++
++impl i_slint_core::properties::PropertyDirtyHandler for FocusedNodeDirtyHandler {
++    fn notify(self: Pin<&Self>) {
++        let win = self.window_adapter_weak.clone();
++        i_slint_core::timers::Timer::single_shot(Default::default(), move || {
++            WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
++                win,
++                |self_cell| {
++                    self_cell.borrow_mut().handle_focused_node_change();
+                 },
+             );
+         })
+diff --git a/crates/i-slint-backend-winit/accesskit_pace.rs b/crates/i-slint-backend-winit/accesskit_pace.rs
+new file mode 100644
+index 000000000..42eab385f
+--- /dev/null
++++ b/crates/i-slint-backend-winit/accesskit_pace.rs
+@@ -0,0 +1,16 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! How often a window's changes reach AccessKit.
++
++use std::time::Duration;
++
++/// The least time between two updates. Building the tree takes several times as long as drawing
++/// a frame, so it isn't built in every frame of a scroll.
++pub const PACE: Duration = Duration::from_millis(150);
++
++/// How long a change waits. The first one after a pause doesn't, and none waits longer than the
++/// pace, however long the window keeps moving.
++pub fn wait(since_last_update: Option<Duration>) -> Duration {
++    since_last_update.map_or(Duration::ZERO, |since| PACE.saturating_sub(since))
++}
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index afb94b35b..2866cb9dd 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -136,6 +136,8 @@ mod renderer {
+ 
+ #[cfg(enable_accesskit)]
+ mod accesskit;
++#[cfg(enable_accesskit)]
++mod accesskit_pace;
+ #[cfg(muda)]
+ mod muda;
+ #[cfg(xdg_desktop_settings)]

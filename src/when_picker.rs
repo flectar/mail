@@ -505,6 +505,7 @@ fn change_send<T: Send + 'static>(
         let changed = result.is_ok();
         done(&app, result);
         if changed {
+            crate::undo::sends_changed();
             refresh(&app, &state, &list_runtime);
         }
     });

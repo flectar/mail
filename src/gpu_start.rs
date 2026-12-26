@@ -157,6 +157,12 @@ pub(crate) fn presented() {
     STARTS.finish();
 }
 
+/// Whether a start is under way: the driver was called, and no frame of the
+/// window is on screen yet.
+pub(crate) fn under_way() -> bool {
+    STARTS.unfinished.load(Ordering::Relaxed)
+}
+
 /// The window is hidden, or stays hidden, before a frame of it was presented.
 /// It starts again when it is shown.
 pub(crate) fn abandoned() {

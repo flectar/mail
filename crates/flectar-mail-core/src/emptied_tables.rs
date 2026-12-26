@@ -29,6 +29,7 @@ pub(crate) const MAIL: &[&str] = &[
     "route_cache",
     "snippets",
     "synced_send_files_gone",
+    "text_readings_kept_from",
 ];
 
 pub(crate) const CALENDAR: &[&str] = &[
@@ -38,6 +39,7 @@ pub(crate) const CALENDAR: &[&str] = &[
     "calendar_events",
     "message_calendars",
     "jmap_calendar_offers",
+    "calendars_out_of_view",
     "calendars",
     "calendar_connections",
 ];
@@ -114,9 +116,11 @@ mod tests {
         assert_eq!(
             left(&testutil::conn(), &mail),
             [
-                // All goes but the numbers that accounts had.
+                // All goes but the numbers that accounts had, and what the
+                // keyring still holds of a removed one.
                 "app_settings",
-                // Each removal of an account ends with its own row.
+                // The removal of an account ends with its own row, once
+                // nothing of the account is left.
                 "cross_store_operations",
                 // A new message takes no number that one had before.
                 "message_id_floor",

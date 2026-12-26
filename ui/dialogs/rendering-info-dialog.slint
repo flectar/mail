@@ -4,6 +4,7 @@ import { TypeScale } from "../typography.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 import { ThreeAnswers } from "../look-parts.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { ScrollView } from "../scroll-view.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
 // attaching real-world email HTML to a public issue.
@@ -27,6 +28,20 @@ export component RenderingInfoDialog inherits Rectangle {
     private property <int> selected-action: 2;
     // Tab moved, so the chosen button shows the focus.
     private property <bool> tabbed;
+
+    // A title whose longest word is wider than its place gets smaller. The
+    // place is the panel without its padding and the icon.
+    private property <float> heading-fit: clamp(
+        (min(540px, root.width - 32px) - (root.compact ? 96px : 104px)) / max(1px, heading-words.min-width), 0.75, 1);
+    heading-words := FormTitle {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: @tr("About email rendering");
+        size: root.width < 400px ? TypeScale.title : TypeScale.heading-large;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -73,8 +88,9 @@ export component RenderingInfoDialog inherits Rectangle {
         y: (parent.height - self.height) / 2;
         // Wide enough for the actions, which longer translations widen.
         width: min(max(540px, rendering-actions.row-width + (root.compact ? 40px : 48px)), parent.width - 32px);
-        height: max(root.compact ? 368px : 312px, rendering-content.preferred-height);
-        foot: rendering-actions.foot;
+        // It scrolls where its pane is too short for it.
+        height: min(max(root.compact ? 368px : 312px, rendering-content.preferred-height), parent.height - 32px);
+        foot: max(0px, rendering-actions.foot + self.height - rendering-content.height - scroll.content-y);
         edge: root.border;
         corner: LayoutMetrics.corner-base * (root.compact ? 1.2 : 1.4);
         clip: true;
@@ -97,7 +113,13 @@ export component RenderingInfoDialog inherits Rectangle {
                 reject
             }
 
+            scroll := ScrollView {
+            content-width: self.width;
+            content-height: rendering-content.height;
+            horizontal-scrollbar-policy: always-off;
             rendering-content := VerticalBox {
+                width: scroll.width;
+                height: max(scroll.height, self.preferred-height);
                 padding-top: 24px;
                 padding-right: root.compact ? 20px : 24px;
                 padding-bottom: 20px;
@@ -129,7 +151,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         height: parent.height;
                         text: @tr("About email rendering");
                         color: root.title-color;
-                        size: TypeScale.heading-large;
+                        size: (root.width < 400px ? TypeScale.title : TypeScale.heading-large) * root.heading-fit;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }
@@ -167,7 +189,7 @@ export component RenderingInfoDialog inherits Rectangle {
 
                 rendering-actions := ThreeAnswers {
                     // A phone's card is too narrow for a row of them.
-                    stacked: root.compact;
+                    stacked: root.compact || root.width < self.row-width + 80px;
                     above: 14px;
                     below: 20px;
                     confirm-label: @tr("Report issue");
@@ -183,6 +205,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         root.activate-selected();
                     }
                 }
+            }
             }
         }
     }

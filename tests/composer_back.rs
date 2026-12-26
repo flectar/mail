@@ -28,10 +28,11 @@ slint::slint! {
     import { EmailComposer } from "../ui/components/email-composer.slint";
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
+    import { FindInText } from "../ui/components/composer-find.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
-    export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
+    export { AccountMailPreferences, FindInText, InstalledFonts, RecipientChip, RecipientChips }
     export { TemplateForm } from "../ui/template-form.slint";
     export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
 
@@ -48,6 +49,7 @@ slint::slint! {
         in-out property <bool> send-check-open;
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
+        out property <int> translate-cancels;
         out property <int> closings;
         in property <int> openings;
         in property <string> mode: "new";
@@ -73,6 +75,7 @@ slint::slint! {
             send-check-open <=> root.send-check-open;
             answer-send-check(answer) => { root.send-check-answer = answer; }
             translate-open <=> root.translate-open;
+            translate-cancelled => { root.translate-cancels += 1; }
             close => { root.closings += 1; }
         }
 
@@ -335,6 +338,32 @@ fn a_question_goes_with_the_message_it_is_about() {
     assert_eq!(ui.get_closings(), 0, "the new message stays");
 }
 
+/// Back closes the bar for finding text, and only the next one the message.
+#[test]
+fn back_closes_the_find_bar() {
+    let (ui, draw) = composer();
+    ui.set_body("Hello world".into());
+    draw();
+    let find = ui.global::<FindInText>();
+    find.invoke_show();
+    draw();
+    assert!(shown(&ui, "Find in message").is_some(), "the bar opens");
+
+    ui.invoke_back();
+    draw();
+    assert!(!find.get_open(), "Back closes the bar");
+    assert!(shown(&ui, "Find in message").is_none());
+    assert!(shown(&ui, ASKED).is_none(), "Back leaves the message alone");
+    assert_eq!(ui.get_closings(), 0);
+
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, ASKED).is_some(),
+        "the next one is for the message"
+    );
+}
+
 /// Back closes the link editor and leaves the message as it was.
 #[test]
 fn back_closes_the_link_editor() {
@@ -496,6 +525,16 @@ fn back_closes_the_translate_editor_and_the_pickers() {
     ui.invoke_back();
     draw();
     assert!(!ui.get_translate_open(), "Back closes the translate editor");
+    assert_eq!(ui.get_translate_cancels(), 1, "which ends its work");
+
+    ui.set_translate_open(true);
+    draw();
+    let key = slint::SharedString::from(Key::Escape);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key });
+    draw();
+    assert!(!ui.get_translate_open(), "Escape closes it as well");
+    assert_eq!(ui.get_translate_cancels(), 2);
 
     let preferences = ui.global::<AccountMailPreferences>();
     preferences.set_composer_sender_picker_open(true);

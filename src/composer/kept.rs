@@ -37,6 +37,9 @@ const FIRST_RETRY_AFTER: Duration = Duration::from_secs(2);
 const RETRY_AT_LEAST_EVERY: Duration = Duration::from_secs(60);
 /// The composer says so when this many notes in a row failed.
 const FAILURES_TOLD: u32 = 3;
+/// How long the window waits for the draft that a message took the place of, whose text may
+/// have to come from the server.
+const DRAFT_BEFORE_WAIT: Duration = Duration::from_secs(2);
 
 /// What a composer keeps of its message, and what for.
 #[derive(Default)]
@@ -62,8 +65,8 @@ pub(super) struct Kept {
     /// Counts the originals the message had below it, and the current one for the writer.
     quotes: Cell<u64>,
     quote: RefCell<Option<Arc<ComposeQuote>>>,
-    /// A reopened draft as it opened.
-    draft: RefCell<Option<Arc<DraftAsOpened>>>,
+    /// A reopened draft, or a message edited as new, as it opened.
+    opened: RefCell<Option<Arc<AsOpened>>>,
     job: RefCell<Option<tokio::task::JoinHandle<()>>>,
     /// How many notes in a row failed, when the next may be tried, and what the composer says
     /// about it.
@@ -102,6 +105,18 @@ pub(super) enum Upload {
     In(Duration),
 }
 
+/// Draft `draft_id` as it is now, to give back later.
+async fn draft_as_it_is(
+    store: &flectar_mail_core::Core,
+    draft_id: i64,
+) -> Result<OpenMessage, CoreError> {
+    Ok(OpenMessage {
+        draft: store.get_draft(draft_id).await?,
+        unfinished: store.unfinished_recipients(draft_id).await?,
+        missing_files: store.missing_files(draft_id).await?,
+    })
+}
+
 enum SavedAs {
     Draft(i64, DraftHold),
     /// Its own draft went with the last of what was written.
@@ -109,7 +124,7 @@ enum SavedAs {
 }
 
 /// A draft saved without being asked.
-enum OwnSave {
+pub(crate) enum OwnSave {
     /// It is new.
     New(i64),
     /// It was there, as it was before.
@@ -132,9 +147,10 @@ struct Stamp {
     shrinking: bool,
 }
 
-/// A saved draft as its composer opened it: until it differs, there is nothing to keep.
+/// A saved draft, or a message edited as new, as its composer opened it: until it differs,
+/// there is nothing to keep.
 #[derive(Clone)]
-struct DraftAsOpened {
+struct AsOpened {
     /// The recipients with the sender's automatic copies, which are told apart only once the
     /// account's preferences are here.
     fields: [String; 4],
@@ -150,7 +166,7 @@ struct DraftAsOpened {
     document: Arc<RichComposeDocument>,
 }
 
-impl DraftAsOpened {
+impl AsOpened {
     fn is_as(&self, other: &Self) -> bool {
         self.fields
             .iter()
@@ -173,17 +189,19 @@ impl DraftAsOpened {
 enum Start {
     /// A reply, a forward or a message of the user's own.
     Written(Option<OpenedDraft>),
-    Draft(Arc<DraftAsOpened>),
+    /// A saved draft, or a message edited as new.
+    Opened(Arc<AsOpened>),
 }
 
 /// A message as it was at one moment, for the writer.
 struct Moment {
     key: String,
     start: Start,
-    now: DraftAsOpened,
+    now: AsOpened,
     /// Without its text, and without the copies the composer added.
     written: OpenedDraft,
     quote: Option<(u64, Arc<ComposeQuote>)>,
+    foreign: Option<Arc<draft_text::ForeignDraft>>,
     links: Option<(String, String)>,
     signature: Option<String>,
     shrunk: HashMap<u64, Arc<[u8]>>,
@@ -270,17 +288,46 @@ impl ComposeSession {
         }
     }
 
-    /// The composer opened a saved draft, which is as it was until something differs.
-    pub(super) fn opened_saved_draft(&self, host: &HostRef) {
-        *self.kept.draft.borrow_mut() = Some(Arc::new(self.as_now(host)));
+    /// The composer opened a saved draft, or a message to edit as new, which is as it was until
+    /// something differs.
+    pub(super) fn opened_whole(&self, host: &HostRef) {
+        *self.kept.opened.borrow_mut() = Some(Arc::new(self.as_now(host)));
     }
 
-    /// The account's preferences are here, with the sender the draft opens with: another one
-    /// than it was saved with when that can't send any more.
-    pub(super) fn saved_draft_sender(&self, sender: &str) {
-        if let Some(draft) = self.kept.draft.borrow_mut().as_mut() {
-            Arc::make_mut(draft).sender = sender.to_owned();
+    /// The account's preferences are here, with the sender the message opens with: another one
+    /// than it had when that can't send any more.
+    pub(super) fn opened_with_sender(&self, sender: &str) {
+        self.also_opened_with(|opened| opened.sender = sender.to_owned());
+    }
+
+    /// The copies mail from its sender starts with went into the message, which is how it
+    /// opens too.
+    pub(super) fn opened_with_copies(&self, copies: &flectar_mail_core::models::AutomaticCopies) {
+        self.also_opened_with(|opened| {
+            let [to, cc, bcc, _] = &mut opened.fields;
+            (*cc, *bcc, _) =
+                automatic_copies::apply(to, cc, bcc, &automatic_copies::Added::default(), copies);
+        });
+    }
+
+    /// The files of the message edited as new that `arrived`, of which it took `added`.
+    pub(super) fn opened_with_files(&self, arrived: &[MissingFile], added: Vec<(PathBuf, u64)>) {
+        self.also_opened_with(|opened| {
+            opened.missing_files.retain(|file| !arrived.contains(file));
+            opened.files.extend(added);
+        });
+    }
+
+    fn also_opened_with(&self, with: impl FnOnce(&mut AsOpened)) {
+        if let Some(opened) = self.kept.opened.borrow_mut().as_mut() {
+            with(Arc::make_mut(opened));
         }
+    }
+
+    /// Whether the message is as it opened, for one that remembers all of that.
+    pub(super) fn is_as_opened(&self, host: &HostRef) -> Option<bool> {
+        let opened = self.kept.opened.borrow();
+        Some(self.as_now(host).is_as(opened.as_ref()?))
     }
 
     /// The key a save takes the message over by, if any of it is kept.
@@ -612,18 +659,63 @@ impl ComposeSession {
     }
 
     /// The message went into draft `draft_id` to be sent, which then couldn't be queued. The
-    /// next try goes into the same one, and discarding the message takes it back.
-    pub(super) fn not_queued(&self, core: &CoreMailSource, draft_id: i64) {
-        let taken_back = lock(&self.kept.shared).draft.take();
-        let new = self.intent.borrow().draft_id != Some(draft_id);
+    /// next try goes into the same one, and discarding the message takes it back. `before` is
+    /// the draft from [`Self::draft_before`].
+    pub(super) fn not_queued(
+        &self,
+        core: &CoreMailSource,
+        draft_id: i64,
+        before: Option<OpenMessage>,
+    ) {
+        let own = self.own_save(draft_id, before);
         self.kept_as_draft();
         self.intent.borrow_mut().draft_id = Some(draft_id);
         *self.draft_hold.borrow_mut() = Some(core.file_core().hold_draft(draft_id));
-        lock(&self.kept.shared).draft = match taken_back {
+        lock(&self.kept.shared).draft = own;
+    }
+
+    /// The message's draft before sending the message saves over it, unless that was noted
+    /// already.
+    pub(super) fn draft_before(&self, core: &CoreMailSource) -> Option<OpenMessage> {
+        let draft_id = self.intent.borrow().draft_id?;
+        if lock(&self.kept.shared).draft.is_some() {
+            return None;
+        }
+        let store = core.file_core();
+        let before = async {
+            tokio::time::timeout(DRAFT_BEFORE_WAIT, draft_as_it_is(&store, draft_id)).await
+        };
+        match self.composers()?.runtime.block_on(before) {
+            Ok(Ok(before)) => Some(before),
+            Ok(Err(error)) => {
+                let error = without_names(&error);
+                tracing::warn!(%error, "could not read a draft before it was sent");
+                None
+            }
+            Err(_) => {
+                tracing::warn!("reading a draft before it was sent took too long");
+                None
+            }
+        }
+    }
+
+    /// What discarding the message takes back, now that sending it saved it to draft
+    /// `draft_id`, which was `before` until then.
+    pub(super) fn own_save(&self, draft_id: i64, before: Option<OpenMessage>) -> Option<OwnSave> {
+        let new = self.intent.borrow().draft_id != Some(draft_id);
+        match lock(&self.kept.shared).draft.take() {
             Some(OwnSave::Changed(_, before)) => Some(OwnSave::Changed(draft_id, before)),
             Some(OwnSave::New(_)) => Some(OwnSave::New(draft_id)),
-            None => new.then_some(OwnSave::New(draft_id)),
-        };
+            None if new => Some(OwnSave::New(draft_id)),
+            None => before.map(|before| OwnSave::Changed(draft_id, Box::new(before))),
+        }
+    }
+
+    /// The message is back from being sent, as if it had never been: it is still to be saved
+    /// or sent, and discarding it takes back `own`. How it opened is no longer of interest.
+    pub(super) fn not_sent(&self, own: OwnSave) {
+        *self.kept.opened.borrow_mut() = None;
+        lock(&self.kept.shared).draft = Some(own);
     }
 
     /// The composer closes. A message neither saved nor sent leaves nothing behind, and a
@@ -728,9 +820,9 @@ impl ComposeSession {
         }
     }
 
-    fn as_now(&self, host: &HostRef) -> DraftAsOpened {
+    fn as_now(&self, host: &HostRef) -> AsOpened {
         let ui = host.ui();
-        DraftAsOpened {
+        AsOpened {
             fields: [ui.get_to(), ui.get_cc(), ui.get_bcc(), ui.get_subject()]
                 .map(|field| field.to_string()),
             files: self
@@ -759,8 +851,8 @@ impl ComposeSession {
         note: OpenNote,
     ) -> Moment {
         let ui = host.ui();
-        let start = match &*self.kept.draft.borrow() {
-            Some(draft) => Start::Draft(Arc::clone(draft)),
+        let start = match &*self.kept.opened.borrow() {
+            Some(opened) => Start::Opened(Arc::clone(opened)),
             None => Start::Written(self.opened_draft.borrow().clone()),
         };
         let quote = self.quote.borrow().as_ref().map(|quote| {
@@ -784,6 +876,7 @@ impl ComposeSession {
             now,
             written: self.fields_now(&ui),
             quote,
+            foreign: self.foreign_draft.borrow().clone(),
             links: self.link_blocks(true),
             signature: self.signature.borrow().clone(),
             shrunk,
@@ -809,7 +902,7 @@ impl Moment {
                 let written = written.normalized(self.signature.as_deref());
                 !should_save_on_quit(&written, opened.as_ref())
             }
-            Start::Draft(opened) => self.now.is_as(opened),
+            Start::Opened(opened) => self.now.is_as(opened),
         }
     }
 
@@ -915,11 +1008,21 @@ impl Moment {
             }
             name.into()
         });
+        let kept = self.kept_html().map(|html| {
+            let name = format!("[{}:draft]", self.key);
+            if !known.contains(&name) {
+                parts.push((name.clone(), html.to_owned()));
+            }
+            name
+        });
         let pictures = RefCell::new(parts);
         let base64 = base64::engine::general_purpose::STANDARD;
         // The composer writes a picture as the base64 of its file, so the name stands in
         // place of the file's bytes, and its base64 for that of the file.
-        let (text, html) = self.parts(named.as_ref(), quote.as_ref(), |image| {
+        let (text, html) = self.parts(named.as_ref(), kept.as_deref(), quote.as_ref(), |image| {
+            if image.on_the_web.is_some() {
+                return None;
+            }
             let shrunk = self.shrunk.get(&image.id);
             let kind = if shrunk.is_some() { "shrunk" } else { "asitis" };
             let name = format!("[{}:{kind}:{:016x}]", self.key, image.id);
@@ -950,17 +1053,13 @@ impl Moment {
         };
         // Discarding the message gives the draft back as it is now.
         let before = match before {
-            Some(draft_id) => Some(runtime.block_on(async {
-                Ok::<_, CoreError>(OpenMessage {
-                    draft: store.get_draft(draft_id).await?,
-                    unfinished: store.unfinished_recipients(draft_id).await?,
-                    missing_files: store.missing_files(draft_id).await?,
-                })
-            })?),
+            Some(draft_id) => Some(runtime.block_on(draft_as_it_is(store, draft_id))?),
             None => None,
         };
         let quote = self.quote.as_ref().map(|(_, quote)| &**quote);
-        let (text, html) = self.parts(None, quote, |image| self.shrunk.get(&image.id).cloned());
+        let (text, html) = self.parts(None, self.kept_html(), quote, |image| {
+            self.shrunk.get(&image.id).cloned()
+        });
         let message = self.message(&text, html.as_deref())?;
         let what_for = match self.upload {
             Upload::In(wait) => OpenSave::StaysOpenFor(wait),
@@ -978,9 +1077,19 @@ impl Moment {
         Ok(())
     }
 
+    /// The HTML of a draft another app wrote, in which nothing changed.
+    fn kept_html(&self) -> Option<&str> {
+        let quote = self.quote.as_ref().map(|(_, quote)| &**quote);
+        self.foreign
+            .as_ref()
+            .filter(|_| self.shrunk.is_empty())?
+            .html_if_unchanged(&self.now.document, quote)
+    }
+
     fn parts(
         &self,
         html: Option<&RichComposeDocument>,
+        kept: Option<&str>,
         quote: Option<&ComposeQuote>,
         file: impl Fn(&crate::rich_compose::InlineImage) -> Option<Arc<[u8]>>,
     ) -> (String, Option<String>) {
@@ -988,6 +1097,7 @@ impl Moment {
             &self.now.document,
             &Around {
                 html,
+                kept,
                 quote,
                 links: self.links.as_ref(),
                 signature: self.signature.as_deref(),

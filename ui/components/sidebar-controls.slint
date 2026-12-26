@@ -156,7 +156,6 @@ export component SidebarItem inherits SidebarRowSurface {
     // and whether they show.
     in property <bool> disclosure: false;
     in property <bool> disclosure-open: false;
-    in property <bool> label-has-emoji: false;
     in property <string> label-path: root.label;
     in property <length> row-height: SidebarStyle.row-height;
     in property <length> left-padding: SidebarStyle.icon-left;
@@ -275,7 +274,6 @@ export component SidebarItem inherits SidebarRowSurface {
         color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.body-color;
         font-size: SidebarStyle.label-size;
         font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
-        font-family: root.label-has-emoji ? "Noto Emoji" : "";
         vertical-alignment: center;
         overflow: elide;
     }

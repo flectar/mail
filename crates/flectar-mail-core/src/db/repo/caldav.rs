@@ -924,6 +924,43 @@ pub fn set_calendar_enabled(conn: &Connection, calendar_id: i64, enabled: bool) 
     Ok(())
 }
 
+/// The calendars the calendar's filter hides, with None for the events kept
+/// on this device alone.
+pub fn calendars_out_of_view(conn: &Connection) -> Result<HashSet<Option<i64>>> {
+    Ok(conn
+        .prepare("SELECT calendar_id FROM calendars_out_of_view")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Hide a calendar from the calendar's views, or show it there again. A
+/// calendar that is gone by now stays gone.
+pub fn set_calendar_in_view(
+    conn: &Connection,
+    calendar_id: Option<i64>,
+    in_view: bool,
+) -> Result<()> {
+    if in_view {
+        conn.execute(
+            "DELETE FROM calendars_out_of_view WHERE calendar_id IS ?1",
+            params![calendar_id],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT OR IGNORE INTO calendars_out_of_view (calendar_id)
+             SELECT ?1 WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM calendars WHERE id = ?1)",
+            params![calendar_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Show every calendar in the calendar's views again.
+pub fn show_calendars_in_view(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM calendars_out_of_view", [])?;
+    Ok(())
+}
+
 pub fn set_calendar_color(conn: &Connection, calendar_id: i64, color: Option<&str>) -> Result<()> {
     conn.execute(
         "UPDATE calendars SET color = ?2 WHERE id = ?1",
@@ -1076,6 +1113,44 @@ pub(crate) mod tests {
         let mut cfg = connection(account_id, kind);
         cfg.id = insert_connection(c, &cfg).unwrap();
         cfg
+    }
+
+    #[test]
+    fn a_calendar_out_of_view_syncs_and_takes_that_with_it() {
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let add = |name: &str| {
+            let url = format!("https://dav.example.com/cal/{name}/");
+            upsert_calendar(&c, &cfg, &url, Some(name), None, false).unwrap()
+        };
+        let work = add("work");
+        for _ in 0..2 {
+            set_calendar_in_view(&c, Some(work), false).unwrap();
+            set_calendar_in_view(&c, None, false).unwrap();
+        }
+        let hidden = |ids: &[Option<i64>]| ids.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(
+            calendars_out_of_view(&c).unwrap(),
+            hidden(&[Some(work), None])
+        );
+        assert!(get_calendar(&c, work).unwrap().unwrap().enabled);
+        // Listed again by its server, it stays hidden.
+        assert_eq!(add("work"), work);
+        assert!(calendars_out_of_view(&c).unwrap().contains(&Some(work)));
+
+        // The next calendar can get the number of one that is gone.
+        forget_calendar(&c, work).unwrap();
+        assert_eq!(calendars_out_of_view(&c).unwrap(), hidden(&[None]));
+        set_calendar_in_view(&c, Some(work), false).unwrap();
+        assert_eq!(calendars_out_of_view(&c).unwrap(), hidden(&[None]));
+        let next = add("next");
+        assert_eq!(next, work);
+
+        set_calendar_in_view(&c, Some(next), false).unwrap();
+        set_calendar_in_view(&c, None, true).unwrap();
+        assert_eq!(calendars_out_of_view(&c).unwrap(), hidden(&[Some(next)]));
+        show_calendars_in_view(&c).unwrap();
+        assert!(calendars_out_of_view(&c).unwrap().is_empty());
     }
 
     #[test]

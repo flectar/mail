@@ -637,6 +637,57 @@ pub(super) fn unescape(text: &str) -> String {
 /// `<xN/>`, with the length it takes. Services sometimes add spaces inside
 /// a tag, which is allowed.
 pub(super) fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
+    match any_tag_at(text)? {
+        (kind @ 'g', closing, false, id, length)
+        | (kind @ 'x', closing @ false, true, id, length) => Some((kind, closing, id, length)),
+        _ => None,
+    }
+}
+
+/// `text` with each `<xN/>` as `<xN></xN>`. HTML knows no `<xN/>`: it reads
+/// one as opened, and all that follows as inside it.
+pub(super) fn with_closing_tags(text: &str) -> String {
+    rewrite_tags(text, |tag| match tag {
+        ('x', false, true, id, _) => Some(format!("<x{id}></x{id}>")),
+        _ => None,
+    })
+}
+
+/// `text` with each `<xN></xN>` as `<xN/>` again. What a service put inside
+/// comes after it, and a `<xN/>` stays.
+pub(super) fn without_closing_tags(text: &str) -> String {
+    rewrite_tags(text, |tag| match tag {
+        ('x', false, false, id, _) => Some(format!("<x{id}/>")),
+        ('x', true, false, _, _) => Some(String::new()),
+        _ => None,
+    })
+}
+
+/// A tag's kind, whether it closes, whether it is empty, its number and the
+/// length it takes.
+type Tag = (char, bool, bool, usize, usize);
+
+/// `text` with the tags `change` has something else for.
+fn rewrite_tags(text: &str, change: impl Fn(Tag) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let tag = any_tag_at(rest);
+        let length = tag.map_or(1, |(.., length)| length);
+        match tag.and_then(&change) {
+            Some(changed) => out.push_str(&changed),
+            None => out.push_str(&rest[..length]),
+        }
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A numbered tag at the start of `text`, in any form.
+fn any_tag_at(text: &str) -> Option<Tag> {
     let bytes = text.as_bytes();
     let mut i = 1;
     let closing = bytes.get(i) == Some(&b'/');
@@ -665,10 +716,7 @@ pub(super) fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
     if bytes.get(i) != Some(&b'>') {
         return None;
     }
-    match (kind, closing, empty) {
-        ('g', _, false) | ('x', false, true) => Some((kind, closing, id, i + 1)),
-        _ => None,
-    }
+    Some((kind, closing, empty, id, i + 1))
 }
 
 /// The run rebuilt from a translated piece, or `None` when its tags don't

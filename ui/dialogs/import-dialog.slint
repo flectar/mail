@@ -1,10 +1,10 @@
+import { FormCard } from "../components/form-card.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
-import { FormCard } from "../components/form-card.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { Numbers } from "../numbers.slint";
@@ -94,7 +94,7 @@ export global AccountImport {
     in property <string> mail-progress-total;
     in property <int> mail-progress-count;
     in property <bool> stopping;
-    // unreadable | too-large | unknown-format | malformed | unsupported-version
+    // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
     // | no-accounts | no-mail | multiple-profiles | not-a-profile
     // | network-profile | restore-failed | failed | mail-failed
     in property <string> error-code;
@@ -127,6 +127,15 @@ export global AccountImport {
     callback show-mail();
     callback back();
     callback close();
+    // An import that is writing goes on in the background instead.
+    public function leave() {
+        if root.stage == "importing" {
+            root.in-background = true;
+            root.open = false;
+        } else {
+            root.close();
+        }
+    }
 }
 
 // Wording for codes produced by the core migration planner and reader.
@@ -169,6 +178,7 @@ global ImportText {
     }
 
     public pure function error(code: string, detail: string) -> string {
+        if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
@@ -342,8 +352,6 @@ export component ImportDialog inherits Rectangle {
     callback show-mail();
 
     background: AppTheme.scrim;
-    accessible-role: groupbox;
-    accessible-label: @tr("Import accounts and mail");
 
     // The scrim does not dismiss: an in-progress choice ends explicitly.
     InputShield { }
@@ -374,7 +382,7 @@ export component ImportDialog inherits Rectangle {
     // 0 leaves, 1 is the other way and 2 goes on.
     function answer(answer: int) {
         if answer == 0 {
-            root.close();
+            AccountImport.leave();
         } else if answer == 1 {
             if root.stage == "choose" {
                 AccountImport.choose-folder();
@@ -398,490 +406,435 @@ export component ImportDialog inherits Rectangle {
         }
     }
 
-    // An import that is writing goes on in the background instead.
-    function close() {
-        if AccountImport.stage == "importing" {
-            AccountImport.in-background = true;
-            AccountImport.open = false;
-        } else {
-            AccountImport.close();
-        }
-    }
-
     // Each step replaces the controls, and with them any focused one, as does
     // switching between the phone and desktop footers; focus returns to the
     // dialog so Escape and Tab keep working.
     private property <string> stage: AccountImport.stage;
-    changed stage => { key-scope.focus(); }
-    changed compact => { key-scope.focus(); }
-    init => { key-scope.focus(); }
+    changed stage => { card.start(); }
+    changed compact => { card.start(); }
 
-    // Tab never leaves the dialog for the controls behind it: focus moving
-    // back past the first control lands on the end marker, and focus moving
-    // on past the last one returns to the start.
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                tab-end.focus();
+    card := FormCard {
+        name: @tr("Import accounts and mail");
+        leave => { AccountImport.leave(); }
+        width: root.compact ? parent.width : min(600px, parent.width - 32px);
+        height: root.compact ? parent.height : min(max(640px, self.least-height), parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        fills-window: root.compact;
+        form-height: content.preferred-height;
+        least-height: content.min-height;
+        form-foot: root.compact ? 0px : DialogMetrics.form-foot;
+
+        content := VerticalLayout {
+            padding: 22px;
+            padding-top: root.compact ? 28px : 22px;
+            spacing: 14px;
+
+            FormTitle {
+                text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
+                    : AccountImport.stage == "mail" ? @tr("Choose mail to import")
+                    : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
+                    : AccountImport.stage == "done" ? @tr("Import complete")
+                    : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
+                    : @tr("Import accounts and mail");
+                color: AppTheme.title;
+                wrap: word-wrap;
+                accessible-role: text;
             }
-        }
-    }
 
-    // The scope wraps the card so Escape reaches it from any control inside.
-    // It takes focus only when the dialog gives it, not as a Tab stop.
-    key-scope := FocusScope {
-        focus-on-tab-navigation: false;
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
-            }
-            reject
-        }
-
-        card := FormCard {
-            width: root.compact ? parent.width : min(600px, parent.width - 32px);
-            height: root.compact ? parent.height : min(max(640px, self.least-height), parent.height - 48px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            fills-window: root.compact;
-            form-height: content.preferred-height;
-            least-height: content.min-height;
-            form-foot: root.compact ? 0px : DialogMetrics.form-foot;
-
-            content := VerticalLayout {
-                padding: 22px;
-                padding-top: root.compact ? 28px : 22px;
-                spacing: 14px;
-
-                FormTitle {
-                    text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
-                        : AccountImport.stage == "mail" ? @tr("Choose mail to import")
-                        : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
-                        : AccountImport.stage == "done" ? @tr("Import complete")
-                        : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
-                        : @tr("Import accounts and mail");
-                    color: AppTheme.title;
+            // Source selection.
+            if AccountImport.stage == "choose" : VerticalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                Text {
+                    text: @tr("Bring your accounts from Thunderbird, Thunderbird for Android, K-9 Mail, or a Flectar Mail backup, and mail from Thunderbird or saved mail files. Passwords are never imported: you sign in to each account afterward.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
                     wrap: word-wrap;
-                    accessible-role: text;
                 }
-
-                // Source selection.
-                if AccountImport.stage == "choose" : VerticalLayout {
-                    spacing: 12px;
-                    vertical-stretch: 1;
-                    Text {
-                        text: @tr("Bring your accounts from Thunderbird, Thunderbird for Android, K-9 Mail, or a Flectar Mail backup, and mail from Thunderbird or saved mail files. Passwords are never imported: you sign in to each account afterward.");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.profiles.length > 0 : Text {
-                        text: @tr("Thunderbird on this device");
-                        color: AppTheme.heading;
-                        font-size: TypeScale.secondary;
-                        font-weight: 600;
-                    }
-                    if AccountImport.profiles.length > 0 : ScrollView {
-                        // Several profiles scroll instead of pushing the buttons out,
-                        // unless the page is so low that the card scrolls.
-                        min-height: min(AccountImport.profiles.length, 3) * 64px - 8px;
-                        preferred-height: AccountImport.profiles.length * 64px - 8px;
-                        max-height: self.preferred-height;
-                        mouse-drag-pan-enabled: root.compact;
-                        VerticalLayout {
-                            spacing: 8px;
-                            for profile[index] in AccountImport.profiles : profile-key := FocusVisibleScope {
-                                min-height: 56px;
-                                accessible-role: button;
-                                accessible-label: @tr("Import from Thunderbird profile {}", profile.name);
-                                accessible-action-default => { AccountImport.choose-profile(index); }
-                                key-pressed(event) => {
-                                    if event.text == Key.Return || event.text == Key.Space {
-                                        AccountImport.choose-profile(index);
-                                        return accept;
-                                    }
-                                    reject
+                if AccountImport.profiles.length > 0 : Text {
+                    text: @tr("Thunderbird on this device");
+                    color: AppTheme.heading;
+                    font-size: TypeScale.secondary;
+                    font-weight: 600;
+                }
+                if AccountImport.profiles.length > 0 : ScrollView {
+                    // Several profiles scroll instead of pushing the buttons out,
+                    // unless the page is so low that the card scrolls.
+                    min-height: min(AccountImport.profiles.length, 3) * 64px - 8px;
+                    preferred-height: AccountImport.profiles.length * 64px - 8px;
+                    max-height: self.preferred-height;
+                    mouse-drag-pan-enabled: root.compact;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for profile[index] in AccountImport.profiles : profile-key := FocusVisibleScope {
+                            min-height: 56px;
+                            accessible-role: button;
+                            accessible-label: @tr("Import from Thunderbird profile {}", profile.name);
+                            accessible-action-default => { AccountImport.choose-profile(index); }
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == Key.Space {
+                                    AccountImport.choose-profile(index);
+                                    return accept;
                                 }
-                                Rectangle {
-                                    border-radius: LayoutMetrics.corner-radius;
-                                    border-width: profile-key.focus-visible ? 2px : 1px;
-                                    border-color: profile-hit.has-hover || profile-key.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
-                                    background: profile-hit.has-hover ? AppTheme.accent-pale : AppTheme.surface-raised;
-                                    HorizontalLayout {
-                                        padding: 10px;
-                                        padding-left: 14px;
-                                        spacing: 12px;
-                                        Image {
-                                            width: 18px;
-                                            source: Icons.file-directory;
-                                            colorize: AppTheme.accent;
-                                            image-fit: contain;
-                                            accessible-role: none;
-                                        }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Text {
-                                                text: profile.is-default ? @tr("{} (default profile)", profile.name) : profile.name;
-                                                color: AppTheme.body;
-                                                font-size: TypeScale.body;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: profile.path;
-                                                color: AppTheme.faint;
-                                                font-size: TypeScale.caption;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        Image {
-                                            width: 16px;
-                                            source: Icons.chevron-right;
-                                            colorize: AppTheme.muted;
-                                            image-fit: contain;
-                                            accessible-role: none;
-                                        }
-                                    }
-                                    profile-hit := TouchArea {
-                                        mouse-cursor: ControlMetrics.press-cursor;
-                                        clicked => {
-                                            profile-key.pointer-activated();
-                                            AccountImport.choose-profile(index);
-                                        }
-                                    }
-                                }
+                                reject
                             }
-                        }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    Text {
-                        // Only desktops can choose a profile folder.
-                        text: AccountImport.folder-supported
-                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or in ZIP archives of them.")
-                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files or in ZIP archives of them.");
-                        color: AppTheme.faint;
-                        font-size: TypeScale.caption;
-                        wrap: word-wrap;
-                    }
-                }
-
-                // Spacers center the progress message in the dialog body.
-                if AccountImport.stage == "reading" || AccountImport.stage == "importing" : VerticalLayout {
-                    vertical-stretch: 1;
-                    spacing: 10px;
-                    Rectangle { vertical-stretch: 1; }
-                    Text {
-                        text: AccountImport.stage == "reading" ? @tr("Looking for accounts and mail…")
-                            : AccountImport.mail-progress < 0 ? @tr("Importing accounts…")
-                            : @tr("Importing mail…");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.body;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                    }
-                    if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 && AccountImport.mail-progress-folder != "" : Text {
-                        text: AccountImport.mail-progress-folder;
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.caption;
-                        horizontal-alignment: center;
-                        overflow: elide;
-                    }
-                    if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Rectangle {
-                        height: 6px;
-                        border-radius: self.height / 2;
-                        background: AppTheme.border-subtle;
-                        accessible-role: progress-indicator;
-                        accessible-label: @tr("Importing mail…");
-                        accessible-value: Math.round(AccountImport.mail-progress * 100) + "%";
-                        accessible-value-minimum: 0;
-                        accessible-value-maximum: 100;
-                        Rectangle {
-                            x: 0;
-                            width: parent.width * clamp(AccountImport.mail-progress, 0, 1);
-                            border-radius: parent.border-radius;
-                            background: AppTheme.accent;
-                        }
-                    }
-                    if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Text {
-                        text: @tr("One message · {1} of {2}" | "{0} messages · {1} of {2}" % AccountImport.mail-progress-count, Numbers.count(AccountImport.mail-progress-count), AccountImport.mail-progress-done, AccountImport.mail-progress-total);
-                        color: AppTheme.faint;
-                        font-size: TypeScale.caption;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                }
-
-                if AccountImport.stage == "error" : VerticalLayout {
-                    vertical-stretch: 1;
-                    Text {
-                        text: ImportText.error(AccountImport.error-code, AccountImport.error-detail);
-                        color: AppTheme.body;
-                        font-size: TypeScale.body;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                }
-
-                // Review: one row per source account.
-                if AccountImport.stage == "review" : VerticalLayout {
-                    spacing: 10px;
-                    vertical-stretch: 1;
-                    Text {
-                        text: AccountImport.source == "k9"
-                            ? @tr("From Thunderbird for Android or K-9 Mail. Existing accounts are never changed.")
-                            : @tr("From Thunderbird. Existing accounts are never changed.");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    StepScroll {
-                        compact: root.compact;
-                        VerticalLayout {
-                            spacing: 8px;
-                            for account[index] in AccountImport.accounts : Rectangle {
+                            Rectangle {
                                 border-radius: LayoutMetrics.corner-radius;
-                                border-width: 1px;
-                                border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
-                                background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.dialog-bg;
+                                border-width: profile-key.focus-visible ? 2px : 1px;
+                                border-color: profile-hit.has-hover || profile-key.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
+                                background: profile-hit.has-hover ? AppTheme.accent-pale : AppTheme.surface-raised;
                                 HorizontalLayout {
                                     padding: 10px;
-                                    spacing: 8px;
-                                    SelectionCheckBox {
-                                        width: 32px;
-                                        height: 32px;
-                                        checked: account.selected;
-                                        enabled: account.status == "ready";
-                                        accessible-label: @tr("Import {}", account.email);
-                                        toggled(checked) => { AccountImport.toggle(index, checked); }
+                                    padding-left: 14px;
+                                    spacing: 12px;
+                                    Image {
+                                        width: 18px;
+                                        source: Icons.file-directory;
+                                        colorize: AppTheme.accent;
+                                        image-fit: contain;
+                                        accessible-role: none;
                                     }
                                     VerticalLayout {
-                                        spacing: 3px;
-                                        horizontal-stretch: 1;
-                                        alignment: start;
+                                        alignment: center;
                                         Text {
-                                            text: account.email != "" ? account.email : account.label;
-                                            color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
+                                            text: profile.is-default ? @tr("{} (default profile)", profile.name) : profile.name;
+                                            color: AppTheme.body;
                                             font-size: TypeScale.body;
-                                            font-weight: 600;
                                             overflow: elide;
                                         }
                                         Text {
-                                            text: account.status == "already-added" ? @tr("Already in Flectar Mail")
-                                                : account.status == "unsupported" ? @tr("Cannot be imported")
-                                                : account.sign-in == "google" ? @tr("Sign in with Google after import")
-                                                : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
-                                                : @tr("{} · enter your password after import", account.server);
-                                            color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
-                                            font-size: TypeScale.caption;
-                                            wrap: word-wrap;
-                                        }
-                                        if account.label != "" && account.label != account.email : Text {
-                                            text: @tr("Named “{}” in the other app", account.label);
+                                            text: profile.path;
                                             color: AppTheme.faint;
                                             font-size: TypeScale.caption;
                                             overflow: elide;
                                         }
-                                        for finding in account.findings : FindingLine { finding: finding; }
+                                    }
+                                    Image {
+                                        width: 16px;
+                                        source: Icons.chevron-right;
+                                        colorize: AppTheme.muted;
+                                        image-fit: contain;
+                                        accessible-role: none;
+                                    }
+                                }
+                                profile-hit := TouchArea {
+                                    mouse-cursor: ControlMetrics.press-cursor;
+                                    clicked => {
+                                        profile-key.pointer-activated();
+                                        AccountImport.choose-profile(index);
                                     }
                                 }
                             }
-                            if !AccountImport.has-mail : SourceNotes { }
                         }
                     }
                 }
+                Rectangle { vertical-stretch: 1; }
+                Text {
+                    // Only desktops can choose a profile folder.
+                    text: AccountImport.folder-supported
+                        ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or in ZIP archives of them.")
+                        : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files or in ZIP archives of them.");
+                    color: AppTheme.faint;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
 
-                // Mail: each store with its folders, and where it goes.
-                if AccountImport.stage == "mail" : VerticalLayout {
-                    spacing: 10px;
-                    vertical-stretch: 1;
-                    Text {
-                        text: AccountImport.destinations.length > 1
-                            ? @tr("Mail stays on this device unless you choose an account for it. Messages already there are skipped, so an import can be repeated.")
-                            : @tr("Imported mail is kept only on this device. Messages already here are skipped, so an import can be repeated.");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    StepScroll {
-                        compact: root.compact;
-                        VerticalLayout {
-                            alignment: start;
-                            spacing: 2px;
-                            for row[index] in AccountImport.mail-rows : MailRow {
-                                entry: row;
-                                position: index;
-                                compact: root.compact;
-                            }
-                            SourceNotes { }
-                        }
-                    }
-                    Text {
-                        text: AccountImport.mail-selected-count == 0 ? @tr("No folders chosen") : @tr("One folder chosen, {}" | "{n} folders chosen, {}" % AccountImport.mail-selected-count, AccountImport.mail-selected-size);
-                        color: AppTheme.faint;
-                        font-size: TypeScale.caption;
-                        wrap: word-wrap;
+            // Spacers center the progress message in the dialog body.
+            if AccountImport.stage == "reading" || AccountImport.stage == "importing" : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 10px;
+                Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: AccountImport.stage == "reading" ? @tr("Looking for accounts and mail…")
+                        : AccountImport.mail-progress < 0 ? @tr("Importing accounts…")
+                        : @tr("Importing mail…");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+                if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 && AccountImport.mail-progress-folder != "" : Text {
+                    text: AccountImport.mail-progress-folder;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Rectangle {
+                    height: 6px;
+                    border-radius: self.height / 2;
+                    background: AppTheme.border-subtle;
+                    accessible-role: progress-indicator;
+                    accessible-label: @tr("Importing mail…");
+                    accessible-value: Math.round(AccountImport.mail-progress * 100) + "%";
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 100;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(AccountImport.mail-progress, 0, 1);
+                        border-radius: parent.border-radius;
+                        background: AppTheme.accent;
                     }
                 }
+                if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Text {
+                    text: @tr("One message · {1} of {2}" | "{0} messages · {1} of {2}" % AccountImport.mail-progress-count, Numbers.count(AccountImport.mail-progress-count), AccountImport.mail-progress-done, AccountImport.mail-progress-total);
+                    color: AppTheme.faint;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
 
-                if AccountImport.stage == "done" : VerticalLayout {
-                    spacing: 10px;
-                    vertical-stretch: 1;
-                    if AccountImport.account-results && AccountImport.imported > 0 : Text {
-                        text: @tr("Imported one account. Sign in to it to start syncing." | "Imported {n} accounts. Sign in to each one to start syncing." % AccountImport.imported);
-                        color: AppTheme.body;
-                        font-size: TypeScale.body;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.account-results && AccountImport.imported == 0 : Text {
-                        text: @tr("No accounts were imported.");
-                        color: AppTheme.body;
-                        font-size: TypeScale.body;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.account-results && AccountImport.already-present > 0 : Text {
-                        text: @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.restored-preferences : Text {
-                        text: @tr("The theme, language, and other preferences from the backup were applied.");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.mail-results : Text {
-                        text: AccountImport.mail-imported > 0
-                            ? @tr("Imported one message." | "Imported {} messages." % AccountImport.mail-imported, Numbers.count(AccountImport.mail-imported))
-                            : @tr("No new messages were imported.");
-                        color: AppTheme.body;
-                        font-size: TypeScale.body;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.mail-results && AccountImport.mail-already-present > 0 : Text {
-                        text: @tr("One message was already here and was skipped." | "{} messages were already here and were skipped." % AccountImport.mail-already-present, Numbers.count(AccountImport.mail-already-present));
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.mail-results && AccountImport.mail-too-large > 0 : Text {
-                        text: @tr("One message larger than 128 MB was skipped." | "{} messages larger than 128 MB were skipped." % AccountImport.mail-too-large, Numbers.count(AccountImport.mail-too-large));
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.mail-results && AccountImport.mail-refused > 0 : Text {
-                        text: @tr("The server refused one message: {1}" | "The server refused {0} messages: {1}" % AccountImport.mail-refused, Numbers.count(AccountImport.mail-refused), AccountImport.mail-refusal);
-                        color: AppTheme.destructive-text;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    if AccountImport.mail-stopped : Text {
-                        text: @tr("The import was stopped. Importing the same mail again adds the rest.");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
-                    StepScroll {
-                        compact: root.compact;
-                        VerticalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            for failure in AccountImport.failures : Text {
-                                text: @tr("{} could not be imported: {}", failure.email, failure.error);
-                                color: AppTheme.destructive-text;
-                                font-size: TypeScale.secondary;
-                                wrap: word-wrap;
-                            }
-                            for failure in AccountImport.mail-failures : Text {
-                                text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
-                                color: AppTheme.destructive-text;
-                                font-size: TypeScale.secondary;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
+            if AccountImport.stage == "error" : VerticalLayout {
+                vertical-stretch: 1;
+                Text {
+                    text: ImportText.error(AccountImport.error-code, AccountImport.error-detail);
+                    color: AppTheme.body;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                    accessible-role: text;
                 }
+                Rectangle { vertical-stretch: 1; }
+            }
 
-                // Buttons are never narrower than their labels. Phones give the
-                // way on its own row.
-                if !root.compact : ThreeAnswers {
-                    above: 14px;
-                    below: 22px;
-                    fills: true;
-                    other-starts: root.stage == "importing";
-                    other-goes-back: root.goes-back;
-                    cancel-label: root.leave-label;
-                    other-label: root.other-label;
-                    can-other: root.can-other;
-                    confirm-label: root.next-label;
-                    can-confirm: root.can-next;
-                    has-icons: root.stage == "choose";
-                    confirm-icon: Icons.file;
-                    other-icon: Icons.file-directory;
-                    answered(answer) => { root.answer(answer); }
+            // Review: one row per source account.
+            if AccountImport.stage == "review" : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Text {
+                    text: AccountImport.source == "k9"
+                        ? @tr("From Thunderbird for Android or K-9 Mail. Existing accounts are never changed.")
+                        : @tr("From Thunderbird. Existing accounts are never changed.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
                 }
-                if root.compact : VerticalLayout {
-                    spacing: 8px;
-                    vertical-stretch: 0;
-                    HorizontalLayout {
-                        if root.next-label != "" : Button {
-                            min-width: max(64px, self.content-width);
-                            text: root.next-label;
-                            icon: Icons.file;
-                            has-icon: root.stage == "choose";
-                            primary: true;
-                            enabled: root.can-next;
-                            clicked => { root.answer(2); }
-                        }
-                    }
-                    HorizontalLayout {
+                StepScroll {
+                    compact: root.compact;
+                    VerticalLayout {
                         spacing: 8px;
-                        if root.stage != "importing" : Button {
-                            min-width: max(64px, self.content-width);
-                            text: root.leave-label;
-                            clicked => { root.answer(0); }
+                        for account[index] in AccountImport.accounts : Rectangle {
+                            border-radius: LayoutMetrics.corner-radius;
+                            border-width: 1px;
+                            border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
+                            background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.dialog-bg;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                SelectionCheckBox {
+                                    width: 32px;
+                                    height: 32px;
+                                    checked: account.selected;
+                                    enabled: account.status == "ready";
+                                    accessible-label: @tr("Import {}", account.email);
+                                    toggled(checked) => { AccountImport.toggle(index, checked); }
+                                }
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    Text {
+                                        text: account.email != "" ? account.email : account.label;
+                                        color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: account.status == "already-added" ? @tr("Already in Flectar Mail")
+                                            : account.status == "unsupported" ? @tr("Cannot be imported")
+                                            : account.sign-in == "google" ? @tr("Sign in with Google after import")
+                                            : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
+                                            : @tr("{} · enter your password after import", account.server);
+                                        color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
+                                        font-size: TypeScale.caption;
+                                        wrap: word-wrap;
+                                    }
+                                    if account.label != "" && account.label != account.email : Text {
+                                        text: @tr("Named “{}” in the other app", account.label);
+                                        color: AppTheme.faint;
+                                        font-size: TypeScale.caption;
+                                        overflow: elide;
+                                    }
+                                    for finding in account.findings : FindingLine { finding: finding; }
+                                }
+                            }
                         }
-                        if root.other-label != "" : Button {
-                            min-width: max(64px, self.content-width);
-                            text: root.other-label;
-                            icon: Icons.file-directory;
-                            has-icon: root.stage == "choose";
-                            enabled: root.can-other;
-                            clicked => { root.answer(1); }
+                        if !AccountImport.has-mail : SourceNotes { }
+                    }
+                }
+            }
+
+            // Mail: each store with its folders, and where it goes.
+            if AccountImport.stage == "mail" : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Text {
+                    text: AccountImport.destinations.length > 1
+                        ? @tr("Mail stays on this device unless you choose an account for it. Messages already there are skipped, so an import can be repeated.")
+                        : @tr("Imported mail is kept only on this device. Messages already here are skipped, so an import can be repeated.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                StepScroll {
+                    compact: root.compact;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        for row[index] in AccountImport.mail-rows : MailRow {
+                            entry: row;
+                            position: index;
+                            compact: root.compact;
                         }
-                        if root.stage == "importing" : Button {
-                            min-width: max(64px, self.content-width);
-                            text: root.leave-label;
-                            clicked => { root.answer(0); }
+                        SourceNotes { }
+                    }
+                }
+                Text {
+                    text: AccountImport.mail-selected-count == 0 ? @tr("No folders chosen") : @tr("One folder chosen, {}" | "{n} folders chosen, {}" % AccountImport.mail-selected-count, AccountImport.mail-selected-size);
+                    color: AppTheme.faint;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+
+            if AccountImport.stage == "done" : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                if AccountImport.account-results && AccountImport.imported > 0 : Text {
+                    text: @tr("Imported one account. Sign in to it to start syncing." | "Imported {n} accounts. Sign in to each one to start syncing." % AccountImport.imported);
+                    color: AppTheme.body;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                }
+                if AccountImport.account-results && AccountImport.imported == 0 : Text {
+                    text: @tr("No accounts were imported.");
+                    color: AppTheme.body;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                }
+                if AccountImport.account-results && AccountImport.already-present > 0 : Text {
+                    text: @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AccountImport.restored-preferences : Text {
+                    text: @tr("The theme, language, and other preferences from the backup were applied.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AccountImport.mail-results : Text {
+                    text: AccountImport.mail-imported > 0
+                        ? @tr("Imported one message." | "Imported {} messages." % AccountImport.mail-imported, Numbers.count(AccountImport.mail-imported))
+                        : @tr("No new messages were imported.");
+                    color: AppTheme.body;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                }
+                if AccountImport.mail-results && AccountImport.mail-already-present > 0 : Text {
+                    text: @tr("One message was already here and was skipped." | "{} messages were already here and were skipped." % AccountImport.mail-already-present, Numbers.count(AccountImport.mail-already-present));
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AccountImport.mail-results && AccountImport.mail-too-large > 0 : Text {
+                    text: @tr("One message larger than 128 MB was skipped." | "{} messages larger than 128 MB were skipped." % AccountImport.mail-too-large, Numbers.count(AccountImport.mail-too-large));
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AccountImport.mail-results && AccountImport.mail-refused > 0 : Text {
+                    text: @tr("The server refused one message: {1}" | "The server refused {0} messages: {1}" % AccountImport.mail-refused, Numbers.count(AccountImport.mail-refused), AccountImport.mail-refusal);
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AccountImport.mail-stopped : Text {
+                    text: @tr("The import was stopped. Importing the same mail again adds the rest.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                StepScroll {
+                    compact: root.compact;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        for failure in AccountImport.failures : Text {
+                            text: @tr("{} could not be imported: {}", failure.email, failure.error);
+                            color: AppTheme.destructive-text;
+                            font-size: TypeScale.secondary;
+                            wrap: word-wrap;
+                        }
+                        for failure in AccountImport.mail-failures : Text {
+                            text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
+                            color: AppTheme.destructive-text;
+                            font-size: TypeScale.secondary;
+                            wrap: word-wrap;
                         }
                     }
                 }
             }
-        }
 
-        tab-end := FocusScope {
-            width: 0px;
-            height: 0px;
-            focus-gained(reason) => {
-                if reason == FocusReason.tab-navigation {
-                    key-scope.focus();
-                }
+            // Buttons are never narrower than their labels. Phones give the
+            // way on its own row.
+            if !root.compact : ThreeAnswers {
+                above: 14px;
+                below: 22px;
+                fills: true;
+                other-starts: root.stage == "importing";
+                other-goes-back: root.goes-back;
+                cancel-label: root.leave-label;
+                other-label: root.other-label;
+                can-other: root.can-other;
+                confirm-label: root.next-label;
+                can-confirm: root.can-next;
+                has-icons: root.stage == "choose";
+                confirm-icon: Icons.file;
+                other-icon: Icons.file-directory;
+                answered(answer) => { root.answer(answer); }
             }
-        }
-    }
-
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                key-scope.focus();
+            if root.compact : VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    if root.next-label != "" : Button {
+                        min-width: max(64px, self.content-width);
+                        text: root.next-label;
+                        icon: Icons.file;
+                        has-icon: root.stage == "choose";
+                        primary: true;
+                        enabled: root.can-next;
+                        clicked => { root.answer(2); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.stage != "importing" : Button {
+                        min-width: max(64px, self.content-width);
+                        text: root.leave-label;
+                        clicked => { root.answer(0); }
+                    }
+                    if root.other-label != "" : Button {
+                        min-width: max(64px, self.content-width);
+                        text: root.other-label;
+                        icon: Icons.file-directory;
+                        has-icon: root.stage == "choose";
+                        enabled: root.can-other;
+                        clicked => { root.answer(1); }
+                    }
+                    if root.stage == "importing" : Button {
+                        min-width: max(64px, self.content-width);
+                        text: root.leave-label;
+                        clicked => { root.answer(0); }
+                    }
+                }
             }
         }
     }

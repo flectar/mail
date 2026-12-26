@@ -177,7 +177,8 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_020_exchange_calendars.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
-    Migration::TableRebuild(include_str!("migrations/calendar_021_subscriptions.sql")),
+    Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -432,6 +433,7 @@ mod tests {
             "calendar_secret_moves",
             "calendar_subscriptions",
             "calendars",
+            "calendars_out_of_view",
             "jmap_calendar_events",
             "jmap_calendar_offers",
             "jmap_calendars",
@@ -1554,7 +1556,13 @@ mod tests {
 
     #[test]
     fn connections_take_subscriptions_and_keep_what_they_had() {
-        let mut conn = staged(24);
+        let before_it = MIGRATIONS
+            .iter()
+            .position(|migration| {
+                matches!(migration, Migration::TableRebuild(sql) if sql.contains("calendar_subscriptions"))
+            })
+            .unwrap() as i64;
+        let mut conn = staged(before_it);
         conn.execute_batch(
             "INSERT INTO calendar_connections
                (id, account_id, kind, base_url, username, principal_url, home_set_url,
@@ -1603,7 +1611,7 @@ mod tests {
         };
         let before = contents(&conn);
 
-        upgrade_to(&mut conn, 25).unwrap();
+        upgrade_to(&mut conn, before_it + 1).unwrap();
 
         assert_eq!(contents(&conn), before);
         // This device takes any number of subscriptions, an account none.
