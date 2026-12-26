@@ -22,9 +22,11 @@ const PASTE_LIMIT: usize = 60_000;
 const FILE_NAME: &str = "email.html";
 
 /// What a report needs from the app: the open mail data, whose settings
-/// choose the folder a saved file starts in, and where files and links go.
+/// choose the folder a saved file starts in, the HTML source of the message a
+/// reader shows, and where files and links go.
 struct Reporter {
     core: Box<dyn Fn() -> Option<Arc<Core>>>,
+    source: Box<dyn Fn(ReaderKey) -> slint::SharedString>,
     runtime: tokio::runtime::Handle,
     documents: Arc<dyn DocumentProvider>,
     temp_dir: PathBuf,
@@ -40,6 +42,7 @@ thread_local! {
 pub(super) fn register(
     app: &AppWindow,
     core: impl Fn() -> Option<Arc<Core>> + 'static,
+    source: impl Fn(ReaderKey) -> slint::SharedString + 'static,
     runtime: &tokio::runtime::Handle,
     documents: Arc<dyn DocumentProvider>,
     temp_dir: PathBuf,
@@ -47,6 +50,7 @@ pub(super) fn register(
 ) {
     REPORTER.set(Some(Rc::new(Reporter {
         core: Box::new(core),
+        source: Box::new(source),
         runtime: runtime.clone(),
         documents,
         temp_dir,
@@ -70,7 +74,7 @@ pub(super) fn report(reader: &ReaderRef) {
     };
     let app = reader.app();
     let url = issue_url(&Environment::from_reader(reader).describe());
-    let html = reader.ui().get_selected_source();
+    let html = (reporter.source)(reader.key());
     if fits_in_issue(&html) {
         if !html.is_empty() {
             crate::renderer_input_controller::copy_text(reader, html.into());
@@ -552,7 +556,6 @@ mod tests {
             clock.set(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
         }
-        app.global::<ReaderUi>().set_selected_source(SOURCE.into());
         app.global::<ReaderUi>().set_remote_images_blocked(true);
         app.global::<RendererSettings>().set_active("gpu".into());
         app.global::<EmailReader>().set_zoom(0.85);
@@ -568,6 +571,7 @@ mod tests {
         register(
             &app,
             || None,
+            |_| SOURCE.into(),
             runtime.handle(),
             Arc::new(Exports::default()),
             std::env::temp_dir(),

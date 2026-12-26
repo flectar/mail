@@ -169,7 +169,7 @@ impl App {
         reader.set_selected_sender("Sender".into());
         reader.set_selected_subject("Hello".into());
         reader.set_selected_plain_text(long_text("Plain text"));
-        reader.set_selected_source(long_text("<p>Source</p>"));
+        reader.on_html_source(|| long_text("<p>Source</p>"));
         ui.show().unwrap();
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));

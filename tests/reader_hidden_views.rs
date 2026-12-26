@@ -108,7 +108,7 @@ fn views_of_a_message_hold_its_text_only_while_shown() {
     reader.set_selected_sender("Sender".into());
     reader.set_selected_subject("Hello".into());
     reader.set_selected_plain_text(PLAIN.into());
-    reader.set_selected_source(SOURCE.into());
+    reader.on_html_source(|| SOURCE.into());
     let email = ui.global::<EmailReader>();
     email.set_items(ModelRc::new(VecModel::from(vec![ReaderItem {
         name: PARAGRAPH.into(),
@@ -136,6 +136,7 @@ fn views_of_a_message_hold_its_text_only_while_shown() {
     settle();
     assert!(plain(), "the plain text view shows it");
     assert!(!source() && !paragraph());
+    assert_eq!(reader.get_selected_source(), "");
 
     reader.set_text_mode(false);
     reader.set_source_mode(true);
@@ -148,6 +149,7 @@ fn views_of_a_message_hold_its_text_only_while_shown() {
     settle();
     assert!(paragraph(), "reader mode lists it");
     assert!(!plain() && !source());
+    assert_eq!(reader.get_selected_source(), "");
 
     email.set_reader_mode(false);
     settle();
@@ -196,7 +198,7 @@ fn a_message_that_cannot_be_drawn_keeps_its_text() {
     ui.global::<MotionSettings>().set_enabled(false);
     let reader = ui.global::<ReaderUi>();
     reader.set_selected_plain_text(PLAIN.into());
-    reader.set_selected_source(SOURCE.into());
+    reader.on_html_source(|| SOURCE.into());
     let email = ui.global::<EmailReader>();
     let asked = Rc::new(Cell::new(0));
     let counted = asked.clone();
