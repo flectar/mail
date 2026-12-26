@@ -5,7 +5,7 @@
 
 #[cfg(any(test, debug_assertions))]
 use super::DevelopmentFileCredentialStore;
-use super::{CredentialStore, Slot};
+use super::{CredentialStore, Slot, WITHOUT_ID};
 use crate::error::{CoreError, Result};
 
 mod profile;
@@ -411,29 +411,6 @@ fn system_delete(service: &str, account_id: i64, slot: Slot) -> Result<()> {
 fn development_file() -> Option<DevelopmentFileCredentialStore> {
     insecure_file().map(DevelopmentFileCredentialStore::new)
 }
-
-/// The slots of an account, or of the app itself under account id 0, that
-/// `delete_all` deletes. The keyring can't list its entries, so those that
-/// are named by an id of their own are noted and deleted by
-/// [`crate::removal_notes`].
-const WITHOUT_ID: [Slot; 16] = [
-    Slot::Password,
-    Slot::RefreshToken,
-    Slot::AccessToken,
-    Slot::OAuthClientId,
-    Slot::OAuthClientSecret,
-    Slot::OAuthBundle,
-    Slot::AiApiKey,
-    Slot::AccountCaldavPassword,
-    Slot::CarddavPassword,
-    Slot::DeviceSync,
-    Slot::SyncTrial,
-    Slot::DeeplKey,
-    Slot::MicrosoftTranslateKey,
-    Slot::LibreTranslateKey,
-    Slot::ProxyPassword,
-    Slot::SmtpPassword,
-];
 
 impl CredentialStore for SystemCredentialStore {
     fn store(&self, account_id: i64, slot: Slot, secret: &str) -> Result<()> {
