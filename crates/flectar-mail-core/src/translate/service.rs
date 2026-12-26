@@ -12,8 +12,9 @@
 //! `Ocp-Apim-Subscription-Region`, `textType=html` keeps the numbered tags,
 //! up to 1,000 texts and 50,000 characters a request.
 //!
-//! Google Cloud Translation v2: `X-Goog-Api-Key`, `format: "html"` keeps the
-//! numbered tags, up to 128 texts and 30,000 characters a request.
+//! Google's Cloud Translation API v2: `X-Goog-Api-Key`, `format: "html"`
+//! keeps the numbered tags, up to 128 texts and 100K bytes a request
+//! (docs.cloud.google.com/translate/quotas).
 //!
 //! LibreTranslate: `q` as a list, `source: "auto"`, plain text, the key in
 //! the body. Its HTML mode isn't used, as it unescapes text into markup and
@@ -45,10 +46,11 @@ const DEEPL_BYTES: usize = 100 * 1024;
 /// (learn.microsoft.com/azure/ai-services/translator/service-limits).
 const MICROSOFT_TEXTS: usize = 100;
 const MICROSOFT_CHARACTERS: usize = 10_000;
-/// Google Cloud Translation v2 allows up to 128 texts and recommends at most
-/// 30,000 code points (and 100 KiB) per request.
+/// Google takes 128 texts and 100K bytes in one request, and recommends at
+/// most 5,000 characters. Those are 20,000 bytes at most, which leaves room
+/// for the tags and the JSON around them.
 const GOOGLE_TEXTS: usize = 100;
-const GOOGLE_CHARACTERS: usize = 20_000;
+const GOOGLE_CHARACTERS: usize = 5_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
@@ -879,8 +881,12 @@ async fn google_translate(
     texts: &[&str],
     target: &str,
 ) -> Result<(Vec<String>, Found), TranslationError> {
+    let closed: Vec<String> = texts
+        .iter()
+        .map(|text| super::document::with_closing_tags(text))
+        .collect();
     let body = json!({
-        "q": texts,
+        "q": closed,
         "target": target,
         "format": "html",
     });
@@ -905,10 +911,11 @@ async fn google_translate(
         translations
             .iter()
             .map(|item| {
-                item["translatedText"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
+                let text = item["translatedText"].as_str().unwrap_or_default();
+                // From right to left, or back, a tag comes with a style
+                // (docs.cloud.google.com/translate/troubleshooting).
+                let text = super::document::without_attributes(text);
+                super::document::without_closing_tags(&text)
             })
             .collect(),
         source,

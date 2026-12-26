@@ -1554,6 +1554,67 @@ async fn google_gets_the_key_in_its_header_and_tags_as_html() {
 }
 
 #[tokio::test]
+async fn google_gets_at_most_5_000_characters_at_once() {
+    let (origin, requests) = server(|_, request| {
+        let texts = request.json()["q"].as_array().unwrap().clone();
+        let translated = |text: &Value| json!({ "translatedText": text });
+        let translations: Vec<Value> = texts.iter().map(translated).collect();
+        ok(json!({ "data": { "translations": translations } }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "k".into(),
+        base: origin,
+    };
+    // A Chinese character takes three bytes.
+    let long = "這是一個句子。".repeat(1_500);
+    let short = "短句。".repeat(1_000);
+    let texts = [long.as_str(), &short, &short];
+    let out = service
+        .translate(&pieces(&texts), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, texts);
+    let requests = requests.lock().unwrap();
+    assert!(requests.len() >= 4, "{}", requests.len());
+    for request in requests.iter() {
+        let texts = request.json()["q"].as_array().unwrap().clone();
+        let characters: usize = texts
+            .iter()
+            .map(|text| text.as_str().unwrap().chars().count())
+            .sum();
+        assert!(characters <= 5_000, "{characters}");
+        assert!(request.body.len() <= 100_000, "{}", request.body.len());
+    }
+}
+
+#[tokio::test]
+async fn google_gets_every_tag_closed_and_may_give_them_a_style() {
+    let (origin, requests) = server(|_, request| {
+        let sent = request.json()["q"][0].as_str().unwrap().to_owned();
+        let style = " style=\";text-align:right;direction:rtl\"";
+        let text = sent
+            .replace("<g1>", &format!("<g1{style}>"))
+            .replace("<x2>", &format!("<x2{style}>"))
+            .replace('\'', "&#39;");
+        ok(json!({ "data": { "translations": [{ "translatedText": text }] } }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "k".into(),
+        base: origin,
+    };
+    let text = "It's <g1>a &lt;b c&gt; link</g1><x2/> and more";
+    let out = service
+        .translate(&pieces(&[text]), "he", "Hebrew", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, [text.replace('\'', "&#39;")]);
+    let sent = requests.lock().unwrap()[0].json()["q"][0].clone();
+    assert_eq!(sent, text.replace("<x2/>", "<x2></x2>"));
+}
+
+#[tokio::test]
 async fn google_errors_say_what_happened() {
     for (status, body, error) in [
         (
