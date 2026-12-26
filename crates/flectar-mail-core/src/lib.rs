@@ -11409,6 +11409,39 @@ impl Core {
         })
     }
 
+    /// Refuse to schedule a draft whose message went out already, as from
+    /// another device (see [`repo::draft_versions::part_if_out`]). It is a
+    /// message of its own then, and can be scheduled again.
+    async fn ask_if_out(&self, draft_id: i64) -> Result<()> {
+        let parted = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let parted = repo::draft_versions::part_if_out(&tx, draft_id)?;
+                tx.commit()?;
+                Ok(parted)
+            })
+            .await?;
+        let Some(parted) = parted else {
+            return Ok(());
+        };
+        let error = CoreError::SendUncertain(error::SENT_ALREADY.into());
+        if let Some(send) = parted.send {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id: send,
+                state: "uncertain".into(),
+                error: Some(error.to_string()),
+            });
+            if let Some(thread) = parted.thread {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: vec![thread],
+                });
+            }
+            self.device_sync_now();
+        }
+        Err(error)
+    }
+
     pub async fn queue_send(&self, args: QueueSendArgs) -> Result<QueueSendResult> {
         // A reminder at or before the time the message goes out would come
         // as it leaves.
@@ -11530,6 +11563,12 @@ impl Core {
             _ => None,
         };
         let uploads_drafts = matches!(protocol, MailProtocol::Gmail | MailProtocol::Jmap);
+        // A send at once asks before it goes out beside one that did. Nobody
+        // may be there when a scheduled one is due, so that is asked now. A
+        // message that the server held goes out as it was.
+        if args.send_at.is_some() && protocol == MailProtocol::Jmap && held_email.is_none() {
+            self.ask_if_out(draft_id).await?;
+        }
         let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
         let dispatch_at = args
             .send_at
@@ -25146,6 +25185,112 @@ mod draft_action_race_tests {
             })
             .await
             .unwrap();
+    }
+
+    /// Another device sent the draft, which was changed here since. Scheduling it,
+    /// or moving its time, asks first, as sending it does later. The draft is a
+    /// message of its own then and is scheduled the next time.
+    #[tokio::test]
+    async fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
+        for waits in [false, true] {
+            let state = if waits { "pending" } else { "cancelled" };
+            let (core, _temp, draft_id, action_id) = jmap_draft_with_send(state).await;
+            core.db
+                .write(move |conn| {
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    let (_, sent) = db::testutil::seed_message(conn, "me@test.dev", "Older", false);
+                    conn.execute(
+                        "UPDATE messages SET message_id = 'plans@test.dev' WHERE id IN (?1, ?2)",
+                        [draft_id, sent],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let schedule = async || {
+                core.queue_send(QueueSendArgs {
+                    draft_id,
+                    send_at: Some(now_ms() + 3_600_000),
+                    remind_at: None,
+                })
+                .await
+            };
+            let asked = schedule().await.unwrap_err();
+            assert!(matches!(asked, CoreError::SendUncertain(_)), "{asked:?}");
+            let sends = core.scheduled_sends().await.unwrap();
+            assert!(sends.is_empty(), "waits: {waits}");
+            let (message_id, send, uncertain, saves): (String, String, bool, i64) = core
+                .db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT m.message_id, pa.state,
+                                json_extract(pa.payload, '$.uncertain') IS 1,
+                                (SELECT COUNT(*) FROM pending_actions
+                                 WHERE message_id = m.id AND kind = 'save_draft')
+                         FROM messages m JOIN pending_actions pa ON pa.id = ?2
+                         WHERE m.id = ?1 AND m.is_draft = 1",
+                        [draft_id, action_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert_ne!(message_id, "plans@test.dev");
+            let ended = if waits { "failed" } else { "cancelled" };
+            assert_eq!((send.as_str(), uncertain), (ended, waits));
+            assert_eq!(saves, 1, "it is saved with its own Message-ID");
+
+            schedule().await.unwrap();
+            assert_eq!(core.scheduled_sends().await.unwrap().len(), 1);
+        }
+    }
+
+    /// A message that waits in Scheduled hasn't gone out, so scheduling it again
+    /// after Edit, or moving its time, asks nothing.
+    #[tokio::test]
+    async fn scheduling_a_waiting_message_again_asks_nothing() {
+        for edited in [false, true] {
+            let (core, _temp, draft_id, action_id) = jmap_draft_with_send("pending").await;
+            core.db
+                .write(move |conn| {
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    conn.execute(
+                        "INSERT INTO folders (id, account_id, path, role)
+                         VALUES (90, 1, 'Scheduled', 'scheduled')",
+                        [],
+                    )?;
+                    conn.execute(
+                        "UPDATE messages SET message_id = 'plans@test.dev', folder_id = 90
+                         WHERE id = ?1",
+                        [draft_id],
+                    )?;
+                    conn.execute(
+                        "UPDATE pending_actions
+                         SET payload = json_set(payload, '$.scheduled', json('true'))
+                         WHERE id = ?1",
+                        [action_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            if edited {
+                assert_eq!(
+                    core.cancel_scheduled_send(draft_id).await.unwrap(),
+                    CancelledSend::Cancelled
+                );
+            }
+            core.queue_send(QueueSendArgs {
+                draft_id,
+                send_at: Some(now_ms() + 3_600_000),
+                remind_at: None,
+            })
+            .await
+            .unwrap();
+            assert_eq!(core.scheduled_sends().await.unwrap().len(), 1, "{edited}");
+        }
     }
 
     #[tokio::test]

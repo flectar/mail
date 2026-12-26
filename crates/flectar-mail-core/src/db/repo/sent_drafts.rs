@@ -248,8 +248,8 @@ fn waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
 /// the send that ended.
 pub fn end_waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
     let send = waiting(conn, draft_id)?;
-    if let Some(send) = send {
-        let made_anew = actions::made_anew(conn, send)?;
+    if send.is_some() {
+        let made_anew = actions::made_anew(conn, draft_id)?;
         actions::end_sends(
             conn,
             draft_id,

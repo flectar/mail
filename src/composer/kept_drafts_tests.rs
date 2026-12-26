@@ -129,6 +129,82 @@ fn a_draft_that_may_be_out_says_so_when_it_opens() {
     assert_ne!(opened(false).0, asks);
 }
 
+/// Scheduling a draft that another device sent asks as sending it does. The
+/// draft stays open, and is scheduled when it's asked for again.
+#[test]
+fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
+    let (setup, core) = setup_with_core();
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    session.host().unwrap().ui().set_subject("Plans".into());
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
+    let draft_id = drafts(&setup, &core)[0];
+    session.dispose();
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_url = 'https://mail.example.test';
+                 INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
+                 VALUES (1, 'me@example.test', 1, 1);
+                 UPDATE messages SET message_id = 'plans@example.test';
+                 INSERT INTO messages (account_id, message_id, subject, from_addr, date, is_draft)
+                 VALUES (1, 'plans@example.test', 'Plans', 'me@example.test', 1, 0);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let (draft, _hold) = setup
+        ._runtime
+        .block_on(core.draft_to_edit(draft_id))
+        .unwrap();
+    setup.composers.show_draft(&setup.app, draft);
+    let session = setup.composers.in_app().unwrap();
+    let host = session.host().unwrap();
+    let preferences = host.preferences();
+    preferences.set_composer_preferences_ready(true);
+    preferences.set_composer_sender_email("me@example.test".into());
+    let ui = host.ui();
+    let schedule = || {
+        let send_at = chrono::Local::now().timestamp_millis() + 3_600_000;
+        session.send_at.set(Some(send_at));
+        session.save(1, "ben@example.test", "", "", "Plans", "Lunch?", true);
+    };
+    schedule();
+    let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    assert_eq!(ui.get_message().key, asks);
+    assert!(ui.get_notice_is_error() && !session.disposed.get());
+    schedule();
+    assert!(session.disposed.get(), "{}", ui.get_message().key);
+    let sends = setup
+        ._runtime
+        .block_on(core.file_core().scheduled_sends())
+        .unwrap();
+    assert_eq!(sends.len(), 1);
+
+    // Its copy shows in Sent only now. Another time from the Scheduled list has
+    // the same words.
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET message_id = (SELECT message_id FROM messages WHERE id = ?1)
+                 WHERE is_draft = 0",
+                [draft_id],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let row = crate::mail::MailMessage {
+        message_id: Some(draft_id),
+        ..Default::default()
+    };
+    let later = chrono::Local::now().timestamp_millis() + 7_200_000;
+    let moved = setup._runtime.block_on(core.reschedule_row(&row, later));
+    let words = moved.unwrap_err().not_queued(|error| panic!("{error}"));
+    assert_eq!(words.key, asks);
+}
+
 /// The notice of a message that may have been sent ends once its draft is
 /// open. Why one doesn't open is said, and the user counts as told only of
 /// what they could read (#1621).
