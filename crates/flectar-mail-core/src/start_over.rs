@@ -125,6 +125,7 @@ const LEFT: &[&str] = &[
     "pop3_uidls",
     "reply_reminders",
     "route_cache",
+    "sender_doubts",
     "sign_in_arrivals",
     "sign_in_holds",
     "sign_in_shares",

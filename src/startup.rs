@@ -185,6 +185,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             body_pending: true,
             body_failure: String::new(),
             sender_verification: message.sender_verification,
+            sender_doubt: None,
             // The banner waits for the message itself.
             remote_image_sender: None,
             can_unsubscribe: false,
@@ -2099,6 +2100,7 @@ mod warm_start_tests {
             body_pending: false,
             body_failure: String::new(),
             sender_verification: "domain".into(),
+            sender_doubt: None,
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,

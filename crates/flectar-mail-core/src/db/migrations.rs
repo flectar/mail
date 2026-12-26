@@ -153,6 +153,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/122_ignored_mail.sql")),
     Migration::Plain(include_str!("migrations/123_list_post.sql")),
     Migration::Plain(include_str!("migrations/124_text_readings.sql")),
+    Migration::Plain(include_str!("migrations/125_sender_doubts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -816,6 +817,7 @@ mod tests {
             "reply_reminders",
             "returned_receipts",
             "route_cache",
+            "sender_doubts",
             "sender_identities",
             "server_rule_mirrors",
             "server_rules",

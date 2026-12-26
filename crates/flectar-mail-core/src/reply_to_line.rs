@@ -452,6 +452,7 @@ mod tests {
             list_post: None,
             via: None,
             sender_verification: SenderVerification::None,
+            sender_doubt: None,
             send_state: None,
             send_error: None,
             in_spam: false,

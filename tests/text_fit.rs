@@ -23,7 +23,7 @@ use flectar_mail::{
     ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
     MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
     MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
-    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SenderWarning, SidebarRow, SidebarRowKind,
     SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
     TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
@@ -858,6 +858,7 @@ fn reset(app: &AppWindow) {
         .set_confirm_discard(false);
     app.global::<UnsavedChanges>().set_asking(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<SenderWarning>().set_shown(false);
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
     app.global::<SyncUi>().set_held_sign_ins(false);
@@ -1221,6 +1222,33 @@ fn states() -> Vec<State> {
                 reply.set_draft("Thanks, see you on Friday.".into());
             })
         },
+        state("mail unconfirmed sender", |app| {
+            let warning = app.global::<SenderWarning>();
+            warning.set_kind("unconfirmed".into());
+            warning.set_address("billing@example.com".into());
+            warning.set_spf(true);
+            warning.set_dkim(true);
+            warning.set_dmarc(true);
+            warning.set_details_open(true);
+            warning.set_shown(true);
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+        }),
+        state("mail sent through another domain", |app| {
+            let warning = app.global::<SenderWarning>();
+            warning.set_kind("through".into());
+            warning.set_through("bounces.newsletters.example.org".into());
+            warning.set_domain("mail.example.com".into());
+            warning.set_spf(true);
+            warning.set_dkim(true);
+            warning.set_dmarc(true);
+            warning.set_details_open(true);
+            warning.set_shown(true);
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+        }),
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

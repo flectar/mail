@@ -2512,6 +2512,38 @@ pub struct AttachmentMeta {
     pub inside_message: bool,
 }
 
+/// What the account's server says against the sender of a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderDoubt {
+    pub reason: DoubtReason,
+    pub failed: FailedChecks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DoubtReason {
+    /// Nothing confirms the message, or the sender's domain asks for mail
+    /// that fails its check to be quarantined or rejected.
+    Unconfirmed,
+    /// It came through this other domain, which is confirmed. Mailing lists
+    /// and newsletter services do this, and so can anyone else.
+    Through(String),
+    /// The server has a result, but not one that says who sent it.
+    Unclear,
+}
+
+/// The checks of the sender that the server says failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedChecks {
+    /// The domain doesn't let the server that sent the message send its mail.
+    pub spf: bool,
+    /// A signature on the message is wrong.
+    pub dkim: bool,
+    /// The domain of the From address didn't confirm the message.
+    pub dmarc: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetail {
@@ -2555,6 +2587,9 @@ pub struct MessageDetail {
     pub via: Option<String>,
     /// Strongest trusted sender-authentication result available to the UI.
     pub sender_verification: SenderVerification,
+    /// What the account's server says against the sender, for the line above
+    /// the message. Never of mail in Sent, drafts or mail kept on this device.
+    pub sender_doubt: Option<SenderDoubt>,
     /// Delivery state for a local draft that has been queued to send:
     /// `"queued"` while its send is still in flight, `"failed"` once a dispatch
     /// attempt errored (e.g. the account needs re-authentication, or SMTP

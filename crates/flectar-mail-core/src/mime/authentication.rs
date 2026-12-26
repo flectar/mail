@@ -29,6 +29,8 @@ pub(super) struct AuthenticationResults<'a> {
 pub(super) struct AuthenticationResult<'a> {
     method: &'a str,
     result: &'a str,
+    /// The comments right after the result, as they stand in the field.
+    pub(super) comment: &'a str,
     /// Names such as "header.from" with their values, without quotes.
     properties: Vec<(&'a str, Cow<'a, str>)>,
 }
@@ -41,7 +43,12 @@ impl AuthenticationResult<'_> {
     }
 
     pub(super) fn passed(&self, method: &str) -> bool {
-        self.is(method) && self.result.eq_ignore_ascii_case("pass")
+        self.gave(method, "pass")
+    }
+
+    /// Whether it says that `method` gave `outcome`.
+    pub(super) fn gave(&self, method: &str, outcome: &str) -> bool {
+        self.is(method) && self.result.eq_ignore_ascii_case(outcome)
     }
 
     pub(super) fn property(&self, name: &str) -> Option<&str> {
@@ -50,6 +57,25 @@ impl AuthenticationResult<'_> {
             .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_ref())
     }
+}
+
+/// Who wrote `field` by its opening alone, as [`AuthenticationResults`] has
+/// it, also when the rest doesn't read. None when the opening doesn't either.
+pub(super) fn opening(field: &str) -> Option<Option<String>> {
+    let mut reader = Reader { rest: field };
+    reader.skip_space()?;
+    let name = if reader.rest.starts_with('"') {
+        reader.quoted()?
+    } else {
+        let name = reader.name()?;
+        if reader.take('=') {
+            return Some(None);
+        }
+        name.to_owned()
+    };
+    reader.skip_space()?;
+    reader.version()?;
+    Some(Some(name))
 }
 
 impl<'a> AuthenticationResults<'a> {
@@ -199,7 +225,9 @@ impl<'a> Reader<'a> {
         if result.is_empty() || !self.at_word_end() {
             return None;
         }
+        let after = self.rest;
         self.skip_space()?;
+        let comment = &after[..after.len() - self.rest.len()];
         let mut properties: Vec<(&str, Cow<str>)> = Vec::new();
         while !self.at_clause_end() {
             let name = self.name()?;
@@ -216,6 +244,7 @@ impl<'a> Reader<'a> {
         let read = AuthenticationResult {
             method,
             result,
+            comment,
             properties,
         };
         // What a mail server was told is SPF's to report. After another

@@ -149,6 +149,9 @@ pub struct MailMessage {
     /// Empty, or the strongest receiver-reported authentication kind:
     /// domain, microsoft, bimi, or brand.
     pub sender_verification: String,
+    /// What the account's server says against its sender, for the line above
+    /// it.
+    pub sender_doubt: Option<flectar_mail_core::models::SenderDoubt>,
     /// Only a received message outside Spam can supply a domain-authenticated
     /// sender. Block status can change while the message is open.
     pub remote_image_sender: Option<flectar_mail_core::remote_images::RemoteImageRule>,
@@ -251,6 +254,7 @@ impl MailMessage {
             body_pending: false,
             body_failure: String::new(),
             sender_verification: String::new(),
+            sender_doubt: None,
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
@@ -6188,6 +6192,7 @@ fn summary_to_message(
         body_pending: true,
         body_failure: String::new(),
         sender_verification: String::new(),
+        sender_doubt: None,
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
@@ -6328,6 +6333,7 @@ fn message_summary_to_message(
         body_pending: true,
         body_failure: String::new(),
         sender_verification: String::new(),
+        sender_doubt: None,
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
@@ -6508,6 +6514,7 @@ fn detail_to_message(
             .map(|failure| failure.as_str().to_owned())
             .unwrap_or_default(),
         sender_verification: message.sender_verification.as_str().to_owned(),
+        sender_doubt: message.sender_doubt.clone(),
         // The messages a body carries come from their own senders, whom an
         // exception for this one doesn't cover.
         remote_image_sender: if message.is_draft
@@ -6816,6 +6823,7 @@ mod tests {
                 list_post: None,
                 via: None,
                 sender_verification: SenderVerification::Domain,
+                sender_doubt: None,
                 send_state: None,
                 send_error: None,
                 in_spam: false,

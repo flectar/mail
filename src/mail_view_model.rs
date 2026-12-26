@@ -163,6 +163,7 @@ pub(super) fn carry_selected_detail(
     summary.repeated_end = std::mem::take(&mut selected_detail.repeated_end);
     summary.reply_list = selected_detail.reply_list.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
+    summary.sender_doubt = selected_detail.sender_doubt.take();
     summary.body_pending = false;
 }
 
@@ -3183,6 +3184,7 @@ mod tests {
             body_pending: true,
             body_failure: String::new(),
             sender_verification: String::new(),
+            sender_doubt: None,
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,

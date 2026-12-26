@@ -1863,7 +1863,7 @@ impl StampingServer {
     }
 
     /// Whether a field naming `authserv_id` is this server's.
-    fn wrote(self, authserv_id: Option<&str>) -> bool {
+    pub(super) fn wrote(self, authserv_id: Option<&str>) -> bool {
         match self {
             Self::Gmail => authserv_id == Some("mx.google.com"),
             Self::Microsoft => matches!(authserv_id, None | Some("mx.microsoft.com")),
@@ -1922,15 +1922,25 @@ pub fn vouches(
     {
         return Ok(false);
     }
+    Ok(!is_copied(conn, account_id, stamp)?)
+}
+
+/// Whether the message of `stamp` may be one this app put in the account
+/// ([`note_copied_authentication_results`]).
+pub(super) fn is_copied(
+    conn: &Connection,
+    account_id: i64,
+    stamp: &crate::mime::AuthenticationStamp,
+) -> Result<bool> {
     let mut noted = conn.prepare_cached(
         "SELECT 1 FROM copied_authentication_results WHERE account_id = ?1 AND digest = ?2",
     )?;
     for digest in &stamp.known_by {
         if noted.exists(params![account_id, &digest[..]])? {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// `verification`, found in the topmost Authentication-Results field
@@ -2325,6 +2335,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         sender_verification: SenderVerification::from_storage(
             &row.get::<_, String>("sender_verification")?,
         ),
+        sender_doubt: match row.get::<_, Option<String>>("sender_doubt")? {
+            Some(doubt) => Some(super::parse_json_column(&doubt, 0)?),
+            None => None,
+        },
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
         in_spam: row.get("in_spam")?,
@@ -2452,6 +2466,7 @@ const SEND_STATE_COLS: &str = "
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
 fn detail_message_cols() -> String {
+    use super::sender_doubts::SHOWN_DOUBT;
     format!(
         "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
@@ -2463,7 +2478,8 @@ fn detail_message_cols() -> String {
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
     m.sender_addr AS sender_addr,
-    m.sender_verification AS sender_verification, m.is_automated AS is_automated,
+    m.sender_verification AS sender_verification, {SHOWN_DOUBT} AS sender_doubt,
+    m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')

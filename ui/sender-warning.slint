@@ -1,0 +1,114 @@
+import { Button } from "components/button.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+// What the account's server says against the sender of the open message
+// (src/sender_warning.rs).
+export global SenderWarning {
+    in property <bool> shown;
+    in property <int> message-id;
+    // "unconfirmed", "through" another domain, or "unclear".
+    in property <string> kind;
+    in property <string> address;
+    // The domain of that address, and the one the message came through.
+    in property <string> domain;
+    in property <string> through;
+    // The checks that failed.
+    in property <bool> spf;
+    in property <bool> dkim;
+    in property <bool> dmarc;
+    in-out property <bool> details-open;
+}
+
+component DetailLine inherits Text {
+    color: AppTheme.secondary;
+    font-size: TypeScale.secondary;
+    wrap: word-wrap;
+}
+
+// Above the message, like a request for a read receipt. Only a sender the
+// server couldn't confirm gets the color of a warning: mailing lists and
+// newsletter services send through other domains every day.
+export component SenderWarningBar {
+    in property <bool> compact;
+    private property <bool> warns: SenderWarning.kind == "unconfirmed";
+    private property <brush> color: root.warns ? AppTheme.destructive-text : AppTheme.body;
+    private property <string> message: SenderWarning.kind == "through"
+        ? @tr("This message was sent through {0}, not {1}.", SenderWarning.through, SenderWarning.domain)
+        : SenderWarning.kind == "unclear"
+        ? @tr("It's unclear whether {} sent this message.", SenderWarning.address)
+        : @tr("The mail server couldn't confirm that {} sent this message.", SenderWarning.address);
+    private property <length> button-height: root.compact ? 36px : 26px;
+    private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    // One line with the button beside it where it fits, as on a desktop;
+    // otherwise the text wraps and the button goes under it.
+    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - toggle.width - 8px;
+    private property <length> line-height: root.inline
+        ? (root.compact ? 44px : 32px)
+        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + 8px + root.button-height + 4px;
+
+    accessible-role: groupbox;
+    accessible-label: root.message;
+    height: root.line-height + (SenderWarning.details-open ? details.preferred-height : 0px);
+
+    label-probe := Text {
+        // With a place of its own it doesn't widen the bar to one line.
+        x: 0px;
+        visible: false;
+        text: root.message;
+        font-size: TypeScale.body;
+    }
+
+    Image {
+        x: 0px;
+        y: root.inline ? (root.line-height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
+        width: LayoutMetrics.icon-size;
+        height: LayoutMetrics.icon-size;
+        source: Icons.alert;
+        colorize: root.color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    label := Text {
+        x: root.text-left;
+        y: root.inline ? 0px : 4px;
+        width: root.inline ? parent.width - self.x - toggle.width - 8px : parent.width - self.x;
+        height: root.inline ? root.line-height : self.preferred-height;
+        text: root.message;
+        color: root.color;
+        font-size: TypeScale.body;
+        vertical-alignment: root.inline ? center : top;
+        wrap: root.inline ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+
+    toggle := Button {
+        x: root.inline ? parent.width - self.width : root.text-left;
+        y: root.inline ? (root.line-height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
+        width: max(96px, self.content-width);
+        height: root.button-height;
+        text: @tr("Details");
+        accessible-expandable: true;
+        accessible-expanded: SenderWarning.details-open;
+        has-icon: true;
+        icon: SenderWarning.details-open ? Icons.chevron-up : Icons.chevron-down;
+        clicked => { SenderWarning.details-open = !SenderWarning.details-open; }
+    }
+
+    details := VerticalLayout {
+        visible: SenderWarning.details-open;
+        x: root.text-left;
+        y: root.line-height;
+        width: parent.width - self.x;
+        height: self.preferred-height;
+        padding-bottom: 8px;
+        spacing: 4px;
+
+        if SenderWarning.dmarc : DetailLine { text: @tr("DMARC: the sender's domain doesn't confirm this message."); }
+        if SenderWarning.dkim : DetailLine { text: @tr("DKIM: a signature on the message doesn't match it."); }
+        if SenderWarning.spf : DetailLine { text: @tr("SPF: the server that sent the message isn't on its domain's list."); }
+        DetailLine { text: @tr("Mailing lists, forwarding and newsletter services can cause this. If in doubt, ask the sender another way."); }
+    }
+}

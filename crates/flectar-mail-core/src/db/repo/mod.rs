@@ -35,6 +35,7 @@ pub mod returned_receipts;
 pub mod rights;
 pub mod rules;
 pub mod search;
+pub mod sender_doubts;
 pub mod sender_identities;
 pub mod sent_drafts;
 pub mod server_rules;

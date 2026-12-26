@@ -200,6 +200,7 @@ mod saved_searches;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
+mod sender_warning;
 mod server_search;
 mod settings_controller;
 mod shared_mailboxes;

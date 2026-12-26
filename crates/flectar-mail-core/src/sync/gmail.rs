@@ -2805,6 +2805,7 @@ async fn store_resources(
                     id
                 };
 
+                repo::sender_doubts::note(&tx, local_message_id, &resource.headers)?;
                 label_map.file(&tx, local_message_id, &label_set)?;
                 repo::search::index_message(&tx, local_message_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.

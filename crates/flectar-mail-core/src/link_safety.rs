@@ -97,6 +97,15 @@ pub fn shown_email(address: &str) -> String {
     if local.is_empty() || domain.is_empty() || domain.starts_with('[') {
         return trimmed.to_owned();
     }
+    match shown_domain(domain) {
+        Some(shown) => format!("{local}@{shown}"),
+        None => trimmed.to_owned(),
+    }
+}
+
+/// `domain` as [`shown_email`] shows an address's, or None when IDNA rejects
+/// it.
+pub fn shown_domain(domain: &str) -> Option<String> {
     let (domain_body, trailing_dot) = match domain.strip_suffix('.') {
         Some(rest) if !rest.is_empty() => (rest, "."),
         _ => (domain, ""),
@@ -107,10 +116,8 @@ pub fn shown_email(address: &str) -> String {
         Hyphens::Allow,
         |label, tld, _| reads_as_itself(label, tld),
     );
-    if result.is_err() {
-        return trimmed.to_owned();
-    }
-    format!("{local}@{shown}{trailing_dot}")
+    result.ok()?;
+    Some(format!("{shown}{trailing_dot}"))
 }
 
 /// Whether `name`, as it was written, stands for a person. One that shows

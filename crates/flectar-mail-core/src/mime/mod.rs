@@ -2,7 +2,7 @@
 //! message construction (mail-builder).
 
 use crate::error::{CoreError, Result};
-use crate::models::{Address, Importance, SenderVerification};
+use crate::models::{Address, Importance, SenderDoubt, SenderVerification};
 use authentication::{AuthenticationResult, AuthenticationResults};
 use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
@@ -16,6 +16,7 @@ mod html_text;
 pub mod msg;
 mod nesting;
 mod rtf;
+mod sender_doubt;
 mod seven_bit;
 mod text_encoding;
 pub mod tnef;
@@ -86,6 +87,9 @@ pub struct ParsedHeaders {
     /// Strongest authentication result in the topmost Authentication-Results
     /// field, whoever wrote it.
     pub sender_verification: SenderVerification,
+    /// What that field says against the sender. It counts only once
+    /// `repo::sender_doubts` finds that the account's server wrote it.
+    pub sender_doubt: Option<SenderDoubt>,
     /// That field, which counts only once `repo::messages::vouches` finds
     /// that the account's server wrote it.
     pub authentication_stamp: Option<AuthenticationStamp>,
@@ -115,6 +119,9 @@ pub struct AuthenticationStamp {
     /// Microsoft's servers long wrote theirs, and empty, which names no
     /// server, when the field doesn't read.
     pub authserv_id: Option<String>,
+    /// The same by the field's opening alone, for a field that doesn't read
+    /// to its end. None when the opening doesn't read.
+    pub opens_as: Option<Option<String>>,
     /// What to note when this app puts the message in an account, to know the
     /// field again there: SHA-256 digests of the field, without comments or
     /// whitespace, together with the Message-ID, together with the Date, and
@@ -4111,7 +4118,8 @@ fn authentication_stamp(
     read: Option<&AuthenticationResults>,
 ) -> Option<AuthenticationStamp> {
     use sha2::Digest as _;
-    let field = without_comments(field);
+    let value = field;
+    let field = without_comments(value);
     // Without whitespace or case, a server that refolds the field on its way
     // into an account leaves it the same.
     let mut normalized: Vec<u8> = field
@@ -4146,6 +4154,8 @@ fn authentication_stamp(
             Some(read) => read.authserv_id.as_deref().map(str::to_ascii_lowercase),
             None => Some(String::new()),
         },
+        opens_as: authentication::opening(value)
+            .map(|name| name.map(|name| name.to_ascii_lowercase())),
         as_copied,
         known_by,
     })
@@ -4480,7 +4490,11 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let field = topmost_authentication_results(msg);
     let read = AuthenticationResults::read(&field);
     let authentication_stamp = authentication_stamp(msg, &field, read.as_ref());
-    let sender_verification = sender_verification(&read.unwrap_or_default().results, from.as_ref());
+    let results = read.as_ref().map_or(&[][..], |read| &read.results[..]);
+    let sender_verification = sender_verification(results, from.as_ref());
+    let from_domain = from.as_ref().map_or("", |from| domain_of(&from.email));
+    let sender_doubt =
+        sender_doubt::sender_doubt(&field, read.as_ref(), from_domain, sender_verification);
     let (receipt_to, receipt_confirm) = receipt_request(msg);
 
     // multipart/report is the DSN/MDN envelope: bounces and read receipts.
@@ -4557,6 +4571,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_post: raw_header(msg, "List-Post").and_then(|raw| list_post(&raw)),
         via,
         sender_verification,
+        sender_doubt,
         authentication_stamp,
         receipt_to,
         receipt_confirm,
