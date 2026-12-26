@@ -127,6 +127,21 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
         self.surface_impl.fetch()
     }
 
+    /// Gives memory back to the system that only the next frames need. What the window shows
+    /// stays, and the next frame still finds the last one in its buffer. Call it when no frame
+    /// was drawn for a while.
+    ///
+    /// Returns whether the next frame takes such memory again, which makes another call after it
+    /// worthwhile.
+    ///
+    /// ## Platform Dependent Behavior
+    ///
+    /// On Wayland on Linux, this gives back the pages of the buffer that isn't shown, and those a
+    /// larger window left. Elsewhere it does nothing.
+    pub fn release_spare_memory(&mut self) -> bool {
+        self.surface_impl.release_spare_memory()
+    }
+
     /// Return a [`Buffer`] that the next frame should be rendered into. The size must
     /// be set with [`Surface::resize`] first. The initial contents of the buffer may be zeroed, or
     /// may contain a previous frame. Call [`Buffer::age`] to determine this.

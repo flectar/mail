@@ -318,6 +318,7 @@ fn register_desktop_events(app: &AppWindow) {
             crate::look::apple::sidebar::before_frame(&app);
             // Work waiting for this frame runs once it is drawn.
             crate::next_frame::redraw();
+            crate::spare_frames::drawn();
         } else {
             crate::memory::release_free_heap_when_idle();
         }
