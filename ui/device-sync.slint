@@ -122,6 +122,7 @@ export global SyncUi {
     // "joined", "declined", "expired", "not-found" (the code or recovery
     // code matches nothing), "failed", or from the scanner "camera" (no
     // access), "scanner" (it didn't start) or "no-code" (none in the picture).
+    // "scanning" is another try after the last two.
     in property <string> pairing-stage;
     in property <image> pairing-qr;
     in property <bool> pairing-has-qr;
@@ -1304,9 +1305,9 @@ export component InviteDeviceDialog inherits SyncModal {
         : @tr("Add a device");
     dismissed => { root.closed(); }
 
-    if SyncUi.pairing-stage == "" || SyncUi.pairing-stage == "starting" || SyncUi.pairing-stage == "connecting" : Text {
+    if SyncUi.pairing-stage == "" || SyncUi.pairing-stage == "starting" || SyncUi.pairing-stage == "connecting" || SyncUi.pairing-stage == "scanning" : Text {
         // Connecting once this device has scanned the other one's code.
-        text: SyncUi.pairing-stage == "connecting" ? @tr("Connecting…") : @tr("Getting a code…");
+        text: SyncUi.pairing-stage == "connecting" ? @tr("Connecting…") : SyncUi.pairing-stage == "scanning" ? SyncUi.scan-hint : @tr("Getting a code…");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1379,6 +1380,7 @@ export component InviteDeviceDialog inherits SyncModal {
             preferred-width: 160px;
             height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
+            enabled: !SyncUi.busy;
             clicked => {
                 root.with-code = false;
                 SyncUi.scan();
@@ -1398,6 +1400,7 @@ export component InviteDeviceDialog inherits SyncModal {
     invite-answers := FormAnswers {
         private property <bool> asked: SyncUi.pairing-stage == "request";
         private property <bool> added: SyncUi.pairing-stage == "added";
+        private property <bool> scans-again: SyncUi.can-scan && (SyncUi.pairing-stage == "no-code" || SyncUi.pairing-stage == "scanner");
 
         above: 14px;
         below: 22px;
@@ -1406,8 +1409,9 @@ export component InviteDeviceDialog inherits SyncModal {
         button-height: LayoutMetrics.small-control-height;
         cancel-label: self.asked ? @tr("Decline") : self.added ? "" : root.ended ? @tr("Close") : @tr("Cancel");
         cancel-room: 110px;
-        confirm-label: self.asked ? @tr("Add device") : self.added ? @tr("Close") : "";
-        confirm-room: self.asked ? 130px : 110px;
+        confirm-label: self.asked ? @tr("Add device") : self.added ? @tr("Close") : self.scans-again ? @tr("Scan QR code") : "";
+        confirm-room: self.added ? 110px : 130px;
+        can-confirm: !self.scans-again || !SyncUi.busy;
         cancelled => {
             if self.asked {
                 SyncUi.decline();
@@ -1418,6 +1422,8 @@ export component InviteDeviceDialog inherits SyncModal {
         confirmed => {
             if self.asked {
                 SyncUi.accept();
+            } else if self.scans-again {
+                SyncUi.scan();
             } else {
                 root.closed();
             }
@@ -1428,6 +1434,7 @@ export component InviteDeviceDialog inherits SyncModal {
             width: max(130px, self.content-width);
             height: invite-answers.row-height;
             text: @tr("Scan QR code");
+            enabled: !SyncUi.busy;
             clicked => {
                 root.with-code = false;
                 SyncUi.scan();
@@ -1470,6 +1477,13 @@ export component JoinDeviceDialog inherits SyncModal {
     // Connecting removes the field and the Connect button.
     changed typing => {
         if !root.typing {
+            root.take-focus();
+        }
+    }
+    // A scan that found nothing can be tried again, which removes its button.
+    private property <bool> scans-again: SyncUi.can-scan && (SyncUi.pairing-stage == "no-code" || SyncUi.pairing-stage == "scanner");
+    changed scans-again => {
+        if !root.scans-again {
             root.take-focus();
         }
     }
@@ -1615,13 +1629,15 @@ export component JoinDeviceDialog inherits SyncModal {
         button-height: LayoutMetrics.small-control-height;
         cancel-label: self.joined ? "" : @tr("Cancel");
         cancel-room: 110px;
-        confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : "";
-        confirm-room: self.joined ? 110px : 120px;
-        can-confirm: self.joined || (!SyncUi.busy && (root.composing || (self.asks-code ? root.code : root.words) != ""));
+        confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : root.scans-again ? @tr("Scan QR code") : "";
+        confirm-room: self.joined ? 110px : root.scans-again ? 130px : 120px;
+        can-confirm: self.joined || (!SyncUi.busy && (root.scans-again || root.composing || (self.asks-code ? root.code : root.words) != ""));
         cancelled => { root.closed(); }
         confirmed => {
             if self.joined {
                 root.closed();
+            } else if root.scans-again {
+                SyncUi.scan();
             } else if self.asks-code {
                 SyncUi.join-with-code(root.code);
             } else {

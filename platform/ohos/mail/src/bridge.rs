@@ -803,10 +803,9 @@ pub(super) unsafe extern "C" fn find_qr_code(
 /// for a picture the system couldn't decode.
 #[cfg(not(feature = "scan-kit"))]
 fn finish_scan(id: i64, picture: Option<super::qr::Picture>) {
-    // The search must not take the scan's answer with it if it ever panics on
-    // a picture.
-    let code = std::panic::catch_unwind(|| picture.and_then(|picture| picture.code()));
-    let code = code.ok().flatten();
+    // The scan's request goes when it is answered or waited too long.
+    let waits = || pending().lock().is_ok_and(|map| map.contains_key(&id));
+    let code = picture.and_then(|picture| picture.code(waits));
     slint_ohos_backend::ohos_info!("mail: QR code found: {}", code.is_some());
     finish(
         id,
