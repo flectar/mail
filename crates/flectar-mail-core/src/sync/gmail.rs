@@ -1270,6 +1270,27 @@ fn network_error(error: reqwest::Error) -> CoreError {
 /// Why Gmail answers a 403 when the domain's administrator turned the app or
 /// Gmail off, which trying again doesn't change.
 const DOMAIN_POLICY: &str = "domainPolicy";
+const DOMAIN_POLICY_NOTE: &str = " (domainPolicy)";
+
+/// What stands for Gmail's words when neither it nor its status has any.
+const NO_WORDS: &str = "Gmail request failed";
+
+/// Gmail's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    let answer = reason.strip_prefix("Gmail ")?;
+    let answer = answer.strip_prefix("batch ").unwrap_or(answer);
+    let (status, words) = answer.split_once(": ")?;
+    status.get(..3)?.parse::<u16>().ok()?;
+    let words = words
+        .strip_suffix(DOMAIN_POLICY_NOTE)
+        .unwrap_or(words)
+        .trim();
+    // Without words the status stands in for them.
+    let own =
+        words.is_empty() || words == status || status.get(4..) == Some(words) || words == NO_WORDS;
+    Some((!own).then_some(words))
+}
 
 async fn google_json(response: reqwest::Response) -> Result<Value> {
     let status = response.status();
@@ -1290,7 +1311,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     let message = value
         .pointer("/error/message")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Gmail request failed"));
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or(NO_WORDS));
     if let Some(limit) = google_limit(status, reason, message, named_wait) {
         return Err(limit);
     }
@@ -1311,7 +1332,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     }
     if reason == DOMAIN_POLICY {
         return Err(CoreError::Other(format!(
-            "Gmail {status}: {message} ({reason})"
+            "Gmail {status}: {message}{DOMAIN_POLICY_NOTE}"
         )));
     }
     Err(CoreError::Other(format!("Gmail {status}: {message}")))
@@ -5496,7 +5517,7 @@ async fn settle(
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
         }
-        crate::queue::fail_action(ctx, action, message.clone()).await?;
+        crate::queue::fail_action(ctx, action, &error).await?;
     }
     if let Some(first) = again.first() {
         // At one time, to go out together again.

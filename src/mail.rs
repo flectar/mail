@@ -3998,11 +3998,11 @@ impl CoreMailSource {
     }
 
     /// Take back the actions of one gesture. False when none could be.
-    pub async fn undo_actions(&self, action_ids: Vec<i64>) -> Result<bool, String> {
-        self.core
-            .undo_actions(action_ids)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn undo_actions(
+        &self,
+        action_ids: Vec<i64>,
+    ) -> flectar_mail_core::error::Result<bool> {
+        self.core.undo_actions(action_ids).await
     }
 
     pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<Acted, String> {

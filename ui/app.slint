@@ -27,6 +27,7 @@ export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
 export { CertificateTrust, CertificatePathEnd, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
 export { OlderEncryption } from "older-encryption.slint";
+export { AccountFormStatus } from "account-form-status.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -947,6 +948,10 @@ export global I18n {
     ui-message-actions(key, argument, second-argument, third-argument) => {
         if (key == "Message action completed.") { return @tr("Message action completed."); }
         if (key == "Permanent deletion queued. Mail will disappear after the server confirms.") { return @tr("Permanent deletion queued. Mail will disappear after the server confirms."); }
+        if (key == "The mail server didn't make the change. It said: {}") { return @tr("The mail server didn't make the change. It said: {}", argument); }
+        if (key == "The mail server didn't make the change.") { return @tr("The mail server didn't make the change."); }
+        if (key == "The mail server didn't answer, so the change may not have been made. Try again later.") { return @tr("The mail server didn't answer, so the change may not have been made. Try again later."); }
+        if (key == "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.") { return @tr("Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it."); }
         if (key == "Message action failed: {}") { return @tr("Message action failed: {}", argument); }
         if (key == "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.") { return @tr("Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again."); }
         if (key == "Message action failed: message is no longer available") { return @tr("Message action failed: message is no longer available"); }
@@ -1003,6 +1008,7 @@ export global I18n {
         if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "This can no longer be undone.") { return @tr("This can no longer be undone."); }
+        if (key == "Could not undo. The mail was moved or deleted in the meantime.") { return @tr("Could not undo. The mail was moved or deleted in the meantime."); }
         if (key == "Could not undo: {}") { return @tr("Could not undo: {}", argument); }
         if (key == "This message names no way to unsubscribe.") { return @tr("This message names no way to unsubscribe."); }
         if (key == "Could not unsubscribe: {}") { return @tr("Could not unsubscribe: {}", argument); }

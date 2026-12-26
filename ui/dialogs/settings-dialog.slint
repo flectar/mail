@@ -34,6 +34,7 @@ import { ReadReceipts } from "../read-receipts.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
+import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
@@ -731,6 +732,9 @@ export component SettingsDialog inherits Rectangle {
     // this device has none yet, as after a restore.
     private property <bool> keeps_account_password: false;
     private property <bool> show_account_status: false;
+    private property <int> certificate_imports: AccountFormStatus.imports;
+    changed certificate_imports => { root.show_account_status = true; }
+    private property <bool> shows_success: AccountFormStatus.good && !root.account_setup_in_progress;
     in-out property <bool> delete_data_confirmation: false;
     in-out property <bool> delete_account_confirmation: false;
     in-out property <int> delete_account_id: -1;
@@ -6177,7 +6181,10 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
 
-                        if root.show_account_status && root.sync_status != "" : Rectangle {
+                        if root.show_account_status && root.sync_status != "" && root.shows_success : AccountFormSuccess {
+                            text: root.sync_status;
+                        }
+                        if root.show_account_status && root.sync_status != "" && !root.shows_success : Rectangle {
                             height: max(36px, account-status.preferred-height + 16px);
                             background: root.account_setup_in_progress ? root.accent-soft : AppTheme.destructive.transparentize(0.9);
                             border-radius: LayoutMetrics.corner-radius;
