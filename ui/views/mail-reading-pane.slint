@@ -4040,6 +4040,7 @@ export component MailReadingPane inherits FocusScope {
                                 QuickReplyCard {
                                     init => { root.writing-reply = false; }
                                     changed writing => { root.writing-reply = self.writing; }
+                                    left => { root.focus-content(); }
                                 }
                             }
                         }

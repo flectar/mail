@@ -7313,6 +7313,7 @@ msgid "Save signature"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr ""
 
@@ -7512,6 +7513,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
@@ -7519,6 +7521,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
@@ -7558,6 +7561,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr ""
 
@@ -16133,6 +16137,11 @@ msgid "Your reply"
 msgstr ""
 
 #: ui/quick-reply.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr ""
+
+#: ui/quick-reply.slint
 msgid "Write a reply"
 msgstr ""
 
@@ -17574,10 +17583,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reminds you {}"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

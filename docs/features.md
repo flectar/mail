@@ -1559,11 +1559,18 @@ when you open it again, and can't be sent without them unless you remove them.
 
 With **Reply under the open message** on in Settings → General → Composing,
 **Your reply** under the message takes a short answer without opening the
-composer first, in a window with room for it. **Send** and **Schedule send**
-there hand it to the composer, which quotes the original, adds the signature and
-makes its usual checks, and which stays open when something keeps the reply from
-going out. What you write there waits with its message while you read others,
-until you quit Flectar Mail.
+composer first, in a window with room for it. It is a reply like any other: it
+quotes the original, gets the signature, and makes the usual checks when you
+press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+something keeps the reply from going out, and for **Schedule send**. Choose
+**Reply all** above the field to answer everyone, or the button beside it to go
+on in the composer with what you wrote. Escape leaves the field and keeps the
+text.
+
+What you write there is kept like a message in the composer. When you open
+another message, close the window or quit, it goes to Drafts, and **Continue
+editing** under the message opens it again. Windows that show the same message
+show the same reply.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
