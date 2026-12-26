@@ -1,8 +1,9 @@
 //! Translating messages through a service the user sets up (#240): DeepL,
-//! LibreTranslate or any server that speaks the OpenAI chat API, local
-//! models included. Nothing leaves the device until the user picks a service
-//! and asks for a translation, or asks for a language to be translated
-//! always. Translations stay on the device for some days and out of search.
+//! Microsoft Translator, LibreTranslate or any server that speaks the OpenAI
+//! chat API, local models included. Nothing leaves the device until the user
+//! picks a service and asks for a translation, or asks for a language to be
+//! translated always. Translations stay on the device for some days and out
+//! of search.
 //!
 //! The reader offers to translate a message whose language, found on the
 //! device, isn't one the user reads, as Gmail, Outlook and Firefox do, and
@@ -34,6 +35,7 @@ mod text;
 
 /// The services, as `TranslationSettings::service` names them.
 pub const DEEPL: &str = "deepl";
+pub const MICROSOFT: &str = "microsoft";
 pub const LIBRETRANSLATE: &str = "libretranslate";
 pub const MODEL: &str = "model";
 
@@ -186,6 +188,7 @@ pub enum LanguageChoice {
 fn key_slot(service: &str) -> Result<KeySlot> {
     match service {
         DEEPL => Ok(KeySlot::DeeplKey),
+        MICROSOFT => Ok(KeySlot::MicrosoftTranslateKey),
         LIBRETRANSLATE => Ok(KeySlot::LibreTranslateKey),
         // A model is the AI server's, with its key.
         MODEL => Ok(KeySlot::AiApiKey),
@@ -247,6 +250,8 @@ fn parts(tag: &str) -> (String, Option<String>, Option<String>) {
 /// service's own list when there is one: the same tag, else the same
 /// language and script or region, else the language. DeepL needs a variant
 /// of English and Portuguese, LibreTranslate and DeepL a script of Chinese.
+/// Microsoft's "ku" is Central Kurdish, in Arabic letters, and "kmr" the
+/// Northern one, in Latin letters.
 fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String {
     let (primary, script, region) = parts(wanted);
     let traditional =
@@ -273,6 +278,22 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
                 "pt-BR".to_owned()
             }
         }
+        (Service::Microsoft { .. }, "pt") => {
+            if matches!(
+                region.as_deref(),
+                Some("PT" | "AO" | "MZ" | "CV" | "GW" | "ST" | "TL" | "MO")
+            ) {
+                "pt-PT".to_owned()
+            } else {
+                "pt".to_owned()
+            }
+        }
+        (Service::Microsoft { .. }, "ckb") => "ku".to_owned(),
+        (Service::Microsoft { .. }, "ku") => {
+            let central = script.as_deref() == Some("arab")
+                || (script.is_none() && matches!(region.as_deref(), Some("IQ" | "IR")));
+            if central { "ku" } else { "kmr" }.to_owned()
+        }
         (Service::LibreTranslate { .. }, "pt") if region.as_deref() == Some("BR") => {
             "pt-BR".to_owned()
         }
@@ -289,7 +310,18 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
             .find(|target| target.code.eq_ignore_ascii_case(code))
             .map(|target| target.code.clone())
     };
+    let same_script = || {
+        script.as_ref()?;
+        targets
+            .iter()
+            .find(|target| {
+                let (language, written, _) = parts(&target.code);
+                language == primary && written == script
+            })
+            .map(|target| target.code.clone())
+    };
     same(wanted.trim())
+        .or_else(same_script)
         .or_else(|| same(&fixed))
         .or_else(|| same(&primary))
         .or_else(|| {
@@ -474,7 +506,7 @@ async fn translate_html(
         .filter(|((piece, _), _)| !matches!(piece.slot, Slot::Run(run) if misfits.contains(&run)))
         .map(|((piece, text), left_out)| (piece, text, *left_out));
     let partial = partial(used)?;
-    let direction = if detect::right_to_left(target) {
+    let direction = if service.right_to_left(target) {
         "rtl"
     } else {
         "ltr"
@@ -702,6 +734,13 @@ impl Core {
                 }
                 Ok(Service::deepl(key))
             }
+            MICROSOFT => {
+                let key = key(KeySlot::MicrosoftTranslateKey).await?;
+                if key.trim().is_empty() {
+                    return Err(not_set_up());
+                }
+                Ok(Service::microsoft(key, settings.microsoft_region.clone()))
+            }
             LIBRETRANSLATE if !settings.libretranslate_url.trim().is_empty() => {
                 Ok(Service::LibreTranslate {
                     url: settings.libretranslate_url.trim().to_owned(),
@@ -716,6 +755,13 @@ impl Core {
             }),
             _ => Err(not_set_up()),
         }
+    }
+
+    /// Checks that the set-up translation service accepts its address and key.
+    pub async fn check_translation_service(&self) -> Result<()> {
+        let (_, service) = self.translation_setup().await?;
+        service.check().await?;
+        Ok(())
     }
 
     /// The languages the set-up service translates into.
@@ -779,7 +825,7 @@ impl Core {
         };
         let target = service_target(&service, &wanted, &targets);
         let id = service.id();
-        let right_to_left = detect::right_to_left(&target);
+        let right_to_left = service.right_to_left(&target);
         let lookup = (target.clone(), id.clone());
         let found = self
             .db
@@ -817,6 +863,7 @@ impl Core {
         if whole.is_some_and(|language| language == detect::primary(&target)) {
             return Err(TranslationError::SameLanguage.into());
         }
+        let service = service.seeming(detected, &targets);
         let work = (format!("message {message_id}"), target.clone(), id.clone());
         let progress = begin(&work);
         let (html, text, source, partial) = match (html_body, text_body) {

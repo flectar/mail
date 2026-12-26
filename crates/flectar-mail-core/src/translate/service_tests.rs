@@ -948,3 +948,382 @@ async fn a_text_over_deepls_limit_goes_out_in_parts() {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|it| it.body.len() <= 128 * 1024));
 }
+
+#[tokio::test]
+async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
+    let (origin, requests) = server(|_, request| {
+        let items = request.json().as_array().unwrap().clone();
+        ok(Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "detectedLanguage": { "language": "de", "score": 1.0 },
+                        "translations": [{ "text": item["Text"].as_str().unwrap().to_uppercase(), "to": "en" }],
+                    })
+                })
+                .collect(),
+        ))
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-secret".into(),
+        region: "japanwest".into(),
+        seems: "de".into(),
+        base: origin.clone(),
+    };
+    assert!(service.keeps_tags());
+    let out = service
+        .translate(&pieces(&["Hallo <g1>Welt</g1>"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO <G1>WELT</G1>"]);
+    assert_eq!(out.source.as_deref(), Some("de"));
+
+    let global = Service::Microsoft {
+        key: "m-global".into(),
+        region: String::new(),
+        seems: String::new(),
+        base: origin,
+    };
+    let _ = global
+        .translate(&pieces(&["Hallo"]), "zh-Hans", "Simplified Chinese", "")
+        .await
+        .unwrap();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(
+        requests[0].target,
+        "/translate?api-version=3.0&to=en&textType=html&suggestedFrom=de"
+    );
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-secret");
+    assert_eq!(
+        requests[0].headers["ocp-apim-subscription-region"],
+        "japanwest"
+    );
+    assert_eq!(
+        requests[1].target,
+        "/translate?api-version=3.0&to=zh-Hans&textType=html"
+    );
+    assert_eq!(requests[1].headers["ocp-apim-subscription-key"], "m-global");
+    assert!(
+        !requests[1]
+            .headers
+            .contains_key("ocp-apim-subscription-region")
+    );
+}
+
+/// The languages Microsoft lists with `"dir": "rtl"`.
+#[test]
+fn microsoft_s_right_to_left_languages_are_known() {
+    let microsoft = Service::microsoft("k".into(), String::new());
+    for code in [
+        "ar", "dv", "fa", "he", "ks", "ku", "prs", "ps", "sd", "ug", "ur",
+    ] {
+        assert!(microsoft.right_to_left(code), "{code}");
+    }
+    assert!(!microsoft.right_to_left("kmr"));
+    assert!(!Service::deepl("k".into()).right_to_left("ku"));
+}
+
+#[test]
+fn a_microsoft_region_may_be_written_as_the_portal_shows_it() {
+    for (written, sent) in [
+        ("eastus", "eastus"),
+        (" East US ", "eastus"),
+        ("West Europe", "westeurope"),
+        ("Global", ""),
+        ("", ""),
+    ] {
+        let Service::Microsoft { region, .. } = Service::microsoft("k".into(), written.into())
+        else {
+            unreachable!()
+        };
+        assert_eq!(region, sent, "{written}");
+    }
+}
+
+#[tokio::test]
+async fn microsoft_isn_t_asked_with_a_region_that_can_t_be_one() {
+    let (origin, requests) = server(|_, _| ok(json!([]))).await;
+    for written in ["east-us", "https://portal.azure.com", "östlich", "東日本"] {
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: written.into(),
+            seems: String::new(),
+            base: origin.clone(),
+        };
+        let refused = Err(TranslationError::KeyRefused);
+        assert_eq!(service.check().await, refused, "{written}");
+        let translated = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(translated.map(|_| ()), refused, "{written}");
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_service_is_asked_with_a_key_that_can_t_be_one() {
+    let (origin, requests) = server(|_, _| (401, Vec::new(), "{}".to_owned())).await;
+    let services = |key: &str| {
+        [
+            Service::DeepL {
+                key: key.into(),
+                base: origin.clone(),
+            },
+            Service::Microsoft {
+                key: key.into(),
+                region: String::new(),
+                seems: String::new(),
+                base: origin.clone(),
+            },
+            Service::Model {
+                url: origin.clone(),
+                model: "m".into(),
+                key: key.into(),
+            },
+        ]
+    };
+    for key in ["one\ntwo", "\u{201c}key\u{201d}", "ключ", "one two"] {
+        for service in services(key) {
+            let got = service
+                .translate(&pieces(&["Hallo"]), "en", "English", "")
+                .await;
+            let refused = Err(TranslationError::KeyRefused);
+            assert_eq!(got.map(|_| ()), refused, "{key:?} {}", service.id());
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    // White space around it doesn't count, and every sign on a keyboard may
+    // be in one.
+    for service in services(" a-B_9.~+/=:fx!\n") {
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.map(|_| ()), Err(TranslationError::KeyRefused));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// Microsoft reads the texts as HTML, where `<x1/>` only opens a tag, and
+/// 120 of them would be one inside the other.
+#[tokio::test]
+async fn microsoft_gets_every_tag_closed_and_may_answer_in_either_form() {
+    let lines: String = (1..=120).map(|n| format!("Zeile {n}<x{n}/>")).collect();
+    for (closed, spaced) in [(true, false), (false, false), (true, true)] {
+        let (origin, requests) = server(move |_, request| {
+            let sent = request.json()[0]["Text"].as_str().unwrap().to_owned();
+            let text = match (closed, spaced) {
+                (true, false) => sent,
+                (true, true) => sent.replace("></x", " > </X"),
+                (false, _) => (1..=120).fold(sent, |text, n| {
+                    text.replace(&format!("<x{n}></x{n}>"), &format!("<x{n}/>"))
+                }),
+            };
+            ok(json!([{ "translations": [{ "text": text, "to": "en" }] }]))
+        })
+        .await;
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: origin,
+        };
+        let text = format!("Tom &amp; <g121>{lines}</g121>");
+        let out = service
+            .translate(&pieces(&[&text]), "en", "English", "")
+            .await
+            .unwrap();
+        // The space it put inside a tag comes after it.
+        let space = if spaced { " " } else { "" };
+        assert_eq!(out.texts, [text.replace("/>", &format!("/>{space}"))]);
+
+        let sent = requests.lock().unwrap()[0].json()[0]["Text"].clone();
+        let sent = sent.as_str().unwrap();
+        assert!(!sent.contains("/>"), "{sent}");
+        let (mut open, mut deepest) = (0, 0);
+        for (at, _) in sent.match_indices('<') {
+            open = if sent[at..].starts_with("</") {
+                open - 1
+            } else {
+                open + 1
+            };
+            deepest = deepest.max(open);
+        }
+        assert_eq!((open, deepest), (0, 2), "the breaks are inside g121 only");
+    }
+}
+
+/// A greeting alone is often taken for another language.
+#[tokio::test]
+async fn the_language_of_most_of_the_text_counts() {
+    let long = "Der Bericht ist fertig und liegt im gemeinsamen Ordner. ".repeat(3);
+    let mut texts = vec!["Hallo Anna"; 60];
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    let language = |text: &Value| {
+        if text.as_str().unwrap().starts_with("Hallo") {
+            "fi"
+        } else {
+            "de"
+        }
+    };
+    let (deepl, _) = server(move |_, request| {
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({
+            "detected_source_language": language(text),
+            "text": text,
+        })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let (microsoft, _) = server(move |_, request| {
+        let texts = request.json().as_array().unwrap().clone();
+        ok(texts
+            .iter()
+            .map(|item| {
+                json!({
+                    "detectedLanguage": { "language": language(&item["Text"]), "score": 1.0 },
+                    "translations": [{ "text": item["Text"], "to": "en" }],
+                })
+            })
+            .collect())
+    })
+    .await;
+    for service in [
+        Service::DeepL {
+            key: "k".into(),
+            base: deepl,
+        },
+        Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: microsoft,
+        },
+    ] {
+        let out = service
+            .translate(&pieces(&texts), "en", "English", "")
+            .await
+            .unwrap();
+        assert_eq!(out.source.as_deref(), Some("de"), "{}", service.id());
+    }
+}
+
+/// Microsoft refuses a language it doesn't have.
+#[test]
+fn microsoft_is_told_only_of_languages_it_has() {
+    let targets = ["de", "sr-Cyrl", "sr-Latn", "zh-Hans", "zh-Hant"].map(|code| Target {
+        code: code.into(),
+        name: String::new(),
+    });
+    for (language, told) in [
+        (Some("de"), "de"),
+        (Some("sr"), "sr-Cyrl"),
+        (Some("zh"), "zh-Hans"),
+        (Some("la"), ""),
+        (None, ""),
+    ] {
+        let service = Service::microsoft("k".into(), String::new());
+        let Service::Microsoft { seems, .. } = service.seeming(language, &targets) else {
+            unreachable!()
+        };
+        assert_eq!(seems, told, "{language:?}");
+    }
+}
+
+#[tokio::test]
+async fn microsoft_check_verifies_key_via_detect_and_fetches_languages() {
+    let (origin, requests) = server(|_, request| {
+        if request.target == "/detect?api-version=3.0" {
+            ok(json!([{ "language": "en", "score": 1.0, "isTranslationSupported": true }]))
+        } else if request.target == "/languages?api-version=3.0&scope=translation" {
+            ok(json!({
+                "translation": {
+                    "zh-Hans": { "name": "Chinese Simplified", "dir": "ltr" },
+                    "de": { "name": "German", "dir": "ltr" },
+                    "en": { "name": "English", "dir": "ltr" },
+                }
+            }))
+        } else {
+            (404, Vec::new(), "{}".to_owned())
+        }
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-key".into(),
+        region: "eastus".into(),
+        seems: String::new(),
+        base: origin,
+    };
+    service.check().await.unwrap();
+    let targets = service.targets().await.unwrap();
+    let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
+    assert_eq!(codes, ["de", "en", "zh-Hans"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/detect?api-version=3.0");
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-key");
+    assert_eq!(
+        requests[0].headers["ocp-apim-subscription-region"],
+        "eastus"
+    );
+}
+
+#[tokio::test]
+async fn microsoft_errors_say_what_happened() {
+    for (status, body, error) in [
+        (
+            401,
+            json!({ "error": { "code": 401001, "message": "The request is not authorized." } }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            json!({ "error": { "code": 403001, "message": "The subscription has exceeded its free quota." } }),
+            TranslationError::QuotaUsed,
+        ),
+        (
+            403,
+            json!({ "error": { "code": 403000, "message": "The operation is not allowed." } }),
+            TranslationError::Service("The operation is not allowed.".into()),
+        ),
+        (
+            403,
+            json!({ "error": { "code": "AccessDenied", "message": "Access denied by the network rules." } }),
+            TranslationError::Service("Access denied by the network rules.".into()),
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400050, "message": "The input text is too long." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400077, "message": "The maximum request size has been exceeded." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400036, "message": "The target language is not valid." } }),
+            TranslationError::Service("The target language is not valid.".into()),
+        ),
+    ] {
+        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), error);
+    }
+}
