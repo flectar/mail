@@ -235,6 +235,33 @@ pub fn draft_reply_headers(
     })
 }
 
+/// The newest draft that answers stored message `id`, and how its text starts:
+/// one that is neither in Trash nor waiting to be sent.
+pub fn draft_answering(conn: &Connection, id: i64) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.id, m.snippet
+               FROM drafts_meta d
+               JOIN messages m ON m.id = d.message_id AND m.is_draft = 1
+               JOIN messages answered ON answered.id = ?1
+              WHERE d.mode IN ('reply', 'reply_all')
+                AND (d.in_reply_to_message_id = answered.id
+                     OR d.in_reply_to_message_id IS NULL
+                        AND m.account_id = answered.account_id
+                        AND d.in_reply_to_header = answered.message_id)
+                AND NOT EXISTS (SELECT 1 FROM folders f
+                                 WHERE f.id = m.folder_id AND f.role IN ('trash', 'spam'))
+                AND NOT EXISTS (SELECT 1 FROM pending_actions pa
+                                 WHERE pa.message_id = m.id AND pa.kind = 'send'
+                                   AND pa.state IN ('pending', 'inflight'))
+              ORDER BY m.date DESC, m.id DESC
+              LIMIT 1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// The References and In-Reply-To of a reply to stored message `parent_id`:
 /// what the parent references, in its order, then its Message-ID (RFC 5322
 /// section 3.6.4). Mail stored before that order was kept lists its
@@ -2998,6 +3025,40 @@ mod tests {
         )
         .unwrap()
         .authentication_stamp
+    }
+
+    #[test]
+    fn a_message_is_answered_by_its_newest_draft_that_is_not_on_its_way() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id,account_id,path,role)
+             VALUES (91,1,'My drafts','drafts'), (92,1,'My trash','trash');
+             INSERT INTO threads (id,account_id,subject_norm) VALUES (9,1,'plan');
+             INSERT INTO messages (id,account_id,thread_id,folder_id,uid,message_id,subject,from_addr,date,is_draft,snippet)
+             VALUES (90,1,9,91,90,'plan@mail.test','Plan','a@mail.test',1,0,''),
+                    (93,1,9,91,93,'one@mail.test','Re: Plan','me@test.dev',2,1,'By its number'),
+                    (94,1,9,91,94,'two@mail.test','Re: Plan','me@test.dev',3,1,'By its header'),
+                    (95,1,9,91,95,'three@mail.test','Fwd: Plan','me@test.dev',4,1,'Forwarded'),
+                    (96,1,9,92,96,'four@mail.test','Re: Plan','me@test.dev',5,1,'Deleted'),
+                    (97,1,9,91,97,'five@mail.test','Re: Plan','me@test.dev',6,1,'On its way');
+             INSERT INTO drafts_meta (message_id,mode,in_reply_to_message_id,in_reply_to_header)
+             VALUES (93,'reply',90,NULL), (94,'reply_all',NULL,'plan@mail.test'),
+                    (95,'forward',90,NULL), (96,'reply',90,NULL), (97,'reply',90,NULL);
+             INSERT INTO pending_actions (account_id,message_id,kind,payload,state,created_at)
+             VALUES (1,97,'send','{}','pending',1);",
+        )
+        .unwrap();
+        let answer = || draft_answering(&conn, 90).unwrap();
+        assert_eq!(answer(), Some((94, "By its header".into())));
+        conn.execute("DELETE FROM messages WHERE id = 94", [])
+            .unwrap();
+        assert_eq!(answer(), Some((93, "By its number".into())));
+        // One that couldn't be sent waits for the user again.
+        conn.execute("UPDATE pending_actions SET state = 'failed'", [])
+            .unwrap();
+        assert_eq!(answer(), Some((97, "On its way".into())));
+        assert_eq!(draft_answering(&conn, 93).unwrap(), None);
     }
 
     #[test]

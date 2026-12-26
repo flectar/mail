@@ -346,6 +346,9 @@ fn open_row(
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    window
+        .global::<QuickReply>()
+        .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
@@ -484,6 +487,9 @@ fn close(id: u64) {
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
     crate::account_mail_preferences::forget(key);
+    if let Some(app) = windows.app.upgrade() {
+        crate::quick_reply::clear(&reader.reader(&app));
+    }
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -848,6 +854,14 @@ pub(super) fn single_keys_changed(enabled: bool) {
     }
 }
 
+/// The reply under a message was turned on or off in Settings: the windows
+/// follow.
+pub(super) fn quick_reply_offered(enabled: bool) {
+    for reader in all() {
+        reader.window.global::<QuickReply>().set_offered(enabled);
+    }
+}
+
 /// Actions got other keys in Settings, or from another device: the windows
 /// follow.
 pub(super) fn shortcuts_changed() {
@@ -950,6 +964,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
     crate::text_encoding::attach(&host);
+    crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::message_files::attach(&host);

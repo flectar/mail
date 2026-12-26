@@ -2802,6 +2802,28 @@ impl CoreMailSource {
             .map_err(DraftRefused::from_core)
     }
 
+    /// The newest draft that answers message `message_id`, and how its text starts.
+    pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>, String> {
+        self.core
+            .draft_answering(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The row of draft `draft_id` alone, to open it by.
+    pub async fn draft_row(&self, draft_id: i64) -> Result<Option<MailMessage>, String> {
+        let text = |error: CoreError| error.to_string();
+        let accounts = self.core.list_accounts().await.map_err(text)?;
+        let summary = self
+            .core
+            .get_message_summary(draft_id)
+            .await
+            .map_err(text)?;
+        Ok(summary.and_then(|draft| {
+            message_summary_to_message(draft, &accounts, StandardMailbox::Drafts.label())
+        }))
+    }
+
     /// Whether the mail of `rows` is all drafts, as far as the folder beside
     /// each has it: only drafts move into Drafts.
     pub async fn all_drafts(&self, rows: Vec<(MailTarget, Option<i64>)>) -> bool {
@@ -3458,6 +3480,11 @@ impl CoreMailSource {
 
     pub async fn set_compose_in_window(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.compose_in_window = enabled)
+            .await
+    }
+
+    pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.reply_under_message = enabled)
             .await
     }
 

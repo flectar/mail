@@ -53,6 +53,7 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
+import { QuickReply } from "../quick-reply.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
@@ -1281,7 +1282,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
-                + (WindowChrome.available ? " " + @tr("Write in a new window") : "")
+                + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
@@ -2789,6 +2790,19 @@ export component SettingsDialog inherits Rectangle {
                                             toggled(checked) => {
                                                 root.compose_in_window = checked;
                                                 root.save_compose_in_window(checked);
+                                            }
+                                        }
+                                        if WindowChrome.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if WindowChrome.available : SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Reply under the open message");
+                                            description: @tr("A field below the message takes a short reply and sends it.");
+                                            checked: QuickReply.offered;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                QuickReply.offered = checked;
+                                                QuickReply.set-offered(checked);
                                             }
                                         }
                                         if root.spelling_available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

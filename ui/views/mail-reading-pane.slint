@@ -34,6 +34,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { QuickReply, QuickReplyCard } from "../quick-reply.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -1249,6 +1250,14 @@ export component MailReadingPane inherits FocusScope {
     // the entry has its plain name then. The composer's To names the address.
     private property <string> reply-list-title: reply-list-probe.preferred-width <= root.reply-list-width
         ? reply-list-probe.text : @tr("Reply to list");
+    // Under a message with little room the toolbar's Reply is enough. Copied on
+    // change, so that the reply doesn't feed back into the height.
+    private property <bool> room-for-reply;
+    private property <bool> room-for-reply-now: root.height >= root.heading-height + 460px;
+    changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
+    private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
+        && LocalMailUi.can-send && root.room-for-reply;
+    private property <bool> writing-reply;
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1607,9 +1616,11 @@ export component MailReadingPane inherits FocusScope {
     // Whether a key of a message action works now. Letters typed in find go
     // there, so keys that type a character need only the Single-key
     // switch; the others wait while find is open, as text fields elsewhere
-    // use keys such as Ctrl+Shift+V to paste plain text.
+    // use keys such as Ctrl+Shift+V to paste plain text. The quick reply is
+    // such a field.
+    private property <bool> typing: EmailReader.find-open || (root.quick-reply && root.writing-reply);
     pure function message-key(shortcut: Shortcut) -> bool {
-        shortcut.character ? Shortcuts.single-keys : !EmailReader.find-open
+        shortcut.character ? Shortcuts.single-keys : !root.typing
     }
     for shortcut in Shortcuts.archive : KeyBinding {
         keys: shortcut.keys;
@@ -1672,7 +1683,7 @@ export component MailReadingPane inherits FocusScope {
     // As the toolbar's buttons: a draft has no replies, and they wait for an
     // account that sends.
     private property <bool> compose-keys: root.message-keys && !root.selected_is_draft
-        && !EmailReader.find-open && LocalMailUi.can-send;
+        && !root.typing && LocalMailUi.can-send;
     for shortcut in Shortcuts.reply : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
@@ -1803,7 +1814,10 @@ export component MailReadingPane inherits FocusScope {
     }
     // The handlers of changes miss what a new pane starts with, such as the
     // conversation that was open when Mail was left.
-    init => { root.aim-scroll(); }
+    init => {
+        root.aim-scroll();
+        root.room-for-reply = root.room-for-reply-now;
+    }
     // The card can scroll through the sender and toolbar while the body's
     // offset is still zero. Reset the card itself on every new message, even
     // when it has the same index in its conversation as the previous one.
@@ -4018,6 +4032,18 @@ export component MailReadingPane inherits FocusScope {
                                         vertical-alignment: center;
                                         text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
                                     }
+                                }
+                            }
+
+                            if root.quick-reply : VerticalLayout {
+                                padding-left: root.page-padding;
+                                padding-right: root.page-padding;
+                                padding-bottom: root.page-padding;
+
+                                QuickReplyCard {
+                                    init => { root.writing-reply = false; }
+                                    changed writing => { root.writing-reply = self.writing; }
+                                    left => { root.focus-content(); }
                                 }
                             }
                         }

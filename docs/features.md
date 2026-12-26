@@ -1560,6 +1560,21 @@ message or reply you haven't written in isn't kept, and one you discard is gone
 from both places. A forward saved before its files have arrived fetches them
 when you open it again, and can't be sent without them unless you remove them.
 
+With **Reply under the open message** on in Settings → General → Composing,
+**Your reply** under the message takes a short answer without opening the
+composer first, in a window with room for it. It is a reply like any other: it
+quotes the original, gets the signature, and makes the usual checks when you
+press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+something keeps the reply from going out, and for **Schedule send**. Choose
+**Reply all** above the field to answer everyone, or the button beside it to go
+on in the composer with what you wrote. Escape leaves the field and keeps the
+text.
+
+What you write there is kept like a message in the composer. When you open
+another message, close the window or quit, it goes to Drafts, and **Continue
+editing** under the message opens it again. Windows that show the same message
+show the same reply.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its

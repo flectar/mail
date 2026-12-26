@@ -18,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
+export { QuickReply } from "quick-reply.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -476,6 +477,7 @@ export global I18n {
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
         if (key == "Update preference saved.") { return @tr("Update preference saved."); }
         if (key == "Link preference saved.") { return @tr("Link preference saved."); }
+        if (key == "Reply preference saved.") { return @tr("Reply preference saved."); }
         if (key == "Shortcut preference saved.") { return @tr("Shortcut preference saved."); }
         if (key == "AI agents can be set up once an account is added.") { return @tr("AI agents can be set up once an account is added."); }
         if (key == "No folders") { return @tr("No folders"); }
@@ -532,6 +534,7 @@ export global I18n {
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the link preference: {}") { return @tr("Could not save the link preference: {}", argument); }
+        if (key == "Could not save the reply preference: {}") { return @tr("Could not save the reply preference: {}", argument); }
         if (key == "Could not save the shortcut preference: {}") { return @tr("Could not save the shortcut preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }

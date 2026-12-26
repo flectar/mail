@@ -32,6 +32,9 @@ mod originals;
 mod photos;
 mod placeholders;
 mod plain_text;
+mod reader_reply;
+#[cfg(all(test, desktop))]
+mod reader_reply_tests;
 mod signature_search;
 mod suggestions;
 mod text_field;
@@ -42,6 +45,7 @@ pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
 use plain_text::PlainEdit;
+pub(crate) use reader_reply::*;
 use signature_search::SignatureSearch;
 
 thread_local! {
@@ -219,6 +223,14 @@ pub(super) struct ComposeSession {
     send_at: Cell<Option<i64>>,
     /// When the message reminds the user unless someone replies.
     remind_at: Cell<Option<i64>>,
+    /// What to do with a reply from the reader once the account's settings
+    /// are here.
+    reply_step: Cell<Option<ReplyStep>>,
+    /// The reply is written in the field under the message it answers, and the
+    /// window it is in isn't shown.
+    under: RefCell<Option<UnderMessage>>,
+    /// Where the user's own text starts: after the original, in a reply below it.
+    own_text_at: Cell<usize>,
     /// The picker of the message's window of its own, which asks there.
     #[cfg(desktop)]
     window_picker: RefCell<Option<when_picker::PickerState>>,
@@ -566,7 +578,9 @@ pub(super) fn open_new_window(app: &AppWindow) {
 pub(super) fn message_windows() -> Vec<ComposerWindow> {
     with_composers(|composers| {
         let sessions = composers.sessions.borrow();
-        let open = sessions.iter().filter(|session| !session.disposed.get());
+        let open = sessions
+            .iter()
+            .filter(|session| !session.disposed.get() && !session.is_under_message());
         open.filter_map(|session| match session.host()? {
             HostRef::Window(window) => Some(window),
             HostRef::Main(_) => None,
@@ -583,7 +597,9 @@ pub(super) fn open_windows() -> usize {
             .sessions
             .borrow()
             .iter()
-            .filter(|session| !session.disposed.get() && !session.is_in_app())
+            .filter(|session| {
+                !session.disposed.get() && !session.is_in_app() && !session.is_under_message()
+            })
             .count()
     })
     .unwrap_or_default()
@@ -749,6 +765,7 @@ fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> b
 /// The application is ending. A message someone was writing, in the main
 /// window or one of its own, goes to Drafts: nothing else would keep it.
 pub(super) fn save_open_messages() {
+    crate::quick_reply::finish_words();
     with_composers(|composers| {
         let sessions = composers.sessions.borrow().clone();
         for session in sessions {
@@ -1236,6 +1253,9 @@ impl Composers {
             disposed: Cell::new(false),
             send_at: Cell::new(None),
             remind_at: Cell::new(None),
+            reply_step: Cell::new(None),
+            under: RefCell::default(),
+            own_text_at: Cell::new(0),
             #[cfg(desktop)]
             window_picker: RefCell::default(),
             #[cfg(desktop)]
@@ -1424,35 +1444,44 @@ impl Composers {
     }
 
     /// Reply, forward or edit the message `reader` shows, with `reply`
-    /// written in a reply.
+    /// written in a reply. Returns the composer that answers or forwards it.
     fn compose_from(
         self: &Rc<Self>,
         app: &AppWindow,
         reader: ReaderKey,
         action: &str,
         reply: Option<&str>,
-    ) {
+    ) -> Option<Rc<ComposeSession>> {
         if action == "forward_attachment" {
             self.forward_shown_as_attachment(app, reader);
-            return;
+            return None;
         }
-        let session = self.open_from_message(app, reader, action);
-        if let (Some(session), Some(text)) = (session, reply) {
+        // What was written under the message goes on, rather than a second reply.
+        let written = matches!(action, "reply" | "reply_all")
+            .then(|| self.goes_on(reader, action == "reply_all"))
+            .flatten();
+        let session = match written {
+            Some(session) => session,
+            None => self.open_from_message(app, reader, action, false)?,
+        };
+        if let Some(text) = reply {
             session.edit_outside_field(|document| {
                 document.update_selection(0, 0);
                 document.insert_text(&format!("{}\n", text.trim()))
             });
         }
+        Some(session)
     }
 
     /// Reply, reply all, forward, edit as new, or edit the selected draft.
     /// Opens the composer to answer, forward or edit the message `reader`
-    /// shows, and returns its session.
+    /// shows, and returns its session. With `under`, its window isn't shown.
     fn open_from_message(
         self: &Rc<Self>,
         app: &AppWindow,
         reader: ReaderKey,
         action: &str,
+        under: bool,
     ) -> Option<Rc<ComposeSession>> {
         let (row, conversation_message_id) = self.shown_message(reader);
         let core = self.core();
@@ -1476,7 +1505,7 @@ impl Composers {
 
         // Local mail is answered from an account.
         if self.state.borrow().connected_accounts.is_empty() {
-            app.set_render_status(UiMessage::plain("Add an account to send mail."));
+            crate::undo::tell(app, UiMessage::plain("Add an account to send mail."));
             return None;
         }
         let source = match self
@@ -1485,7 +1514,7 @@ impl Composers {
         {
             Ok(source) => source,
             Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
+                crate::undo::tell(app, UiMessage::detail("Could not open composer: {}", error));
                 return None;
             }
         };
@@ -1523,7 +1552,7 @@ impl Composers {
             }) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
+                    crate::undo::tell(app, UiMessage::detail("Could not open composer: {}", error));
                     return None;
                 }
             };
@@ -1534,7 +1563,11 @@ impl Composers {
             return None;
         };
 
-        let session = self.start_for(app, reader)?;
+        let session = if under {
+            self.start_under(app, reader, source.message_id)
+        } else {
+            self.start_for(app, reader)
+        }?;
         let host = session.host()?;
         let ui = host.ui();
         ui.set_account_id(account_id);
@@ -1596,7 +1629,9 @@ impl Composers {
             session.record_opened(&ui);
         }
         #[cfg(desktop)]
-        session.show_window();
+        if !under {
+            session.show_window();
+        }
         // A forward, and a message edited as new, carry the original's files.
         if matches!(action, "forward" | "edit_as_new") {
             session.attach_originals(
@@ -2036,6 +2071,9 @@ impl Composers {
         if let Some(host) = session.host() {
             host.ui().set_sending(false);
         }
+        if update.result.is_err() {
+            session.show_whole(None);
+        }
         match update.result {
             Ok(()) => {
                 session.dispose();
@@ -2161,6 +2199,9 @@ impl ComposeSession {
     /// main window's composer is a dialog in front of the mail, brought back
     /// up when minimized.
     fn bring_forward(&self) {
+        if let Some(session) = self.this.upgrade() {
+            session.show_whole(None);
+        }
         self.restore();
         #[cfg(desktop)]
         if let Some(HostRef::Window(window)) = self.host() {
@@ -2400,6 +2441,7 @@ impl ComposeSession {
         // Opening last focuses the first field and lays the editor out.
         open_composer(&ui);
         self.apply_document(&host);
+        crate::quick_reply::replies_changed();
     }
 
     /// Move this message from the main window into a window of its own.
@@ -2433,8 +2475,18 @@ impl ComposeSession {
         main.ui().set_open(false);
         #[cfg(desktop)]
         self.show_window();
-        // A window that never appears would keep the message out of reach.
         #[cfg(desktop)]
+        self.expect_window(&app);
+        // The surfaces draw again at the new window's scale factor.
+        self.editor.borrow_mut().reset();
+        *self.quote_renderer.borrow_mut() = None;
+        open_composer(&window.ui());
+        self.apply_document(&window);
+    }
+
+    /// A window that never appears would keep the message out of reach.
+    #[cfg(desktop)]
+    fn expect_window(self: &Rc<Self>, app: &AppWindow) {
         if app.window().has_winit_window() {
             let session = self.reference();
             Timer::single_shot(WINDOW_OPEN_TIMEOUT, move || {
@@ -2443,11 +2495,6 @@ impl ComposeSession {
                 }
             });
         }
-        // The surfaces draw again at the new window's scale factor.
-        self.editor.borrow_mut().reset();
-        *self.quote_renderer.borrow_mut() = None;
-        open_composer(&window.ui());
-        self.apply_document(&window);
     }
 
     /// The message's own window never appeared. The message comes back to
@@ -2466,8 +2513,8 @@ impl ComposeSession {
         }
         // One that is only late stays closed rather than opening empty.
         let _ = handle.hide();
-        let window = HostRef::Window(handle);
         if composers.in_app().is_some() {
+            let window = HostRef::Window(handle);
             let ui = window.ui();
             self.save(
                 ui.get_account_id(),
@@ -2487,11 +2534,31 @@ impl ComposeSession {
             });
             return;
         }
+        self.move_to_main(&app, &HostRef::Window(handle));
+        app.global::<ComposerUi>().set_notice(
+            UiMessage::plain("Could not open the message in its own window."),
+            true,
+        );
+        // A main window closed meanwhile may now end the app, which saves
+        // the message to Drafts.
+        window_controller::window_closed();
+    }
+
+    /// Moves the message from its own `window` into the main window, which has
+    /// room for it.
+    #[cfg(desktop)]
+    fn move_to_main(self: &Rc<Self>, app: &AppWindow, window: &HostRef) {
         let main = HostRef::Main(app.clone_strong());
         copy_composer(&window.ui(), &main.ui());
         copy_preferences(&window.preferences(), &main.preferences());
         // The Translate dialog doesn't move along.
         self.end_translation();
+        let (from, to) = (window.ui(), main.ui());
+        to.set_send_check(from.get_send_check());
+        to.set_send_check_keyword(from.get_send_check_keyword());
+        to.set_send_check_open(from.get_send_check_open());
+        to.set_minimized(false);
+        to.set_maximized(false);
         self.host_id.set(self.host_id.get().wrapping_add(1));
         *self.host.borrow_mut() = Host::Main(app.as_weak());
         self.connect();
@@ -2499,13 +2566,6 @@ impl ComposeSession {
         *self.quote_renderer.borrow_mut() = None;
         open_composer(&main.ui());
         self.apply_document(&main);
-        main.ui().set_notice(
-            UiMessage::plain("Could not open the message in its own window."),
-            true,
-        );
-        // A main window closed meanwhile may now end the app, which saves
-        // the message to Drafts.
-        window_controller::window_closed();
     }
 
     /// Show the window this message is in and look after it, as each window
@@ -2706,6 +2766,7 @@ impl ComposeSession {
                 .borrow_mut()
                 .retain(|open| !Rc::ptr_eq(open, &session));
             drop(session);
+            crate::quick_reply::replies_changed();
             window_controller::window_closed();
         });
     }
@@ -3330,6 +3391,7 @@ impl ComposeSession {
             let inserted = format!("{quoted}\n\n");
             let caret = inserted.len();
             document.replace_unformatted(0..0, &inserted, caret);
+            self.own_text_at.set(caret);
         }
         self.apply_document(&host);
         if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
@@ -5678,6 +5740,7 @@ impl ComposeSession {
                 return;
             }
             session.apply_preferences(account_id, result);
+            session.take_reply_step();
         })
         .is_err()
         {
@@ -8994,7 +9057,10 @@ mod tests {
         assert!(session.should_save_on_quit(&ui, &ui.get_body()));
     }
 
-    fn labelled(window: &slint::Window, label: &str) -> Option<i_slint_core::item_tree::ItemRc> {
+    pub(super) fn labelled(
+        window: &slint::Window,
+        label: &str,
+    ) -> Option<i_slint_core::item_tree::ItemRc> {
         use i_slint_core::{
             accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
@@ -9017,7 +9083,7 @@ mod tests {
             })
     }
 
-    fn settle(window: &slint::Window) {
+    pub(super) fn settle(window: &slint::Window) {
         for _ in 0..4 {
             slint::platform::update_timers_and_animations();
             window.take_snapshot().unwrap();
@@ -9025,7 +9091,7 @@ mod tests {
     }
 
     /// Presses what has this label, as a screen reader does.
-    fn press(window: &slint::Window, label: &str) {
+    pub(super) fn press(window: &slint::Window, label: &str) {
         labelled(window, label)
             .unwrap_or_else(|| panic!("nothing says {label}"))
             .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);

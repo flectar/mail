@@ -1,0 +1,184 @@
+import { Button } from "components/button.slint";
+import { TextEdit, ToolbarIconButton } from "components/controls.slint";
+import { Select } from "components/select.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { Icons } from "look.slint";
+import { TypeScale } from "typography.slint";
+
+// The reply written under the open message (src/quick_reply.rs).
+export global QuickReply {
+    // Settings turn it on.
+    in-out property <bool> offered;
+    callback set-offered(enabled: bool);
+    // The message it answers is known.
+    in property <bool> ready;
+    in-out property <string> written;
+    callback edited();
+    // 0 answers the sender, 1 everyone.
+    in-out property <int> recipients;
+    callback choose-recipients();
+    // The composer takes the reply and sends it, or asks when to.
+    callback send();
+    callback send-later();
+    in property <bool> sending;
+    // The reply goes on in a composer, which opens in a window of its own with
+    // `in-window`, with what the field has selected.
+    in property <bool> in-window;
+    callback go-on(anchor: int, cursor: int);
+    // A composer has the reply, or a saved draft, that starts with `draft`.
+    in property <bool> continues;
+    in property <string> draft;
+}
+
+export component QuickReplyCard inherits Rectangle {
+    out property <bool> writing: !QuickReply.continues && self.field-focused;
+    // Escape leaves the field, which keeps its text.
+    callback left();
+
+    private property <bool> field-focused;
+
+    height: content.preferred-height;
+    border-radius: LayoutMetrics.container-radius;
+    border-width: 1px;
+    border-color: root.writing ? AppTheme.focus-ring : AppTheme.input-border;
+    accessible-role: groupbox;
+    accessible-label: @tr("Your reply");
+
+    content := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+
+        if QuickReply.continues : VerticalLayout {
+            spacing: 8px;
+
+            Text {
+                text: @tr("Your reply");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+                accessible-role: none;
+            }
+            if QuickReply.draft != "" : Text {
+                text: QuickReply.draft;
+                color: AppTheme.heading;
+                font-size: TypeScale.body;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: start;
+
+                Button {
+                    width: self.content-width;
+                    height: LayoutMetrics.medium-control-height;
+                    text: @tr("Continue editing");
+                    has-icon: true;
+                    icon: Icons.compose;
+                    icon-size: LayoutMetrics.small-icon-size;
+                    clicked => { QuickReply.go-on(0, 0); }
+                }
+            }
+        }
+        if !QuickReply.continues : keys := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            height: fields.preferred-height;
+            capture-key-pressed(event) => {
+                if (event.modifiers.control || event.modifiers.meta) && event.text == Key.Return {
+                    if field.has-text && !QuickReply.sending { QuickReply.send(); }
+                    return accept;
+                }
+                if event.text == Key.Escape && field.has-focus {
+                    root.left();
+                    return accept;
+                }
+                return reject;
+            }
+
+            fields := VerticalLayout {
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Your reply");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.caption;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    Select {
+                        horizontal-stretch: 0;
+                        width: self.content-width;
+                        height: LayoutMetrics.small-control-height;
+                        measures: true;
+                        enabled: QuickReply.ready && !QuickReply.sending;
+                        accessible-label: @tr("Your reply");
+                        model: [@tr("Reply"), @tr("Reply all")];
+                        current-index <=> QuickReply.recipients;
+                        selected => { QuickReply.choose-recipients(); }
+                    }
+                    ToolbarIconButton {
+                        icon: QuickReply.in-window ? Icons.external-link : Icons.compose;
+                        icon-color: AppTheme.secondary;
+                        tooltip-text: QuickReply.in-window ? @tr("Open in a new window") : @tr("Continue editing");
+                        interactive: QuickReply.ready && !QuickReply.sending;
+                        accessible-id: "quick-reply-go-on";
+                        clicked => { QuickReply.go-on(field.anchor-offset, field.cursor-offset); }
+                    }
+                }
+                field := TextEdit {
+                    // Four lines, between the 10px that a field keeps above its text
+                    // and under it. A part of a pixel would bring up a scrollbar.
+                    height: round((6.4 * TypeScale.body + 20px) / 1px) * 1px;
+                    flat: true;
+                    read-only: !QuickReply.ready || QuickReply.sending;
+                    text <=> QuickReply.written;
+                    input-label: @tr("Your reply");
+                    placeholder-text: @tr("Write a reply");
+                    edited => { QuickReply.edited(); }
+                    init => { root.field-focused = false; }
+                    changed has-focus => { root.field-focused = self.has-focus; }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+
+                    Button {
+                        width: self.content-width;
+                        height: LayoutMetrics.medium-control-height;
+                        text: QuickReply.sending ? @tr("Sending…") : @tr("Send");
+                        has-icon: true;
+                        icon: Icons.paper-airplane;
+                        icon-size: LayoutMetrics.small-icon-size;
+                        primary: true;
+                        enabled: !QuickReply.sending;
+                        clicked => {
+                            if field.has-text {
+                                QuickReply.send();
+                            } else {
+                                field.focus();
+                            }
+                        }
+                    }
+                    Button {
+                        width: self.content-width;
+                        height: LayoutMetrics.medium-control-height;
+                        text: @tr("Schedule send");
+                        enabled: !QuickReply.sending;
+                        clicked => {
+                            if field.has-text {
+                                QuickReply.send-later();
+                            } else {
+                                field.focus();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

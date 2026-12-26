@@ -9150,6 +9150,14 @@ impl Core {
         Ok(applied)
     }
 
+    /// The newest draft that answers message `message_id`, and how its text starts, unless
+    /// it is on its way out.
+    pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>> {
+        self.db
+            .read(move |conn| repo::messages::draft_answering(conn, message_id))
+            .await
+    }
+
     /// Whether all of the mail is drafts, each target as far as the folder
     /// beside it has it, or all of it without one. Only drafts move into
     /// Drafts.
