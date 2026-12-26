@@ -71,10 +71,14 @@ enum Shown {
         address: String,
         action_ids: Vec<i64>,
     },
+    /// The events a calendar file just added.
+    Import { added: Vec<i64> },
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -300,6 +304,29 @@ fn partly_allowed_message() -> UiMessage {
     UiMessage::plain("You don't have permission to change some of this mail.")
 }
 
+/// A calendar file was just imported: tell what came in, with Undo, and
+/// what couldn't be read.
+pub(super) fn imported(app: &AppWindow, import: flectar_mail_core::models::EventImport) {
+    with_undo(|undo| {
+        let count = import.added.len();
+        let (shown, message, action) = if count == 0 {
+            let message = UiMessage::plain("No new events to import.");
+            (Shown::Note, message, "")
+        } else {
+            let message = UiMessage::detail("Imported {} events.", count);
+            let added = import.added;
+            (Shown::Import { added }, message, "undo")
+        };
+        undo.show(app, shown, message, action, Some(GESTURE_NOTICE_FOR));
+        if import.unreadable > 0 {
+            app.global::<Notice>().set_note(UiMessage::detail(
+                "{} events can't be read and are left out",
+                import.unreadable,
+            ));
+        }
+    });
+}
+
 /// Tell of something the user must not miss: it stays until they close it
 /// or another notice replaces it, so on a phone it shows once the composer
 /// that covers the window closes.
@@ -345,14 +372,17 @@ fn failure_message(error: &str) -> UiMessage {
 pub(super) fn working() {
     with_undo(|undo| {
         let weak = Rc::downgrade(undo);
-        undo.working
-            .start(slint::TimerMode::SingleShot, WORKING_NOTICE_AFTER, move || {
+        undo.working.start(
+            slint::TimerMode::SingleShot,
+            WORKING_NOTICE_AFTER,
+            move || {
                 if let Some(undo) = weak.upgrade()
                     && let Some(app) = undo.app.upgrade()
                 {
                     undo.show(&app, Shown::Working, UiMessage::plain("Working…"), "", None);
                 }
-            });
+            },
+        );
     });
 }
 
@@ -362,6 +392,29 @@ pub(super) fn worked() {
         undo.working.stop();
         let shown = undo.shown.borrow().clone();
         if shown == Some(Shown::Working) {
+            undo.hide_notice();
+        }
+    });
+}
+
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
             undo.hide_notice();
         }
     });
@@ -601,6 +654,7 @@ impl Undo {
                     action_ids,
                 },
             ) => self.undo_block(&app, address, action_ids),
+            ("undo", Shown::Import { added }) => self.undo_import(&app, added),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
@@ -669,6 +723,24 @@ impl Undo {
         crate::block_sender::unblocked(&address);
         self.take_back(app, async move {
             Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+        });
+    }
+
+    fn undo_import(self: &Rc<Self>, app: &AppWindow, added: Vec<i64>) {
+        let core = self
+            .state
+            .borrow()
+            .core
+            .as_ref()
+            .map(CoreMailSource::file_core);
+        let Some(core) = core else {
+            return;
+        };
+        self.take_back(app, async move {
+            core.undo_event_import(added)
+                .await
+                .map(|()| true)
+                .map_err(|error| error.to_string())
         });
     }
 

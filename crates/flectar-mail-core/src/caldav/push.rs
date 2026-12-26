@@ -179,6 +179,22 @@ async fn put_row(
         }
     }
 
+    // Google knows no If-None-Match, so it would write over an event that has
+    // the UID of one from a file.
+    if row.caldav_href.is_none()
+        && from_a_file(row)
+        && super::google_calendar_id(&calendar.url).is_some()
+    {
+        let server = t.request("GET", &abs_url, None, &[], None).await?;
+        if server.ok() {
+            resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await?;
+            return Ok(Put::Done);
+        }
+        if !matches!(server.status, 404 | 410) {
+            return Err(super::err(format!("HTTP {}", server.status)));
+        }
+    }
+
     let headers: Vec<(&str, &str)> = match &if_match {
         Some(etag) => vec![("If-Match", etag.as_str())],
         None => vec![("If-None-Match", "*")],
@@ -242,6 +258,22 @@ async fn put_row(
     })
     .await?;
     Ok(Put::Done)
+}
+
+/// Whether the user's own event `row` came with its UID, rather than got one
+/// here.
+fn from_a_file(row: &SyncRow) -> bool {
+    row.event.is_local && row.event.message_id.is_none() && !row.ical_uid.ends_with("@flectar-mail")
+}
+
+/// Whether `row` is an event from a file as it was imported, and isn't known
+/// to be on its server. One without a calendar may be left of a calendar that
+/// went.
+fn only_imported(row: &SyncRow) -> bool {
+    row.event.calendar_id.is_some()
+        && row.caldav_href.is_none()
+        && from_a_file(row)
+        && row.edited.is_empty()
 }
 
 /// The event of `row` over `server`, the server's newer copy of it, which
@@ -712,7 +744,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     let event_id = row.event.id;
     let Some(href) = row.caldav_href.clone() else {
         // Never synced: nothing to delete remotely.
-        db.write(move |conn| repo::calendar::hard_delete(conn, event_id))
+        db.write(move |conn| repo::calendar::deleted_on_server(conn, event_id))
             .await?;
         return Ok(());
     };
@@ -737,7 +769,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     match resp.status {
         s @ (404 | 410) if is_away(t, calendar).await? => Err(super::err(format!("HTTP {s}"))),
         200..=299 | 404 | 410 => {
-            db.write(move |conn| repo::calendar::hard_delete(conn, event_id))
+            db.write(move |conn| repo::calendar::deleted_on_server(conn, event_id))
                 .await?;
             Ok(())
         }
@@ -798,7 +830,8 @@ pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Re
 
 /// 412/409 on PUT: replace the local row with `server`, the server's copy
 /// as fetched then, and keep the user's version as a detached local-only
-/// conflict copy.
+/// conflict copy. An event from a file that nobody edited here has nothing of
+/// the user's to keep: the server had it before, or has it from here.
 async fn resolve_conflict(
     db: &Db,
     bus: &EventBus,
@@ -811,7 +844,7 @@ async fn resolve_conflict(
     let event_id = row.event.id;
     let summary = row.event.summary.clone();
 
-    if server.ok() {
+    let kept = if server.ok() {
         let ics = server.body;
         let etag = server.etag.unwrap_or_default();
         let href = href_path.to_string();
@@ -824,8 +857,16 @@ async fn resolve_conflict(
                 .find(|e| e.recurrence_id_ms.is_none())
                 .ok_or_else(|| super::err("could not read the conflicting event"))?;
             let tx = conn.transaction()?;
-            // Preserve the user's edit as a new local-only event first.
-            keep_conflict_copy(&tx, &row2)?;
+            // Preserve the user's edit as a new local-only event first, also
+            // one made since the event went up.
+            let mine = if only_imported(&row2) {
+                repo::calendar::sync_row_for(&tx, event_id)?.filter(|now| !only_imported(now))
+            } else {
+                Some(row2)
+            };
+            if let Some(mine) = &mine {
+                keep_conflict_copy(&tx, mine)?;
+            }
             // Then let the server version replace the original row, which a
             // new event finds by its calendar.
             tx.execute(
@@ -844,9 +885,9 @@ async fn resolve_conflict(
                 &master,
             )?;
             tx.commit()?;
-            Ok(())
+            Ok(mine.is_some())
         })
-        .await?;
+        .await?
     } else if server.status == 404 && row.caldav_href.is_some() {
         // Conflict on a resource that then vanished: keep ours, retry as create.
         db.write(move |conn| {
@@ -863,9 +904,11 @@ async fn resolve_conflict(
             "could not fetch the conflicting event, HTTP {}",
             server.status
         )));
-    }
+    };
 
-    bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+    if kept {
+        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+    }
     Ok(())
 }
 
@@ -1522,6 +1565,153 @@ mod tests {
                 .unwrap()
                 .ends_with("new-1@flectar-mail.ics")
         );
+    }
+
+    /// A server that takes its time over a deletion, during which the event is
+    /// brought back.
+    struct Slow {
+        db: Db,
+        answers: MockTransport,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Slow {
+        fn follow_home_set(&self, home_set_url: &str) -> Result<()> {
+            self.answers.follow_home_set(home_set_url)
+        }
+
+        async fn request(
+            &self,
+            method: &str,
+            url: &str,
+            depth: Option<&str>,
+            extra: &[(&str, &str)],
+            body: Option<String>,
+        ) -> Result<DavResponse> {
+            if method == "DELETE" {
+                self.db
+                    .write(|conn| {
+                        conn.execute("UPDATE calendar_events SET deleted = 0, dirty = 1", [])?;
+                        Ok(())
+                    })
+                    .await?;
+            }
+            self.answers.request(method, url, depth, extra, body).await
+        }
+    }
+
+    fn status(status: u16) -> DavResponse {
+        DavResponse {
+            dav: None,
+            status,
+            etag: Some("\"n\"".into()),
+            body: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_brought_back_while_its_deletion_goes_up_goes_up_again() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = seed_synced_event(&db).await;
+        db.write(move |c| repo::calendar::mark_deleted(c, id))
+            .await
+            .unwrap();
+        let t = Slow {
+            db: db.clone(),
+            answers: MockTransport::new(vec![status(204), status(201)]),
+        };
+        for _ in 0..2 {
+            push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        }
+        let asked: Vec<String> = t
+            .answers
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.0.clone())
+            .collect();
+        assert_eq!(asked, ["DELETE", "PUT"]);
+        let headers = t.answers.headers_seen.lock().unwrap()[1].clone();
+        assert_eq!(headers.get("If-None-Match").map(String::as_str), Some("*"));
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!row.deleted && row.caldav_href.is_some());
+    }
+
+    #[tokio::test]
+    async fn google_is_asked_before_an_event_from_a_file_goes_up() {
+        for (uid, asks, edited) in [
+            ("trip@example.com", true, false),
+            ("trip@example.com", true, true),
+            ("trip@flectar-mail", false, false),
+        ] {
+            let (db, _dir) = seed_db().await;
+            let bus = EventBus::new();
+            db.write(move |c| {
+                c.execute(
+                    "UPDATE calendars SET url =
+                     'https://apidata.googleusercontent.com/caldav/v2/me%40test.dev/events/'
+                     WHERE id = 10",
+                    [],
+                )?;
+                c.execute(
+                    "INSERT INTO calendar_events
+                        (account_id, calendar_id, ical_uid, summary, starts_at, ends_at,
+                         is_local, dirty, edited_fields)
+                     VALUES (1, 10, ?1, 'Mine', 1000, 2000, 1, 1, ?2)",
+                    rusqlite::params![
+                        uid,
+                        if edited {
+                            repo::calendar::EditedFields::ALL.bits()
+                        } else {
+                            0
+                        }
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let mut there = status(200);
+            there.body = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:Theirs\r\n\
+                 DTSTART:20270601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            // It can't say, then it has one, or it takes the event at once.
+            let t = MockTransport::new(if asks {
+                vec![status(500), there]
+            } else {
+                vec![status(201)]
+            });
+            for _ in 0..if asks { 2 } else { 1 } {
+                push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+            }
+            let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|s| s.0.clone()).collect();
+            let titles: Vec<String> = db
+                .read(|c| {
+                    Ok(
+                        c.prepare("SELECT summary FROM calendar_events ORDER BY calendar_id")?
+                            .query_map([], |row| row.get(0))?
+                            .collect::<rusqlite::Result<_>>()?,
+                    )
+                })
+                .await
+                .unwrap();
+            if asks {
+                assert_eq!(asked, ["GET", "GET"]);
+                // Only an edit made here is anything to keep beside it.
+                let both: &[&str] = &["Mine (conflict copy)", "Theirs"];
+                assert_eq!(titles, if edited { both } else { &both[1..] });
+            } else {
+                assert_eq!(asked, ["PUT"]);
+                assert_eq!(titles, ["Mine"]);
+            }
+        }
     }
 
     #[tokio::test]

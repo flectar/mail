@@ -32,6 +32,7 @@ pub use browser::ExternalUrlOpener;
 mod calendar;
 mod calendar_editor;
 mod calendar_editor_times;
+mod calendar_files;
 mod calendar_form;
 mod calendar_layout;
 mod calendars;
@@ -162,18 +163,17 @@ mod screenshot_frameless;
 mod screenshot_fixture;
 #[cfg(test)]
 mod test_support;
-// A look's pictures are taken where its font, icons and material are.
+// A look's pictures are taken where its font and icons are.
 #[cfg(all(
     test,
     any(
         all(linux_desktop, look_flectar),
         feature = "look-material",
-        system_material,
         system_symbols
     )
 ))]
 mod screenshot_looks;
-#[cfg(test)]
+#[cfg(all(test, system_symbols))]
 mod screenshot_traffic_lights;
 mod remote;
 mod renderer;
@@ -183,6 +183,7 @@ mod rendering_report;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod sender_name;
 mod sender_picker;
 mod server_search;
 mod settings_controller;
@@ -8198,8 +8199,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         &platform.documents,
         platform.paths.temp_dir(),
     );
+    calendar_files::install(
+        &app,
+        &state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
 
     dav_discovery::install(&app, &state, &runtime);
+    sender_name::install(&app, &runtime);
 
     let gmail_form = app.as_weak();
     app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
@@ -8346,6 +8355,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return;
             };
+            // JMAP and Exchange servers give the name themselves.
+            let named = sends_mail
+                && matches!(mail_protocol, MailProtocol::Imap | MailProtocol::Pop3);
+            let sender_name = if named {
+                let Some(name) = sender_name::chosen(&app) else {
+                    app.set_sync_status(UiMessage::EMPTY);
+                    return;
+                };
+                Some(name)
+            } else {
+                None
+            };
             app.set_sync_status(progress);
             let args = AddPasswordAccountArgs {
                 email: email.to_string(),
@@ -8394,7 +8415,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
-                        let error = match core.add_password_account(args.clone()).await {
+                        let error = match core
+                            .add_password_account(args.clone(), sender_name.clone())
+                            .await
+                        {
                             Ok(account) => break Ok(account),
                             Err(error) => error,
                         };
@@ -8419,7 +8443,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(UiMessage::detail("Account setup failed: {}", error));
+                            break Err(exchange_setup::setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
@@ -8437,7 +8461,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = window.upgrade_in_event_loop(move |app| {
                             certificate_trust::show(&app, mismatch, servers);
                         });
-                        break Err(UiMessage::detail("Account setup failed: {}", error));
+                        break Err(exchange_setup::setup_failed(error));
                     },
                     Err(message) => Err(message),
                 };
@@ -8546,7 +8570,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .start_oauth_with_calendar(provider, connect_calendar, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "signing in with the browser failed"));
             let update = match result {
                 Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
@@ -8638,7 +8663,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .reauth_account(i64::from(account_id), move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(account_id, %error, "an account could not be signed in again")
+                });
             let update = match result {
                 Ok(account) => {
                     let accounts = core.load_account_snapshot().await.ok();

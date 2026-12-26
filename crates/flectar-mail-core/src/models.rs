@@ -2144,6 +2144,27 @@ pub struct ContactImportPreview {
     pub problem: Option<ContactFileProblem>,
 }
 
+/// What importing a calendar file would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventImportPreview {
+    /// Events the file has.
+    pub events: usize,
+    /// Events that can't be read (see `calendar::collection`).
+    pub unreadable: usize,
+    /// Events that can't go to an Outlook calendar and stay on this device.
+    pub not_in_outlook: usize,
+    /// The file is larger than [`crate::calendar_files::MAX_FILE_BYTES`].
+    pub too_large: bool,
+}
+
+/// What an import of events did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventImport {
+    /// The events that are new here.
+    pub added: Vec<i64>,
+    pub unreadable: usize,
+}
+
 /// What importing does with a contact that is already saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportedDuplicates {

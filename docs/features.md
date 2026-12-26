@@ -1063,6 +1063,20 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+**Import events…** in the calendar's **⋯** menu takes in the events of a
+calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
+anything is added, it says how many events the file has and how many can't be
+read. Choose the calendar they go to, or keep them on this device. Events the
+calendar already has stay as they are, and guests are left out, so no server
+invites anyone. Outlook can't take a series with moved or deleted dates as a
+new event, so such a series stays on this device. **Undo** takes the whole
+import back.
+
+**Export a calendar…** saves the events of one calendar, or those only on this
+device, to such a file, without cancelled events and invitations that wait for
+an answer. This device has an Outlook calendar's events from about 3 months
+before you added it to about a year ahead.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -1385,7 +1399,9 @@ on the **Composing** tab of its card in Settings → Accounts, and replies and
 forwards to plain-text messages start as plain text unless that's turned off
 there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
-is written in the font it's read in. A draft opens again as it was saved.
+is written in the font it's read in. A draft opens again as it was saved,
+once its text and files are on this device. One that wasn't downloaded yet
+doesn't open offline.
 
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops

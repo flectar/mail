@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
+use crate::calendar::alarms::Alarm;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
@@ -121,7 +122,7 @@ pub fn pending(
                 .or_default()
                 .push(PendingPush {
                     calendar: calendar.clone(),
-                    reminders: first_reminders(&row, defaults),
+                    reminders: first_reminders(&row, defaults, calendar.kind),
                     answers: crate::event_edit::answers_to_send_up(
                         &row,
                         calendar,
@@ -137,11 +138,24 @@ pub fn pending(
 
 /// The reminders a new copy of `row`'s event goes up with (see
 /// [`PendingPush::reminders`]).
-fn first_reminders(row: &SyncRow, defaults: &[i64]) -> Vec<i64> {
+fn first_reminders(row: &SyncRow, defaults: &[i64], kind: CalendarConnectionKind) -> Vec<i64> {
     if row.caldav_href.is_some() || row.deleted {
         return Vec::new();
     }
     row.chosen_reminders.clone().unwrap_or_else(|| {
+        // An event from a calendar file has its own in its copy, which only
+        // Outlook doesn't take.
+        let own = row
+            .ical_raw
+            .as_deref()
+            .and_then(|raw| crate::calendar::alarms::parse(raw).series);
+        if let Some(own) = own {
+            return if kind == CalendarConnectionKind::Microsoft {
+                own.iter().filter_map(Alarm::lead_minutes).collect()
+            } else {
+                Vec::new()
+            };
+        }
         if crate::event_reminders::kept_here(&row.event) && !row.event.all_day {
             defaults.to_vec()
         } else {

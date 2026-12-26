@@ -487,6 +487,7 @@ export component AccountProfilePicker inherits DialogSurface {
                     if root.custom-open : HorizontalLayout {
                         alignment: end;
                         Button {
+                            width: max(64px, self.content-width);
                             height: LayoutMetrics.medium-control-height;
                             text: @tr("Use custom color");
                             primary: true;
