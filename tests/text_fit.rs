@@ -23,9 +23,9 @@ use flectar_mail::{
     ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
     MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
     MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
-    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
-    ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -849,6 +849,7 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
+    app.global::<QuickReply>().set_offered(false);
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1202,6 +1203,14 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        State {
+            desktop_only: true,
+            ..state("mail quick reply", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

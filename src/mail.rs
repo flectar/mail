@@ -3399,6 +3399,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.reply_under_message = enabled)
+            .await
+    }
+
     /// Start new mail from `account` on this device, or from the account the mail view
     /// shows when there is none (#571).
     pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {

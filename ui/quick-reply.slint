@@ -1,0 +1,83 @@
+import { Button } from "components/button.slint";
+import { TextEdit } from "components/controls.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { Icons } from "look.slint";
+import { TypeScale } from "typography.slint";
+
+// The reply written under the open message (src/quick_reply.rs).
+export global QuickReply {
+    // Settings turn it on.
+    in-out property <bool> offered;
+    callback set-offered(enabled: bool);
+    in-out property <string> written;
+    // The composer takes the reply and sends it, or asks when to.
+    callback send();
+    callback send-later();
+}
+
+export component QuickReplyCard inherits Rectangle {
+    out property <bool> writing: field.has-focus;
+
+    height: content.preferred-height;
+    border-radius: LayoutMetrics.container-radius;
+    border-width: 1px;
+    border-color: root.writing ? AppTheme.focus-ring : AppTheme.input-border;
+    accessible-role: groupbox;
+    accessible-label: @tr("Your reply");
+
+    content := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+
+        Text {
+            text: @tr("Your reply");
+            color: AppTheme.secondary;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        field := TextEdit {
+            // Four lines, between the 10px that a field keeps above its text
+            // and under it. A part of a pixel would bring up a scrollbar.
+            height: round((6.4 * TypeScale.body + 20px) / 1px) * 1px;
+            flat: true;
+            text <=> QuickReply.written;
+            placeholder-text: @tr("Write a reply");
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+
+            Button {
+                width: self.content-width;
+                height: LayoutMetrics.medium-control-height;
+                text: @tr("Send");
+                has-icon: true;
+                icon: Icons.paper-airplane;
+                icon-size: LayoutMetrics.small-icon-size;
+                primary: true;
+                clicked => {
+                    if QuickReply.written == "" {
+                        field.focus();
+                    } else {
+                        QuickReply.send();
+                    }
+                }
+            }
+            Button {
+                width: self.content-width;
+                height: LayoutMetrics.medium-control-height;
+                text: @tr("Schedule send");
+                clicked => {
+                    if QuickReply.written == "" {
+                        field.focus();
+                    } else {
+                        QuickReply.send-later();
+                    }
+                }
+            }
+        }
+    }
+}

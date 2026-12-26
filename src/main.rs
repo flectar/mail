@@ -153,6 +153,7 @@ mod preview_controls;
 mod print_page;
 pub mod qr_scanner;
 pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
+mod quick_reply;
 mod read_marking;
 mod read_receipts;
 mod remote_images;
@@ -8420,6 +8421,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
+    quick_reply::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,

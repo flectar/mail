@@ -362,6 +362,7 @@ pub(super) fn apply_email(
     crate::text_encoding::project(host, &email);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
+    crate::quick_reply::project(host, &email);
     crate::translation::project(host, &email);
     crate::ai_features::project(host, &email);
     let reader = host.email();

@@ -32,6 +32,7 @@ mod originals;
 mod photos;
 mod placeholders;
 mod plain_text;
+mod reader_reply;
 mod signature_search;
 mod suggestions;
 mod text_field;
@@ -42,6 +43,7 @@ pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
 use plain_text::PlainEdit;
+pub(crate) use reader_reply::{ReplyStep, answer};
 use signature_search::SignatureSearch;
 
 thread_local! {
@@ -219,6 +221,9 @@ pub(super) struct ComposeSession {
     send_at: Cell<Option<i64>>,
     /// When the message reminds the user unless someone replies.
     remind_at: Cell<Option<i64>>,
+    /// What to do with a reply from the reader once the account's settings
+    /// are here.
+    reply_step: Cell<Option<ReplyStep>>,
     /// The picker of the message's window of its own, which asks there.
     #[cfg(desktop)]
     window_picker: RefCell<Option<when_picker::PickerState>>,
@@ -1236,6 +1241,7 @@ impl Composers {
             disposed: Cell::new(false),
             send_at: Cell::new(None),
             remind_at: Cell::new(None),
+            reply_step: Cell::new(None),
             #[cfg(desktop)]
             window_picker: RefCell::default(),
             #[cfg(desktop)]
@@ -1424,25 +1430,26 @@ impl Composers {
     }
 
     /// Reply, forward or edit the message `reader` shows, with `reply`
-    /// written in a reply.
+    /// written in a reply. Returns the composer that answers or forwards it.
     fn compose_from(
         self: &Rc<Self>,
         app: &AppWindow,
         reader: ReaderKey,
         action: &str,
         reply: Option<&str>,
-    ) {
+    ) -> Option<Rc<ComposeSession>> {
         if action == "forward_attachment" {
             self.forward_shown_as_attachment(app, reader);
-            return;
+            return None;
         }
-        let session = self.open_from_message(app, reader, action);
-        if let (Some(session), Some(text)) = (session, reply) {
+        let session = self.open_from_message(app, reader, action)?;
+        if let Some(text) = reply {
             session.edit_outside_field(|document| {
                 document.update_selection(0, 0);
                 document.insert_text(&format!("{}\n", text.trim()))
             });
         }
+        Some(session)
     }
 
     /// Reply, reply all, forward, edit as new, or edit the selected draft.
@@ -5678,6 +5685,7 @@ impl ComposeSession {
                 return;
             }
             session.apply_preferences(account_id, result);
+            session.take_reply_step();
         })
         .is_err()
         {
