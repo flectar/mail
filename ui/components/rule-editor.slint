@@ -116,6 +116,26 @@ component RuleValue inherits HorizontalLayout {
     }
 }
 
+// The text of a field that is too narrow for it, whole. An AI agent wrote it,
+// and a field shows only its start.
+component WholeText inherits Rectangle {
+    in property <string> text;
+    background: AppTheme.muted-control-bg;
+    border-radius: LayoutMetrics.small-radius;
+    VerticalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            color: AppTheme.heading;
+            font-size: TypeScale.secondary;
+            // It breaks a word that is longer than the line, too.
+            wrap: word-wrap;
+        }
+    }
+}
+
 component RemoveButton inherits IconButton {
     width: LayoutMetrics.desktop-icon-button-size;
     height: LayoutMetrics.desktop-icon-button-size;
@@ -148,6 +168,15 @@ component RuleCondition inherits Rectangle {
     private property <bool> pattern: root.presence ? root.op >= 8
         : root.body ? root.op >= 2
         : !root.size && !root.attachments && root.op >= 6;
+    // The widths of the lines below, less what a field keeps free around its
+    // text in the look that keeps the most.
+    private property <length> header-room: root.compact ? (root.width - 52px) / 2 - 32px : root.width - 224px;
+    private property <length> value-room: !root.compact ? root.width - (root.size ? 432px : 402px)
+        : root.named-header ? (root.width - 8px) / 2 - 32px : root.width - (root.size ? 62px : 32px);
+
+    // Hidden, and outside the layout, where they would take room.
+    header-measure := Text { visible: false; accessible-role: none; text: root.header; font-size: TypeScale.body; }
+    value-measure := Text { visible: false; accessible-role: none; text: root.value; font-size: TypeScale.body; }
 
     height: layout.preferred-height;
     accessible-role: groupbox;
@@ -198,6 +227,10 @@ component RuleCondition inherits Rectangle {
                 clicked => { MailRules.remove-condition(root.index); }
             }
         }
+        if MailRules.review-note != "" && root.named-header
+            && header-measure.preferred-width > root.header-room : WholeText {
+            text: root.header;
+        }
         if root.named-header : HorizontalLayout {
             spacing: 8px;
             // Under the header's name, in the columns of the other
@@ -224,6 +257,10 @@ component RuleCondition inherits Rectangle {
             size: root.size;
             pattern: root.pattern;
             value <=> root.value;
+        }
+        if MailRules.review-note != "" && root.needs-value
+            && value-measure.preferred-width > root.value-room : WholeText {
+            text: root.value;
         }
     }
 }
@@ -343,6 +380,35 @@ export component RuleEditor inherits FormSurface {
                     ghost: true;
                     tooltip-text: @tr("Close");
                     clicked => { root.close(); }
+                }
+            }
+            if MailRules.review-note != "" : Rectangle {
+                background: AppTheme.accent-soft;
+                border-radius: LayoutMetrics.small-radius;
+                height: review-row.preferred-height;
+                accessible-role: text;
+                accessible-label: MailRules.review-note;
+                accessible-live-region: polite;
+                review-row := HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        source: Icons.bot-filled;
+                        colorize: AppTheme.accent;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: MailRules.review-note;
+                        color: AppTheme.heading;
+                        font-size: TypeScale.secondary;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
                 }
             }
             name-field := FormField {

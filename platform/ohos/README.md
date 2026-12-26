@@ -411,12 +411,13 @@ handled (and asserted) in the script, do not "simplify" them away:
   statelessly so disconnected clients don't leave sessions behind.
   Permissions, rate limits and the activity log are the desktop bridge's,
   with two differences. Apps here can't open each other's files, and this
-  shell has no window to check a draft in, so save_attachment, send_draft
-  and the draft tools' `attach` are left out of the tool list and refused when
-  called anyway, and the page hides Save attachments, Attach files and Ask to
-  send. And a stateless request names its app only from MCP 2026-07-28 on, so
-  the activity log lists older clients as "Unnamed agent". Linux desktop CI
-  tests the server (`src/agents/http.rs`), since it builds no OpenHarmony.
+  shell has no window to check a draft or a rule in, so save_attachment,
+  send_draft, create_rule, update_rule and the draft tools' `attach` are left
+  out of the tool list and refused when called anyway, and the page hides Save
+  attachments, Attach files, Ask to send and Write rules. And a stateless
+  request names its app only from MCP 2026-07-28 on, so the activity log lists
+  older clients as "Unnamed agent". Linux desktop CI tests the server
+  (`src/agents/http.rs`), since it builds no OpenHarmony.
 
 ## Lint
 
@@ -511,7 +512,8 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
 - AI agents are offered on 2-in-1 devices only, and answer only while
   Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
   agents page shows, which changes each time the app starts or access is
-  turned on. Agents can't save attachments, attach files or ask to send here.
+  turned on. Agents can't save attachments, attach files, ask to send or write
+  rules here.
 - On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
   so a font the user installed isn't listed.
 - New mail is checked in the background only once the app's process has
