@@ -4287,7 +4287,9 @@ async fn store_headers(
                              WHERE a.message_id=?1 AND a.kind='send' AND a.state='inflight' AND m.is_draft=1)",
                             [existing.id], |r| r.get::<_, bool>(0),
                         )?;
-                    if !is_draft {
+                    // A copy in another folder can be the draft itself, moved
+                    // there by another app.
+                    if in_sent || (!is_draft && folder_role.as_deref() == Some(roles::INBOX)) {
                         repo::sent_drafts::note_arrived(&tx, existing.id)?;
                     }
                     let linked = (existing.uid.is_none() || sending)
@@ -7056,6 +7058,24 @@ mod sent_identity_tests {
                 .unwrap()
         }
 
+        /// Every queued action, as kind and state, and how many sends the
+        /// user is to be told of.
+        async fn actions(&self) -> (Vec<(String, String)>, usize) {
+            self.core
+                .db
+                .read(|c| {
+                    let mut rows =
+                        c.prepare("SELECT kind, state FROM pending_actions ORDER BY id")?;
+                    let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                    Ok((
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?,
+                        repo::actions::untold_uncertain_sends(c)?.len(),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+
         async fn assert_sent(&self) {
             assert_eq!(self.stored().await, [(1, Some(99), false)]);
             assert_eq!(
@@ -7165,6 +7185,32 @@ mod sent_identity_tests {
         mail.stopped().await;
         mail.copy_arrives().await;
         mail.assert_may_be_out().await;
+    }
+
+    /// Another app moves the draft to Trash while it is sent. That copy is no
+    /// proof that the message went out.
+    #[tokio::test]
+    async fn a_copy_in_trash_leaves_the_draft() {
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            let trash = mail.core.db.write(|c| {
+                c.execute(
+                    "INSERT INTO folders(id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+                    [],
+                )?;
+                Ok(())
+            });
+            trash.await.unwrap();
+            mail.copy_arrives_in(4).await;
+            mail.stopped().await;
+            assert!(mail.end_sends().await.is_empty(), "{draft_uid:?}");
+            let stored = mail.stored().await;
+            assert!(
+                stored.iter().all(|(_, _, is_draft)| *is_draft),
+                "{stored:?}"
+            );
+            assert_eq!(mail.state().await.0, "failed");
+        }
     }
 
     /// A message to oneself shows in the Inbox first. Its draft becomes the
