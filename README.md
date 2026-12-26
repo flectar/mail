@@ -446,8 +446,9 @@ sign-in page marks the app as unverified, and a work or school account may need
 an administrator to approve the app first, as the
 [installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
 
-The welcome screen offers **Use a Gmail app password** when Google sign-in
-isn't configured. Google requires 2-Step Verification for
+When Google sign-in isn't configured, **Use a Gmail app password** on the
+welcome screen and **Add Gmail** in Settings → Accounts ask for an app password
+instead. Google requires 2-Step Verification for
 [app passwords](https://support.google.com/accounts/answer/185833).
 Use the **Sign-in settings** cog to add your own Google or Microsoft app
 registration, or **Connect another provider** for IMAP, POP3 or JMAP.

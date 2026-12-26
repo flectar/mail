@@ -70,9 +70,11 @@ verification is funded and complete, a stable release with Gmail OAuth
 configured by default isn't possible. You can help by
 [sponsoring Flectar](https://github.com/sponsors/flectar).
 
-Choose **Continue with Gmail** for Google sign-in when it's configured.
-Otherwise the welcome screen offers **Use a Gmail app password** for IMAP
-and SMTP. [Google app passwords](https://support.google.com/accounts/answer/185833)
+Choose **Continue with Gmail**, or **Add Gmail** in Settings → Accounts, for
+Google sign-in when it's configured. Otherwise the welcome screen offers
+**Use a Gmail app password** for IMAP and SMTP, and **Add Gmail** asks for one
+too. This also works for a Google Workspace address on your own domain.
+[Google app passwords](https://support.google.com/accounts/answer/185833)
 require 2-Step Verification and are unavailable on some accounts. Flectar
 only needs your email address and the app password. Keep your regular
 Google password private.
