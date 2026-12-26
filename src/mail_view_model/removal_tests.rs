@@ -136,7 +136,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         message.subject = format!("Message {id}");
         message.preview = format!("Body of message {id}");
         message.text = Some(message.preview.clone());
-        message.html = Some(format!("<p>{}</p>", message.preview));
+        message.html = Some(format!("<p>{}</p>", message.preview).into());
         message.body_pending = false;
         message.date_ms = if id <= 2 {
             now.timestamp_millis()

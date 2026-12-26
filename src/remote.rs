@@ -4,7 +4,8 @@
 //! of the message. HTTP(S) loading is a separate, feature- and consent-gated
 //! capability with strict byte/pixel budgets and public-address pinning.
 
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, NetWaker, Request};
+use crate::email_document::EmbeddedPictures;
+use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
 use reqwest::redirect::Policy;
@@ -82,16 +83,6 @@ pub fn resource_key(id: usize, url: &str) -> (usize, u64) {
     url.hash(&mut hash);
     (id, hash.finish())
 }
-
-/// An embedded picture's address that the URL parser would write the same, so
-/// that its megabytes needn't be parsed again for its key. After a slash the
-/// parser reads a path or a host, and may tidy it up.
-pub(crate) fn plain_data_address(src: &str) -> Option<&str> {
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=;,:-._".contains(&byte);
-    let data = src.strip_prefix("data:")?;
-    (!data.starts_with('/') && data.bytes().all(plain)).then_some(src)
-}
-
 fn record(ledger: &ResourceLedger, id: usize, url: &str, state: ResourceState) {
     let mut map = ledger
         .lock()
@@ -145,6 +136,45 @@ pub fn email_image_provider_prioritized(
         priorities,
         budgets: Arc::new(Mutex::new(HashMap::new())),
     }))
+}
+
+/// Hands a document's requests on, those for a picture that its page holds with
+/// the address it has there as their body. Their own is short.
+struct EmbeddedImageProvider {
+    pictures: Arc<EmbeddedPictures>,
+    provider: Arc<dyn NetProvider>,
+}
+
+impl NetProvider for EmbeddedImageProvider {
+    fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+        if let Some(address) = self.pictures.address(request.url.as_str()) {
+            request.body = Body::Bytes(address);
+        }
+        self.provider.fetch(document_id, request, handler);
+    }
+
+    fn is_noop(&self) -> bool {
+        self.provider.is_noop()
+    }
+}
+
+/// `provider` for a document that names `pictures` by their short addresses.
+pub(crate) fn with_embedded_pictures(
+    provider: Arc<dyn NetProvider>,
+    pictures: Option<Arc<EmbeddedPictures>>,
+) -> Arc<dyn NetProvider> {
+    match pictures {
+        Some(pictures) => Arc::new(EmbeddedImageProvider { pictures, provider }),
+        None => provider,
+    }
+}
+
+/// The `data:` address a request is for, whole.
+pub(crate) fn data_address(request: &Request) -> &str {
+    match &request.body {
+        Body::Bytes(address) => std::str::from_utf8(address).unwrap_or_default(),
+        _ => request.url.as_str(),
+    }
 }
 
 impl NetProvider for LimitedImageProvider {
@@ -208,7 +238,7 @@ impl NetProvider for LimitedImageProvider {
                 // deadline. A newsletter can use all 64 request slots.
                 let bytes = tokio::time::timeout(std::time::Duration::from_secs(16), async {
                     match request.url.scheme() {
-                        "data" => load_data_image_checked(request.url.as_str()),
+                        "data" => load_data_image_checked(data_address(&request)),
                         #[cfg(feature = "remote-content")]
                         "http" | "https" => load_http_image(&request).await,
                         _ => Err(ImageRejection::Failed),
@@ -768,33 +798,6 @@ mod tests {
         assert!(!safe_remote_url_shape(&url));
     }
     const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-
-    #[test]
-    fn a_plain_data_address_keeps_its_key() {
-        let base = url::Url::parse("https://example.com/mail/").unwrap();
-        let parsed = |src: &str| base.join(src).unwrap().to_string();
-        for src in [PIXEL, "data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+", "data:,"] {
-            assert_eq!(plain_data_address(src), Some(src));
-            assert_eq!(resource_key(1, src), resource_key(1, &parsed(src)));
-        }
-        // What the parser may write differently is left to it.
-        for src in [
-            "data:image/png;base64,iVBO\r\n Rw0K",
-            "data:image/png;base64,iVBO Rw0K",
-            " data:image/png;base64,iVBORw0K",
-            "data:image/png;base64,iVBORw0K#part",
-            "data:image/png;base64,iVBORw0K?part",
-            "data:image/svg+xml,<svg/>",
-            "data:image/png;base64,iVBORw0Ké",
-            "DATA:image/png;base64,iVBORw0K",
-            "data:/a/../b",
-            "data://Host/a",
-            "https://example.com/picture.png",
-        ] {
-            assert_eq!(plain_data_address(src), None, "{src:?}");
-        }
-    }
-
     struct Counter(Arc<std::sync::atomic::AtomicUsize>);
     impl NetHandler for Counter {
         fn bytes(self: Box<Self>, _: String, _: Bytes) {

@@ -58,7 +58,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         message.thread_id = Some(i as i64 + 1);
         message.html = Some(format!(
             "<body style='margin:0;padding:20px'><h2>Reader verification {i}</h2><p>Selectable <b>bold text</b> and <a href='https://example.com'>a working link</a>.</p><p><a style='display:inline-block;padding:16px;background:#e8ecff' href='https://example.com/shop'>Open details</a></p><img src='https://example.com/image.png' width='220' height='75' alt='A blocked image with an alternative'><p>Use Find, zoom, or the accessible Reader view.</p></body>"
-        ));
+        ).into());
     }
     state.mailboxes = fixture_mailboxes(&state.messages);
     let ids: Vec<_> = state.messages.iter().map(|m| m.id).collect();
@@ -556,7 +556,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
     // A structural rejection while the reader is open must never leave the
     // previous message's accessible content visible over the fallback.
-    state.borrow_mut().messages[0].html = Some("<span>x</span>".repeat(16_000));
+    state.borrow_mut().messages[0].html = Some("<span>x</span>".repeat(16_000).into());
     render_current(&app, &state, runtime.handle()).unwrap();
     assert!(app.global::<ReaderUi>().get_text_mode());
     assert!(!app.global::<EmailReader>().get_available());
@@ -1220,7 +1220,7 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     let mut message = blocks_message();
     let id = i64::from(message.id);
     message.html_part = true;
-    message.html = Some(original.clone());
+    message.html = Some(original.as_str().into());
     let view = SoftwareReader::new(vec![message]);
     crate::translation::install(&view.app, &view.state, view.runtime.handle());
     view.render();
@@ -1393,10 +1393,13 @@ fn an_opened_message_paints_what_shows_first() {
 #[test]
 fn finding_a_match_near_the_end_leaves_nothing_blank() {
     let mut message = blocks_message();
-    message.html = Some(format!(
-        "<body style='margin:0;background:#00f'>{}<p style='margin:0'>Last</p></body>",
-        "<p style='height:300px;margin:0'>Words</p>".repeat(8)
-    ));
+    message.html = Some(
+        format!(
+            "<body style='margin:0;background:#00f'>{}<p style='margin:0'>Last</p></body>",
+            "<p style='height:300px;margin:0'>Words</p>".repeat(8)
+        )
+        .into(),
+    );
     let view = SoftwareReader::new(vec![message]);
     view.app
         .global::<MotionSettings>()
@@ -1553,11 +1556,11 @@ fn a_message_loaded_again_shows_where_it_did() {
     let shown = view.renderer.borrow().visible_region();
     assert!(shown.0 > 0.0, "the message is scrolled");
     let opened = view.renderer.borrow().loaded_key;
-    view.state.borrow_mut().messages[0]
-        .html
-        .as_mut()
-        .unwrap()
-        .push_str("<p>Another line</p>");
+    {
+        let html = &mut view.state.borrow_mut().messages[0].html;
+        let longer = format!("{}<p>Another line</p>", html.as_deref().unwrap());
+        *html = Some(longer.into());
+    }
     render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
     let renderer = view.renderer.borrow();
     assert!(renderer.loaded_key != opened, "the message is loaded again");
@@ -1910,7 +1913,7 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
             );
             MailMessage::from(MailContent {
                 id: 100 + index,
-                html: Some(quoted.clone()),
+                html: Some(quoted.as_str().into()),
                 html_part: true,
                 ..(*thread).clone()
             })
@@ -1977,9 +1980,12 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
         .collect();
     let mut message = mail::fixture_messages().remove(0);
     message.folder = "Inbox".into();
-    message.html = Some(format!(
-        "<body style='margin:0'><table width='600' align='center'>{products}</table></body>"
-    ));
+    message.html = Some(
+        format!(
+            "<body style='margin:0'><table width='600' align='center'>{products}</table></body>"
+        )
+        .into(),
+    );
     let view = SoftwareReader::new(vec![message]);
     view.renderer
         .borrow_mut()

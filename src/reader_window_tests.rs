@@ -3666,6 +3666,7 @@ fn folds(
         .messages
         .remove(0);
     let html = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
+        .map(Arc::from)
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {

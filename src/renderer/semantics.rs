@@ -677,14 +677,8 @@ fn image_state(
         return Some(ResourceState::Limited);
     }
     let state = |url: &str| ledger.get(&resource_key(document.id(), url)).copied();
-    // The provider knows an address as the URL parser writes it, which is how a
-    // plain data address reads already.
-    state(source).or_else(|| {
-        if crate::remote::plain_data_address(source).is_some() {
-            return None;
-        }
-        state(url::Url::parse(source.trim()).ok()?.as_str())
-    })
+    // The provider knows an address as the URL parser writes it.
+    state(source).or_else(|| state(url::Url::parse(source.trim()).ok()?.as_str()))
 }
 
 impl GpuEmailRenderer {

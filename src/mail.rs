@@ -184,7 +184,7 @@ pub struct MailContent {
     pub high_importance: bool,
     pub is_outgoing: bool,
     pub labels: Vec<i64>,
-    pub html: Option<String>,
+    pub html: Option<Arc<str>>,
     pub text: Option<String>,
     /// The message has HTML of its own, beside or instead of its text. Mail
     /// with only text always shows as plain text (#544).
@@ -307,7 +307,7 @@ impl MailMessage {
             high_importance: email.high_importance,
             is_outgoing: false,
             labels: Vec::new(),
-            html: Some(email.html.to_owned()),
+            html: Some(email.html.as_str().into()),
             text: None,
             html_part: true,
             body_pending: false,
@@ -7268,17 +7268,17 @@ pub(crate) fn readable_message_html(
     html: Option<&str>,
     text: Option<&str>,
     snippet: &str,
-) -> String {
+) -> Arc<str> {
     own_html(html, text)
-        .map(str::to_owned)
+        .map(Arc::from)
         .or_else(|| {
             text.filter(|value| !value.trim().is_empty())
-                .map(text_to_html)
+                .map(|text| text_to_html(text).into())
         })
         // A newly opened message can have an allocated, but still empty,
         // body row while its MIME sections are in flight. Its preview shows
         // meanwhile.
-        .unwrap_or_else(|| text_to_html(display_preview(snippet)))
+        .unwrap_or_else(|| text_to_html(display_preview(snippet)).into())
 }
 
 pub(crate) fn account_label(account: &Account) -> String {
@@ -7970,7 +7970,7 @@ mod tests {
             "preview",
         );
 
-        assert_eq!(html, "<main><strong>Rich message</strong></main>");
+        assert_eq!(&*html, "<main><strong>Rich message</strong></main>");
     }
 
     #[test]
@@ -7988,7 +7988,7 @@ mod tests {
         // A sender's own preformatted HTML is left as it is.
         let authored = "<pre style=\"color:#333\">Hi</pre>";
         assert_eq!(
-            readable_message_html(Some(authored), Some("Hi"), "preview"),
+            &*readable_message_html(Some(authored), Some("Hi"), "preview"),
             authored
         );
     }
