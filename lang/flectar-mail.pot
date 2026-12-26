@@ -3480,6 +3480,26 @@ msgid "Could not update label: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Label added: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Labels added: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Label removed: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Labels removed: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "A label was deleted in the meantime and can't be put back."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save label: {}"
 msgstr ""
 
@@ -4713,6 +4733,22 @@ msgid "Add the label {} to selected mail?"
 msgstr ""
 
 #: ui/app.slint
+msgid "Add the labels {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove the label {} from selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove the labels {} from selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove all labels from selected mail?"
+msgstr ""
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr ""
 
@@ -4794,6 +4830,12 @@ msgstr ""
 #: ui/app.slint
 #: ui/components/rule-editor.slint
 msgid "Add label"
+msgstr ""
+
+#: ui/app.slint
+#: ui/remote-images.slint
+#: ui/shared-mailboxes.slint
+msgid "Add"
 msgstr ""
 
 #: ui/app.slint
@@ -5088,6 +5130,7 @@ msgstr ""
 #: ui/older-encryption.slint
 #: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
+#: ui/translation.slint
 #: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Cancel"
@@ -8207,6 +8250,17 @@ msgid "Smart category"
 msgstr ""
 
 #: ui/components/label-row.slint
+#: ui/components/settings-components.slint
+#: ui/views/mail-list-pane.slint
+msgid "{}, {}"
+msgstr ""
+
+#: ui/components/label-row.slint
+#: ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr ""
+
+#: ui/components/label-row.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Edit label"
 msgstr ""
@@ -8942,11 +8996,6 @@ msgid "{0}, no shortcut"
 msgstr ""
 
 #: ui/components/settings-components.slint
-#: ui/views/mail-list-pane.slint
-msgid "{}, {}"
-msgstr ""
-
-#: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr ""
 
@@ -9124,6 +9173,7 @@ msgid "All Inboxes"
 msgstr ""
 
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr ""
@@ -12437,8 +12487,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl microsoft azure libretranslate "
+"ai model ollama lm studio always never"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14499,10 +14549,6 @@ msgid "Shortcut for {}"
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
-msgid "Keyboard shortcut"
-msgstr ""
-
-#: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
 msgstr ""
 
@@ -15986,11 +16032,6 @@ msgid ""
 msgstr ""
 
 #: ui/remote-images.slint
-#: ui/shared-mailboxes.slint
-msgid "Add"
-msgstr ""
-
-#: ui/remote-images.slint
 msgid ""
 "Allowed senders take effect when you turn off loading images from all "
 "senders."
@@ -16081,6 +16122,14 @@ msgid "Check every account for new mail"
 msgstr ""
 
 #: ui/shortcuts.slint
+msgid "Add or remove label {}"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Remove all labels"
+msgstr ""
+
+#: ui/shortcuts.slint
 msgid "Previous message"
 msgstr ""
 
@@ -16144,6 +16193,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "This message is already in {}."
+msgstr ""
+
+#: ui/translation.slint
+msgid "Parts of this message weren't translated."
 msgstr ""
 
 #: ui/translation.slint
@@ -16224,6 +16277,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate. It doesn't store the text or use it for training."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16240,6 +16299,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "AI model"
+msgstr ""
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
 msgstr ""
 
 #: ui/translation.slint
@@ -16260,6 +16323,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "The service is ready."
+msgstr ""
+
+#: ui/translation.slint
+msgid "The translation service didn't accept the key or the region."
 msgstr ""
 
 #: ui/translation.slint
