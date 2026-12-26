@@ -92,7 +92,7 @@ fn read(path: &Path) -> Choice {
     })();
     result.unwrap_or_else(|error| {
         if path.exists() {
-            eprintln!("the saved look can't be read; starting in Flectar Mail's own: {error}");
+            tracing::warn!(%error, "the saved look can't be read; starting in Flectar Mail's own");
         }
         Choice::default()
     })
@@ -620,7 +620,7 @@ pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
                 settings.set_system_look_failed(false);
                 settings.set_system_look_stopped(false);
             }
-            Err(error) => eprintln!("the look to start in can't be saved: {error}"),
+            Err(error) => tracing::warn!(%error, "the look to start in can't be saved"),
         }
     });
 }
