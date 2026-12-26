@@ -844,6 +844,59 @@ async fn a_send_waits_for_a_change_whose_answer_was_lost() {
     }
 }
 
+/// Outlook replaced a file of the draft meanwhile by another one of the same
+/// name and size. That one wasn't sent, so the draft stays.
+#[tokio::test]
+async fn a_draft_whose_file_was_replaced_stays() {
+    for replaced in [false, true] {
+        let mailbox = Mailbox::new();
+        let mut mail = Mail {
+            is_draft: true,
+            ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
+        };
+        let part = "Content-Type: text/plain; charset=utf-8\r\n\r\nAbout Plans.\r\n";
+        assert!(mail.mime.contains(part));
+        mail.mime = mail.mime.replace(
+            part,
+            &format!(
+                "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+                 --b\r\n{part}--b\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Disposition: attachment; filename=\"plan.bin\"\r\n\r\n\
+                 Monday\r\n--b--\r\n"
+            ),
+        );
+        mailbox.add_item(mail);
+        let mut fixture = fixture(&mailbox).await;
+        fixture.pass().await;
+        let draft = fixture.message_id("d-1").await.unwrap();
+        fetch_body(
+            &fixture.ctx,
+            &fixture.config,
+            &fixture.session.client,
+            draft,
+            BodyFetch::Open,
+        )
+        .await
+        .unwrap();
+        to_drafts(&fixture, draft).await;
+        fixture.write_draft(draft, "Local").await;
+        mailbox.lose_answer_to("MoveItem");
+        fixture.actions().await;
+        if replaced {
+            mailbox.change_item(&only_in_drafts(&mailbox).id, |item| {
+                item.mime = item.mime.replace("Monday", "Friday");
+            });
+        }
+        fixture.send_draft(draft).await;
+        fixture.try_again().await;
+        assert_eq!(fixture.sends().await, 1);
+        fixture.actions().await;
+        assert_eq!(mailbox.sent().len(), 1);
+        let left = mailbox.items_in("f-drafts").len();
+        assert_eq!(left, usize::from(replaced), "{replaced}");
+    }
+}
+
 /// A move that the server refuses for good holds up the send of its draft no
 /// longer, and the draft goes from where it is.
 #[tokio::test]
