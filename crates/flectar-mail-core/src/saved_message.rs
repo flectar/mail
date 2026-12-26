@@ -380,8 +380,8 @@ impl SavedMessage {
     /// [`Self::openpgp_data`] opens: as RFC 3156 section 4 has it, also once a
     /// server made its two parts files.
     fn has_openpgp(&self) -> bool {
-        if mime::is_openpgp_multipart(&self.raw, "encrypted", "application/pgp-encrypted") {
-            return true;
+        if let Some(kind) = self.openpgp_multipart() {
+            return kind == "encrypted";
         }
         // A file of that name alone may be anything somebody attached.
         let has_control = self.detail.attachments.iter().any(|file| {
@@ -398,6 +398,17 @@ impl SavedMessage {
                 })
     }
 
+    /// What OpenPGP did to all of it, "encrypted" or "signed".
+    fn openpgp_multipart(&self) -> Option<&'static str> {
+        [
+            ("encrypted", "application/pgp-encrypted"),
+            ("signed", "application/pgp-signature"),
+        ]
+        .into_iter()
+        .find(|(kind, protocol)| mime::is_openpgp_multipart(&self.raw, kind, protocol))
+        .map(|(kind, _)| kind)
+    }
+
     /// The number of the file a server made of the encrypted part.
     fn encrypted_file(&self) -> Option<i64> {
         let file = self.detail.attachments.iter().find(|file| {
@@ -410,13 +421,10 @@ impl SavedMessage {
     /// What OpenPGP opens of it: the whole message where that is encrypted or
     /// signed, else the encrypted part a server made a file.
     pub(crate) fn openpgp_data(&self) -> Result<Vec<u8>> {
-        let whole = [
-            ("encrypted", "application/pgp-encrypted"),
-            ("signed", "application/pgp-signature"),
-        ]
-        .into_iter()
-        .any(|(kind, protocol)| mime::is_openpgp_multipart(&self.raw, kind, protocol));
-        match self.encrypted_file().filter(|_| !whole) {
+        let file = self
+            .encrypted_file()
+            .filter(|_| self.openpgp_multipart().is_none());
+        match file {
             Some(id) => Ok(self.file(id)?.trim_ascii_start().to_vec()),
             None => Ok(self.raw.clone()),
         }
