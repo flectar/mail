@@ -1829,7 +1829,8 @@ fn round(events: Vec<serde_json::Value>, link: &str) -> Response {
     }))
 }
 
-/// The ids of the events here, and the days left ahead in the window.
+/// The ids of the events here, and the days left ahead in the window, to the
+/// nearest one: the clock may stand still between two readings of it.
 async fn held(db: &Db) -> (Vec<String>, Option<i64>) {
     db.read(|conn| {
         let ids = conn
@@ -1840,7 +1841,8 @@ async fn held(db: &Db) -> (Vec<String>, Option<i64>) {
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let until = repo::caldav::sync_state(conn, 1)?.0;
-        let left = until.map(|until| (until.parse::<i64>().unwrap() - now_ms()) / DAY_MS);
+        let left =
+            until.map(|until| (until.parse::<i64>().unwrap() - now_ms() + DAY_MS / 2) / DAY_MS);
         Ok((ids, left))
     })
     .await
@@ -1896,18 +1898,18 @@ async fn the_window_moves_on_when_too_little_is_left_ahead() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(sync().await, Vec::<String>::new());
-        assert_eq!(held(db).await, (vec!["soon".into()], Some(399)));
+        assert_eq!(held(db).await, (vec!["soon".into()], Some(400)));
 
         // A window that isn't due stays.
         window_left(db, Some(366)).await;
         sync().await;
-        assert_eq!(held(db).await, (vec!["soon".into()], Some(365)));
+        assert_eq!(held(db).await, (vec!["soon".into()], Some(366)));
 
         window_left(db, left).await;
         // Of the new window's events, none is told of.
         assert_eq!(sync().await, ["new"]);
         let all = vec!["far".into(), "new".into(), "soon".into()];
-        assert_eq!(held(db).await, (all, Some(399)));
+        assert_eq!(held(db).await, (all, Some(400)));
         sync().await;
         let requests = mock.finish().await;
         let asked: Vec<&str> = requests
@@ -2031,7 +2033,7 @@ async fn events_that_a_whole_round_does_not_name_go() {
             "stays",
             "unsure-series",
         ];
-        assert_eq!(held(db).await, (left.map(str::to_owned).into(), Some(399)));
+        assert_eq!(held(db).await, (left.map(str::to_owned).into(), Some(400)));
         let mailed = db
             .read(|conn| {
                 Ok(conn.query_row(
@@ -2118,7 +2120,7 @@ async fn an_event_outside_the_window_stays_when_outlook_calls_it_removed() {
         } else {
             Vec::new()
         };
-        assert_eq!(held(db).await, (left, Some(399)));
+        assert_eq!(held(db).await, (left, Some(400)));
         assert_eq!(mock.finish().await.len(), if known { 2 } else { 3 });
     }
 }
@@ -2153,6 +2155,6 @@ async fn a_new_window_that_fails_keeps_what_the_old_one_brought() {
 
     let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
     assert!(synced.stopped.is_none() && synced.calendar_error.is_none());
-    assert_eq!(held(db).await, (vec!["new".into()], Some(399)));
+    assert_eq!(held(db).await, (vec!["new".into()], Some(400)));
     mock.finish().await;
 }
