@@ -6,7 +6,7 @@
 use super::origins::may_hold_home_set;
 use super::xml;
 use super::{Transport, err};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
@@ -22,7 +22,233 @@ pub struct DiscoveredCalendar {
 pub struct Discovery {
     pub principal_url: Option<String>,
     pub home_set_url: String,
+    /// The server says that home set is the user's own.
+    pub is_own: bool,
     pub calendars: Vec<DiscoveredCalendar>,
+    /// Home sets that didn't list all their calendars now: nothing says that
+    /// a calendar in one of them is gone.
+    pub unread: Vec<String>,
+}
+
+/// The home sets a principal names (see [`home_sets`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NamedHomes {
+    /// In its order, each once.
+    pub homes: Vec<String>,
+    /// Those on a host that the password doesn't go to.
+    pub left_out: Vec<String>,
+    /// The answer came to its end.
+    pub whole: bool,
+}
+
+impl NamedHomes {
+    /// Add `home`, named at `principal` after the first. It counts only on
+    /// the principal's host or the first one's, as the password goes to no
+    /// more than those two.
+    pub fn add(&mut self, principal: &url::Url, home: &url::Url) {
+        let named = super::collection_identity(home.as_str());
+        if self
+            .homes
+            .iter()
+            .any(|known| super::collection_identity(known) == named)
+        {
+            return;
+        }
+        let reached = home.origin() == principal.origin()
+            || self
+                .homes
+                .first()
+                .is_some_and(|first| same_origin(first, home.as_str()));
+        if reached {
+            self.homes.push(home.to_string());
+        } else {
+            self.left_out.push(home.to_string());
+        }
+    }
+
+    /// What may have collections that nothing lists: the home sets left out,
+    /// and after an answer that was cut off, any on the hosts in reach.
+    pub fn unread(&self, principal: &str) -> Vec<String> {
+        let mut unread = self.left_out.clone();
+        if !self.whole {
+            for reached in self
+                .homes
+                .first()
+                .map(String::as_str)
+                .iter()
+                .chain(&[principal])
+            {
+                unread.extend(resolve(reached, "/"));
+            }
+        }
+        unread
+    }
+}
+
+/// Whether to go on to the next home set of a principal. One that hangs
+/// takes as long as a request may, so the first ends it, unless the user's
+/// own may be still to come: then the second does.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Patience {
+    /// One answered that is the user's own, as far as the server says.
+    settled: bool,
+    timeouts: u8,
+}
+
+impl Patience {
+    /// A home set answered, and whether it is the user's own.
+    pub fn answered(&mut self, own: Option<bool>) {
+        self.settled |= own != Some(false);
+    }
+
+    pub fn timed_out(&mut self) {
+        self.timeouts += 1;
+    }
+
+    pub fn is_over(self) -> bool {
+        self.timeouts > u8::from(!self.settled)
+    }
+}
+
+/// The lists of a principal's home sets, the user's own first, for a
+/// discovery of calendars or address books.
+pub(crate) struct HomeLists<L> {
+    /// The home sets still to ask, the next last.
+    left: Vec<String>,
+    /// The first the principal named.
+    first: String,
+    /// The one the connection keeps, when there is one and it is named.
+    kept: Option<String>,
+    /// Whether a list is of the user's own home set, when the server says.
+    is_own: fn(&L) -> Option<bool>,
+    answers: Vec<(String, Result<L>)>,
+    patience: Patience,
+}
+
+/// What [`HomeLists`] come to.
+pub(crate) struct Chosen<L> {
+    /// The home set to keep, the user's own as far as that can be told.
+    pub home: String,
+    /// The server says it is the user's own.
+    pub is_own: bool,
+    /// Those that came, of `home` first if it did.
+    pub lists: Vec<L>,
+    /// The home sets that didn't list what they have.
+    pub unread: Vec<String>,
+}
+
+impl<L> HomeLists<L> {
+    /// Of `homes`, for a connection that keeps the one at `kept`. None when
+    /// there are none.
+    pub fn of(
+        homes: Vec<String>,
+        kept: Option<&str>,
+        is_own: fn(&L) -> Option<bool>,
+    ) -> Option<Self> {
+        let first = homes.first()?.clone();
+        let mut left = homes;
+        let kept = kept.map(super::collection_identity).and_then(|kept| {
+            let is_kept = |home: &String| super::collection_identity(home) == kept;
+            let at = left.iter().position(is_kept)?;
+            // What the connection has comes first.
+            left[..=at].rotate_right(1);
+            Some(left[0].clone()).filter(|home| same_origin(home, &first))
+        });
+        left.reverse();
+        Some(Self {
+            left,
+            first,
+            kept,
+            is_own,
+            answers: Vec::new(),
+            patience: Patience::default(),
+        })
+    }
+
+    /// The next home set to ask.
+    pub fn pop(&mut self) -> Option<String> {
+        if self.patience.is_over() {
+            return None;
+        }
+        self.left.pop()
+    }
+
+    /// What `home` answered. Only a server that asks to wait ends it all.
+    pub fn put(&mut self, home: String, answer: Result<L>) -> Result<()> {
+        match &answer {
+            Ok(list) => self.patience.answered((self.is_own)(list)),
+            Err(CoreError::Offline) => self.patience.timed_out(),
+            Err(CoreError::RateLimited { .. }) => return answer.map(|_| ()),
+            Err(_) => {}
+        }
+        self.answers.push((home, answer));
+        Ok(())
+    }
+
+    /// The home set to keep and the lists that came. Fails when none did.
+    pub fn choose(self) -> Result<Chosen<L>> {
+        let is_own = self.is_own;
+        let own = self.answers.iter().find(|(home, answer)| {
+            same_origin(home, &self.first)
+                && answer.as_ref().is_ok_and(|list| is_own(list) == Some(true))
+        });
+        // When the server says that all the others are somebody else's, the
+        // user's own is one that didn't answer.
+        let away = || {
+            let somebody_elses = |list: &L| is_own(list) == Some(false);
+            if !self
+                .answers
+                .iter()
+                .all(|(_, answer)| answer.as_ref().map_or(true, somebody_elses))
+            {
+                return None;
+            }
+            self.answers
+                .iter()
+                .filter(|(_, answer)| answer.is_err())
+                .map(|(home, _)| home)
+                .chain(self.left.iter().rev())
+                .find(|home| same_origin(home, &self.first))
+                .cloned()
+        };
+        // Where the server doesn't say whose they are, it is the first.
+        let unsaid = || {
+            let (home, answer) = self.answers.iter().find(|(home, _)| *home == self.first)?;
+            let unsaid = answer.as_ref().is_ok_and(|list| is_own(list).is_none());
+            unsaid.then(|| home.clone())
+        };
+        let own = own.map(|(home, _)| home.clone());
+        let is_own = own.is_some();
+        let home = own
+            .or_else(unsaid)
+            .or_else(|| self.kept.clone())
+            .or_else(away)
+            .unwrap_or_else(|| self.first.clone());
+        let mut lists = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        let mut failure = None;
+        for (asked, answer) in self.answers {
+            match answer {
+                Ok(list) if asked == home => lists.insert(0, list),
+                Ok(list) => lists.push(list),
+                Err(error) => {
+                    tracing::warn!(%error, "a home set did not list what it has");
+                    failure.get_or_insert(error);
+                    unread.push(asked);
+                }
+            }
+        }
+        unread.extend(self.left.into_iter().rev());
+        if lists.is_empty() {
+            return Err(failure.unwrap_or(CoreError::Offline));
+        }
+        Ok(Chosen {
+            home,
+            is_own,
+            lists,
+            unread,
+        })
+    }
 }
 
 /// Resolve a (possibly relative) href against the URL it came from, whose
@@ -99,9 +325,6 @@ fn propfind_error_message(step: &str, url: &str, status: u16, body: &str) -> Str
         ),
         404 => format!(
             "Google could not find this calendar (HTTP 404). Use the account's primary Google email as its Calendar ID and confirm Calendar is available for that user.{suffix}"
-        ),
-        429 => format!(
-            "Google Calendar is temporarily rate-limiting this account (HTTP 429). Retry after a short wait.{suffix}"
         ),
         500..=599 => format!(
             "Google Calendar is temporarily unavailable (HTTP {status}). Retry automatically or try again later.{suffix}"
@@ -251,11 +474,17 @@ impl Rights {
     }
 }
 
+/// Whether `a` and `b` are on the same host.
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    let origin = |url: &str| url::Url::parse(url).ok().map(|url| url.origin());
+    origin(a) == origin(b)
+}
+
 /// Whether `a` and `b`, hrefs from `base`, name the same resource: the same
 /// path, however its characters are escaped, with or without a slash at the
 /// end. A principal found on the server the user entered counts as the one
 /// the home set's host names by the same path (see [`may_hold_home_set`]).
-fn same_resource(base: &str, a: &str, b: &str) -> bool {
+pub(crate) fn same_resource(base: &str, a: &str, b: &str) -> bool {
     let key = |href: &str| {
         let (base, url) = join(base, href).ok()?;
         let path = percent_encoding::percent_decode_str(url.path())
@@ -296,6 +525,15 @@ pub async fn keeps_schedule_tag(t: &dyn Transport, url: &str) -> Result<bool> {
 /// Full discovery from `base_url`. Connection test = this succeeding with at
 /// least one usable collection.
 pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
+    discover_again(t, base_url, None).await
+}
+
+/// As [`discover`], for a connection that keeps the home set at `kept`.
+pub async fn discover_again(
+    t: &dyn Transport,
+    base_url: &str,
+    kept: Option<&str>,
+) -> Result<Discovery> {
     super::http::validated_dav_url(base_url)?;
     // Shortcut: the URL is itself a calendar collection.
     if let Ok(ms) = propfind(t, "address", base_url, "0", xml::propfind_collections()).await
@@ -305,12 +543,14 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         return Ok(Discovery {
             principal_url: None,
             home_set_url: base_url.to_string(),
+            is_own: false,
             calendars: vec![DiscoveredCalendar {
                 url: base_url.to_string(),
                 display_name: item.displayname.clone(),
                 color: item.color.clone(),
                 rights: Rights::of(item, base_url, None),
             }],
+            unread: Vec::new(),
         });
     }
 
@@ -340,38 +580,43 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     let principal = principal.ok_or_else(|| err("no current-user-principal found"))?;
 
     // Principal -> calendar home sets -> collections.
-    let homes = home_sets(t, &principal).await?;
-    let home = homes
+    let named = home_sets(t, &principal).await?;
+    let mut unread = named.unread(&principal);
+    let first = named
+        .homes
         .first()
-        .cloned()
         .ok_or_else(|| err("no calendar-home-set on principal"))?;
-    t.follow_home_set(&home)?;
-    let mut found = HashSet::new();
-    let mut calendars = Vec::new();
-    for home in &homes {
-        let listing = list_home_set(t, home, &principal).await?;
-        calendars.extend(
-            listing
-                .calendars
-                .into_iter()
-                .filter(|calendar| found.insert(super::collection_identity(&calendar.url))),
-        );
+    t.follow_home_set(first)?;
+    let mut lists = HomeLists::of(named.homes, kept, |listing: &Listing| listing.own)
+        .ok_or_else(|| err("no calendar-home-set on principal"))?;
+    while let Some(home) = lists.pop() {
+        let listing = list_home_set(t, &home, &principal).await;
+        lists.put(home, listing)?;
     }
-
+    let chosen = lists.choose()?;
+    unread.extend(chosen.unread);
+    let mut calendars: Vec<DiscoveredCalendar> = chosen
+        .lists
+        .into_iter()
+        .flat_map(|listing| listing.calendars)
+        .collect();
+    let mut found = HashSet::new();
+    calendars.retain(|calendar| found.insert(super::collection_identity(&calendar.url)));
     if calendars.is_empty() {
         return Err(err("no calendars found on the server"));
     }
     Ok(Discovery {
         principal_url: Some(principal),
-        home_set_url: home,
+        home_set_url: chosen.home,
+        is_own: chosen.is_own,
         calendars,
+        unread,
     })
 }
 
-/// The home sets the principal at `principal` names (RFC 4791 §6.2.1), the
-/// first one first. Others count only on the principal's host or the first
-/// one's, as the password goes to no more than those two.
-pub async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
+/// The home sets the principal at `principal` names, in its order, which
+/// means nothing (RFC 4791 §6.2.1).
+pub(crate) async fn home_sets(t: &dyn Transport, principal: &str) -> Result<NamedHomes> {
     let resp = t
         .request(
             "PROPFIND",
@@ -385,35 +630,37 @@ pub async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>
         return Err(err(format!("PROPFIND principal: HTTP {}", resp.status)));
     }
     let ms = xml::parse_multistatus(&resp.body)?;
-    let mut homes: Vec<String> = Vec::new();
+    let mut named = NamedHomes {
+        whole: ms.complete,
+        ..NamedHomes::default()
+    };
     for href in ms.items.iter().flat_map(|item| &item.calendar_home_sets) {
-        let Some(first) = homes.first() else {
-            homes.push(resolve_home_set(principal, href)?);
+        if named.homes.is_empty() {
+            named.homes.push(resolve_home_set(principal, href)?);
             continue;
-        };
-        let (principal, home) = join(principal, href)?;
-        if home.origin() == principal.origin()
-            || url::Url::parse(first).is_ok_and(|first| first.origin() == home.origin())
-        {
-            homes.push(home.to_string());
         }
+        let (principal, home) = join(principal, href)?;
+        named.add(&principal, &home);
     }
-    Ok(homes)
+    Ok(named)
 }
 
-/// What a home set's server lists in it.
+/// What the server lists in a home set, or in several.
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
     /// The calendars that hold events.
     pub calendars: Vec<DiscoveredCalendar>,
     /// Everything listed, by [`super::collection_identity`].
     items: HashMap<String, xml::DavItem>,
-    /// Nothing says that something is left out: the answer came to its end,
-    /// has the home set itself as RFC 4918 §10.2 asks for, no entry failed,
-    /// and there is a calendar. A server that lost its data lists none.
+    /// Nothing says that something is left out: each answer came to its end,
+    /// has the home set itself as RFC 4918 §10.2 asks for, and no entry
+    /// failed.
     pub whole: bool,
-    /// How many bytes the answer took.
+    /// How many bytes the answers took.
     pub size: usize,
+    /// Whether the home set is the user's own, when the server says whose it
+    /// is (DAV:owner, RFC 3744 §5.1).
+    pub own: Option<bool>,
 }
 
 impl Listing {
@@ -427,6 +674,22 @@ impl Listing {
         self.items
             .get(&super::collection_identity(url))
             .filter(|item| (200..300).contains(&item.status))
+    }
+
+    /// Go on with what `further` lists, another home set. What both have
+    /// stays as it is here.
+    pub fn go_on(&mut self, further: Self) {
+        self.calendars
+            .extend(further.calendars.into_iter().filter(|calendar| {
+                !self
+                    .items
+                    .contains_key(&super::collection_identity(&calendar.url))
+            }));
+        for (identity, item) in further.items {
+            self.items.entry(identity).or_insert(item);
+        }
+        self.whole &= further.whole;
+        self.size += further.size;
     }
 }
 
@@ -459,7 +722,8 @@ pub async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Re
             continue;
         }
         listing.whole &= (200..300).contains(&item.status);
-        has_home |= same_resource(home, &item.href, home);
+        let is_home = same_resource(home, &item.href, home);
+        has_home |= is_home;
         let url = match resolve(home, &item.href) {
             Ok(url) => url,
             Err(error) if item.is_vevent_calendar() => return Err(error),
@@ -468,9 +732,13 @@ pub async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Re
                 continue;
             }
         };
+        let rights = Rights::of(&item, &url, Some(principal));
+        if is_home {
+            listing.own = rights.shared_in.map(|shared| !shared);
+        }
         if item.is_vevent_calendar() {
             listing.calendars.push(DiscoveredCalendar {
-                rights: Rights::of(&item, &url, Some(principal)),
+                rights,
                 url: url.clone(),
                 display_name: item.displayname.clone(),
                 color: item.color.clone(),
@@ -478,7 +746,14 @@ pub async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Re
         }
         listing.items.insert(super::collection_identity(&url), item);
     }
-    listing.whole &= has_home && !listing.calendars.is_empty();
+    listing.whole &= has_home;
+    // What is in somebody else's home set is theirs too, where the server
+    // doesn't say it of each calendar.
+    if listing.own == Some(false) {
+        for calendar in &mut listing.calendars {
+            calendar.rights.shared_in.get_or_insert(true);
+        }
+    }
     Ok(listing)
 }
 
@@ -500,12 +775,14 @@ pub async fn discover_known_collection(t: &dyn Transport, url: &str) -> Result<D
     Ok(Discovery {
         principal_url: None,
         home_set_url: url.to_string(),
+        is_own: false,
         calendars: vec![DiscoveredCalendar {
             url: url.to_string(),
             display_name: item.displayname.clone(),
             color: item.color.clone(),
             rights: Rights::of(item, url, None),
         }],
+        unread: Vec::new(),
     })
 }
 

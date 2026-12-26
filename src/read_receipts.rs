@@ -102,6 +102,11 @@ fn answer_open(key: ReaderKey, answer: ReceiptAnswer) {
     }
 }
 
+/// Every message was deleted, and new ones get their numbers.
+pub(super) fn forget_messages() {
+    ANSWERED.take();
+}
+
 /// The open message's read receipts: its request, by the bar that asks or,
 /// with Always, a receipt sent now when it needs no agreement; and the
 /// receipts that came back for it.

@@ -1,7 +1,9 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
 use crate::mail::{Acted, MailConversation, MailPage};
-use flectar_mail_core::models::{ActionKind, ActionParams, CancelledSend, KeptForSending};
+use flectar_mail_core::models::{
+    ActionKind, ActionParams, ArchiveFrom, CancelledSend, KeptForSending,
+};
 
 #[derive(Clone)]
 struct PageRequest {
@@ -147,8 +149,19 @@ pub(super) enum Operation {
     /// Snoozes the conversation until a time (ms since the epoch), or ends
     /// its snooze.
     Snooze(Option<i64>),
+    /// What Archive takes from the list it was chosen in.
+    Archive(ArchiveFrom),
 }
 impl Operation {
+    /// `action`, as the windows name it, on the mail of `row`. None for an
+    /// archive where the row has nothing to archive.
+    pub(crate) fn on_row(action: &str, row: &MailMessage) -> Option<Self> {
+        match action {
+            "archive" => row.archives().map(Self::Archive),
+            action => Some(Self::Action(action.to_owned())),
+        }
+    }
+
     /// Whether it starts moving (`true`) or copying mail to another
     /// account, which goes on after it returns.
     fn starts_transfer(&self) -> Option<bool> {
@@ -186,6 +199,7 @@ impl Operation {
                 a.as_str(),
                 "archive" | "spam" | "trash" | "not_spam" | "unarchive"
             ),
+            Self::Archive(_) => true,
             Self::EmptyTrash(_) => false,
             // Snoozed mail leaves the inbox; unsnoozed mail leaves Snoozed.
             Self::Snooze(_) => true,
@@ -212,6 +226,13 @@ impl Operation {
         };
         Some(match self {
             Self::Action(action) => (ActionKind::parse(action)?, None),
+            Self::Archive(from) => {
+                let params = ActionParams {
+                    archive_from: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Archive, Some(params))
+            }
             Self::Drop(MailDropDestination::Action(action)) => (ActionKind::parse(action)?, None),
             Self::Drop(MailDropDestination::Folder { id, from }) => {
                 let params = ActionParams {
@@ -238,6 +259,7 @@ impl Operation {
     pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
+            Self::Archive(_) => "archive",
             Self::Drop(MailDropDestination::Action(action)) => *action,
             Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
             _ => return None,
@@ -364,7 +386,8 @@ struct ActionResult {
     refused: bool,
     /// Set when every operation was the same undoable one, and none failed.
     undoable: Option<UndoableBatch>,
-    error: Option<String>,
+    /// The first reason something in the batch failed.
+    error: Option<UiMessage>,
     deletion_queued: bool,
     /// Mail started on its way to another account, moving (`true`) or
     /// being copied.
@@ -767,9 +790,7 @@ fn report(app: &AppWindow, result: ActionResult) {
     match result.error {
         // A batch with an error offers no Undo, so the notice is free for
         // the reason the rows stayed in the list.
-        Some(error) => {
-            crate::undo::warn(app, UiMessage::detail("Message action failed: {}", error))
-        }
+        Some(error) => crate::undo::warn(app, error),
         // Trash or a deletion cancelled the send here, and the user must
         // know another device may still make it.
         None if result.may_still_go_out => crate::undo::warn(
@@ -1353,6 +1374,14 @@ where
         for ((id, _, _), done) in alike.iter().zip(done) {
             result.ids.push(*id);
             match done {
+                // A JMAP message in the folder can be in Trash as well, which
+                // Archive leaves as it is. The row stays, and checked.
+                Ok(Acted::Done { action_ids, partly })
+                    if action_ids.is_empty()
+                        && matches!(operation, Operation::Archive(ArchiveFrom::Folder(_))) =>
+                {
+                    result.refused |= partly;
+                }
                 Ok(Acted::Done { action_ids, partly }) => {
                     result.action_ids.extend(action_ids);
                     result.refused |= partly;
@@ -1365,8 +1394,15 @@ where
                 }
                 // The row stays where it is, and checked.
                 Ok(Acted::NotAllowed) => result.refused = true,
+                Ok(Acted::NoArchive(address)) => {
+                    result
+                        .error
+                        .get_or_insert(crate::undo::no_archive(&address));
+                }
                 Err(error) => {
-                    result.error.get_or_insert(error);
+                    result
+                        .error
+                        .get_or_insert(UiMessage::detail("Message action failed: {}", error));
                 }
             }
         }
@@ -1498,7 +1534,13 @@ mod tests {
         assert_eq!(result.action_ids, vec![1010, 1030]);
         // A batch that partly failed offers no Undo.
         assert_eq!(result.undoable, None);
-        assert_eq!(result.error.as_deref(), Some("database busy"));
+        assert_eq!(
+            result.error,
+            Some(UiMessage::detail(
+                "Message action failed: {}",
+                "database busy"
+            ))
+        );
         // Those that do the same go in one call.
         assert_eq!(*calls.borrow(), [vec![101, 102], vec![103]]);
     }
@@ -1658,9 +1700,38 @@ mod tests {
 
         let [_, kept, _] = archive;
         let refused = |_, _| async { vec![Ok(Acted::NotAllowed)] };
-        let result = collect_results(1, vec![kept], refused).await;
+        let result = collect_results(1, vec![kept.clone()], refused).await;
         assert!(result.refused && result.completed.is_empty() && result.moved.is_empty());
         assert_eq!(result.undoable, None);
+
+        // So does one that had nothing to archive in the folder.
+        let from_folder = [1, 2].map(|id| {
+            let operation = Operation::Archive(ArchiveFrom::Folder(7));
+            (id, MailTarget::Thread(id.into()), operation)
+        });
+        let result = collect_results(1, from_folder.to_vec(), |_, _| async {
+            vec![Ok(queued_actions(vec![1])), Ok(queued_actions(vec![]))]
+        })
+        .await;
+        assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
+        assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
+
+        // Without an archive folder it stays too, and the notice names the
+        // account. The mail of another account goes.
+        let missing = |_, _| async {
+            let address = "ana@example.org".to_owned();
+            vec![Ok(Acted::NoArchive(address)), Ok(queued_actions(vec![1]))]
+        };
+        let mut other = kept.clone();
+        other.0 = 4;
+        let result = collect_results(1, vec![kept, other], missing).await;
+        assert_eq!((result.completed, result.moved), (vec![4], vec![4]));
+        assert_eq!(result.undoable, None);
+        assert_eq!(
+            result.error.unwrap().english(),
+            "ana@example.org has no archive folder. To archive mail, create a folder named \
+             “Archive” there."
+        );
     }
 
     #[test]

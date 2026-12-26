@@ -65,7 +65,7 @@ fn show_import(app: &AppWindow, result: Result<Option<String>, String>) {
         }
         Ok(None) => return,
         Err(error) => {
-            app.set_sync_status(UiMessage::detail("Certificate import failed: {}", error))
+            app.set_sync_status(UiMessage::failed("Certificate import failed: {}", error))
         }
     }
     let status = app.global::<AccountFormStatus>();

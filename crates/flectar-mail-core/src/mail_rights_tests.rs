@@ -163,7 +163,7 @@ async fn mail_of_a_share_stays_where_its_owner_shares_no_other_folder() {
     };
     // An account of the user's own could have an Archive.
     let own = archive().await;
-    assert!(matches!(own, Err(CoreError::NotFound(_))), "{own:?}");
+    assert!(matches!(own, Err(CoreError::NoArchive(_))), "{own:?}");
 
     let shared = "UPDATE accounts SET settings_json = json_set(settings_json,
                       '$.connection.oauthLoginEmail', 'me@example.org')";

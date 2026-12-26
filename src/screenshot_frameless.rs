@@ -15,24 +15,6 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 
-/// macOS keeps AppKit's native traffic lights, which an offscreen renderer
-/// cannot draw. Paint them for `screenshot_looks` where macOS 26 has them, which
-/// `WindowChrome` defaults to.
-#[cfg(system_symbols)]
-pub(super) fn paint_traffic_lights(app: &AppWindow, image: &mut image::RgbImage) {
-    let chrome = app.global::<WindowChrome>();
-    screenshot_traffic_lights::paint(
-        image,
-        SCALE,
-        &screenshot_traffic_lights::Metrics {
-            x: chrome.get_traffic_light_x(),
-            spacing: chrome.get_traffic_light_spacing(),
-            size: chrome.get_traffic_light_size(),
-            center_y: chrome.get_band_height() / 2.0,
-        },
-    );
-}
-
 #[test]
 #[ignore = "writes screenshots; run by scripts/generate-screenshots.sh"]
 fn frameless_screenshots() {

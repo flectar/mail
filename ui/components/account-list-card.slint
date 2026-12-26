@@ -1,0 +1,221 @@
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "button.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { FormCard } from "form-card.slint";
+import { FormTitle, Icons } from "../look.slint";
+
+// The card of a list one account has, such as its folders or its calendars, with
+// a column of switches for each thing to turn on. Its rows are its children. The
+// list scrolls between the title and the button, or on a page too low for three
+// rows the card scrolls with all of them in it.
+export component AccountListCard inherits FormCard {
+    in property <bool> compact;
+    in property <string> title;
+    in property <string> email;
+    // What the list is for.
+    in property <string> about;
+    // The list is there. Until then the card says that it's being read.
+    in property <bool> loaded;
+    in property <string> reading;
+    // What the search field asks for, or "" for a list without one.
+    in property <string> search-label;
+    in-out property <string> query;
+    // What the switches in each column do, and the room for a menu after them.
+    in property <[string]> columns;
+    in property <length> menu-width;
+    in property <int> row-count;
+    // The rows the card makes room for, which can be more than a search leaves.
+    in property <int> room-for: root.row-count;
+    in property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+    // What shows when the list is empty, what stands under it, and what went
+    // wrong.
+    in property <string> empty-text;
+    in property <string> note;
+    in property <string> error;
+    // The button that adds one, or "" for none.
+    in property <string> create-label;
+    in property <bool> may-create: true;
+    callback search(string);
+    callback create();
+    callback close();
+
+    // Where a row goes, and its switches, clear of the scroll bar.
+    out property <length> row-width: rows.visible-width;
+    out property <length> column-width: 52px;
+    out property <length> columns-x: root.row-width - root.columns.length * root.column-width - root.menu-width - 6px;
+
+    // As tall as the card wants to be. On a lower page the list gets shorter.
+    out property <length> content-height: root.height-for(min(root.compact ? 7 : 9, root.room-for));
+
+    pure function height-for(count: int) -> length {
+        40px + head.preferred-height + (root.loaded ? max(1, count) * root.row-height : 0px) + foot-part.preferred-height
+    }
+
+    form-height: root.height-for(root.row-count);
+    least-height: root.height-for(min(3, root.room-for));
+    edge: AppTheme.border-subtle;
+    clip: true;
+
+    // Takes the keyboard, so Escape closes the card.
+    public function take-keyboard() {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding-top: 20px;
+            padding-right: 18px;
+            padding-bottom: 20px;
+            padding-left: 18px;
+
+            head := VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        FormTitle {
+                            text: root.title;
+                            color: AppTheme.title;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.email;
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.secondary;
+                            overflow: elide;
+                        }
+                    }
+                    IconButton {
+                        width: LayoutMetrics.desktop-icon-button-size;
+                        height: LayoutMetrics.desktop-icon-button-size;
+                        icon: Icons.x;
+                        icon-color: AppTheme.secondary;
+                        ghost: true;
+                        hover-background: AppTheme.accent-soft;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.close(); }
+                    }
+                }
+
+                Text {
+                    text: root.about;
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                if !root.loaded : Text {
+                    text: root.reading;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
+
+                if root.loaded && root.search-label != "" : LineEdit {
+                    height: root.compact ? LayoutMetrics.touch-target : 36px;
+                    text <=> root.query;
+                    placeholder-text: root.search-label;
+                    input-label: root.search-label;
+                    show-leading-icon: true;
+                    leading-icon: Icons.search;
+                    leading-icon-color: AppTheme.muted;
+                    edited(value) => { root.search(value); }
+                }
+
+                if root.loaded : HorizontalLayout {
+                    alignment: end;
+                    padding-right: root.menu-width + 6px;
+                    padding-bottom: 4px;
+                    for column in root.columns : Text {
+                        width: root.column-width;
+                        text: column;
+                        color: AppTheme.muted;
+                        font-size: TypeScale.caption;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+
+            Rectangle {
+                min-height: 0px;
+                vertical-stretch: 1;
+                visible: root.loaded;
+
+                rows := ScrollView {
+                    accessible-role: list;
+                    accessible-label: root.title;
+                    accessible-item-count: root.row-count;
+                    content-height: root.scrolls ? self.visible-height : max(self.visible-height, root.row-count * root.row-height);
+                    horizontal-scrollbar-policy: always-off;
+                    mouse-drag-pan-enabled: root.compact;
+
+                    @children
+                }
+
+                if root.row-count == 0 : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.empty-text;
+                    color: AppTheme.muted;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            foot-part := VerticalLayout {
+                vertical-stretch: 0;
+
+                if root.loaded && root.note != "" : VerticalLayout {
+                    padding-top: 4px;
+                    Text {
+                        text: root.note;
+                        color: AppTheme.muted;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.error != "" : VerticalLayout {
+                    padding-top: 14px;
+                    Text {
+                        text: root.error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.loaded && root.create-label != "" : HorizontalLayout {
+                    padding-top: 14px;
+                    alignment: root.compact ? stretch : start;
+                    Button {
+                        min-width: max(64px, self.content-width);
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        text: root.create-label;
+                        has-icon: true;
+                        icon: Icons.plus;
+                        enabled: root.may-create;
+                        clicked => { root.create(); }
+                    }
+                }
+            }
+        }
+    }
+}

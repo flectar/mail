@@ -16,6 +16,8 @@ thread_local! {
     /// The account's sender addresses as Settings last listed them, which a
     /// search lists again from (#252).
     static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
+    /// The message each reader's OpenPGP view is of.
+    static READ: PerReader<i64> = const { PerReader::new() };
 }
 
 /// An account's sender addresses as Settings lists them.
@@ -320,6 +322,7 @@ fn policy_name(config: &AccountConfig) -> &'static str {
 fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
     ui.set_sender_form_email("".into());
     ui.set_sender_form_name("".into());
+    ui.set_sender_form_name_error("".into());
     ui.set_sender_form_reply_to("".into());
     ui.set_sender_form_cc("".into());
     ui.set_sender_form_bcc("".into());
@@ -360,6 +363,7 @@ fn project_identities(
     }));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
+    ui.set_gmail_sender_identities(config.mail_protocol == MailProtocol::Gmail);
     let configured = config.settings.default_sender_email.as_deref();
     let index = configured
         .and_then(|email| {
@@ -512,6 +516,7 @@ pub(super) fn register(
         ui.set_sender_identity_status("".into());
         ui.set_sender_identity_rows(ModelRc::default());
         ui.set_sender_identity_policy("never".into());
+        ui.set_gmail_sender_identities(false);
         clear_sender_form(&ui);
         choose_signature(&ui, -1);
         ui.set_fingerprint("".into());
@@ -806,6 +811,15 @@ pub(super) fn register(
         if ui.get_busy() || ui.get_account_id() <= 0 {
             return;
         }
+        // The provider's name for an address isn't saved.
+        if !ui.get_sender_form_provider() {
+            let error = sender_name::error(&app, &ui.get_sender_form_name());
+            let too_long = !error.is_empty();
+            ui.set_sender_form_name_error(error);
+            if too_long {
+                return;
+            }
+        }
         let account_id = i64::from(ui.get_account_id());
         let Some(core) = core(&state_save_sender) else {
             return;
@@ -921,6 +935,7 @@ pub(super) fn register(
         ui.set_sender_form_provider(!row.manual && !named);
         ui.set_sender_form_email(row.email);
         ui.set_sender_form_name(name.into());
+        ui.set_sender_form_name_error("".into());
         ui.set_sender_form_default_name(default_name.into());
         ui.set_sender_form_reply_to(row.reply_to);
         ui.set_sender_form_cc(row.cc);
@@ -1213,6 +1228,55 @@ fn show_message(
     ui.set_reader_status(message.status.into());
     ui.set_reader_open(true);
 }
+
+/// Decrypt or verify the message `target` names, or while its conversation
+/// loads, the newest one. Returns which message that is as well.
+async fn read_openpgp(
+    core: &Core,
+    target: crate::mail::MailTarget,
+) -> (Option<i64>, Result<OpenedMessage, String>) {
+    let message_id = match target {
+        crate::mail::MailTarget::Message { id, .. } => id,
+        crate::mail::MailTarget::Thread(thread_id) => {
+            match core.get_latest_thread_body(thread_id).await {
+                Ok(newest) => newest.id,
+                Err(e) => return (None, Err(e.to_string())),
+            }
+        }
+    };
+    let opened = core.open_openpgp_message(message_id).await;
+    (Some(message_id), opened.map_err(|e| e.to_string()))
+}
+
+/// Whether what was read of `message_id` still belongs on `reader`. When its
+/// conversation arrived meanwhile and opened on another message, it closes.
+fn keep_read(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, message_id: Option<i64>) -> bool {
+    let Some(message_id) = message_id else {
+        return true;
+    };
+    READ.with(|read| read.set(reader.key(), message_id));
+    match crate::reader_host::shown_conversation_message(state, reader.key()) {
+        Some(shown) => opened(reader, shown),
+        None => true,
+    }
+}
+
+/// `reader` shows message `id` of its conversation, so what was read of
+/// another closes. Returns whether it stays.
+pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
+    let stays = READ.with(|read| read.get(reader.key()).is_none_or(|read| read == id));
+    if !stays {
+        reader.preferences().invoke_close_reader();
+    }
+    stays
+}
+
+/// A reader's window closed.
+#[cfg(desktop)]
+pub(super) fn forget(key: ReaderKey) {
+    READ.with(|read| read.remove(key));
+}
+
 fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, tasks: &UiWork) {
     let memory = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let reader_generation = Rc::new(Cell::new(0_u64));
@@ -1230,6 +1294,11 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         let opened = opened.clone();
         let generation = generation.clone();
         let expected = generation.get();
+        let failure = match action.as_str() {
+            "import" => Some("Could not import an OpenPGP key"),
+            "export" => Some("Could not export an OpenPGP key"),
+            _ => None,
+        };
         work.spawn(&app, true, async move { key_action(action.as_str(), &key, &email).await }, move |app, result| {
             let ui = app.global::<AccountMailPreferences>();
             match result {
@@ -1241,7 +1310,12 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
                 Ok(KeyResult::Message(message)) if generation.get() == expected => show_message(&ui, message, &opened),
                 Ok(KeyResult::Message(_)) => {},
                 Ok(KeyResult::Done(text)) => ui.set_status(text.into()),
-                Err(e) => ui.set_status(e.into()),
+                Err(e) => {
+                    if let Some(failure) = failure {
+                        crate::ui_message::log_failure(failure, &e);
+                    }
+                    ui.set_status(e.into());
+                }
             }
         });
     });
@@ -1253,15 +1327,10 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
     ui.on_read_message(move || {
         let Some(app) = weak.upgrade() else { return };
         let Some(core) = core(&state) else { return };
-        let Some((selected_id, target)) = ({
-            let state = state.borrow();
-            state
-                .selected_id
-                .and_then(|id| state.messages.iter().find(|m| m.id == id))
-                .and_then(|m| crate::mail::MailTarget::of(m).map(|target| (m.id, target)))
-        }) else {
+        let Some(target) = crate::reader_host::shown_target(&state, ReaderKey::Main) else {
             return;
         };
+        let selected_id = state.borrow().selected_id;
         let ui = app.global::<AccountMailPreferences>();
         if ui.get_busy() {
             return;
@@ -1270,6 +1339,7 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         ui.set_reader_status("Opening OpenPGP message…".into());
         ui.set_reader_open(true);
         *opened.lock().unwrap() = Vec::new();
+        READ.with(|read| read.remove(ReaderKey::Main));
         let opened = opened.clone();
         let state = state.clone();
         let generation = generation.clone();
@@ -1277,24 +1347,16 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         work.spawn(
             &app,
             true,
-            async move {
-                // A conversation opens its newest message; a single message's
-                // row, that message.
-                let message_id = match target {
-                    crate::mail::MailTarget::Message { id, .. } => id,
-                    crate::mail::MailTarget::Thread(thread_id) => {
-                        core.get_latest_thread_body(thread_id)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .id
-                    }
-                };
-                core.open_openpgp_message(message_id)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
+            async move { Ok(read_openpgp(&core, target).await) },
             move |app, result| {
-                if generation.get() != expected || state.borrow().selected_id != Some(selected_id) {
+                if generation.get() != expected || state.borrow().selected_id != selected_id {
+                    return;
+                }
+                let (message_id, result) = match result {
+                    Ok(read) => read,
+                    Err(e) => (None, Err(e)),
+                };
+                if !keep_read(&ReaderRef::main(&app), &state, message_id) {
                     return;
                 }
                 match result {
@@ -1312,6 +1374,7 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
     let weak = app.as_weak();
     let generation = reader_generation.clone();
     ui.on_close_reader(move || {
+        READ.with(|read| read.remove(ReaderKey::Main));
         generation.set(generation.get().wrapping_add(1));
         *memory_close.lock().unwrap() = Vec::new();
         if let Some(app) = weak.upgrade() {
@@ -1473,10 +1536,7 @@ pub(super) fn attach_reader(
         ui.on_read_message(move || {
             let Some(reader) = host.upgrade() else { return };
             let Some(core) = core(&state) else { return };
-            let Some(row) = crate::reader_host::row(&state, reader.key()) else {
-                return;
-            };
-            let Some(target) = crate::mail::MailTarget::of(&row) else {
+            let Some(target) = crate::reader_host::shown_target(&state, reader.key()) else {
                 return;
             };
             let ui = reader.preferences();
@@ -1484,29 +1544,17 @@ pub(super) fn attach_reader(
             ui.set_reader_status("Opening OpenPGP message…".into());
             ui.set_reader_open(true);
             *memory.lock().unwrap() = Vec::new();
+            READ.with(|read| read.remove(reader.key()));
             generation.set(generation.get().wrapping_add(1));
             let expected = generation.get();
-            let task = runtime.spawn(async move {
-                // A conversation opens its newest message; a single
-                // message's row, that message.
-                let message_id = match target {
-                    crate::mail::MailTarget::Message { id, .. } => id,
-                    crate::mail::MailTarget::Thread(thread_id) => {
-                        core.get_latest_thread_body(thread_id)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .id
-                    }
-                };
-                core.open_openpgp_message(message_id)
-                    .await
-                    .map_err(|e| e.to_string())
-            });
+            let task = runtime.spawn(async move { read_openpgp(&core, target).await });
             let (host, memory, generation) = (host.clone(), memory.clone(), generation.clone());
+            let state = state.clone();
             let _ = slint::spawn_local(async move {
-                let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+                let (message_id, result) =
+                    task.await.unwrap_or_else(|e| (None, Err(e.to_string())));
                 let Some(reader) = host.upgrade() else { return };
-                if generation.get() != expected {
+                if generation.get() != expected || !keep_read(&reader, &state, message_id) {
                     return;
                 }
                 let ui = reader.preferences();
@@ -1521,6 +1569,7 @@ pub(super) fn attach_reader(
         let host = reader.host();
         let (memory, generation) = (memory.clone(), generation.clone());
         ui.on_close_reader(move || {
+            READ.with(|read| read.remove(host.key()));
             generation.set(generation.get().wrapping_add(1));
             *memory.lock().unwrap() = Vec::new();
             if let Some(reader) = host.upgrade() {
@@ -1731,6 +1780,163 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()();
         }
+    }
+
+    /// Gmail's settings say which addresses its accounts send from. Those of
+    /// other providers that name the addresses themselves have no such hint
+    /// (#1481).
+    #[test]
+    fn only_gmail_accounts_are_sent_to_the_settings_of_gmail() {
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::ops::ControlFlow;
+
+        fn starting(app: &AppWindow, start: &str) -> Option<ItemRc> {
+            slint::platform::update_timers_and_animations();
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component()).visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if label.is_some_and(|label| label.starts_with(start)) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        app.show().unwrap();
+        app.global::<AccountMailPreferences>().set_account_id(1);
+        starting(&app, "Signatures")
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+
+        let mut config = crate::account_controller::gmail_imap_config("person@example.com");
+        config.id = 1;
+        for (protocol, hinted, form) in [
+            (MailProtocol::Gmail, true, false),
+            (MailProtocol::Graph, false, false),
+            (MailProtocol::Imap, false, true),
+        ] {
+            config.mail_protocol = protocol;
+            project_identities(&app, &config, &[], None, None);
+            assert!(starting(&app, "Save sender default").is_some());
+            let hint = starting(&app, "Gmail decides which addresses");
+            assert_eq!(hint.is_some(), hinted, "{protocol:?}");
+            let add = starting(&app, "Add a sender address");
+            assert_eq!(add.is_some(), form, "{protocol:?}");
+        }
+    }
+
+    /// A name too long to be saved is an error under its own field, which goes
+    /// once the name is edited (#1520).
+    #[test]
+    fn a_sender_name_that_is_too_long_is_marked_at_its_field() {
+        use flectar_mail_core::sender_identities::MAX_DISPLAY_NAME_CHARS;
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::ops::ControlFlow;
+
+        fn part(app: &AppWindow, role: AccessibleRole, label: &str) -> Option<ItemRc> {
+            slint::platform::update_timers_and_animations();
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component()).visit_descendants(|item| {
+                let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == role && named.as_deref() == Some(label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        }
+        // The message under the field, and what screen readers say of it.
+        fn marked(app: &AppWindow) -> (bool, bool) {
+            const TOO_LONG: &str = "This name is too long. Use up to 256 characters.";
+            let field = part(app, AccessibleRole::TextInput, "Sender name").unwrap();
+            let described = field.accessible_string_property(AccessibleStringProperty::Description);
+            let shown = part(app, AccessibleRole::Text, TOO_LONG).is_some();
+            (shown, described.as_deref() == Some(TOO_LONG))
+        }
+        fn type_name(app: &AppWindow, name: &str) {
+            part(app, AccessibleRole::TextInput, "Sender name")
+                .unwrap()
+                .accessible_action(&AccessibilityAction::SetValue(name.into()));
+        }
+        fn press_add(app: &AppWindow) {
+            part(app, AccessibleRole::Button, "Add sender address")
+                .unwrap()
+                .accessible_action(&AccessibilityAction::Default);
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        register(&app, &Rc::new(RefCell::new(state)), runtime.handle());
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        app.show().unwrap();
+        part(&app, AccessibleRole::Tab, "Signatures")
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+        let ui = app.global::<AccountMailPreferences>();
+        ui.set_account_id(1);
+        ui.set_busy(false);
+        let mut config = crate::account_controller::gmail_imap_config("person@example.com");
+        config.id = 1;
+        project_identities(&app, &config, &[], None, None);
+        ui.set_status("".into());
+        ui.set_sender_form_email("alias@example.com".into());
+
+        type_name(&app, &"é".repeat(MAX_DISPLAY_NAME_CHARS + 1));
+        assert_eq!(marked(&app), (false, false));
+        press_add(&app);
+        assert_eq!(marked(&app), (true, true));
+        assert_eq!(ui.get_status(), "");
+
+        type_name(&app, &"é".repeat(MAX_DISPLAY_NAME_CHARS));
+        assert_eq!(marked(&app), (false, false));
+        press_add(&app);
+        assert_eq!(marked(&app), (false, false));
     }
 
     /// An account's page starts with the signature new messages use, else the
