@@ -190,8 +190,10 @@ impl PointerHandler for WinitState {
                         }
                     };
 
-                    // Update the phase.
-                    pointer_data.phase = phase;
+                    // Update the phase. A wheel doesn't end, and the swipe after it still starts.
+                    if !has_discrete_scroll {
+                        pointer_data.phase = phase;
+                    }
 
                     // Mice events have both pixel and discrete delta's at the same time. So prefer
                     // the discrete values if they are present.
