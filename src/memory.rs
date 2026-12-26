@@ -156,8 +156,8 @@ static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// A window's event, other than a repaint: what it freed is returned once the
 /// windows go still, and what was read for it can fill the page caches.
-#[cfg(desktop)]
 pub(crate) fn window_used() {
+    #[cfg(desktop)]
     USED.store(true, std::sync::atomic::Ordering::Relaxed);
     release_free_heap_when_idle();
 }

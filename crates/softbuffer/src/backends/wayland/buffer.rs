@@ -14,7 +14,7 @@ use wayland_client::{
     Connection, Dispatch, QueueHandle,
 };
 
-use super::State;
+use super::{pages, State};
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn create_memfile() -> File {
@@ -145,7 +145,34 @@ impl WaylandBuffer {
             );
             self.width = width;
             self.height = height;
+            // What it holds are the rows of another size.
+            self.age = 0;
         }
+    }
+
+    /// Whether it holds the last frame, at this size.
+    pub fn has_last_frame(&self, width: i32, height: i32) -> bool {
+        self.age == 1 && self.width == width && self.height == height
+    }
+
+    /// Makes it the same picture as `front`, which has the same size.
+    pub fn copy_from(&mut self, front: &Self) {
+        let len = self.len() * 4;
+        pages::copy(&mut self.map[..len], &front.map[..len]);
+        self.age = front.age;
+    }
+
+    /// Gives back its pages. What it held is gone.
+    #[cfg(target_os = "linux")]
+    pub fn release_pages(&mut self) {
+        self.age = 0;
+        pages::release(&self.tempfile, 0, self.pool_size as usize);
+    }
+
+    /// Gives back the pages past the end of its picture, which a larger one left.
+    #[cfg(target_os = "linux")]
+    pub fn release_pages_past_picture(&mut self) {
+        pages::release(&self.tempfile, self.len() * 4, self.pool_size as usize);
     }
 
     pub fn attach(&self, surface: &wl_surface::WlSurface) {

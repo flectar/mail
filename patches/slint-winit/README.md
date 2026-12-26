@@ -521,6 +521,12 @@ type its own copy of a row of RGB pixels, which patch 0040 of
 the processor has SSSE3, which it asks for at run time, and one at a time
 elsewhere. The pixels are the same.
 
+`0041-give-back-spare-frames.patch` adds
+`WinitWindowAccessor::release_spare_frames`, which Flectar Mail calls once its
+windows rest. The software renderer passes it on to the patched softbuffer, which
+gives back the second buffer of a window on Wayland. See
+`patches/softbuffer/README.md`.
+
 `0066-when-a-press-was-made.patch` passes the time of a press to the core, which
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
@@ -603,5 +609,6 @@ until one tells the filter of these frames. Its test is
 `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
 Patch 0038 goes with patch 0007.
 Patch 0040 goes with patch 0040 of the software renderer, and its test is in
-`tests/fades.rs`. Patch 0066 goes with the core's 0076.
+`tests/fades.rs`. Patch 0041 goes with the patched softbuffer. Patch 0066 goes
+with the core's 0076.
 Remove the vendored crate when none is left.

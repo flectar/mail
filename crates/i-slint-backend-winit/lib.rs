@@ -109,6 +109,11 @@ mod renderer {
 
         fn suspend(&self) -> Result<(), PlatformError>;
 
+        // See `WinitWindowAccessor::release_spare_frames`.
+        fn release_spare_frames(&self) -> bool {
+            false
+        }
+
         // The window's transparency changed after the window was created. Renderers that pick
         // their surface's alpha mode up front have to reconfigure it to match.
         #[cfg(target_os = "macos")]
@@ -1303,6 +1308,15 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
         event: &WindowEvent,
     ) -> Result<(), PlatformError>;
 
+    /// Gives back the memory that the renderers of all windows only need for their next frames.
+    /// What the windows show stays. Call it when nothing was drawn for a while.
+    ///
+    /// Returns true if the next frame takes such memory again, so that another call after it is
+    /// worthwhile. The software renderer on Wayland has a second buffer to give back.
+    ///
+    /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
+    fn release_spare_frames(&self) -> bool;
+
     /// Returns true if this window's renderer presents its frames with their alpha, so that
     /// what is behind the window shows through the pixels that aren't opaque. A window whose
     /// ground is a material the system draws behind it, such as Mica, needs that. The software
@@ -1392,6 +1406,21 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
                 "Slint window is not backed by a Winit window adapter".to_string().into(),
             ))
         }
+    }
+
+    fn release_spare_frames(&self) -> bool {
+        let adapter = i_slint_core::window::WindowInner::from_pub(self).window_adapter();
+        let Some(adapter) = adapter
+            .internal(i_slint_core::InternalToken)
+            .and_then(|wa| (wa as &dyn core::any::Any).downcast_ref::<WinitWindowAdapter>())
+        else {
+            return false;
+        };
+        let windows = adapter.shared_backend_data.active_windows.borrow().clone();
+        windows
+            .values()
+            .filter_map(Weak::upgrade)
+            .fold(false, |again, window| window.renderer().release_spare_frames() || again)
     }
 
     #[cfg(all(

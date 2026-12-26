@@ -206,7 +206,7 @@ pub struct SoftwareRenderer {
     pub(crate) repaint_buffer_type: Cell<RepaintBufferType>,
     pub(crate) dirty_region_alignment: Cell<DirtyRegionAlignment>,
     /// This is the area which was dirty on the previous frame.
-    /// Only used if repaint_buffer_type == RepaintBufferType::SwappedBuffers
+    /// Only read if repaint_buffer_type == RepaintBufferType::SwappedBuffers
     pub(crate) prev_frame_dirty: Cell<DirtyRegion>,
     pub(crate) partial_rendering_state: PartialRenderingState,
     pub(crate) maybe_window_adapter: RefCell<Option<Weak<dyn i_slint_core::window::WindowAdapter>>>,
@@ -259,7 +259,13 @@ impl SoftwareRenderer {
     ///
     /// This may clear the internal caches
     pub fn set_repaint_buffer_type(&self, repaint_buffer_type: RepaintBufferType) {
-        if self.repaint_buffer_type.replace(repaint_buffer_type) != repaint_buffer_type {
+        let old = self.repaint_buffer_type.replace(repaint_buffer_type);
+        // The buffer may hold the last frame one time and the one before it another time. What
+        // changed since is known in both cases.
+        if old != repaint_buffer_type
+            && (old == RepaintBufferType::NewBuffer
+                || repaint_buffer_type == RepaintBufferType::NewBuffer)
+        {
             self.partial_rendering_state.clear_cache();
         }
     }

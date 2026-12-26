@@ -1,0 +1,351 @@
+diff --git a/crates/softbuffer/src/backend_dispatch.rs b/crates/softbuffer/src/backend_dispatch.rs
+index 3bfe94b6f..3c05a104a 100644
+--- a/crates/softbuffer/src/backend_dispatch.rs
++++ b/crates/softbuffer/src/backend_dispatch.rs
+@@ -125,6 +125,15 @@ macro_rules! make_dispatch {
+                     )*
+                 }
+             }
++
++            fn release_spare_memory(&mut self) -> bool {
++                match self {
++                    $(
++                        $(#[$attr])*
++                        Self::$name(inner) => inner.release_spare_memory(),
++                    )*
++                }
++            }
+         }
+ 
+         impl<D: fmt::Debug, W: fmt::Debug> fmt::Debug for SurfaceDispatch<D, W> {
+diff --git a/crates/softbuffer/src/backend_interface.rs b/crates/softbuffer/src/backend_interface.rs
+index b6a56661b..14a76b4c7 100644
+--- a/crates/softbuffer/src/backend_interface.rs
++++ b/crates/softbuffer/src/backend_interface.rs
+@@ -32,6 +32,10 @@ pub(crate) trait SurfaceInterface<D: HasDisplayHandle + ?Sized, W: HasWindowHand
+     fn fetch(&mut self) -> Result<Vec<u32>, SoftBufferError> {
+         Err(SoftBufferError::Unimplemented)
+     }
++    /// Give back what only the next frames need. Returns whether the next one takes it again.
++    fn release_spare_memory(&mut self) -> bool {
++        false
++    }
+ }
+ 
+ pub(crate) trait BufferInterface {
+diff --git a/crates/softbuffer/src/backends/wayland/buffer.rs b/crates/softbuffer/src/backends/wayland/buffer.rs
+index 49e641f67..3c8ed765c 100644
+--- a/crates/softbuffer/src/backends/wayland/buffer.rs
++++ b/crates/softbuffer/src/backends/wayland/buffer.rs
+@@ -14,7 +14,7 @@ use wayland_client::{
+     Connection, Dispatch, QueueHandle,
+ };
+ 
+-use super::State;
++use super::{pages, State};
+ 
+ #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+ fn create_memfile() -> File {
+@@ -145,9 +145,36 @@ impl WaylandBuffer {
+             );
+             self.width = width;
+             self.height = height;
++            // What it holds are the rows of another size.
++            self.age = 0;
+         }
+     }
+ 
++    /// Whether it holds the last frame, at this size.
++    pub fn has_last_frame(&self, width: i32, height: i32) -> bool {
++        self.age == 1 && self.width == width && self.height == height
++    }
++
++    /// Makes it the same picture as `front`, which has the same size.
++    pub fn copy_from(&mut self, front: &Self) {
++        let len = self.len() * 4;
++        pages::copy(&mut self.map[..len], &front.map[..len]);
++        self.age = front.age;
++    }
++
++    /// Gives back its pages. What it held is gone.
++    #[cfg(target_os = "linux")]
++    pub fn release_pages(&mut self) {
++        self.age = 0;
++        pages::release(&self.tempfile, 0, self.pool_size as usize);
++    }
++
++    /// Gives back the pages past the end of its picture, which a larger one left.
++    #[cfg(target_os = "linux")]
++    pub fn release_pages_past_picture(&mut self) {
++        pages::release(&self.tempfile, self.len() * 4, self.pool_size as usize);
++    }
++
+     pub fn attach(&self, surface: &wl_surface::WlSurface) {
+         self.released.store(false, Ordering::SeqCst);
+         surface.attach(Some(&self.buffer), 0, 0);
+diff --git a/crates/softbuffer/src/backends/wayland/mod.rs b/crates/softbuffer/src/backends/wayland/mod.rs
+index 2d374946d..c3b58ecf6 100644
+--- a/crates/softbuffer/src/backends/wayland/mod.rs
++++ b/crates/softbuffer/src/backends/wayland/mod.rs
+@@ -16,6 +16,7 @@ use wayland_client::{
+ };
+ 
+ mod buffer;
++mod pages;
+ use buffer::WaylandBuffer;
+ 
+ struct State;
+@@ -79,7 +80,10 @@ impl<D: ?Sized> Drop for WaylandDisplayImpl<D> {
+ pub struct WaylandImpl<D: ?Sized, W: ?Sized> {
+     display: Arc<WaylandDisplayImpl<D>>,
+     surface: Option<wl_surface::WlSurface>,
++    /// The front buffer, which holds the last frame, and the back buffer.
+     buffers: Option<(WaylandBuffer, WaylandBuffer)>,
++    /// Whether the next frame is drawn into the front buffer.
++    in_front: bool,
+     size: Option<(NonZeroI32, NonZeroI32)>,
+ 
+     /// The pointer to the window object.
+@@ -94,6 +98,16 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
+         self.surface.as_ref().unwrap()
+     }
+ 
++    /// The buffer that the next frame is drawn into.
++    fn next_buffer(&mut self) -> &mut WaylandBuffer {
++        let (front, back) = self.buffers.as_mut().unwrap();
++        if self.in_front {
++            front
++        } else {
++            back
++        }
++    }
++
+     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
+         let _ = self
+             .display
+@@ -103,12 +117,14 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
+             .dispatch_pending(&mut State);
+ 
+         if let Some((front, back)) = &mut self.buffers {
+-            // Swap front and back buffer
+-            std::mem::swap(front, back);
++            // Swap front and back buffer, unless the frame was drawn into the front one
++            if !self.in_front {
++                std::mem::swap(front, back);
++            }
+ 
+             front.age = 1;
+             if back.age != 0 {
+-                back.age += 1;
++                back.age = back.age.saturating_add(1);
+             }
+ 
+             front.attach(self.surface.as_ref().unwrap());
+@@ -177,6 +193,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
+             display: display.clone(),
+             surface: Some(surface),
+             buffers: Default::default(),
++            in_front: true,
+             size: None,
+             window_handle: window,
+         })
+@@ -204,15 +221,17 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
+             .size
+             .expect("Must set size of surface before calling `buffer_mut()`");
+ 
+-        if let Some((_front, back)) = &mut self.buffers {
+-            // Block if back buffer not released yet
+-            if !back.released() {
++        if let Some((front, back)) = &mut self.buffers {
++            {
+                 let mut event_queue = self
+                     .display
+                     .event_queue
+                     .lock()
+                     .unwrap_or_else(|x| x.into_inner());
+-                while !back.released() {
++                // A release may have arrived since the last frame
++                let _ = event_queue.dispatch_pending(&mut State);
++                // Block until one of the buffers is released
++                while !front.released() && !back.released() {
+                     event_queue.blocking_dispatch(&mut State).map_err(|err| {
+                         SoftBufferError::PlatformError(
+                             Some("Wayland dispatch failure".to_string()),
+@@ -222,8 +241,19 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
+                 }
+             }
+ 
+-            // Resize, if buffer isn't large enough
+-            back.resize(width.get(), height.get());
++            // Many compositors are done with a buffer once they made a texture of it. The front
++            // one then takes the next frame, which draws over the last one, and the back one
++            // isn't needed. The others keep the front one for as long as it is shown.
++            self.in_front = front.released();
++            if self.in_front {
++                front.resize(width.get(), height.get());
++            } else {
++                back.resize(width.get(), height.get());
++                // Copying the last frame is faster than drawing all of it again
++                if !matches!(back.age, 1 | 2) && front.has_last_frame(width.get(), height.get()) {
++                    back.copy_from(front);
++                }
++            }
+         } else {
+             // Allocate front and back buffer
+             self.buffers = Some((
+@@ -242,18 +272,35 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
+             ));
+         };
+ 
+-        let width = self.buffers.as_mut().unwrap().1.width;
+-        let height = self.buffers.as_mut().unwrap().1.height;
+-        let age = self.buffers.as_mut().unwrap().1.age;
++        let buffer = self.next_buffer();
++        let (width, height, age) = (buffer.width, buffer.height, buffer.age);
+         Ok(BufferImpl {
+-            stack: util::BorrowStack::new(self, |buffer| {
+-                Ok(unsafe { buffer.buffers.as_mut().unwrap().1.mapped_mut() })
++            stack: util::BorrowStack::new(self, |surface| {
++                Ok(unsafe { surface.next_buffer().mapped_mut() })
+             })?,
+             width,
+             height,
+             age,
+         })
+     }
++
++    #[cfg(target_os = "linux")]
++    fn release_spare_memory(&mut self) -> bool {
++        let Some((front, back)) = &mut self.buffers else {
++            return false;
++        };
++        let _ = self
++            .display
++            .event_queue
++            .lock()
++            .unwrap_or_else(|x| x.into_inner())
++            .dispatch_pending(&mut State);
++        if back.released() {
++            back.release_pages();
++        }
++        front.release_pages_past_picture();
++        !front.released()
++    }
+ }
+ 
+ impl<D: ?Sized, W: ?Sized> Drop for WaylandImpl<D, W> {
+diff --git a/crates/softbuffer/src/backends/wayland/pages.rs b/crates/softbuffer/src/backends/wayland/pages.rs
+new file mode 100644
+index 000000000..ef9f4a1f9
+--- /dev/null
++++ b/crates/softbuffer/src/backends/wayland/pages.rs
+@@ -0,0 +1,83 @@
++//! Gives back and fills the pages of the files that hold a window's pictures.
++
++use std::thread;
++
++/// How much is asked for and then written at a time. Pages that were just made are still in the
++/// processor's cache when the picture is copied into them.
++const STEP: usize = 256 * 1024;
++
++/// From this size on, a second thread halves the time a copy takes. Below it, starting one costs
++/// more than it saves.
++const TWO_THREADS: usize = 10 * 1024 * 1024;
++
++/// All the second thread needs. The C library keeps the stacks of ended threads for new ones.
++const STACK: usize = 64 * 1024;
++
++/// Gives the pages from `offset` to the end of `file`, `size` bytes long, back to the system. The
++/// file keeps its size, so whoever still has it mapped reads zeros there and gets no error.
++#[cfg(target_os = "linux")]
++pub fn release(file: &std::fs::File, offset: usize, size: usize) {
++    use rustix::fs::{FallocateFlags, fallocate};
++
++    if offset < size {
++        let _ = fallocate(
++            file,
++            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
++            offset as u64,
++            (size - offset) as u64,
++        );
++    }
++}
++
++/// Copies `from` into `to`, the start of a mapping that may have no pages yet.
++pub fn copy(to: &mut [u8], from: &[u8]) {
++    if to.len() < TWO_THREADS {
++        copy_in_steps(to, from);
++        return;
++    }
++    let half = to.len() / 2 / STEP * STEP;
++    let (to, to_rest) = to.split_at_mut(half);
++    let (from, from_rest) = from.split_at(half);
++    let shared = thread::scope(|scope| {
++        let shared = thread::Builder::new()
++            .name("copy a frame".into())
++            .stack_size(STACK)
++            .spawn_scoped(scope, || copy_in_steps(to_rest, from_rest))
++            .is_ok();
++        copy_in_steps(to, from);
++        shared
++    });
++    if !shared {
++        copy_in_steps(to_rest, from_rest);
++    }
++}
++
++fn copy_in_steps(to: &mut [u8], from: &[u8]) {
++    let mut ask = true;
++    for (to, from) in to.chunks_mut(STEP).zip(from.chunks(STEP)) {
++        // Asking for the pages of a step at once takes half the time of a fault for each. Before
++        // Linux 5.14 there is no such request, and writing makes them.
++        ask = ask && populate(to);
++        to.copy_from_slice(from);
++    }
++}
++
++#[cfg(target_os = "linux")]
++fn populate(pages: &mut [u8]) -> bool {
++    use rustix::mm::{Advice, madvise};
++
++    // SAFETY: it makes the pages that writing the slice would, and changes nothing in them.
++    unsafe {
++        madvise(
++            pages.as_mut_ptr().cast(),
++            pages.len(),
++            Advice::LinuxPopulateWrite,
++        )
++    }
++    .is_ok()
++}
++
++#[cfg(not(target_os = "linux"))]
++fn populate(_: &mut [u8]) -> bool {
++    false
++}
+diff --git a/crates/softbuffer/src/lib.rs b/crates/softbuffer/src/lib.rs
+index 7923c3e2c..2d20a803f 100644
+--- a/crates/softbuffer/src/lib.rs
++++ b/crates/softbuffer/src/lib.rs
+@@ -127,6 +127,21 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
+         self.surface_impl.fetch()
+     }
+ 
++    /// Gives memory back to the system that only the next frames need. What the window shows
++    /// stays, and the next frame still finds the last one in its buffer. Call it when no frame
++    /// was drawn for a while.
++    ///
++    /// Returns whether the next frame takes such memory again, which makes another call after it
++    /// worthwhile.
++    ///
++    /// ## Platform Dependent Behavior
++    ///
++    /// On Wayland on Linux, this gives back the pages of the buffer that isn't shown, and those a
++    /// larger window left. Elsewhere it does nothing.
++    pub fn release_spare_memory(&mut self) -> bool {
++        self.surface_impl.release_spare_memory()
++    }
++
+     /// Return a [`Buffer`] that the next frame should be rendered into. The size must
+     /// be set with [`Surface::resize`] first. The initial contents of the buffer may be zeroed, or
+     /// may contain a previous frame. Call [`Buffer::age`] to determine this.
