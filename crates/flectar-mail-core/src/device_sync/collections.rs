@@ -121,6 +121,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "workspaceLayout",
     "monochromeSidebarIcons",
     "sidebarViews",
+    "favoriteFolders",
     "corners",
     "language",
     "timeFormat",

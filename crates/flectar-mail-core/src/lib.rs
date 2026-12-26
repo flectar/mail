@@ -3403,6 +3403,88 @@ impl Core {
         Ok(())
     }
 
+    /// The folders kept at the top of the sidebar, in the order they show
+    /// (#1486).
+    pub async fn favorite_folders(&self) -> Result<Vec<crate::models::FavoriteFolder>> {
+        self.db
+            .read(|conn| Ok(repo::settings::get(conn)?.favorite_folders))
+            .await
+    }
+
+    /// Keep a folder at the top of the sidebar, or take it from there
+    /// (#1486). The folder stays in its account. Flectar Mail Sync takes
+    /// Favorites to the other devices.
+    pub async fn set_folder_favorite(&self, folder_id: i64, favorite: bool) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let folder = repo::folders::get(conn, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                let account = repo::folders::favorite_account_key(conn, folder.account_id)?;
+                let live = repo::folders::favorite_account_keys(conn)?;
+                let mut settings = repo::settings::get(conn)?;
+                // Favorites of accounts that left this device do not take a
+                // place in the 100 (#1486).
+                settings
+                    .favorite_folders
+                    .retain(|held| live.contains(&held.account));
+                let already = settings
+                    .favorite_folders
+                    .iter()
+                    .position(|held| held.account == account && held.path == folder.path);
+                if favorite {
+                    if already.is_some() {
+                        return repo::settings::set(conn, &settings);
+                    }
+                    if settings.favorite_folders.len() >= 100 {
+                        repo::settings::set(conn, &settings)?;
+                        return Err(CoreError::Other(
+                            "Favorites can keep at most 100 folders".into(),
+                        ));
+                    }
+                    settings
+                        .favorite_folders
+                        .push(crate::models::FavoriteFolder {
+                            account,
+                            path: folder.path,
+                        });
+                } else if let Some(index) = already {
+                    settings.favorite_folders.remove(index);
+                } else {
+                    return repo::settings::set(conn, &settings);
+                }
+                repo::settings::set(conn, &settings)
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        self.device_sync_now();
+        Ok(())
+    }
+
+    /// Moves a favorite folder to `index` in Favorites, or to the end past
+    /// the last one (#1486).
+    pub async fn move_favorite_folder(&self, folder_id: i64, index: usize) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let folder = repo::folders::get(conn, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                let account = repo::folders::favorite_account_key(conn, folder.account_id)?;
+                let mut settings = repo::settings::get(conn)?;
+                let from = settings
+                    .favorite_folders
+                    .iter()
+                    .position(|held| held.account == account && held.path == folder.path)
+                    .ok_or_else(|| CoreError::NotFound(format!("favorite folder {folder_id}")))?;
+                let held = settings.favorite_folders.remove(from);
+                let index = index.min(settings.favorite_folders.len());
+                settings.favorite_folders.insert(index, held);
+                repo::settings::set(conn, &settings)
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        self.device_sync_now();
+        Ok(())
+    }
+
     /// Choose whether this device syncs a folder of an IMAP, JMAP or Exchange
     /// account in the background (#253). One left out is checked when it's opened, and
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
@@ -20915,6 +20997,10 @@ mod mail_rights_tests;
 #[cfg(test)]
 #[path = "saved_search_tests.rs"]
 mod saved_search_tests;
+
+#[cfg(test)]
+#[path = "favorite_folder_tests.rs"]
+mod favorite_folder_tests;
 
 #[cfg(test)]
 mod sync_accounts_tests {

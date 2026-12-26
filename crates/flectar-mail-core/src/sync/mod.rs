@@ -332,6 +332,7 @@ pub(crate) async fn forget_unlisted_folders(
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
             let mut changed = false;
+            let before = repo::folders::folder_paths(&tx, account_id)?;
             for (folder_id, remove_folder) in folders {
                 if repo::folders::has_queued_work(&tx, account_id, folder_id)? {
                     continue;
@@ -353,6 +354,7 @@ pub(crate) async fn forget_unlisted_folders(
             for &thread_id in &thread_ids {
                 repo::threads::recompute(&tx, thread_id)?;
             }
+            repo::folders::favorites_follow_paths(&tx, account_id, &before)?;
             tx.commit()?;
             Ok((
                 thread_ids.into_iter().collect::<Vec<_>>(),

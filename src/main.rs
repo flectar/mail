@@ -1,6 +1,8 @@
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
+#[cfg(test)]
+mod account_removal_tests;
 mod account_status;
 mod address_books;
 #[cfg(any(desktop, http_agents))]
@@ -9,8 +11,6 @@ mod ai_features;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;
-#[cfg(test)]
-mod account_removal_tests;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
@@ -159,7 +159,6 @@ pub use qr_scanner::{
 };
 mod read_marking;
 mod read_receipts;
-mod remote_images;
 mod reader_clipboard;
 mod reader_host;
 #[cfg(test)]
@@ -170,20 +169,16 @@ mod reader_window;
 mod reader_window_tests;
 mod recipient_chips;
 mod recipient_field;
+mod remote_images;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
-mod screenshot_frameless;
-#[cfg(test)]
 mod screenshot_fixture;
+#[cfg(test)]
+mod screenshot_frameless;
 #[cfg(test)]
 mod test_support;
 // A look's pictures are taken where its font and icons are.
-#[cfg(all(
-    test,
-    any(all(linux_desktop, look_flectar), feature = "look-material")
-))]
-mod screenshot_looks;
 mod remote;
 mod renderer;
 mod renderer_input_controller;
@@ -193,6 +188,8 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+#[cfg(all(test, any(all(linux_desktop, look_flectar), feature = "look-material")))]
+mod screenshot_looks;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
@@ -206,6 +203,7 @@ pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
 pub use mailto_links::{Shared, open_external_links, open_shared};
 pub use spelling::{SpellingHost, SpellingSession};
+mod favorite_folders;
 mod sidebar_drag;
 mod sidebar_model;
 mod sidebar_state;
@@ -273,8 +271,6 @@ use favicon::{
     physical_pixel_side,
 };
 use flectar_mail_core::config::Paths;
-#[cfg(test)]
-use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
@@ -282,6 +278,8 @@ use flectar_mail_core::models::{
     MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
     Snippet, UpdateEventArgs,
 };
+#[cfg(test)]
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 #[cfg(test)]
 use mail::fixture_messages;
 use mail::{
@@ -588,7 +586,10 @@ struct MailListUpdate {
 
 enum MailListUpdateKind {
     Refresh,
-    Pagination { cursor: MailCursor, generation: u64 },
+    Pagination {
+        cursor: MailCursor,
+        generation: u64,
+    },
     /// The rows before the first one, which `first` is the cursor of.
     Earlier {
         first: MailCursor,
@@ -851,6 +852,8 @@ struct InboxState {
     folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
+    /// Folders kept at the top of the sidebar, in the order they show (#1486).
+    favorite_folders: Vec<flectar_mail_core::models::FavoriteFolder>,
     /// The search of the servers for the list's search.
     server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
@@ -976,7 +979,10 @@ enum MailDropDestination {
     Action(&'static str),
     /// Folder `id` of the mail's own account. Mail in several folders leaves
     /// `from`, the one it was listed in.
-    Folder { id: i64, from: Option<i64> },
+    Folder {
+        id: i64,
+        from: Option<i64>,
+    },
     /// A folder of another account.
     Transfer(i64),
     Label(i64),
@@ -1843,6 +1849,7 @@ impl InboxState {
             server_only: None,
             folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
+            favorite_folders: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
@@ -1991,6 +1998,7 @@ impl InboxState {
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
         self.saved_searches = metadata.saved_searches;
+        self.favorite_folders = metadata.favorite_folders;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
         self.folder_refusals = metadata.folder_refusals;
@@ -2562,9 +2570,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Ok(Acquired::Primary(primary)) => Some(primary),
             Ok(Acquired::Forwarded) => return Ok(()),
             Ok(Acquired::Unresponsive(error)) => {
-                return Err(
-                    format!("Flectar Mail is already running but did not respond: {error}").into(),
-                );
+                return Err(format!(
+                    "Flectar Mail is already running but did not respond: {error}"
+                )
+                .into());
             }
             Err(error) => {
                 eprintln!("could not coordinate with other Flectar Mail processes: {error}");
@@ -2657,10 +2666,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     // Match resources/com.flectar.mail.desktop so Wayland compositors and XDG
     // window managers can associate the native window with the installed icon.
-    #[cfg(all(
-        unix,
-        not(any(mobile, target_os = "macos"))
-    ))]
+    #[cfg(all(unix, not(any(mobile, target_os = "macos"))))]
     slint::set_xdg_app_id("com.flectar.mail")?;
 
     // Register the deterministic emoji face and the Han fallback before any
@@ -2722,6 +2728,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
+    let startup_favorites = startup_presentation
+        .settings
+        .as_ref()
+        .map(|settings| settings.favorite_folders.clone())
+        .unwrap_or_default();
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
@@ -2869,6 +2880,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
+    // The first sidebar, and the cached one, show Favorites before settings
+    // load again (#1486).
+    initial_state.favorite_folders = startup_favorites;
     initial_state.exclude_spam_trash_from_account_unread =
         !app.global::<SidebarViewsUi>().get_include_spam_trash();
     let kept_resource_wake = resource_wake.clone();
@@ -3468,10 +3482,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     return;
                 }
                 Err(error) => {
-                    undo::tell(
-                        &app,
-                        UiMessage::detail("Could not open contact: {}", error),
-                    );
+                    undo::tell(&app, UiMessage::detail("Could not open contact: {}", error));
                     return;
                 }
             }
@@ -6894,9 +6905,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     calendar
                         .sources
                         .retain(|source| source.account_id != account_id);
-                    calendar
-                        .accounts
-                        .retain(|account| account.id != account_id);
+                    calendar.accounts.retain(|account| account.id != account_id);
                 }
             }
             if let Some(snapshot) = update.accounts.filter(|snapshot| {
@@ -6980,7 +6989,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_smtp_username("".into());
                 app.set_smtp_password("".into());
             }
-            if let Some(removal) = update.account_removal.as_mut().filter(|removal| removal.removed) {
+            if let Some(removal) = update
+                .account_removal
+                .as_mut()
+                .filter(|removal| removal.removed)
+            {
                 let current_page = {
                     let mut state = ui_task_state.borrow_mut();
                     if let Some(metadata) = removal.metadata.take().filter(|_| state.has_mail()) {
@@ -7597,7 +7610,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let Some(core) = state_for_sent_copy_policy.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain("Sent copy settings require local mail data."));
+            app.set_sync_status(UiMessage::plain(
+                "Sent copy settings require local mail data.",
+            ));
             return;
         };
         let account_id = i64::from(account_id);
@@ -7606,9 +7621,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = ui_task_tx_for_sent_copy_policy.clone();
         runtime_for_sent_copy_policy.spawn(async move {
             let message = match core.set_account_sent_copy_policy(account_id, &value).await {
-                Ok(_) => {
-                    UiMessage::plain("Sent copy settings updated.")
-                }
+                Ok(_) => UiMessage::plain("Sent copy settings updated."),
                 Err(error) => UiMessage::detail("Could not update Sent copy settings: {}", error),
             };
             // Reload on both success and failure so the selector always shows
@@ -7708,7 +7721,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             UiMessage::detail("Remote sender icons unavailable: {}", error)
         } else if enabled {
             UiMessage::plain("Remote body images and sender favicons enabled.")
-        } else if !state_for_remote_images.borrow().remote_image_senders.is_empty() {
+        } else if !state_for_remote_images
+            .borrow()
+            .remote_image_senders
+            .is_empty()
+        {
             UiMessage::plain("Remote images blocked except for allowed senders.")
         } else {
             UiMessage::plain("Remote images blocked.")
@@ -8153,15 +8170,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_empty_trash = Rc::clone(&state);
     app.on_empty_trash(move |requested_account_id| {
-        let Some(app) = app_weak.upgrade() else { return; };
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
         let request = {
             let state = state_for_empty_trash.borrow();
-            if !state.using_core { return; }
+            if !state.using_core {
+                return;
+            }
             // A negative id empties the trash currently shown.
             let account_id = match (requested_account_id, state.scope) {
                 (0, _) | (..0, Scope::Unified(StandardMailbox::Trash)) => None,
                 (1.., _) => Some(i64::from(requested_account_id)),
-                (_, Scope::Account { account_id, mailbox: StandardMailbox::Trash }) => Some(account_id),
+                (
+                    _,
+                    Scope::Account {
+                        account_id,
+                        mailbox: StandardMailbox::Trash,
+                    },
+                ) => Some(account_id),
                 _ => return,
             };
             // Every account's trash means every shown account's while a
@@ -8377,7 +8404,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
-    settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
+    settings_controller::register_update_callbacks(
+        &app,
+        &state,
+        &runtime,
+        &platform.paths.cache_dir,
+    );
     #[cfg(any(desktop, http_agents))]
     agents::register_settings(&app, &state, &runtime);
 
@@ -8444,6 +8476,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.paths.temp_dir(),
     );
     saved_searches::install(&app, &state, &runtime);
+    favorite_folders::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
     whole_list::install(&app, &state, &runtime);
@@ -8517,11 +8550,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     sender_name::install(&app, &runtime);
 
     let gmail_form = app.as_weak();
-    app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
-        if let Some(app) = gmail_form.upgrade() {
-            account_discovery::use_gmail_servers(&app);
-        }
-    });
+    app.global::<AccountDiscovery>()
+        .on_use_gmail_servers(move || {
+            if let Some(app) = gmail_form.upgrade() {
+                account_discovery::use_gmail_servers(&app);
+            }
+        });
 
     let suggestion_app = app.as_weak();
     let suggestion_state = Rc::clone(&state);
@@ -10722,7 +10756,11 @@ mod tests {
         let filtered = filtered_messages(&messages, scope, "calendar", "All mail", None);
 
         assert_eq!(filtered.len(), 2);
-        assert!(filtered.iter().all(|email| email.sender == "Google Calendar"));
+        assert!(
+            filtered
+                .iter()
+                .all(|email| email.sender == "Google Calendar")
+        );
     }
 
     #[test]

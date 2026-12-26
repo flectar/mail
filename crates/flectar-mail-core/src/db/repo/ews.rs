@@ -152,6 +152,7 @@ pub fn place_folders(
     account_id: i64,
     placed: &[PlacedFolder],
 ) -> Result<(Removed, Vec<i64>)> {
+    let before = super::folders::folder_paths(conn, account_id)?;
     let wanted = placed
         .iter()
         .map(|folder| folder.ews_id.as_str())
@@ -230,6 +231,9 @@ pub fn place_folders(
     for thread_id in removed.thread_ids.iter().chain(&moved) {
         super::threads::recompute(conn, *thread_id)?;
     }
+    // A favorite follows a folder the server renamed or moved, and leaves
+    // one the server no longer has (#1486).
+    super::folders::favorites_follow_paths(conn, account_id, &before)?;
     Ok((removed, moved))
 }
 

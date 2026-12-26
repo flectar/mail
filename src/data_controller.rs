@@ -349,6 +349,12 @@ fn restore_preferences(
     {
         settings.sidebar_views = views;
     }
+    if let Some(favorites) = preferences
+        .get("favoriteFolders")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+    {
+        settings.favorite_folders = favorites;
+    }
     if let Some(icon) = preferences
         .get("appIcon")
         .and_then(|value| value.as_str())
@@ -1419,6 +1425,7 @@ pub(super) fn register_data_management_callbacks(
                     "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
+                    "favoriteFolders": settings.favorite_folders,
                     "appIcon": settings.app_icon,
                     "language": settings.language,
                     "timeFormat": settings.time_format,

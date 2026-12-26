@@ -72,7 +72,8 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
         previous.get(row.key.as_str()).is_some_and(|old| {
             (matches!(
                 row.kind,
-                SidebarRowKind::UnifiedSection
+                SidebarRowKind::FavoritesHeading
+                    | SidebarRowKind::UnifiedSection
                     | SidebarRowKind::Account
                     | SidebarRowKind::CategoriesSection
                     | SidebarRowKind::GlobalLabelsSection
@@ -222,6 +223,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
     let MailboxRow {
         account_id,
         folder_id,
+        path,
         parent_folder_id,
         depth,
         has_children,
@@ -251,6 +253,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         status,
         refused,
         opens_shared_mailboxes,
+        favorite,
     } = &a.mailbox;
     let other = &b.mailbox;
     a.key == b.key
@@ -262,6 +265,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && a.label == b.label
         && *account_id == other.account_id
         && *folder_id == other.folder_id
+        && *path == other.path
         && *parent_folder_id == other.parent_folder_id
         && *depth == other.depth
         && *has_children == other.has_children
@@ -290,6 +294,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *status == other.status
         && *refused == other.refused
         && *opens_shared_mailboxes == other.opens_shared_mailboxes
+        && *favorite == other.favorite
         && (!has_avatar || *avatar_image == other.avatar_image)
 }
 
@@ -339,6 +344,10 @@ pub(super) fn reload_mailbox_names(app: &AppWindow) {
         .map(|role| (role, words.invoke_name(role).to_lowercase()))
         .collect();
     MAILBOX_NAMES.set(MailboxNames(names));
+    crate::favorite_folders::set_local_mail_name(&crate::ui_message::translated(
+        app,
+        &UiMessage::plain("On this device"),
+    ));
 }
 
 pub(super) fn refresh_sidebar(state: &Rc<RefCell<InboxState>>) {
@@ -400,6 +409,28 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             config.id == i64::from(mailbox.account_id) && config.opens_shared_mailboxes()
         });
     }
+    let favorite_keys = crate::favorite_folders::account_keys(&state);
+    let favorite_ids = crate::favorite_folders::folder_ids(
+        &state.favorite_folders,
+        &state.mailboxes,
+        &favorite_keys,
+    );
+    crate::favorite_folders::mark(&mut mailboxes, &favorite_ids);
+    let mut favorite_rows = make_mailbox_rows(
+        &state.mailboxes,
+        &state.profile_avatar_images,
+        &state.labels,
+        &no_collapsed_folders,
+        state.exclude_spam_trash_from_account_unread,
+    );
+    for mailbox in &mut favorite_rows {
+        if !mailbox.is_account {
+            mailbox.refused = state
+                .folder_refusals
+                .contains_key(&i64::from(mailbox.folder_id));
+        }
+    }
+    crate::favorite_folders::mark(&mut favorite_rows, &favorite_ids);
     let account_names = mailboxes
         .iter()
         .filter(|mailbox| mailbox.is_account)
@@ -466,6 +497,16 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
                 .and_then(|local| i32::try_from(local.account_id).ok()),
         );
     }
+    crate::favorite_folders::place(
+        &mut rows,
+        &favorite_ids,
+        &favorite_rows,
+        &state.collapsed_sidebar_sections,
+        query,
+        state
+            .local_mail
+            .and_then(|local| i32::try_from(local.account_id).ok()),
+    );
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
     crate::sidebar_state::changed(&state);
     // Model notifications can synchronously inspect application state.

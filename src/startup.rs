@@ -217,6 +217,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) account_id: i64,
     #[serde(default = "missing_folder_id")]
     pub(crate) folder_id: i64,
+    #[serde(default)]
+    pub(crate) path: String,
     #[serde(default = "missing_folder_id")]
     pub(crate) parent_folder_id: i64,
     #[serde(default)]
@@ -263,6 +265,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
         Self {
             account_id: mailbox.account_id,
             folder_id: mailbox.folder_id,
+            path: mailbox.path.clone(),
             parent_folder_id: mailbox.parent_folder_id,
             depth: mailbox.depth,
             has_children: mailbox.has_children,
@@ -290,6 +293,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
         Self {
             account_id: mailbox.account_id,
             folder_id: mailbox.folder_id,
+            path: mailbox.path,
             parent_folder_id: mailbox.parent_folder_id,
             depth: mailbox.depth,
             has_children: mailbox.has_children,
@@ -1389,6 +1393,7 @@ pub(crate) fn apply_settings(
         &settings.sidebar_views,
         settings.exclude_spam_trash_from_account_unread,
     );
+    crate::favorite_folders::apply(state, settings.favorite_folders.clone());
     state.borrow_mut().mark_read = settings.mark_read;
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
@@ -1713,6 +1718,7 @@ mod warm_start_tests {
                     mailbox: mailbox_kind,
                 }),
                 folder_id: index as i64 + 1,
+                path: String::new(),
                 count: if index == 0 { 3 } else { 0 },
                 ..mailbox()
             });
@@ -2131,6 +2137,7 @@ mod warm_start_tests {
         mail::MailboxEntry {
             account_id: 7,
             folder_id: 1,
+            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,

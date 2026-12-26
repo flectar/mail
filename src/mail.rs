@@ -15,15 +15,15 @@ use flectar_mail_core::{
         ArchiveFrom, BlockOffer, BlockResult, CalendarChange, CalendarConnection, CalendarEvent,
         CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
-        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts,
-        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, MissingFile,
-        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
-        RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
-        ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
-        ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
+        FavoriteFolder, FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard,
+        JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
+        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
+        MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
+        QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
+        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
+        ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome,
+        View, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -462,6 +462,9 @@ impl Acted {
 pub struct MailboxEntry {
     pub account_id: i64,
     pub folder_id: i64,
+    /// The folder's path, for matching Favorites across devices (#1486).
+    /// Empty for account headings and mailboxes without a folder.
+    pub path: String,
     pub parent_folder_id: i64,
     pub depth: usize,
     pub has_children: bool,
@@ -734,6 +737,8 @@ pub struct MailMetadata {
     /// sidebar's "If not empty" (#665).
     pub non_empty_views: crate::sidebar_views::NonEmptyViews,
     pub saved_searches: Vec<SavedSearchEntry>,
+    /// Folders kept at the top of the sidebar, in the order they show (#1486).
+    pub favorite_folders: Vec<FavoriteFolder>,
     /// The account of local mail, which an import or its first folder
     /// creates.
     pub local_mail: Option<i64>,
@@ -1526,6 +1531,7 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
+        let favorite_folders = self.favorite_folders().await?;
         let folder_refusals = self
             .core
             .folder_refusals()
@@ -1535,6 +1541,7 @@ impl CoreMailSource {
             account_revision: self.account_revision(),
             scope,
             saved_searches,
+            favorite_folders,
             inbox_count: badges
                 .iter()
                 .map(|counts| counts.inbox.max(0) as usize)
@@ -2830,6 +2837,32 @@ impl CoreMailSource {
     pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<(), String> {
         self.core
             .set_folder_hidden(folder_id, hidden)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The folders kept at the top of the sidebar, in the order they show
+    /// (#1486).
+    pub async fn favorite_folders(&self) -> Result<Vec<FavoriteFolder>, String> {
+        self.core
+            .favorite_folders()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Keep a folder at the top of the sidebar, or take it from there
+    /// (#1486).
+    pub async fn set_folder_favorite(&self, folder_id: i64, favorite: bool) -> Result<(), String> {
+        self.core
+            .set_folder_favorite(folder_id, favorite)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Moves a favorite folder in Favorites (#1486).
+    pub async fn move_favorite_folder(&self, folder_id: i64, index: usize) -> Result<(), String> {
+        self.core
+            .move_favorite_folder(folder_id, index)
             .await
             .map_err(|error| error.to_string())
     }
@@ -5216,7 +5249,10 @@ fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> b
         .filters
         .iter()
         .any(|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
-        || parsed.expression.as_ref().is_some_and(expr_names_folder_positively)
+        || parsed
+            .expression
+            .as_ref()
+            .is_some_and(expr_names_folder_positively)
 }
 
 fn expr_names_folder_positively(expr: &flectar_mail_core::search::Expr) -> bool {
@@ -5293,6 +5329,7 @@ fn append_folder_tree<'a>(
         entries.push(MailboxEntry {
             account_id: folder.account_id,
             folder_id: folder.id,
+            path: folder.path.clone(),
             parent_folder_id,
             depth,
             has_children,
@@ -5348,6 +5385,7 @@ fn mailbox_entries(
         entries.push(MailboxEntry {
             account_id: account.id,
             folder_id: -1,
+            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -5389,6 +5427,7 @@ fn mailbox_entries(
         entries.push(MailboxEntry {
             account_id,
             folder_id: -1,
+            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -5550,6 +5589,7 @@ fn append_mailboxes(
             entries.push(MailboxEntry {
                 account_id,
                 folder_id: -1,
+                path: String::new(),
                 parent_folder_id: -1,
                 depth: 0,
                 has_children: false,
@@ -5689,6 +5729,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
         entries.push(MailboxEntry {
             account_id: 0,
             folder_id: -1,
+            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -6422,13 +6463,10 @@ fn detail_to_message(
         sender_blocked: message.sender_blocked,
         text_repair: message.text_repair,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

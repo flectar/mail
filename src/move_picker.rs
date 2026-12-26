@@ -857,12 +857,10 @@ fn file_in_device_folder(
                     PickerMode::Move if other_account => {
                         mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
                     }
-                    PickerMode::Move => {
-                        mail_work::Operation::Drop(MailDropDestination::Folder {
-                            id: folder_id,
-                            from: None,
-                        })
-                    }
+                    PickerMode::Move => mail_work::Operation::Drop(MailDropDestination::Folder {
+                        id: folder_id,
+                        from: None,
+                    }),
                     PickerMode::Copy => mail_work::Operation::Copy {
                         folder_id,
                         other_account,
@@ -932,6 +930,7 @@ mod tests {
         MailboxEntry {
             account_id,
             folder_id,
+            path: String::new(),
             parent_folder_id: parent,
             depth,
             has_children: false,

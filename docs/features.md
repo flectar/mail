@@ -546,6 +546,16 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
+**Favorites** at the top of the sidebar, above **All accounts**, lists folders
+you add from a folder's menu with **Add to Favorites**. Each row shows the
+folder's unread mail and the account it belongs to, and opening it is the same
+as opening the folder under its account. The folder stays in its account too.
+Folders of mail kept on this device can be favorited too; on another device
+they show only when that device has the same folder. **Move up** and **Move
+down** in a favorite's menu put Favorites in any order, and **Remove from
+Favorites** takes a folder off the list. Flectar Mail Sync takes Favorites to
+your other devices.
+
 On a computer, drag the sidebar's edge to change its width. Mail,
 Calendar, Contacts and Files share the width, and it's the same the next time
 you open the app. Double-click the edge to go back to the usual width. With the

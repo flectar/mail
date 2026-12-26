@@ -4018,6 +4018,21 @@ impl Default for CustomTheme {
     }
 }
 
+/// The key Favorites keep for mail that stays on this device, which has no
+/// address of its own (#1486).
+pub const LOCAL_MAIL_FAVORITE_KEY: &str = "on-this-device";
+
+/// A folder kept at the top of the sidebar (#1486). `account` is the
+/// account's [`crate::accounts::mailbox_key`], or [`LOCAL_MAIL_FAVORITE_KEY`]
+/// for mail kept on this device, so Flectar Mail Sync finds the same folder
+/// on another device; `path` is the folder's path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteFolder {
+    pub account: String,
+    pub path: String,
+}
+
 /// A search kept in the sidebar. Its mail stays where it is: the search only
 /// shows it, as the search field would.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5092,6 +5107,9 @@ pub struct Settings {
     /// Searches kept in the sidebar, in its order.
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
+    /// Folders kept at the top of the sidebar, in the order they show (#1486).
+    #[serde(default)]
+    pub favorite_folders: Vec<FavoriteFolder>,
     /// The profile whose accounts the mail view shows. `None` shows every
     /// account. Never names a deleted or empty profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5462,6 +5480,7 @@ impl Default for Settings {
             account_colors: std::collections::HashMap::new(),
             mail_profiles: Vec::new(),
             saved_searches: Vec::new(),
+            favorite_folders: Vec::new(),
             active_mail_profile: None,
             agent_access: AgentAccess::default(),
             translation: TranslationSettings::default(),

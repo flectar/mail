@@ -1791,6 +1791,10 @@ msgid "Could not save the order of this list: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save Favorites: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Profile changes require local mail data."
 msgstr ""
 
@@ -9112,6 +9116,22 @@ msgid "Mark all as read…"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
+msgid "Add to Favorites"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Remove from Favorites"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
 msgid "New subfolder"
 msgstr ""
 
@@ -9163,14 +9183,6 @@ msgstr ""
 
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
-msgstr ""
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr ""
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
@@ -9253,6 +9265,15 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
+msgstr ""
+
+#: ui/components/sidebar.slint
+#: ui/views/contacts-view.slint
+msgid "Favorites"
+msgstr ""
+
+#: ui/components/sidebar.slint
+msgid "{} in {}"
 msgstr ""
 
 #: ui/components/sidebar.slint
@@ -16519,10 +16540,6 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "All contacts"
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Favorites"
 msgstr ""
 
 #: ui/views/contacts-view.slint
