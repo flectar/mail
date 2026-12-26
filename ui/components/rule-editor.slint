@@ -345,7 +345,9 @@ export component RuleEditor inherits FormSurface {
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
     name: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
-    enter => { name-field.focus(); }
+    // An AI agent's rule opens while the user may be typing somewhere else, so
+    // no key goes into it before they choose a field.
+    enter => { if MailRules.review-note == "" { name-field.focus(); } }
     leave => { root.close(); }
     // It scrolls with the buttons.
     foot: root.stack-buttons ? 0px : max(0px, DialogMetrics.form-foot + root.height - content.height - scroll.content-y);
