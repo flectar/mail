@@ -45,6 +45,8 @@ struct Lifecycle {
     /// The form whose unsaved changes are asked about before the app ends,
     /// and what ends it once they are discarded.
     ends_after: Cell<Option<(UnsavedForm, Ending)>>,
+    /// The main window, for secondary-window lifecycle hooks.
+    main_window: RefCell<Option<slint::Weak<AppWindow>>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -59,6 +61,10 @@ pub(super) fn create_and_register_window_lifecycle(
     #[cfg(any(mobile, feature = "flatpak"))]
     let tray: Option<FlectarTray> = None;
 
+    LIFECYCLE.with(|lifecycle| {
+        *lifecycle.main_window.borrow_mut() = Some(app.as_weak());
+    });
+
     app.set_integrations_available(cfg!(desktop));
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
@@ -68,9 +74,15 @@ pub(super) fn create_and_register_window_lifecycle(
         // a restored backup or a reset.
         tray.set_enabled(app.get_show_tray_icon());
         let tray_for_setting = tray.as_weak();
+        #[cfg(target_os = "macos")]
+        let app_for_tray_setting = app.as_weak();
         app.on_show_tray_icon_changed(move |shown| {
             if let Some(tray) = tray_for_setting.upgrade() {
                 tray.set_enabled(shown);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(app) = app_for_tray_setting.upgrade() {
+                sync_dock_icon(&app);
             }
         });
         crate::tray::attach(app, tray, runtime);
@@ -99,8 +111,20 @@ pub(super) fn create_and_register_window_lifecycle(
     // Opening the running app from the Dock or Finder shows its window.
     #[cfg(target_os = "macos")]
     {
+        let app_for_dock = app.as_weak();
+        app.on_hide_dock_icon_changed(move |_| {
+            if let Some(app) = app_for_dock.upgrade() {
+                sync_dock_icon(&app);
+            }
+        });
+
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
+            // Again after the launch, during which winit gives an app that
+            // runs outside its bundle a Dock icon.
+            if let Some(app) = app.upgrade() {
+                sync_dock_icon(&app);
+            }
             macos::on_reopen(move || {
                 let Some(app) = app.upgrade() else {
                     return;
@@ -308,6 +332,50 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     crate::gpu_start::abandoned();
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
+    #[cfg(target_os = "macos")]
+    schedule_dock_icon_sync(app.as_weak());
+}
+
+/// Whether the macOS Dock icon should hide: only when the user chose it,
+/// the menu bar icon is visible to reopen or quit the app, and no window
+/// is currently open.
+#[cfg(any(target_os = "macos", test))]
+fn should_hide_dock_icon(
+    hide_dock_icon: bool,
+    show_tray_icon: bool,
+    main_visible: bool,
+    secondary_windows: usize,
+) -> bool {
+    hide_dock_icon && show_tray_icon && !main_visible && secondary_windows == 0
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn sync_dock_icon(app: &AppWindow) {
+    let hide = should_hide_dock_icon(
+        app.get_hide_dock_icon(),
+        app.get_show_tray_icon(),
+        app.window().is_visible(),
+        other_windows(),
+    );
+    macos::set_dock_icon_visible(!hide);
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_dock_icon_sync(app: slint::Weak<AppWindow>) {
+    // Wait a turn so the window being closed or hidden is no longer visible.
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(app) = app.upgrade() {
+            sync_dock_icon(&app);
+        }
+    });
+}
+
+/// A composer's or conversation's window is about to be shown; restore the
+/// Dock icon on macOS so the app has its menu bar and appears in Cmd+Tab.
+#[cfg(desktop)]
+pub(super) fn window_opened() {
+    #[cfg(target_os = "macos")]
+    macos::set_dock_icon_visible(true);
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -333,10 +401,16 @@ pub(super) fn window_closed() {
     if LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.get()) && other_windows() == 0 {
         let _ = slint::quit_event_loop();
     }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = LIFECYCLE.with(|lifecycle| lifecycle.main_window.borrow().clone()) {
+        schedule_dock_icon_sync(app);
+    }
 }
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
+    #[cfg(target_os = "macos")]
+    macos::set_dock_icon_visible(true);
     crate::window_chrome::before_show(app);
     // A window closed to the background was destroyed. The event loop
     // creates it again, and in GPU mode its device, as at the first start.
@@ -640,12 +714,14 @@ pub(super) fn register_window_preference_callbacks(
     app.on_set_show_tray_icon(toggle(BackgroundChoice::Icon));
     app.on_set_keep_running_on_close(toggle(BackgroundChoice::KeepRunning));
     app.on_set_start_in_background(toggle(BackgroundChoice::StartInBackground));
+    app.on_set_hide_dock_icon(toggle(BackgroundChoice::HideDockIcon));
 }
 
 pub(super) fn apply_background_settings(app: &AppWindow, settings: BackgroundSettings) {
     app.set_show_tray_icon(cfg!(desktop) && settings.show_tray_icon);
     app.set_keep_running_on_close(cfg!(desktop) && settings.keep_running_on_close);
     app.set_start_in_background(cfg!(desktop) && settings.start_in_background);
+    app.set_hide_dock_icon(cfg!(target_os = "macos") && settings.hide_dock_icon);
 }
 
 fn background_settings(app: &AppWindow) -> BackgroundSettings {
@@ -653,6 +729,7 @@ fn background_settings(app: &AppWindow) -> BackgroundSettings {
         show_tray_icon: app.get_show_tray_icon(),
         keep_running_on_close: app.get_keep_running_on_close(),
         start_in_background: app.get_start_in_background(),
+        hide_dock_icon: app.get_hide_dock_icon(),
     }
 }
 
@@ -661,6 +738,7 @@ enum BackgroundChoice {
     Icon,
     KeepRunning,
     StartInBackground,
+    HideDockIcon,
 }
 
 impl BackgroundChoice {
@@ -669,6 +747,7 @@ impl BackgroundChoice {
             Self::Icon => settings.show_tray_icon = enabled,
             Self::KeepRunning => settings.keep_running_on_close = enabled,
             Self::StartInBackground => settings.start_in_background = enabled,
+            Self::HideDockIcon => settings.hide_dock_icon = enabled,
         }
     }
 
@@ -680,7 +759,7 @@ impl BackgroundChoice {
         enabled: bool,
     ) {
         // Only write the switch that moved. On failure put it back without
-        // disturbing either of the other choices.
+        // disturbing any of the other choices.
         let revert = || {
             let mut previous = background_settings(app);
             self.set(&mut previous, !enabled);
@@ -689,7 +768,9 @@ impl BackgroundChoice {
         let Some(core) = core else {
             // A session-only preference cannot affect the next sign-in.
             app.set_sync_status(match self {
-                Self::Icon => UiMessage::plain("Icon preference updated for this session."),
+                Self::Icon | Self::HideDockIcon => {
+                    UiMessage::plain("Icon preference updated for this session.")
+                }
                 Self::KeepRunning => UiMessage::plain("Close behavior updated for this session."),
                 Self::StartInBackground => {
                     revert();
@@ -706,7 +787,9 @@ impl BackgroundChoice {
             Err(error) => {
                 revert();
                 match self {
-                    Self::Icon => UiMessage::detail("Could not save icon preference: {}", error),
+                    Self::Icon | Self::HideDockIcon => {
+                        UiMessage::detail("Could not save icon preference: {}", error)
+                    }
                     Self::KeepRunning => {
                         UiMessage::detail("Could not save close behavior: {}", error)
                     }
@@ -720,7 +803,7 @@ impl BackgroundChoice {
 
     fn saved(self, enabled: bool) -> UiMessage {
         match self {
-            Self::Icon => UiMessage::plain("Icon preference saved."),
+            Self::Icon | Self::HideDockIcon => UiMessage::plain("Icon preference saved."),
             Self::KeepRunning if enabled => UiMessage::plain(
                 "Closing the window will now keep Flectar Mail running in the background.",
             ),
@@ -891,8 +974,8 @@ impl LaunchAtLogin {
 
 #[cfg(test)]
 mod tests {
-    use super::BackgroundChoice::{Icon, KeepRunning, StartInBackground};
-    use super::{BackgroundSettings, tray_click_counts};
+    use super::BackgroundChoice::{HideDockIcon, Icon, KeepRunning, StartInBackground};
+    use super::{BackgroundSettings, should_hide_dock_icon, tray_click_counts};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
@@ -902,6 +985,7 @@ mod tests {
             show_tray_icon: true,
             keep_running_on_close: true,
             start_in_background: true,
+            hide_dock_icon: true,
         };
         for (choice, expected) in [
             (
@@ -925,6 +1009,13 @@ mod tests {
                     ..all
                 },
             ),
+            (
+                HideDockIcon,
+                BackgroundSettings {
+                    hide_dock_icon: false,
+                    ..all
+                },
+            ),
         ] {
             let mut settings = all;
             choice.set(&mut settings, false);
@@ -932,6 +1023,15 @@ mod tests {
             choice.set(&mut settings, true);
             assert_eq!(settings, all);
         }
+    }
+
+    #[test]
+    fn dock_icon_hides_only_in_the_background_with_the_menu_bar_icon_shown() {
+        assert!(should_hide_dock_icon(true, true, false, 0));
+        assert!(!should_hide_dock_icon(false, true, false, 0));
+        assert!(!should_hide_dock_icon(true, false, false, 0));
+        assert!(!should_hide_dock_icon(true, true, true, 0));
+        assert!(!should_hide_dock_icon(true, true, false, 1));
     }
 
     #[test]

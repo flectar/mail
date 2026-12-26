@@ -7,7 +7,7 @@
 //! window is closed. Windows draws the counts of packaged apps at the top
 //! right of their icons, and so does KDE Plasma, so the tray's goes there,
 //! in their colours. macOS keeps the count on the Dock, where it stays while
-//! the window is closed.
+//! the window is closed, unless Settings hides the Dock icon then.
 //!
 //! Most people never turn the tray on, so it is drawn, and follows the
 //! desktop's colours, only once it is.

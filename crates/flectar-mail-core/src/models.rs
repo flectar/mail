@@ -4690,16 +4690,18 @@ pub struct BackgroundSettings {
     pub show_tray_icon: bool,
     pub keep_running_on_close: bool,
     pub start_in_background: bool,
+    pub hide_dock_icon: bool,
 }
 
 /// Older versions implied an icon whenever they hid the window. Resolve
-/// those defaults once on read, then save the three independent choices.
+/// those defaults once on read, then save the independent choices.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredBackgroundSettings {
     show_tray_icon: Option<bool>,
     keep_running_on_close: Option<bool>,
     start_in_background: Option<bool>,
+    hide_dock_icon: Option<bool>,
     close_to_tray: Option<bool>,
     start_minimized: Option<bool>,
     hide_tray_icon: Option<bool>,
@@ -4707,6 +4709,9 @@ struct StoredBackgroundSettings {
 
 impl StoredBackgroundSettings {
     fn apply_to(self, mut current: BackgroundSettings) -> BackgroundSettings {
+        if let Some(hide) = self.hide_dock_icon {
+            current.hide_dock_icon = hide;
+        }
         if self.keep_running_on_close.is_none()
             && self.start_in_background.is_none()
             && (self.close_to_tray.is_some() || self.start_minimized.is_some())
@@ -6326,24 +6331,28 @@ mod tests {
         for show_tray_icon in [false, true] {
             for keep_running_on_close in [false, true] {
                 for start_in_background in [false, true] {
-                    let background = BackgroundSettings {
-                        show_tray_icon,
-                        keep_running_on_close,
-                        start_in_background,
-                    };
-                    let value = serde_json::to_value(Settings {
-                        background,
-                        ..Settings::default()
-                    })
-                    .unwrap();
-                    assert_eq!(value["showTrayIcon"], show_tray_icon);
-                    assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
-                    assert_eq!(value["startInBackground"], start_in_background);
-                    for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
-                        assert!(value.get(old).is_none());
+                    for hide_dock_icon in [false, true] {
+                        let background = BackgroundSettings {
+                            show_tray_icon,
+                            keep_running_on_close,
+                            start_in_background,
+                            hide_dock_icon,
+                        };
+                        let value = serde_json::to_value(Settings {
+                            background,
+                            ..Settings::default()
+                        })
+                        .unwrap();
+                        assert_eq!(value["showTrayIcon"], show_tray_icon);
+                        assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
+                        assert_eq!(value["startInBackground"], start_in_background);
+                        assert_eq!(value["hideDockIcon"], hide_dock_icon);
+                        for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
+                            assert!(value.get(old).is_none());
+                        }
+                        let saved: Settings = serde_json::from_value(value).unwrap();
+                        assert_eq!(saved.background, background);
                     }
-                    let saved: Settings = serde_json::from_value(value).unwrap();
-                    assert_eq!(saved.background, background);
                 }
             }
         }
