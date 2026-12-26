@@ -91,6 +91,7 @@ rayon = { workspace = true }
 # Media & Decoding
 image = { workspace = true }
 jpeg-decoder = { version = "0.3.2", default-features = false }
+png = { version = "0.18.1", default-features = false }
 usvg = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }

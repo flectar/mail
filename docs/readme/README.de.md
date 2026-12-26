@@ -161,6 +161,35 @@ Die Diagramme vergleichen neun E-Mail-Programme auf demselben Linux-Rechner mit 
 
 ### Im Vergleich
 
+Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergleicht die Funktionen mit denen von Thunderbird 162, Evolution 3.62, Geary 51 und Mailspring 2.0.3, Stand Dezember 2026. Alle fünf sind Open Source, laufen unter Linux und arbeiten mit IMAP.
+
+| Funktion | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows und macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone und iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Verschlüsselte Synchronisierung von Konten und Einstellungen | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Kommt ohne Browser-Engine aus | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Kalender und Adressbuch | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Aufgaben | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Gemeinsamer Posteingang | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Zurückstellen | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Später senden | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Externe Bilder standardmäßig gesperrt | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Native Stile unter Windows und macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Stabile Version | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Mit einem Add-on. ¹ Per Sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), ein kostenpflichtiger Zusatz mit kostenloser Testphase, synchronisiert auch Signaturen sowie zurückgestellte und geplante Nachrichten. ³ Als Suchordner, den du selbst anlegst. ⁴ Ohne Pro bis zu 15 zurückgestellte und 5 geplante Nachrichten pro Woche. ⁵ Auf dem Desktop. ⁶ In den Einstellungen wählbar, auch unter iOS und Android ([Bilder](#-stile)).
+
+Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstellen.
+
 | E-Mail-Client | Oberfläche | E-Mail-Darstellung | Plattformen |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Native Rust-App | Blitz, ein Rust-Renderer für HTML/CSS; keine WebView | Windows, macOS, Linux, Android, iOS (per Sideloading) |
@@ -399,6 +428,7 @@ Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversione
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-de.svg" height="56" alt="Jetzt bei Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store-de.svg" height="56" alt="Installieren vom Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -406,7 +436,7 @@ Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversione
 
 | Plattform | Download | Hinweise |
 | --- | --- | --- |
-| Linux x64 und arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm` oder ein Flatpak-Paket | Benötigt einen Secret-Service-Schlüsselbund. Das Flatpak ist eine Vorschau zur manuellen Installation und noch nicht auf Flathub verfügbar. |
+| Linux x64 und arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, ein Flatpak-Paket oder das [Snap-Paket](https://snapcraft.io/flectar-mail) | Benötigt einen Secret-Service-Schlüsselbund. Das Flatpak ist eine Vorschau zur manuellen Installation und noch nicht auf Flathub verfügbar. |
 | Windows x64 und arm64 | `.exe`-Installationsprogramm oder ZIP | Unsignierte Vorschauversionen |
 | macOS 14+ (Apple silicon oder Intel) | DMG oder Anwendungs-ZIP | Mit Developer ID signiert und von Apple notarisiert |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) oder signiertes APK | Vorschauversionen, stabile Veröffentlichungen und Google Play teilen dieselbe App-Identität. |

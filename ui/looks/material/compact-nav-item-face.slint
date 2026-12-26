@@ -83,12 +83,23 @@ export component CompactNavItemFace inherits Rectangle {
         // ItemActiveLabelTextColor and ItemInactiveLabelTextColor.
         color: root.active ? M3.secondary : M3.on-surface-variant;
         // LabelTextFont: label medium.
-        font-size: TypeScale.caption;
+        // A name that is wider than its share of the bar gets smaller.
+        font-size: TypeScale.caption * min(1, root.width / max(1px, name-width.preferred-width));
         font-weight: 500;
         letter-spacing: 0.5px;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        accessible-role: none;
+    }
+    name-width := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.label;
+        font-size: TypeScale.caption;
+        font-weight: 500;
+        letter-spacing: 0.5px;
         accessible-role: none;
     }
 }

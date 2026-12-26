@@ -41,7 +41,7 @@ impl Core {
             failed.retain(|_, until| *until > now);
             match self.next_prefetch(&failed).await {
                 Ok(Some((attachment_id, account_id))) => {
-                    if let Err(error) = self.get_attachment(attachment_id).await {
+                    if let Err(error) = self.attachment_ahead(attachment_id, account_id).await {
                         tracing::debug!(attachment_id, %error, "an attachment didn't download ahead of time");
                         failed.insert(attachment_id, now + RETRY_AFTER_MS);
                         // The server refused the account's sign-in: its other
@@ -92,6 +92,28 @@ impl Core {
                 },
             }
         }
+    }
+
+    /// Downloads an attachment that nobody asked for. A JMAP server's keeps
+    /// coming for as long as its data does, and what somebody opens waits
+    /// behind it, so here it has the account's server timeout in all (#1701).
+    pub(crate) async fn attachment_ahead(&self, attachment_id: i64, account_id: i64) -> Result<()> {
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?;
+        let limit = config
+            .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+            .map(|config| config.settings.connection.server_timeout());
+        let download = self.get_attachment(attachment_id);
+        match limit {
+            // Its worker stops the download once nobody waits for it.
+            Some(limit) => tokio::time::timeout(limit, download).await.map_err(|_| {
+                CoreError::Network("the attachment took too long ahead of time".into())
+            })?,
+            None => download.await,
+        }?;
+        Ok(())
     }
 
     /// The attachment to download next, and its account: of the accounts set
@@ -240,12 +262,11 @@ mod tests {
             None
         );
         // So do all on a metered connection, when the device chose so.
-        let metered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let probe = metered.clone();
-        core.set_metered_probe(std::sync::Arc::new(move || {
-            probe.load(std::sync::atomic::Ordering::SeqCst)
-        }))
-        .await;
+        let metered = |metered| crate::connectivity::Report {
+            metered: Some(metered),
+            ..Default::default()
+        };
+        core.network_report(metered(true));
         let mut settings = core
             .db
             .read(|conn| db::repo::settings::get(conn))
@@ -255,7 +276,7 @@ mod tests {
         core.set_settings(settings).await.unwrap();
         assert!(core.downloads_wait());
         assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
-        metered.store(false, std::sync::atomic::Ordering::SeqCst);
+        core.network_report(metered(false));
         assert_eq!(
             core.next_prefetch(&HashMap::new()).await.unwrap(),
             Some((attachment, 1))

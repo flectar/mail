@@ -280,7 +280,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -1059,6 +1059,7 @@ pub(super) fn render_current(
             .set_selected_details(MessageDetails::default());
         app.global::<ReaderUi>().set_selected_label("".into());
         app.global::<ReaderUi>().set_selected_is_draft(false);
+        app.global::<ReaderUi>().set_selected_draft_moves(false);
         app.global::<ReaderUi>().set_selected_initials("?".into());
         app.global::<ReaderUi>().set_selected_starred(false);
         app.global::<ReaderUi>().set_selected_unread(false);
@@ -1076,6 +1077,7 @@ pub(super) fn render_current(
         crate::attachment_controller::clear(&ReaderRef::main(app));
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
+        crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
@@ -1422,12 +1424,16 @@ pub(super) fn conversation_loaded(
         .take_if(|(conversation, _)| *conversation == id)
         .filter(|_| !again)
         .map(|(_, message)| message);
-    let selected_message_id = restored.or_else(|| {
-        state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .map(|message| message.id)
-    });
+    let shown = state
+        .conversation_messages
+        .get(state.conversation_selected_index);
+    // Drafts goes on to the next draft once the one shown is sent.
+    let next_draft = shown
+        .filter(|_| again && lists_draft(state, id))
+        .and_then(|shown| next_draft(shown, &messages));
+    let selected_message_id = restored
+        .or(next_draft)
+        .or_else(|| shown.map(|message| message.id));
     // Messages kept open keep their bodies when the same conversation loads
     // again (#435).
     if again {
@@ -1450,6 +1456,42 @@ pub(super) fn conversation_loaded(
     if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
         row.body_pending = any_body_pending;
     }
+}
+
+/// Whether row `id` is listed for the draft of its conversation.
+fn lists_draft(state: &InboxState, id: i32) -> bool {
+    state
+        .messages
+        .iter()
+        .any(|row| row.id == id && row.listed_for() == ListedFor::Draft)
+}
+
+/// The draft Drafts opens a conversation on: the newest there, before one in
+/// another folder.
+fn newest_draft(messages: &[MailMessage]) -> Option<i32> {
+    let drafts = || messages.iter().rev().filter(|message| message.is_draft());
+    drafts()
+        .find(|draft| draft.in_drafts)
+        .or_else(|| drafts().next())
+        .map(|draft| draft.id)
+}
+
+/// The draft to go on with once `shown`, a draft when it was read, is sent:
+/// what is left of `messages`, its conversation as it is now.
+pub(super) fn next_draft(shown: &MailMessage, messages: &[MailMessage]) -> Option<i32> {
+    let sent = |message: &MailMessage| message.id == shown.id && !message.is_draft();
+    (shown.is_draft() && messages.iter().any(sent))
+        .then(|| newest_draft(messages))
+        .flatten()
+}
+
+/// The message of row `id` that a tab opens again: the one the reader shows.
+/// None for the draft that Drafts opens by itself, as that may be sent before.
+pub(super) fn message_to_reopen(state: &InboxState, id: i32) -> Option<i32> {
+    let messages = &state.conversation_messages;
+    let shown = messages.get(state.conversation_selected_index)?.id;
+    let by_itself = lists_draft(state, id) && newest_draft(messages) == Some(shown);
+    (!by_itself).then_some(shown)
 }
 
 pub(super) fn select_thread_message(
@@ -1629,14 +1671,20 @@ fn project_label_rows(
     query: &str,
 ) -> Vec<MailLabelRow> {
     let query = query.trim().to_lowercase();
+    // The keys go by the place among all of these, whatever is searched for.
+    let places: HashMap<i64, i32> = selected
+        .map(|message| {
+            crate::label_keys::by_place(labels, message.account_id, message.rights)
+                .map(|label| label.id)
+                .zip(1..=9)
+                .collect()
+        })
+        .unwrap_or_default();
     labels
         .iter()
         .filter(|label| {
             selected.is_none_or(|message| {
-                label.is_auto
-                    || label.owner_account_id.is_none()
-                    || (label.owner_account_id == Some(message.account_id)
-                        && message.rights.set_keywords)
+                crate::label_keys::can_have(label, message.account_id, message.rights)
             })
         })
         .filter(|label| {
@@ -1660,7 +1708,6 @@ fn project_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: applied.contains(&label.id),
                 is_auto: label.is_auto,
@@ -1670,6 +1717,7 @@ fn project_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: places.get(&label.id).copied().unwrap_or_default(),
             })
         })
         .collect()
@@ -1701,7 +1749,6 @@ fn applied_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: true,
                 is_auto: label.is_auto,
@@ -1711,6 +1758,7 @@ fn applied_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: 0,
             })
         })
         .collect()
@@ -1895,6 +1943,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.has_attachments == b.has_attachments
         && a.has_replied == b.has_replied
         && a.message_count == b.message_count
+        && a.counts_unsent == b.counts_unsent
         && a.label_summary == b.label_summary
         && a.label_categories.iter().eq(b.label_categories.iter())
         && a.account_uses_labels == b.account_uses_labels
@@ -1978,6 +2027,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
                     .max(1),
+                counts_unsent: email.in_drafts || email.in_scheduled,
                 label_summary: label_summary(&email.labels, labels).into(),
                 label_categories: ModelRc::new(VecModel::from(label_categories(
                     &email.labels,
@@ -2575,13 +2625,6 @@ pub(super) fn schedule_profile_avatar_fetches(
     }
 }
 
-pub(super) fn contains_emoji(text: &str) -> bool {
-    use unicode_properties::UnicodeEmoji as _;
-
-    text.chars()
-        .any(|character| character.is_emoji_char() && !character.is_ascii())
-}
-
 pub(super) fn make_mailbox_rows(
     mailboxes: &[MailboxEntry],
     avatars: &HashMap<i64, ProfileAvatarImages>,
@@ -2687,7 +2730,6 @@ pub(super) fn make_mailbox_rows(
                 can_rename: mailbox.can_rename,
                 can_delete: mailbox.can_delete,
                 can_hide: mailbox.can_hide,
-                label_has_emoji: contains_emoji(&mailbox.label),
                 label: mailbox.label.clone().into(),
                 scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
                 context: mailbox.context.clone().into(),
@@ -3167,8 +3209,11 @@ mod tests {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -3850,6 +3895,38 @@ mod tests {
         assert_eq!(results.iter().map(|row| row.id).collect::<Vec<_>>(), [3]);
     }
 
+    /// The number beside a label is that of the key that puts it on the
+    /// message, also while the menu is searched.
+    #[test]
+    fn labels_in_the_menu_have_the_number_of_their_key() {
+        let label = |id: i64, is_auto| flectar_mail_core::models::Label {
+            id,
+            name: format!("Label {id}"),
+            color: "#2563eb".into(),
+            keyword: format!("Label{id}"),
+            position: id,
+            owner_account_id: None,
+            is_auto,
+            list_visibility: Default::default(),
+        };
+        let mut labels = vec![label(20, true)];
+        labels.extend((1..=11).map(|id| label(id, false)));
+        let selected = message(12);
+        let places = |selected, search| {
+            make_label_rows(&labels, selected, search)
+                .iter()
+                .map(|row| (row.id, row.place))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = vec![(20, 0)];
+        expected.extend((1..=9).map(|id| (id, id)));
+        expected.extend([(10, 0), (11, 0)]);
+        assert_eq!(places(Some(&selected), ""), expected);
+        assert_eq!(places(Some(&selected), "label 3"), [(3, 3)]);
+        // The sidebar's labels are of every account.
+        assert_eq!(places(None, "label 3"), [(3, 0)]);
+    }
+
     #[test]
     fn mail_rows_only_keep_applied_colored_labels_for_list_chips() {
         let mut email = message(12);
@@ -4342,26 +4419,6 @@ mod tests {
         assert_eq!(count(&excluded, "Account:1:Spam"), "5");
         assert_eq!(count(&excluded, "Account:1:Trash"), "3");
         assert_eq!(count(&excluded, "Folder:10"), "13");
-    }
-
-    #[test]
-    fn mail_ui_detects_emoji_names() {
-        assert!(contains_emoji("🚗🚗"));
-        assert!(contains_emoji("Cars 🚗"));
-        assert!(!contains_emoji("Cars"));
-        assert!(!contains_emoji("Folder 1"));
-
-        let labels = [flectar_mail_core::models::Label {
-            id: 1,
-            name: "🚗🚗".into(),
-            color: "#4a86e8".into(),
-            keyword: "Cars".into(),
-            position: 0,
-            owner_account_id: None,
-            is_auto: false,
-            list_visibility: Default::default(),
-        }];
-        assert!(project_label_rows(&labels, &[1], None, "")[0].name_has_emoji);
     }
 
     #[test]

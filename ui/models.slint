@@ -1,6 +1,5 @@
 // Shared UI-facing data types live outside app.slint so feature components can
 // consume the same models without depending on the application window.
-import "../resources/fonts/noto-emoji/NotoEmoji[wght].ttf";
 import { MailLimits } from "mail-limits.slint";
 
 export struct LocalizedMessage {
@@ -107,7 +106,6 @@ export struct MailboxRow {
     can_delete: bool,
     // A folder the user can hide from the sidebar (#253).
     can_hide: bool,
-    label_has_emoji: bool,
     label: string,
     scope: string,
     context: string,
@@ -149,7 +147,6 @@ export struct MailLabelRow {
     has_children: bool,
     expanded: bool,
     can_create_children: bool,
-    name_has_emoji: bool,
     color: color,
     applied: bool,
     is_auto: bool,
@@ -163,6 +160,9 @@ export struct MailLabelRow {
     // A Gmail label, which shows or hides as Gmail's label list does.
     gmail: bool,
     listing: LabelListing,
+    // The number of the action whose keys put the label on the message a
+    // label menu is for (`label-1` to `label-9`), or 0 for none.
+    place: int,
 }
 
 // When the sidebar shows a built-in mailbox (#665): always, only while it
@@ -257,6 +257,9 @@ export struct EmailRow {
     // Sent with high importance (#236), for a marker in the list.
     high_importance: bool,
     message_count: int,
+    // It counts the messages to send of a conversation in Drafts or
+    // Scheduled, not all it has.
+    counts_unsent: bool,
     // The names of the labels other than automatic categories, and the
     // categories the labels include, which the window names in its language.
     label_summary: string,

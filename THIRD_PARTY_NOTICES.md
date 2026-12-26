@@ -90,8 +90,8 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal, crypto library, capability and existing id
-patches, source checksum, and removal condition are documented in
+TLS, compression, null removal, crypto library, capability, existing id and
+problem details patches, source checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## web_atoms
@@ -187,6 +187,18 @@ and `tower`. The resolved versions are pinned in `Cargo.lock`,
 `platform/ohos/Cargo.lock`, `platform/android/Cargo.lock` and
 `packaging/flatpak/cargo-sources.json`. Their source distributions retain the
 authors' copyright notices and license texts.
+
+## OpenHarmony QR codes
+
+On OpenHarmony, Flectar Mail finds QR codes in pictures with the
+[rqrr](https://github.com/WanzenBug/rqrr) 0.11.0 crate, copyright © 2019 Moritz
+Wanzenböck and used under its `Apache-2.0` option, whose text is in
+[`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). It is based on quirc,
+copyright © 2010-2012 Daniel Beer, whose ISC license is in
+[`LICENSES/rqrr-quirc-ISC.txt`](LICENSES/rqrr-quirc-ISC.txt). Its dependencies
+`g2p`, `g2gen` and `g2poly` (MIT or Apache-2.0) and `lru` (MIT) are pinned in
+`platform/ohos/Cargo.lock`. The HarmonyOS package uses the system's scanner and
+doesn't include them.
 
 ## Spell checking
 
@@ -319,9 +331,15 @@ The bundled Noto Emoji font is distributed under the SIL Open Font License
 1.1. Its license, provenance, and checksum are retained in
 [`resources/fonts/noto-emoji`](resources/fonts/noto-emoji).
 
-Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
-1.1. Its license and reproduction instructions are retained in
+Renderer and composer tests also use subsets of Noto Color Emoji under SIL OFL
+1.1. Their license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
+
+## Noto Sans KR
+
+The layout tests use a subset of Noto Sans KR Regular, copyright 2014-2021
+Adobe, under the [SIL Open Font License 1.1](resources/test-fonts/OFL-NotoSansKR.txt).
+Its source and reproduction instructions are in [the test font notes](resources/test-fonts/README.md#korean-letters-for-the-layout-test).
 
 ## Noto Sans SC
 
@@ -344,6 +362,14 @@ Flectar Mail can connect to. Third-party names and marks belong to their
 respective owners. Their appearance does not imply affiliation or endorsement.
 Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
 its affiliates.
+
+## Store badges
+
+The [store badges](resources/badges) in the README use each store's official
+artwork. Third-party names and marks belong to their respective owners. Their
+appearance does not imply affiliation or endorsement. The Snapcraft logo is a
+registered trademark of Canonical Ltd, licensed under
+[CC BY-ND 2.0 UK](https://creativecommons.org/licenses/by-nd/2.0/uk/).
 
 ## Screenshot examples
 

@@ -505,7 +505,7 @@ pub(crate) fn system_languages(installed: &[Language]) -> Vec<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let locales = default_locales(display.as_deref(), sys_locale::get_locales().collect());
+    let locales = default_locales(display.as_deref(), crate::platform::system_languages());
     default_languages(installed, &locales)
 }
 
@@ -711,9 +711,8 @@ pub(crate) fn unchecked_ranges(
             .filter(|run| run.style.marks & CODE != 0)
             .map(|run| run.range.clone()),
     );
-    if let Some(signature) = signature.filter(|signature| !signature.is_empty())
-        && text.matches(signature).count() == 1
-        && let Some(start) = text.find(signature)
+    if let Some(signature) = signature
+        && let Some(start) = crate::account_mail_preferences::managed_signature(text, signature)
     {
         ranges.push(start..start + signature.len());
     }

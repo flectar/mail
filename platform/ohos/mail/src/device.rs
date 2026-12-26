@@ -53,6 +53,12 @@ fn kind() -> Option<String> {
     unsafe { text(OH_GetDeviceType()) }
 }
 
+/// Whether this device can scan with the system's camera and gallery, as the
+/// OpenHarmony build does: every kind its hap installs on.
+pub(super) fn scans_qr_in_pictures() -> bool {
+    matches!(kind().as_deref(), Some("phone" | "tablet" | "2in1"))
+}
+
 /// Whether this device lists its installed system fonts in Settings and the
 /// composer by family name: the 2in1 desktop form factor reads them from
 /// `/system/fonts` like a desktop.

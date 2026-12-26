@@ -20,7 +20,7 @@ slint::slint! {
     import { WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
     export { MovePickerUi, MoveTargetRow } from "../ui/dialogs/move-dialog.slint";
     export { WhenChoice, WhenUi } from "../ui/dialogs/when-dialog.slint";
-    export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
     export { Shortcuts } from "../ui/shortcuts.slint";
 
     export component MoveDialogHarness inherits Window {
@@ -294,7 +294,7 @@ fn a_finger_marks_no_folder() {
 #[test]
 fn on_a_touch_screen_the_search_field_waits_for_a_tap() {
     let picker = Picker::new();
-    picker.ui.global::<PopupMenuSpace>().set_touch(true);
+    picker.ui.global::<FormFocus>().set_on_screen_keyboard(true);
     picker
         .ui
         .global::<Shortcuts>()
@@ -358,7 +358,7 @@ fn on_a_touch_screen_snooze_marks_no_time() {
     picker.press(Key::Return);
     assert_eq!(chosen.take(), Some(0), "the first time starts highlighted");
 
-    picker.ui.global::<PopupMenuSpace>().set_touch(true);
+    picker.ui.global::<FormFocus>().set_on_screen_keyboard(true);
     times.set_open(true);
     picker.draw();
     picker.press(Key::Return);
