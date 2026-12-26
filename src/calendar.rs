@@ -275,19 +275,21 @@ impl LocalCalendarState {
                 self.selected_date = self.visible_month;
             }
         } else {
-            self.selected_date += ChronoDuration::days(i64::from(direction) * 7);
+            let days = if self.view_mode == "day" { 1 } else { 7 };
+            self.selected_date += ChronoDuration::days(i64::from(direction) * days);
             self.visible_month = first_of_month(self.selected_date);
         }
     }
 
     pub(crate) fn set_view(&mut self, view: &str) {
         self.view_mode = match view {
+            "day" => "day",
             "month" => "month",
             "agenda" => "agenda",
             _ => "week",
         }
         .to_owned();
-        if self.view_mode == "week" {
+        if matches!(self.view_mode.as_str(), "day" | "week") {
             self.visible_month = first_of_month(self.selected_date);
         } else if first_of_month(self.selected_date) != self.visible_month {
             self.selected_date = self.visible_month;
@@ -691,6 +693,9 @@ pub(crate) fn shift_month(date: NaiveDate, delta: i32) -> NaiveDate {
 fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> String {
     if matches!(state.view_mode.as_str(), "month" | "agenda") {
         return formats.date(DateStyle::MonthYear, state.visible_month);
+    }
+    if state.view_mode == "day" {
+        return formats.date(DateStyle::WeekdayMedium, state.selected_date);
     }
     let start = start_of_week(state.selected_date, formats.first_weekday());
     formats.date_range(start, start + ChronoDuration::days(6))
@@ -1221,19 +1226,26 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     let month_row_lanes: Vec<_> = weeks.iter().map(|week| week.lanes).collect();
 
     let week_start = start_of_week(state.selected_date, formats.first_weekday());
+    // The Day view is the week's grid with one day.
+    let (first_day, days) = if state.view_mode == "day" {
+        (state.selected_date, 1)
+    } else {
+        (week_start, calendar_layout::WEEK)
+    };
     let strip_spans: Vec<_> = spans
         .iter()
         .copied()
         .filter(|(_, span)| span.in_day_strip())
         .collect();
-    let strip = calendar_layout::lay_out_row(&strip_spans, week_start);
+    let strip = calendar_layout::lay_out_row(&strip_spans, first_day, days);
     let week_bars = grid.bars(&strip, 0);
     let week_days = strip
         .from_lane
         .iter()
+        .take(days)
         .enumerate()
         .map(|(offset, more_from)| {
-            let date = week_start + ChronoDuration::days(offset as i64);
+            let date = first_day + ChronoDuration::days(offset as i64);
             CalendarWeekDay {
                 weekday: formats
                     .weekday(date.weekday().num_days_from_monday(), true)
@@ -1248,7 +1260,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             }
         })
         .collect::<Vec<_>>();
-    let timed_blocks = calendar_layout::lay_out_hours(&spans, week_start)
+    let timed_blocks = calendar_layout::lay_out_hours(&spans, first_day, days)
         .into_iter()
         .map(|block| CalendarTimedBlock {
             event: grid.event(block.event),
@@ -1349,8 +1361,8 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     apply_hour_labels(app, &formats);
-    let in_week = (week_start..week_start + ChronoDuration::days(7)).contains(&today);
-    app.set_calendar_now_minutes(if in_week {
+    let shows_today = (first_day..first_day + ChronoDuration::days(days as i64)).contains(&today);
+    app.set_calendar_now_minutes(if shows_today {
         minute_of_day(Local::now().time())
     } else {
         -1
@@ -1359,7 +1371,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
 }
 
 /// Move the current time in the calendar on screen: the agenda's row, or the
-/// week's line while the week is today's.
+/// line in the week or day while it has today.
 pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: NaiveDateTime) {
     if app.get_active_view() != "calendar" || app.get_render_suspended() {
         return;
@@ -2201,6 +2213,28 @@ mod tests {
         assert_eq!(state.selected_date.day(), 8);
     }
 
+    #[test]
+    fn the_day_view_moves_by_a_day_and_follows_its_month() {
+        let mut state = LocalCalendarState::new(date(31));
+        state.set_view("day");
+        assert_eq!(state.view_mode, "day");
+        assert_eq!(state.selected_date, date(31));
+        state.navigate("period", 1);
+        let next = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        assert_eq!((state.selected_date, state.visible_month), (next, next));
+        state.navigate("period", -2);
+        assert_eq!(
+            (state.selected_date, state.visible_month),
+            (date(30), date(1))
+        );
+
+        // The small month beside it turns its pages without moving the day.
+        state.navigate("month", 2);
+        assert_eq!(state.selected_date, date(30));
+        state.set_view("day");
+        assert_eq!(state.visible_month, date(1));
+    }
+
     struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
     impl slint::platform::Platform for Headless {
         fn create_window_adapter(
@@ -2321,6 +2355,38 @@ mod tests {
         assert_eq!(week_days[6].events.row_count(), 0);
         assert_eq!(app.get_calendar_selected_day_events().row_count(), 2);
         assert!(app.get_calendar_selected_date_has_events());
+
+        state.set_view("day");
+        apply_calendar(&app, &state, date(14));
+        let bars: Vec<_> = app.get_calendar_week_bars().iter().collect();
+        assert_eq!(
+            bars.iter()
+                .map(|bar| (
+                    bar.column,
+                    bar.span,
+                    bar.continues_before,
+                    bar.continues_after
+                ))
+                .collect::<Vec<_>>(),
+            [(0, 1, true, true)]
+        );
+        let blocks: Vec<_> = app
+            .get_calendar_timed_blocks()
+            .iter()
+            .map(|block| (block.column, block.start_minutes, block.end_minutes))
+            .collect();
+        assert_eq!(blocks, [(0, 0, 60)]);
+        let shown: Vec<_> = app.get_calendar_week_days().iter().collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].iso_date, "2026-10-14");
+        assert_eq!(shown[0].events.row_count(), 2);
+        assert_eq!(
+            app.get_calendar_period_title(),
+            date_format::current().date(DateStyle::WeekdayMedium, date(14))
+        );
+        assert!(app.get_calendar_now_minutes() >= 0);
+        apply_calendar(&app, &state, date(15));
+        assert_eq!(app.get_calendar_now_minutes(), -1);
 
         state.set_view("month");
         apply_calendar(&app, &state, date(14));

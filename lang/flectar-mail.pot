@@ -7165,6 +7165,10 @@ msgid "Next period"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "Day"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr ""
 

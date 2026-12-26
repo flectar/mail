@@ -80,6 +80,7 @@ export component CalendarEvent inherits Rectangle {
     // An event that goes on past a row or day draws past the clipped edge
     // there, so its rounded end is hidden. These move its text back in.
     in property <length> inset-left: 0px;
+    in property <length> inset-right: 0px;
     in property <length> inset-top: 0px;
     // Where the line for the current time crosses, if it does. It goes below
     // the text: a title struck through is a cancelled event's.
@@ -107,7 +108,7 @@ export component CalendarEvent inherits Rectangle {
     event-title := Text {
         x: 9px + root.inset-left;
         y: (root.compact ? 3px : 7px) + root.inset-top;
-        width: parent.width - 15px - root.inset-left;
+        width: parent.width - 15px - root.inset-left - root.inset-right;
         height: root.compact ? parent.height - 6px - root.inset-top : max(18px, self.preferred-height);
         text: root.time-label == "" ? root.title : root.time-label + "  " + root.title;
         color: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color;
@@ -491,12 +492,13 @@ export component FunctionalCalendarView inherits Rectangle {
     // The month grid's bars, and how many lanes each of its six weeks fills.
     in property <[CalendarBar]> month-bars: [];
     in property <[int]> month-row-lanes: [];
-    // The week view: bars in its all-day strip and boxes in its hours.
+    // The week view, and the Day view with its one day: bars in the all-day
+    // strip and boxes in the hours.
     in property <[CalendarBar]> week-bars: [];
     in property <int> week-lanes: 0;
     in property <[CalendarTimedBlock]> timed-blocks: [];
-    // The current time in minutes from midnight, or -1 while the week on
-    // screen is another one than today's.
+    // The current time in minutes from midnight, or -1 while the week or day
+    // on screen is another one than today's.
     in property <int> now-minutes: -1;
     // Every event on the selected date, for the phone's list under its month.
     in property <[CalendarEventRow]> selected-day-events: [];
@@ -792,7 +794,8 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <length> main-width: max(0px, root.width - root.main-x);
     // The time gutter fits its widest label in the platform font and language.
     private property <length> time-gutter: max(58px, max(local-label-width.preferred-width, max(all-day-label-width.preferred-width, hour-label-widths.preferred-width + 6px)) + 14px);
-    private property <length> column-width: max(1px, (root.main-width - root.time-gutter) / 7);
+    private property <int> days-shown: root.view-mode == "day" ? 1 : 7;
+    private property <length> column-width: max(1px, (root.main-width - root.time-gutter) / root.days-shown);
     // All-day events show one caption line that grows with the platform font.
     private property <length> all-day-height: max(30px, all-day-line.preferred-height + 12px);
     private property <length> grid-top: 112px + root.all-day-height;
@@ -927,18 +930,19 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-id: "calendar-sidebar-button";
                     clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 }
-                Text { horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                // Left with room for little more than a “…”, it isn't shown.
+                Text { visible: self.width >= 48px; horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 week-text := Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
                 ToolbarIconButton { grouped: true; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { grouped: true; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
                 view-tabs := Tabs {
                     accessible-label: @tr("Calendar");
-                    labels: [@tr("Week"), @tr("Month"), @tr("Agenda")];
-                    current: root.view-mode == "month" ? 1 : root.view-mode == "agenda" ? 2 : 0;
+                    labels: [@tr("Day"), @tr("Week"), @tr("Month"), @tr("Agenda")];
+                    current: root.view-mode == "day" ? 0 : root.view-mode == "month" ? 2 : root.view-mode == "agenda" ? 3 : 1;
                     view-switch: true;
                     stack-when-narrow: false;
                     row-height: LayoutMetrics.sidebar-action-height;
-                    chosen(index) => { root.set-view(index == 1 ? "month" : index == 2 ? "agenda" : "week"); }
+                    chosen(index) => { root.set-view(index == 0 ? "day" : index == 2 ? "month" : index == 3 ? "agenda" : "week"); }
                 }
                 today-button := Button { toolbar: true; width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
                 CalendarAgendaFilter {
@@ -974,7 +978,7 @@ export component FunctionalCalendarView inherits Rectangle {
             Text { text: @tr("{n} event" | "{n} events" % root.agenda-event-count); color: root.secondary-color; font-size: TypeScale.caption; }
         }
 
-        if root.view-mode == "week" : Rectangle {
+        if root.view-mode == "week" || root.view-mode == "day" : Rectangle {
             x: 0px;
             y: LayoutMetrics.desktop-mail-toolbar-height;
             width: parent.width;
@@ -983,7 +987,7 @@ export component FunctionalCalendarView inherits Rectangle {
             // content layer (TabStripMetrics.layered).
             background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface-color;
             accessible-role: tab-panel;
-            accessible-label: view-tabs.labels[0];
+            accessible-label: view-tabs.labels[view-tabs.current];
 
             Rectangle {
                 x: 0px;
@@ -997,7 +1001,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     height: parent.height;
                     background: day.is-today ? root.accent-background : transparent;
                     Text { text: day.weekday + "\n" + day.day; color: day.is-today ? AppTheme.accent-text : root.secondary-color; font-size: TypeScale.caption; font-weight: day.is-today ? 700 : 600; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: ControlMetrics.press-cursor; }
+                    if root.view-mode == "week" : TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: ControlMetrics.press-cursor; }
                 }
             }
             Rectangle { y: 47px; width: parent.width; height: 1px; background: root.ui-border-color; }
@@ -1010,7 +1014,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 // Bars that go on into another week run past these edges.
                 Rectangle {
                     x: root.time-gutter;
-                    width: 7 * root.column-width;
+                    width: root.days-shown * root.column-width;
                     height: parent.height;
                     clip: true;
                     for bar in root.week-bars : CalendarEvent {
@@ -1024,6 +1028,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         time-label: bar.time-label;
                         compact: true;
                         inset-left: bar.continues-before ? root.overhang + 4px : 0px;
+                        inset-right: bar.continues-after ? root.overhang : 0px;
                         pending: root.pending(bar.event);
                         faded: root.faded(bar.event);
                         spoken: root.spoken(bar.event);
@@ -1073,13 +1078,13 @@ export component FunctionalCalendarView inherits Rectangle {
                     // The others center on their line.
                     Text { visible: index > 0; x: 10px - root.time-gutter; y: -self.height / 2; width: root.time-gutter - 20px; height: max(16px, self.preferred-height); text: hour; color: root.muted-color; font-size: TypeScale.caption; horizontal-alignment: right; vertical-alignment: center; }
                 }
-                for marker in [0, 1, 2, 3, 4, 5, 6, 7] : Rectangle { x: root.time-gutter + marker * root.column-width; width: 1px; height: 24 * root.hour-height; background: root.subtle-border-color; }
+                for marker in root.days-shown + 1 : Rectangle { x: root.time-gutter + marker * root.column-width; width: 1px; height: 24 * root.hour-height; background: root.subtle-border-color; }
                 // The current time: thin over the week, and thicker over today.
                 // The events there draw it below their text.
                 if root.now-shown : Rectangle {
                     x: root.time-gutter;
                     y: root.now-y - 0.5px;
-                    width: 7 * root.column-width;
+                    width: root.days-shown * root.column-width;
                     height: 1px;
                     background: ControlMetrics.contrast ? root.accent-color : root.accent-color.with-alpha(0.5);
                 }
@@ -1134,7 +1139,7 @@ export component FunctionalCalendarView inherits Rectangle {
             height: parent.height - LayoutMetrics.desktop-mail-toolbar-height;
             background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface-color;
             accessible-role: tab-panel;
-            accessible-label: view-tabs.labels[1];
+            accessible-label: view-tabs.labels[2];
             // Bars that go on into another week run past the grid's sides.
             clip: true;
             for name[index] in root.weekday-names : Text {
@@ -1475,7 +1480,7 @@ export component FunctionalCalendarView inherits Rectangle {
     // place and size while they slide over it, so the rows don't move.
     if root.view-mode == "agenda": Rectangle {
         accessible-role: tab-panel;
-        accessible-label: root.compact ? compact-view-tabs.labels[1] : view-tabs.labels[2];
+        accessible-label: root.compact ? compact-view-tabs.labels[1] : view-tabs.labels[3];
         x: root.main-x;
         y: root.compact ? bars-scroll.bars-cover : LayoutMetrics.desktop-mail-toolbar-height + 44px;
         width: root.main-width;

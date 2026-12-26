@@ -53,6 +53,8 @@ slint::slint! {
             reveal-event: root.event;
             reveal-request: root.reveal;
             month-title: "December 2026";
+            period-title: "Dec 14 – 20, 2026";
+            week-label: "Week 51";
             background-color: AppTheme.surface;
             sidebar-color: AppTheme.sidebar-bg;
             surface-color: AppTheme.surface;
@@ -365,17 +367,23 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabList), ["Calendar"]);
     assert_eq!(
         shown_with_role(&ui, AccessibleRole::Tab),
-        ["Week", "Month", "Agenda"]
+        ["Day", "Week", "Month", "Agenda"]
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Week"]);
-    for (label, mode) in [("Month", "month"), ("Agenda", "agenda"), ("Week", "week")] {
+    for (label, mode) in [
+        ("Day", "day"),
+        ("Month", "month"),
+        ("Agenda", "agenda"),
+        ("Week", "week"),
+    ] {
         activate(&ui, AccessibleRole::Tab, label);
         render(&window, &format!("view-tabs-{mode}"));
         assert_eq!(ui.get_view_mode(), mode);
         assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
     }
 
-    // A phone shows the month for the week view, and has no week tab.
+    // A phone shows the month for the day and week views, and has no tab for
+    // them.
     ui.window().set_size(slint::PhysicalSize::new(390, 780));
     ui.set_compact(true);
     render(&window, "view-tabs-phone-month");
@@ -389,6 +397,37 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     render(&window, "view-tabs-phone-agenda");
     assert_eq!(ui.get_view_mode(), "agenda");
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
+    ui.hide().unwrap();
+}
+
+/// The title and the week's number give way to the toolbar's buttons, of
+/// which none is pushed out of a narrower window.
+#[test]
+fn the_toolbars_buttons_stay_in_the_window() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    for width in (600..=900).step_by(10) {
+        ui.window().set_size(slint::PhysicalSize::new(width, 720));
+        // The toolbar takes its new width in a change handler.
+        render(&window, "toolbar");
+        render(&window, &format!("toolbar-{width}"));
+        let inner = WindowInner::from_pub(ui.window());
+        let more = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if label.as_deref() == Some("More calendar actions") && item.is_visible() {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        let end = more.map_to_window(more.geometry().max());
+        assert!(end.x <= width as f32, "{} at {width}", end.x);
+    }
     ui.hide().unwrap();
 }
 

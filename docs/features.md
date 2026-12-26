@@ -1227,7 +1227,9 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
-In the week view, a line across today shows the current time.
+On a computer or a tablet, the calendar shows a day, a week, a month or an
+agenda. **Day** has the hours of one day, and the arrows move by a day. In the
+day and week views, a line across today shows the current time.
 
 The filter button beside **Today**, or below it on a phone held upright, chooses
 which calendars every view shows. The button stays marked while any are hidden.

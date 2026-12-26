@@ -448,6 +448,53 @@ fn calendar_events() -> [CalendarEventRow; 4] {
     ]
 }
 
+/// The first three events of `calendar_events` by day column and start.
+const TIMED: [(i32, i32); 3] = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
+
+/// The fourth, on Wednesday and Thursday.
+fn offsite(events: &[CalendarEventRow]) -> CalendarBar {
+    CalendarBar {
+        event: events[3].clone(),
+        column: 2,
+        span: 2,
+        ..Default::default()
+    }
+}
+
+/// The week view's days, events and title, which the Day view shares.
+fn show_week(app: &AppWindow, events: &[CalendarEventRow]) {
+    let week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    app.set_calendar_week_days(model(
+        week.iter()
+            .enumerate()
+            .map(|(index, weekday)| CalendarWeekDay {
+                weekday: (*weekday).into(),
+                day: (19 + index).to_string().into(),
+                iso_date: format!("2026-10-{}", 19 + index).into(),
+                is_today: index == 0,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    app.set_calendar_timed_blocks(model(
+        events
+            .iter()
+            .zip(TIMED)
+            .map(|(event, (column, start))| CalendarTimedBlock {
+                event: event.clone(),
+                column,
+                start_minutes: start,
+                end_minutes: start + 60,
+                lanes: 1,
+                lane_span: 1,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    app.set_calendar_week_bars(model(vec![offsite(events)]));
+    app.set_calendar_period_title("Oct 19 – 25, 2026".into());
+}
+
 /// Lists these events in the agenda.
 fn show_agenda(app: &AppWindow, events: &[CalendarEventRow]) {
     app.set_calendar_agenda_rows(model(
@@ -667,19 +714,6 @@ fn apply_fixture(app: &AppWindow) {
         .collect(),
     ));
 
-    let week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    app.set_calendar_week_days(model(
-        week.iter()
-            .enumerate()
-            .map(|(index, weekday)| CalendarWeekDay {
-                weekday: (*weekday).into(),
-                day: (19 + index).to_string().into(),
-                iso_date: format!("2026-10-{}", 19 + index).into(),
-                is_today: index == 0,
-                ..Default::default()
-            })
-            .collect(),
-    ));
     app.set_calendar_month_days(model(
         (0..42)
             .map(|index| {
@@ -697,36 +731,13 @@ fn apply_fixture(app: &AppWindow) {
             .collect(),
     ));
     let events = calendar_events();
-    // Timed events by day column and start, and the offsite on Wednesday
-    // and Thursday. Oct 19 starts the grid's fourth week.
-    let timed = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
-    app.set_calendar_timed_blocks(model(
-        events
-            .iter()
-            .zip(timed)
-            .map(|(event, (column, start))| CalendarTimedBlock {
-                event: event.clone(),
-                column,
-                start_minutes: start,
-                end_minutes: start + 60,
-                lanes: 1,
-                lane_span: 1,
-                ..Default::default()
-            })
-            .collect(),
-    ));
-    let offsite = CalendarBar {
-        event: events[3].clone(),
-        column: 2,
-        span: 2,
-        ..Default::default()
-    };
-    app.set_calendar_week_bars(model(vec![offsite.clone()]));
+    show_week(app, &events);
     app.set_calendar_week_lanes(1);
+    // Oct 19 starts the grid's fourth week.
     app.set_calendar_month_bars(model(
         events
             .iter()
-            .zip(timed)
+            .zip(TIMED)
             .map(|(event, (column, start))| CalendarBar {
                 event: event.clone(),
                 row: 3,
@@ -736,7 +747,10 @@ fn apply_fixture(app: &AppWindow) {
                 time_label: format!("{}:00", start / 60).into(),
                 ..Default::default()
             })
-            .chain([CalendarBar { row: 3, ..offsite }])
+            .chain([CalendarBar {
+                row: 3,
+                ..offsite(&events)
+            }])
             .collect(),
     ));
     app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
@@ -790,7 +804,6 @@ fn apply_fixture(app: &AppWindow) {
         "Vereinigte Staaten".into(),
     ]));
     app.set_calendar_month_title("October 2026".into());
-    app.set_calendar_period_title("Oct 19 – 25, 2026".into());
     app.set_calendar_week_label("Week 43".into());
     app.set_calendar_selected_date("2026-10-19".into());
     app.set_calendar_selected_date_has_events(true);
@@ -938,6 +951,7 @@ fn reset(app: &AppWindow) {
     app.global::<CalendarFiles>().set_stage("".into());
     app.global::<CalendarSubscriptions>().set_open(false);
     app.global::<CalendarSubscriptions>().set_signs_in(false);
+    show_week(app, &calendar_events());
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
@@ -1450,6 +1464,22 @@ fn states() -> Vec<State> {
         state("calendar week", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("week".into());
+        }),
+        state("calendar day", |app| {
+            app.set_active_view("calendar".into());
+            app.set_calendar_view_mode("day".into());
+            let monday = app.get_calendar_week_days().row_data(0).unwrap();
+            let review = app.get_calendar_timed_blocks().row_data(0).unwrap();
+            let offsite = app.get_calendar_week_bars().row_data(0).unwrap();
+            app.set_calendar_week_days(model(vec![monday]));
+            app.set_calendar_timed_blocks(model(vec![review]));
+            app.set_calendar_week_bars(model(vec![CalendarBar {
+                column: 0,
+                span: 1,
+                continues_after: true,
+                ..offsite
+            }]));
+            app.set_calendar_period_title("Mon, Oct 19, 2026".into());
         }),
         state("calendar month", |app| {
             app.set_active_view("calendar".into());
