@@ -263,6 +263,11 @@ enum Trouble {
     Refused,
     /// The server makes it, and its answer never arrives.
     AnswerLost,
+    /// Another device changes mail at that moment, so the server refuses all
+    /// of a call that has more than one change, as Stalwart does.
+    Conflict,
+    /// The same, but a change by itself comes too fast then.
+    ConflictThenBusy,
 }
 
 impl Default for MockJmap {
@@ -1114,7 +1119,15 @@ impl MockJmap {
             .iter()
             .find(|mailbox| mailbox["role"] == "scheduled")
             .and_then(|mailbox| mailbox["id"].as_str());
-        let refused = *self.trouble.lock().unwrap() == Some(Trouble::Refused);
+        let count = args["update"].as_object().map_or(0, |update| update.len())
+            + args["destroy"].as_array().map_or(0, Vec::len);
+        let trouble = *self.trouble.lock().unwrap();
+        let refused = match trouble {
+            Some(Trouble::Refused) => true,
+            Some(Trouble::Conflict | Trouble::ConflictThenBusy) => count > 1,
+            _ => false,
+        };
+        let busy = trouble == Some(Trouble::ConflictThenBusy) && count == 1;
         let mut places = self.places.lock().unwrap();
         let mut updated = serde_json::Map::new();
         let mut not_updated = serde_json::Map::new();
@@ -1136,7 +1149,7 @@ impl MockJmap {
                 );
                 continue;
             }
-            if self.updates_too_fast {
+            if self.updates_too_fast || busy {
                 not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }

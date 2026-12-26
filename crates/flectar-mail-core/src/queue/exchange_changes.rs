@@ -507,9 +507,9 @@ impl OnExchange<'_> {
         });
         let undos = undos.await?;
         self.misplaced |= !undos.is_empty();
-        let error = CoreError::NotFound("the message to move back".into()).to_string();
+        let error = CoreError::NotFound(repo::actions::MOVED_ON.into());
         for undo in &undos {
-            fail_action(self.turn.ctx, undo, error.clone()).await?;
+            fail_action(self.turn.ctx, undo, &error).await?;
         }
         Ok(undos.into_iter().map(|undo| undo.id).collect())
     }
@@ -752,11 +752,6 @@ impl OnExchange<'_> {
 /// `action` goes out.
 fn looks_first(action: &PendingAction) -> bool {
     action.payload["lookFirst"].as_bool() == Some(true)
-}
-
-/// Whether `action` takes a move back.
-fn undoes(action: &PendingAction) -> bool {
-    action.payload["undoes"].as_bool() == Some(true)
 }
 
 /// Whether `item` is the message `sought`. Exchange writes times to the second.

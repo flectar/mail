@@ -31,6 +31,7 @@ pub(super) fn register(
             read_certificate(document.path()).await.map(Some)
         });
         let weak = app.as_weak();
+        forget_import(&app);
         documents::run_request(&runtime, request, move |result| {
             let Some(app) = weak.upgrade() else {
                 return;
@@ -38,20 +39,37 @@ pub(super) fn register(
             if app.get_account_setup_in_progress() {
                 return;
             }
-            match result {
-                Ok(Some(pem)) => {
-                    app.set_trusted_certificate_pem(pem.into());
-                    app.set_sync_status(UiMessage::plain(
-                        "Certificate imported. Connect to verify the server.",
-                    ));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    app.set_sync_status(UiMessage::failed("Certificate import failed: {}", error))
-                }
-            }
+            show_import(&app, result);
         });
     });
+}
+
+/// Takes the note of an import away as another certificate is chosen, so that
+/// screen readers read out how that one ends too, though it may end the same
+/// way. Why the last try to connect failed stays.
+fn forget_import(app: &AppWindow) {
+    if app.global::<AccountFormStatus>().get_good() {
+        app.set_sync_status(UiMessage::EMPTY);
+    }
+}
+
+/// Tells in the open account form how the import ended. One that was called
+/// off changes nothing.
+fn show_import(app: &AppWindow, result: Result<Option<String>, String>) {
+    match result {
+        Ok(Some(pem)) => {
+            app.set_trusted_certificate_pem(pem.into());
+            app.set_sync_success(UiMessage::plain(
+                "Certificate imported. Connect to verify the server.",
+            ));
+        }
+        Ok(None) => return,
+        Err(error) => {
+            app.set_sync_status(UiMessage::failed("Certificate import failed: {}", error))
+        }
+    }
+    let status = app.global::<AccountFormStatus>();
+    status.set_imports(status.get_imports().wrapping_add(1));
 }
 
 async fn read_certificate(path: &std::path::Path) -> Result<String, String> {
@@ -71,4 +89,92 @@ async fn read_certificate(path: &std::path::Path) -> Result<String, String> {
     }
     flectar_mail_core::net::tls::trusted_certificates(&pem).map_err(|e| e.to_string())?;
     Ok(pem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use std::ops::ControlFlow;
+
+    /// The elements of `role` that read `label`, also those behind the form.
+    fn parts(app: &AppWindow, role: AccessibleRole, label: &str) -> Vec<ItemRc> {
+        slint::platform::update_timers_and_animations();
+        let window = i_slint_core::window::WindowInner::from_pub(app.window());
+        let mut parts = Vec::new();
+        let _ = ItemRc::new_root(window.component()).visit_descendants(|item| {
+            let named = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.accessible_role() == role && named.as_deref() == Some(label) {
+                parts.push(item.clone());
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        parts
+    }
+
+    /// An imported certificate is told of as a success, also to screen
+    /// readers, and one that is refused as an error. Both show before the
+    /// first try to connect (#1630).
+    #[test]
+    fn an_imported_certificate_is_no_error() {
+        const IMPORTED: &str = "Certificate imported. Connect to verify the server.";
+        const REFUSED: &str = "Certificate import failed: The certificate file is empty";
+        // The page behind the form in Settings has the status too, but only the
+        // form's note is read out by itself.
+        let success = |app: &AppWindow| {
+            let live = parts(app, AccessibleRole::Text, IMPORTED)
+                .iter()
+                .filter_map(|text| {
+                    text.accessible_string_property(AccessibleStringProperty::LiveRegion)
+                })
+                .collect::<Vec<_>>();
+            live == ["polite"]
+        };
+        // The box for errors has a field, to copy its text from.
+        let fields = |app: &AppWindow, text| parts(app, AccessibleRole::TextInput, text).len();
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        for (settings, open) in [
+            (true, "Add mail account"),
+            (false, "Connect another provider"),
+        ] {
+            let app = AppWindow::new().unwrap();
+            app.window().set_size(slint::PhysicalSize::new(1320, 1600));
+            app.set_startup_ready(true);
+            if settings {
+                // With mail there is no welcome screen.
+                app.global::<LocalMailUi>().set_account_id(1);
+                app.set_settings_tab("Accounts".into());
+                app.invoke_open_settings();
+            }
+            app.show().unwrap();
+            parts(&app, AccessibleRole::Button, open)[0]
+                .accessible_action(&AccessibilityAction::Default);
+
+            show_import(&app, Ok(None));
+            assert!(!success(&app), "{open}");
+            show_import(&app, Ok(Some("certificate".into())));
+            assert_eq!(app.get_trusted_certificate_pem(), "certificate");
+            assert!(success(&app), "{open}");
+            // Another one is read out as well.
+            forget_import(&app);
+            assert!(!success(&app), "{open}");
+            show_import(&app, Ok(Some("another".into())));
+            assert!(success(&app), "{open}");
+            let behind = fields(&app, IMPORTED);
+            assert_eq!(behind, usize::from(settings), "{open}");
+
+            show_import(&app, Err("The certificate file is empty".into()));
+            assert_eq!(fields(&app, REFUSED), behind + 1, "{open}");
+            // An error stays until there is a new result.
+            forget_import(&app);
+            assert_eq!(fields(&app, REFUSED), behind + 1, "{open}");
+            assert!(!success(&app), "{open}");
+        }
+    }
 }

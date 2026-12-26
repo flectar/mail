@@ -5,7 +5,7 @@
 //! language changes. This also prevents background workers from formatting
 //! user-facing English before an update reaches the UI thread.
 
-use crate::{AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
+use crate::{AccountFormStatus, AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
 use slint::{ComponentHandle, SharedString};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -114,6 +114,9 @@ pub(crate) trait AppWindowMessages {
     fn set_contact_save_status(&self, message: UiMessage);
     fn set_render_status(&self, message: UiMessage);
     fn set_sync_status(&self, message: UiMessage);
+    /// A status that tells of something that worked. The next one is an error
+    /// again, or says what goes on.
+    fn set_sync_success(&self, message: UiMessage);
     fn set_mail_export_status(&self, message: UiMessage);
 }
 
@@ -152,6 +155,12 @@ impl AppWindowMessages for AppWindow {
 
     fn set_sync_status(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
+        self.global::<AccountFormStatus>().set_good(false);
+    }
+
+    fn set_sync_success(&self, message: UiMessage) {
+        self.set_sync_message(message.as_slint());
+        self.global::<AccountFormStatus>().set_good(true);
     }
 
     fn set_mail_export_status(&self, message: UiMessage) {
