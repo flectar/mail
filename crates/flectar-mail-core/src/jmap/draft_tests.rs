@@ -1589,33 +1589,46 @@ async fn a_draft_that_went_back_stays_when_its_version_goes() {
     }
 }
 
-/// Another app scheduled the draft itself, and left it marked as a draft. A
-/// send here ends with the question instead of sending it as well. Once that
-/// was called off, the send goes out.
+/// Another app scheduled the draft itself, and left it marked as a draft. Each
+/// send here fails at once and says so, and the draft keeps its Message-ID.
+/// Once that was called off, a send goes out.
 #[tokio::test]
 async fn a_draft_scheduled_in_another_app_is_not_sent_as_well() {
-    for status in ["pending", "canceled"] {
-        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
-        let keywords = json!({"$draft": true, "$seen": true});
-        let place = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": keywords});
-        put(&mock, "E1", place);
-        mock.submissions.lock().unwrap().push(json!({
-            "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": status,
-            "sendAt": "2099-01-01T08:00:00Z"
-        }));
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    let keywords = json!({"$draft": true, "$seen": true});
+    let place = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": keywords});
+    put(&mock, "E1", place);
+    mock.submissions.lock().unwrap().push(json!({
+        "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": "pending",
+        "sendAt": "2099-01-01T08:00:00Z"
+    }));
+    for _ in 0..2 {
         let send = send_of(&ctx, draft, json!({})).await;
         run_due(&ctx, &config, &mock).await;
-        let (state, sent) = match status {
-            "pending" => ("failed", 1),
-            _ => ("done", 2),
-        };
-        assert_eq!(action(&ctx, send).await.0, state, "{status}");
-        assert_eq!(submitted(&mock).len(), sent, "{status}");
-        if status == "pending" {
-            assert_eq!(there(&mock), ["E1"]);
-        }
-        mock.task.abort();
+        let (state, _, payload) = action(&ctx, send).await;
+        assert_eq!(state, "failed");
+        assert_ne!(payload["uncertain"], json!(true));
+        let kept = ctx.db.read(move |conn| {
+            let sql = "SELECT a.last_error, m.message_id
+                       FROM pending_actions a JOIN messages m ON m.id = a.message_id
+                       WHERE a.id = ?1";
+            let kept = conn.query_row(sql, [send], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            Ok(kept)
+        });
+        let (said, message_id) = kept.await.unwrap();
+        assert_eq!(said, CoreError::ScheduledElsewhere.to_string());
+        assert_eq!(message_id, "plans@mail.example");
+        assert_eq!(submitted(&mock).len(), 1);
+        assert_eq!(there(&mock), ["E1"]);
     }
+    mock.submissions.lock().unwrap()[0]["undoStatus"] = json!("canceled");
+    let send = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "done");
+    assert_eq!(submitted(&mock).len(), 2);
+    mock.task.abort();
 }
 
 /// A copy that differs only in its Bcc, or in how many files it has, stays

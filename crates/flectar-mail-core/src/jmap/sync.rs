@@ -3546,8 +3546,9 @@ async fn record_failure(
     mut error: CoreError,
 ) -> Result<()> {
     let refused = matches!(error, CoreError::JmapRefused(_));
+    let scheduled = matches!(error, CoreError::ScheduledElsewhere);
     let most = |action: &repo::actions::PendingAction| match action.kind.as_str() {
-        "send" if !c.supports_submission => 1,
+        "send" if scheduled || !c.supports_submission => 1,
         "send" => crate::queue::MAX_ATTEMPTS,
         // Emptying a mailbox gets further with each try, though some of its
         // mail is refused.
@@ -4698,7 +4699,7 @@ async fn save_draft_action(
         Standing::Sent if !saving => return Ok(()),
         // Another app scheduled the draft, whose message the server sends.
         // One left in Scheduled that nothing sends any more gives way.
-        Standing::Scheduled if waits => return Err(second_send(ctx, draft_id, false).await?),
+        Standing::Scheduled if waits => return Err(CoreError::ScheduledElsewhere),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
             drafts::take_users(ctx, config, c, draft_id, None).await?;
