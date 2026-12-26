@@ -6,6 +6,7 @@ use super::client::{Answer, ConnectedClient};
 use crate::error::{CoreError, Result};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The most objects one call gets, as Stalwart refuses more than 500.
 pub(crate) const PAGE: usize = 500;
@@ -61,6 +62,17 @@ pub(crate) fn change_calls(
     ]
 }
 
+/// The answers of the gets among those of one or more [`change_calls`] in
+/// a row, to see if any found their objects too large (see
+/// [`Page::smaller_after`]).
+pub(crate) fn gets_of_changes(answers: &[Answer]) -> impl Iterator<Item = &Answer> {
+    answers
+        .iter()
+        .skip(1)
+        .step_by(3)
+        .chain(answers.iter().skip(2).step_by(3))
+}
+
 /// Reads the answers to [`change_calls`]: the changes, or `None` when the
 /// server can't tell them any more.
 pub(crate) fn read_changes(
@@ -94,6 +106,50 @@ pub(crate) fn page_size(c: &ConnectedClient) -> usize {
         .core_capabilities()
         .map_or(256, |core| core.max_objects_in_get())
         .clamp(1, PAGE)
+}
+
+/// How many objects a sync gets in one call: [`page_size`] at first, and
+/// half as many each time the server refuses a get of them as too large
+/// to send at once (requestTooLarge, RFC 8620 section 5.1), down to one. A
+/// server may limit the bytes of an answer as well as the number of
+/// objects, and large objects then fit fewer to a call. The size that
+/// worked stays for the rest of the sync, which starts at the full size
+/// again next time, as objects may have become smaller.
+///
+/// Only that method error makes it smaller: RFC 8620 has no request-level
+/// error for an answer too large, and the request-level limits (section
+/// 3.6.1) are of what the client sends, which a smaller page doesn't
+/// change.
+pub(crate) struct Page(AtomicUsize);
+
+impl Page {
+    pub fn of(c: &ConnectedClient) -> Self {
+        Self::new(page_size(c))
+    }
+
+    pub fn new(size: usize) -> Self {
+        Self(AtomicUsize::new(size.max(1)))
+    }
+
+    pub fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Makes the page smaller when one of the `answers` of gets refused
+    /// what it was asked for as too large: whether there is a smaller page
+    /// to ask for again. With one object to a page there is none, and the
+    /// refusal is the sync's error.
+    pub fn smaller_after<'a>(&self, answers: impl IntoIterator<Item = &'a Answer>) -> bool {
+        let refused = answers.into_iter().any(
+            |answer| matches!(answer, Answer::Failed { kind, .. } if kind == "requestTooLarge"),
+        );
+        let size = self.get();
+        if !refused || size <= 1 {
+            return false;
+        }
+        self.0.store(size / 2, Ordering::Relaxed);
+        true
+    }
 }
 
 /// The most bytes of objects one /set call carries.
@@ -236,6 +292,38 @@ mod tests {
             kind: kind.into(),
             description: description.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn pages_get_smaller_only_when_a_get_finds_them_too_large() {
+        let page = Page::new(5);
+        let done = Answer::Done(json!({}));
+        let too_large = failed("requestTooLarge", None);
+        assert!(!page.smaller_after([&done, &failed("serverFail", None)]));
+        assert_eq!(page.get(), 5);
+        for size in [2, 1] {
+            assert!(page.smaller_after([&done, &too_large]));
+            assert_eq!(page.get(), size);
+        }
+        // With one object to a page, the refusal stands.
+        assert!(!page.smaller_after([&too_large]));
+        assert_eq!(page.get(), 1);
+        assert_eq!(Page::new(0).get(), 1);
+    }
+
+    #[test]
+    fn the_gets_of_changes_leave_out_the_changes() {
+        let answers = (0..6)
+            .map(|n| failed(&format!("a{n}"), None))
+            .collect::<Vec<_>>();
+        let mut kinds = gets_of_changes(&answers)
+            .map(|answer| match answer {
+                Answer::Failed { kind, .. } => kind.as_str(),
+                Answer::Done(_) => unreachable!(),
+            })
+            .collect::<Vec<_>>();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["a1", "a2", "a4", "a5"]);
     }
 
     #[test]
