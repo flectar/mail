@@ -74,10 +74,14 @@ const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
 /// runs about 40 of them, and SQLite takes longer to prepare most than to run
 /// them. One takes about 6 KB, until [`Db::release_cache_memory`].
 const MAIL_WRITER_STATEMENTS: usize = 64;
-/// How long a store's writer works before it looks again at whether the
-/// planner's statistics still describe the store. A look takes a few
+/// How long a store's writer works at most before it looks again at whether
+/// the planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
 const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long it works before the first look, and before the next one after new
+/// statistics: a new account's store fills while somebody reads in it. Each
+/// look that finds nothing new doubles the wait.
+const STATISTICS_FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(3);
 /// How many rows a store's writer changes before it also looks once a burst of
 /// work is over. A mail check that finds nothing changes a few.
 const STATISTICS_LOOK_ROWS: u64 = 100;
@@ -251,7 +255,10 @@ struct StatisticsKeeper {
     /// The store's reader, when it has a connection of its own. A connection
     /// plans with the statistics it loaded when it opened.
     reader: Option<mpsc::Sender<Command>>,
+    /// The longest wait between two looks.
     look_every: std::time::Duration,
+    /// The wait before the next look, see [`STATISTICS_FIRST_LOOK`].
+    wait: std::time::Duration,
     looked: std::time::Instant,
     /// How many rows the connection had changed by the last look.
     changes: u64,
@@ -271,6 +278,7 @@ impl StatisticsKeeper {
         Self {
             reader,
             look_every,
+            wait: STATISTICS_FIRST_LOOK,
             looked: std::time::Instant::now(),
             changes: 0,
             unseen: 0,
@@ -292,7 +300,7 @@ impl StatisticsKeeper {
     /// Called between the writer's jobs, where no statement is under way.
     fn after_job(&mut self, conn: &Connection) {
         // Without a change they still hold: the calendar's connection reads too.
-        if self.changed(conn) > 0 && self.looked.elapsed() >= self.look_every {
+        if self.changed(conn) > 0 && self.looked.elapsed() >= self.wait.min(self.look_every) {
             self.look(conn);
         }
     }
@@ -310,6 +318,10 @@ impl StatisticsKeeper {
         self.unseen = 0;
         let refreshed = refresh_statistics(conn);
         self.changes = conn.total_changes();
+        self.wait = match refreshed {
+            Ok(true) => STATISTICS_FIRST_LOOK,
+            _ => (self.wait * 2).min(STATISTICS_LOOK_INTERVAL),
+        };
         match refreshed {
             Ok(true) => {
                 if let Some(reader) = &self.reader {
@@ -1433,8 +1445,8 @@ mod slow_statement_tests {
 #[cfg(test)]
 mod connection_profile_tests {
     use super::{
-        Command, Damage, Db, LONGEST_LOG_LEFT, StatisticsKeeper, StoreKind, refresh_statistics,
-        repair, statistics,
+        Command, Damage, Db, LONGEST_LOG_LEFT, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
+        StatisticsKeeper, StoreKind, refresh_statistics, repair, statistics,
     };
     use rusqlite::config::DbConfig;
     use rusqlite::{Connection, StatementStatus};
@@ -1874,6 +1886,8 @@ mod connection_profile_tests {
         keeper.after_job(&conn);
         assert_eq!(rows_in_statistics(&conn), Some(100));
         assert!(matches!(told.try_recv(), Ok(Command::Release(_))));
+        // The store is growing, so the next look is soon.
+        assert_eq!(keeper.wait, STATISTICS_FIRST_LOOK);
 
         // Without a change it doesn't look.
         let looked = keeper.looked;
@@ -1886,6 +1900,20 @@ mod connection_profile_tests {
         keeper.after_job(&conn);
         assert!(keeper.looked > looked);
         assert!(told.try_recv().is_err());
+        assert_eq!(keeper.wait, STATISTICS_FIRST_LOOK * 2);
+
+        // At rest it looks once enough has changed, counting what earlier
+        // connections changed.
+        let looked = keeper.looked;
+        let few = i64::try_from(STATISTICS_LOOK_ROWS).unwrap() - 1;
+        conn.execute("UPDATE things SET kind = 8 WHERE id < ?1", [few])
+            .unwrap();
+        keeper.at_rest(&conn);
+        assert_eq!(keeper.looked, looked);
+        keeper.unseen = 1;
+        keeper.at_rest(&conn);
+        assert!(keeper.looked > looked);
+        assert_eq!(keeper.unseen, 0);
     }
 
     #[tokio::test]
