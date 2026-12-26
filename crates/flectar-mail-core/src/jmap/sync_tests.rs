@@ -136,6 +136,8 @@ struct MockJmap {
     /// It refuses a request while it answers another one, whatever it says it
     /// takes.
     one_at_a_time: bool,
+    /// It refuses the first request after one that cancels a submission.
+    full_after_cancel: AtomicBool,
     /// The requests it is answering.
     answering: Arc<AtomicUsize>,
     /// How long to hold back the answer to a method call.
@@ -310,6 +312,7 @@ impl Default for MockJmap {
             max_objects_in_set: None,
             takes_at_once: 4,
             one_at_a_time: false,
+            full_after_cancel: AtomicBool::new(false),
             answering: Arc::default(),
             delay: None,
             max_delayed_send: 0,
@@ -577,7 +580,11 @@ impl MockJmap {
             let mut hold = Duration::ZERO;
             let request = !get && !upload;
             let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
-            let response = if beside && self.one_at_a_time {
+            let cancelled = calls.lock().unwrap().last().is_some_and(|(method, args)| {
+                method == "EmailSubmission/set" && !args["update"].is_null()
+            });
+            let full = request && cancelled && self.full_after_cancel.swap(false, Ordering::SeqCst);
+            let response = if full || (beside && self.one_at_a_time) {
                 let refused = ("refused request".to_owned(), Value::Null);
                 calls.lock().unwrap().push(refused);
                 status = "400 Bad Request";

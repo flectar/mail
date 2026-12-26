@@ -442,29 +442,44 @@ async fn issue_1704_changes_planned_before_a_send_reach_the_sent_message() {
     mock.task.abort();
 }
 
-/// Taking back a message that the server holds doesn't wait for the pass.
-#[tokio::test]
-async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
-    let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
+/// A server that holds scheduled mail, and a page of a pass.
+fn holds_mail_and_page() -> MockJmap {
+    MockJmap {
         max_delayed_send: 30 * 86_400,
         guard_scheduled: true,
         delay: Some(held_page),
         ..MockJmap::default()
+    }
+}
+
+/// Has the server hold the draft for an hour. Returns its send.
+async fn held_send(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock, draft: i64) -> i64 {
+    let send = scheduled_on_server(ctx, draft, now_ms() + 3_600_000).await;
+    execute_actions(ctx, config, &mock.connected).await.unwrap();
+    assert_eq!(mock.places.lock().unwrap()["E1"], waiting());
+    send
+}
+
+/// Gives the core a worker that is busy with a pass and takes no command.
+/// Returns its commands, with room for one, and what wakes its sends.
+async fn busy_worker(core: &crate::Core) -> (mpsc::Receiver<SyncCmd>, mpsc::Receiver<()>) {
+    let (commands, taken) = mpsc::channel(1);
+    let (tell, wake) = mpsc::channel(1);
+    let worker = crate::sync::engine::AccountHandle::for_test_sends(1, commands, tell);
+    core.handles.write().await.insert(1, worker);
+    (taken, wake)
+}
+
+/// Taking back a message that the server holds doesn't wait for the pass.
+#[tokio::test]
+async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
+    let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
+        full_after_cancel: AtomicBool::new(true),
+        ..holds_mail_and_page()
     })
     .await;
-    let send = scheduled_on_server(&ctx, draft, now_ms() + 3_600_000).await;
-    execute_actions(&ctx, &config, &mock.connected)
-        .await
-        .unwrap();
-    assert_eq!(mock.places.lock().unwrap()["E1"], waiting());
-
-    // The worker is busy with its pass and doesn't take the sync asked for.
-    let (commands, _taken) = mpsc::channel(4);
-    let (tell, mut wake) = mpsc::channel(1);
-    core.handles.write().await.insert(
-        1,
-        crate::sync::engine::AccountHandle::for_test_sends(1, commands, tell),
-    );
+    let send = held_send(&ctx, &config, &mock, draft).await;
+    let (_taken, mut wake) = busy_worker(&core).await;
     let cancel = async {
         asked(&mock, "Email/get", whole_page).await;
         core.unhold_send(send).await.unwrap();
@@ -472,10 +487,43 @@ async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
     };
     let (passed, ()) = tokio::join!(pass(&ctx, &config, &mock, &mut wake), cancel);
     passed.unwrap();
+    // The server had no room for the question after the cancel.
+    assert_eq!(mock.calls("refused request").len(), 1);
     assert_eq!(action(&ctx, send).await.0, "cancelled");
     assert_eq!(mock.places.lock().unwrap()["E1"], draft_in("drafts-remote"));
     assert!(is_draft(&ctx, draft).await);
     let role = folder_role_of(&ctx, draft).await;
     assert_eq!(role.as_deref(), Some(roles::DRAFTS));
+    mock.task.abort();
+}
+
+/// "Send now" takes the message back first, and then sends it, though the
+/// server has no room for the question after the cancel.
+#[tokio::test]
+async fn issue_1704_a_held_message_is_sent_now_during_a_long_pass() {
+    let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
+        full_after_cancel: AtomicBool::new(true),
+        ..holds_mail_and_page()
+    })
+    .await;
+    let send = held_send(&ctx, &config, &mock, draft).await;
+    let (_taken, mut wake) = busy_worker(&core).await;
+    let now = async {
+        asked(&mock, "Email/get", whole_page).await;
+        assert!(core.send_now(send).await.unwrap());
+        assert!(!is_here(&ctx, "E2").await, "it waited for the page");
+    };
+    let (passed, ()) = tokio::join!(pass(&ctx, &config, &mock, &mut wake), now);
+    passed.unwrap();
+    assert_eq!(mock.calls("refused request").len(), 1);
+    assert_eq!(action(&ctx, send).await.0, "cancelled");
+    let queued = ctx.db.read(move |conn| {
+        let sql = "SELECT payload FROM pending_actions
+                   WHERE message_id = ?1 AND kind = 'send' AND state = 'pending'";
+        Ok(conn.query_row(sql, [draft], |row| row.get::<_, Value>(0))?)
+    });
+    let queued = queued.await.unwrap();
+    assert_eq!(queued["scheduled"], false);
+    assert!(queued["jmapHeld"].is_null());
     mock.task.abort();
 }
