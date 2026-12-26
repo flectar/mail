@@ -309,6 +309,51 @@ async fn what_drafts_has_of_a_conversation_moves_alone() {
     assert!(done.action_ids.is_empty());
 }
 
+/// Where Drafts or Trash lets no mail out, a scheduled draft is refused
+/// before anyone is asked whether to cancel its send.
+#[tokio::test]
+async fn a_scheduled_draft_that_may_not_be_deleted_keeps_its_send() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    core.db
+        .write(move |conn| {
+            let scheduled = serde_json::json!({"scheduled": true});
+            for draft in [mail[1], mail[3]] {
+                let (draft, thread) = (Some(draft), Some(thread));
+                repo::actions::enqueue(conn, 1, "send", draft, thread, &scheduled, Some(i64::MAX))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = async |kind, draft| {
+        let target = ActionTarget::Messages(vec![draft]);
+        let kept = core.kept_for_sending(vec![(kind, target, None)]).await;
+        kept.unwrap().remove(0).map(|kept| kept.scheduled)
+    };
+    let cases = [
+        (ActionKind::Trash, mail[1]),
+        (ActionKind::DeletePermanently, mail[3]),
+    ];
+    for (kind, draft) in cases {
+        assert_eq!(kept(kind, draft).await, Some(vec![draft]), "{kind:?}");
+    }
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+                 UPDATE messages SET jmap_id = 'mail-' || id;
+                 UPDATE folders SET can_remove_mail = 0 WHERE id IN (4, 5);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (kind, draft) in cases {
+        assert_eq!(kept(kind, draft).await, None, "{kind:?}");
+    }
+}
+
 /// Nobody sent what is in Drafts, so it goes neither to Archive nor to Spam,
 /// however it is chosen. Other mail of its conversation does, and so does a
 /// draft that somebody moved to a folder of their own.

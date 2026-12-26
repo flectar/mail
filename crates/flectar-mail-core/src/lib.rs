@@ -19296,6 +19296,24 @@ fn mailboxes_after_move(
     Ok(after)
 }
 
+/// The folders of a message before and after its move out of `source` into
+/// `target`: every one a JMAP message is in, on either side.
+fn folders_of_move(
+    tx: &rusqlite::Transaction,
+    message_id: i64,
+    source: Option<i64>,
+    target: i64,
+    protocol: MailProtocol,
+) -> Result<(Vec<i64>, Vec<i64>)> {
+    if protocol != MailProtocol::Jmap {
+        return Ok((source.into_iter().collect(), vec![target]));
+    }
+    Ok((
+        folder_ids(tx, message_id)?,
+        mailboxes_after_move(tx, message_id, source, target)?,
+    ))
+}
+
 /// Move a message out of `src_folder` into `target` here, and queue the move.
 /// None when a folder it would leave or go to doesn't allow it.
 #[allow(clippy::too_many_arguments)]
@@ -19311,15 +19329,7 @@ fn enqueue_move(
     protocol: MailProtocol,
     message_only: bool,
 ) -> Result<Option<i64>> {
-    // Every folder a JMAP message is in, on either side of the move.
-    let (before, after) = if protocol == MailProtocol::Jmap {
-        (
-            folder_ids(tx, msg_id)?,
-            mailboxes_after_move(tx, msg_id, src_folder, target)?,
-        )
-    } else {
-        (src_folder.into_iter().collect(), vec![target])
-    };
+    let (before, after) = folders_of_move(tx, msg_id, src_folder, target, protocol)?;
     if !repo::rights::can_refile(tx, msg_id, &before, &after)? {
         return Ok(None);
     }
@@ -19641,10 +19651,6 @@ pub(crate) fn apply_thread_action_in(
                 if thrown_away.is_empty() {
                     continue;
                 }
-                if waiting.contains(id) {
-                    applied.kept.push(*id);
-                    continue;
-                }
                 let already_queued: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM pending_actions
                      WHERE message_id = ?1 AND kind = 'delete_permanently'
@@ -19657,6 +19663,10 @@ pub(crate) fn apply_thread_action_in(
                 }
                 if !repo::rights::can_refile(tx, *id, &thrown_away, &[])? {
                     applied.refused.push(*id);
+                    continue;
+                }
+                if waiting.contains(id) {
+                    applied.kept.push(*id);
                     continue;
                 }
                 let aid = repo::actions::enqueue(
@@ -19808,7 +19818,17 @@ pub(crate) fn apply_thread_action_in(
                     continue;
                 };
                 if waiting.contains(id) {
-                    applied.kept.push(*id);
+                    // A send isn't cancelled for a move to Trash that the
+                    // folders don't allow.
+                    let (before, after) =
+                        folders_of_move(tx, *id, Some(*source), target, mail_protocol)?;
+                    if kind == ActionKind::Trash
+                        && !repo::rights::can_refile(tx, *id, &before, &after)?
+                    {
+                        applied.refused.push(*id);
+                    } else {
+                        applied.kept.push(*id);
+                    }
                     continue;
                 }
                 let aid = enqueue_move(
