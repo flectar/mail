@@ -152,6 +152,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/121_contact_name_changes.sql")),
     Migration::Plain(include_str!("migrations/122_ignored_mail.sql")),
     Migration::Plain(include_str!("migrations/123_list_post.sql")),
+    Migration::Plain(include_str!("migrations/124_list_columns.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -792,6 +793,7 @@ mod tests {
             "jmap_sync_state",
             "labels",
             "link_services",
+            "list_columns",
             "mail_rules",
             "mail_transfers",
             "message_bodies",

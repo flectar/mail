@@ -239,6 +239,13 @@ export struct EmailRow {
     subject: string,
     preview: string,
     time: string,
+    // Read only for a list whose columns show them (src/list_columns.rs):
+    // whom the message is to, its size, and the folder it is in, with a role
+    // for the account's own ones, such as Sent.
+    recipient: string,
+    size: string,
+    mailbox: string,
+    mailbox_role: MailboxRole,
     unread: bool,
     starred: bool,
     has_attachments: bool,

@@ -43,7 +43,10 @@ pub(super) fn pages(request: &MenuRequest) -> (Page, Vec<Choice>) {
 fn entries(request: &MenuRequest) -> Vec<(PopupMenuEntry, i32)> {
     let from_model = request.model.iter().map(|entry| PopupMenuEntry {
         disabled: entry.disabled || request.model_disabled,
-        parent: request.model_page.clone(),
+        parent: match entry.parent.as_str() {
+            "" => request.model_page.clone(),
+            _ => entry.parent.clone(),
+        },
         ..entry
     });
     // The only account says no more than its addresses do.

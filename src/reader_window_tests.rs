@@ -1026,8 +1026,9 @@ fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_messag
 
 /// Deleting all local data empties what the app read from the store at its
 /// start as well: the rules and the blocked senders in Settings, how the
-/// lists are ordered, the saved searches, and the servers for AI and
-/// translation. It forgets what it kept of messages by their numbers too.
+/// lists are ordered and their columns, the saved searches, and the servers
+/// for AI and translation. It forgets what it kept of messages by their
+/// numbers too.
 #[test]
 fn nothing_read_at_the_start_outlives_deleting_all_data() {
     let (inbox, events) = inbox_with_events();
@@ -1087,6 +1088,8 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             .unwrap();
     });
     inbox.core.set_order(scope, ListOrder::OldestFirst);
+    let columns = list_columns::Columns::parse("sender");
+    inbox.core.set_columns(scope, columns);
     list(&inbox, scope);
     state
         .borrow_mut()
@@ -1143,16 +1146,17 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             ai_features::ready(),
             translation::ready(),
             app.get_mail_oldest_first(),
+            app.global::<ListColumnsUi>().get_columns().row_count() > 0,
             !state.borrow().saved_searches.is_empty(),
             translation::shown_html(2).is_some(),
             plain_text_view::shows_plain(&asks),
             !receipts.get_available(),
         ]
     };
-    until(&inbox, &events, || kept() == [true; 9]);
+    until(&inbox, &events, || kept() == [true; 10]);
 
     app.invoke_delete_all_data();
-    until(&inbox, &events, || kept() == [false; 9]);
+    until(&inbox, &events, || kept() == [false; 10]);
     assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
 }

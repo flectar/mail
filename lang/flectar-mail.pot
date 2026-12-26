@@ -966,6 +966,7 @@ msgid "New message"
 msgstr ""
 
 #: ui/app.slint
+#: ui/list-columns.slint
 #: ui/reader-window.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -1785,6 +1786,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not save the order of this list: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the columns of this list: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -7154,6 +7159,7 @@ msgid "Request a read receipt"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/list-columns.slint
 #: ui/views/mail-list-pane.slint
 msgid "High importance"
 msgstr ""
@@ -8246,6 +8252,36 @@ msgstr ""
 
 #: ui/components/mail-security-fields.slint
 msgid "Leave blank to use the account's"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgctxt "the head of a column in the mail list"
+msgid "{} column"
+msgstr ""
+
+#: ui/components/mail-table.slint
+#: ui/views/mail-list-pane.slint
+msgid "Columns"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Move left"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Move right"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Wider"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Narrower"
+msgstr ""
+
+#: ui/components/mail-table.slint
+msgid "Hide column"
 msgstr ""
 
 #: ui/components/notice-toast.slint
@@ -15329,13 +15365,85 @@ msgid ""
 "message leaves out for you to pass on another way."
 msgstr ""
 
-#: ui/mailbox-words.slint
-msgid "Inbox"
+#: ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
+msgctxt "state of one message"
+msgid "Unread"
 msgstr ""
 
+#: ui/list-columns.slint
 #: ui/mailbox-words.slint
 #: ui/views/mail-list-pane.slint
 msgid "Starred"
+msgstr ""
+
+#: ui/list-columns.slint
+#: ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "a column and what it says"
+msgid "{}: {}"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Star"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Importance"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Attachments"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Sender"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Recipient"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Subject"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Date"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Size"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Account"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Folder"
+msgstr ""
+
+#: ui/list-columns.slint
+msgctxt "mail column"
+msgid "Labels"
+msgstr ""
+
+#: ui/mailbox-words.slint
+msgid "Inbox"
 msgstr ""
 
 #: ui/mailbox-words.slint
@@ -17023,10 +17131,6 @@ msgid "Unread"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr ""
 
@@ -17036,6 +17140,18 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Show as table"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Needs a wider list"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Show every folder like this"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -17083,12 +17199,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Ignore conversation"
-msgstr ""
-
-#. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint
-msgctxt "state of one message"
-msgid "Unread"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint

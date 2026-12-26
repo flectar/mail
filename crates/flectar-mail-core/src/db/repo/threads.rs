@@ -478,6 +478,43 @@ fn find_places<T>(
     Ok(())
 }
 
+/// Reads the details of every row in a JSON list of ids at once. SQLite takes
+/// the columns outside the aggregates from the message with the latest date.
+fn row_details_sql(grouping: MailGrouping) -> String {
+    let key = match grouping {
+        MailGrouping::Conversations => "thread_id",
+        MailGrouping::Messages => "id",
+    };
+    format!(
+        "SELECT m.{key}, m.to_json, m.folder_id, SUM(m.size), MAX(m.date)
+         FROM messages m
+         WHERE m.{key} IN (SELECT value FROM json_each(?1))
+         GROUP BY m.{key}"
+    )
+}
+
+/// What only the columns of a list show of the rows `ids`, by their ids.
+pub fn row_details(
+    conn: &Connection,
+    grouping: MailGrouping,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, RowDetails>> {
+    let details = conn
+        .prepare_cached(&row_details_sql(grouping))?
+        .query_map(params![serde_json::to_string(ids)?], |row| {
+            Ok((
+                row.get(0)?,
+                RowDetails {
+                    to: parse_addrs(&row.get::<_, String>(1)?, 1)?,
+                    folder_id: row.get(2)?,
+                    size: row.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(details)
+}
+
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
     let sql = format!("{SUMMARY_SELECT} WHERE t.id = ?1");
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -2097,6 +2134,96 @@ mod tests {
             let step = format!("{step} USING INDEX idx_messages_thread (thread_id=?)");
             assert!(plan.contains(&step), "{step}: {plan:?}");
         }
+    }
+
+    /// The columns read their rows' own messages, all rows in one query.
+    #[test]
+    fn the_columns_of_a_page_are_one_look_among_its_messages() {
+        let conn = crate::db::testutil::conn();
+        for (grouping, search) in [
+            (
+                MailGrouping::Conversations,
+                "SEARCH m USING INDEX idx_messages_thread (thread_id=?)",
+            ),
+            (
+                MailGrouping::Messages,
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+            ),
+        ] {
+            let ids: Box<dyn rusqlite::types::ToSql> = Box::new("[1,2]");
+            let plan = query_plan(&conn, (row_details_sql(grouping), vec![ids])).unwrap();
+            assert!(plan.iter().any(|step| step == search), "{plan:?}");
+            assert!(!plan.iter().any(|step| step == "SCAN m"), "{plan:?}");
+        }
+    }
+
+    /// So the columns cost a page the same however much other mail there is.
+    #[test]
+    fn the_columns_of_a_page_take_the_steps_of_its_rows() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        // One more than the page: past the last entry of an index there is
+        // nothing to compare, which saves a step.
+        seed_inbox_mail(&conn, 1, 51, 1);
+        let ids = serde_json::to_string(&(1..=50).collect::<Vec<i64>>()).unwrap();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let read = || {
+                let ids: Box<dyn rusqlite::types::ToSql> = Box::new(ids.clone());
+                listed_in_steps(&conn, (row_details_sql(grouping), vec![ids]))
+            };
+            let alone = read();
+            assert_eq!(alone.0.len(), 50);
+            seed_inbox_mail(&conn, 10_000 * (1 + grouping as i64), 5_000, 1);
+            assert_eq!(read(), alone, "{grouping:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversations_columns_are_of_its_latest_message_and_its_whole_size() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (7, 1, 'Sent', 'sent');
+             INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+             VALUES (1, 1, 'plans', 30), (2, 1, 'trip', 5);
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                   to_json, date, size)
+             VALUES (1, 1, 1, 7, 1, 'reply', '[{\"name\":\"Ada\",\"email\":\"ada@example.com\"}]', 30, 200),
+                    (2, 1, 1, 1, 2, 'first', '[{\"name\":null,\"email\":\"me@test.dev\"}]', 10, 1000),
+                    (3, 1, 1, 1, 3, 'unsized', '[]', 20, NULL),
+                    (4, 2, 1, 1, 4, 'other', '[]', 5, NULL);",
+        )
+        .unwrap();
+
+        let ada = Address {
+            name: Some("Ada".into()),
+            email: "ada@example.com".into(),
+        };
+        let conversations = row_details(&conn, MailGrouping::Conversations, &[1, 2, 404]).unwrap();
+        assert_eq!(
+            conversations,
+            std::collections::HashMap::from([
+                (
+                    1,
+                    RowDetails {
+                        to: vec![ada],
+                        folder_id: Some(7),
+                        size: Some(1200),
+                    }
+                ),
+                (
+                    2,
+                    RowDetails {
+                        to: Vec::new(),
+                        folder_id: Some(1),
+                        size: None,
+                    }
+                ),
+            ])
+        );
+        let messages = row_details(&conn, MailGrouping::Messages, &[2]).unwrap();
+        assert_eq!(messages[&2].size, Some(1000));
+        assert_eq!(messages[&2].to[0].email, "me@test.dev");
     }
 
     /// A row says how much of its mail is in Trash, which is all of it where

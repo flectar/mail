@@ -3007,9 +3007,9 @@ impl ListOrder {
     }
 }
 
-/// What a mail list's saved order belongs to. The order goes when its
+/// What a mail list's saved order and columns belong to. They go when its
 /// account, folder or label does, so a later one that takes the same id
-/// starts newest first.
+/// starts newest first and without columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListOwner {
     /// A list across accounts, such as a unified mailbox or an inbox half.
@@ -3017,6 +3017,17 @@ pub enum ListOwner {
     Account(i64),
     Folder(i64),
     Label(i64),
+}
+
+/// What only the columns of a mail list show of a row. A conversation has the
+/// recipients and the folder of its latest message, and the size of all its
+/// messages together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowDetails {
+    pub to: Vec<Address>,
+    pub folder_id: Option<i64>,
+    /// In bytes, of the messages whose size the server told.
+    pub size: Option<i64>,
 }
 
 /// Stable keyset cursor for the thread timeline, in either order. Timestamps

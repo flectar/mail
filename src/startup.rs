@@ -9,6 +9,7 @@ use crate::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
         calendar_range_millis, calendar_sources, core_calendar_event,
     },
+    list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
@@ -95,8 +96,9 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
     // Verification codes come from message bodies, which stay out of this
-    // file, and file chips act on attachment ids that a stored body can
-    // replace; the list shows both once the mail store answers.
+    // file as recipients do, and file chips act on attachment ids that a
+    // stored body can replace; the list shows them once the mail store
+    // answers.
 }
 
 impl From<&mail::MailMessage> for WarmStartMessage {
@@ -198,6 +200,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
         }
     }
@@ -345,6 +348,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The order of the saved rows, which `next_cursor` continues.
     #[serde(default)]
     pub(crate) order: ListOrder,
+    /// The columns of the list, as the store has them.
+    #[serde(default)]
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: Vec<Account>,
     /// The active profile's accounts, which the saved rows show.
@@ -365,6 +371,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) inbox_count: usize,
     pub(crate) grouping: MailGrouping,
     pub(crate) order: ListOrder,
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: &'a [Account],
     pub(crate) profile_accounts: Option<&'a [i64]>,
@@ -390,6 +397,7 @@ impl WarmStartSnapshot {
             inbox_count: projection.inbox_count,
             grouping: projection.grouping,
             order: projection.order,
+            columns: projection.columns,
             next_cursor: projection.next_cursor,
             accounts: projection
                 .accounts
@@ -511,6 +519,8 @@ pub(crate) fn apply_warm_start_snapshot(
     // The mailbox is a conditional element keyed on Slint's account model.
     // Publishing only the cached rows leaves that entire view uninstantiated.
     apply_connected_account_rows(app, account_rows);
+    let columns = list_columns::Columns::parse(&snapshot.columns);
+    list_columns::show_columns(app, &columns);
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_startup_hydrated(true);
@@ -1681,6 +1691,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &[account()],
             profile_accounts: None,
@@ -2075,6 +2086,7 @@ mod warm_start_tests {
                 inside_message: false,
             }),
             attachment_total: 1,
+            details: None,
             detached: false,
             rights: Default::default(),
             in_trash: Default::default(),
@@ -2121,6 +2133,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Messages,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: Some(WarmStartCursor::Message(MessageCursor {
                 date: 123,
                 message_id: 9,
@@ -2205,6 +2218,7 @@ mod warm_start_tests {
             inbox_count: messages.len(),
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &accounts,
             profile_accounts: None,

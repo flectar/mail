@@ -80,6 +80,29 @@ fn shown(request: &MenuRequest) -> Vec<String> {
 }
 
 #[test]
+fn an_entry_from_a_model_can_be_on_a_page_of_its_own() {
+    let request = MenuRequest {
+        model: list([
+            entry("unread", "Unread", 0),
+            PopupMenuEntry {
+                submenu: "columns".into(),
+                ..entry("", "Columns", 1)
+            },
+            PopupMenuEntry {
+                parent: "columns".into(),
+                ..entry("size", "Size", 0)
+            },
+        ]),
+        ..MenuRequest::default()
+    };
+
+    let (page, choices) = pages(&request);
+
+    assert_eq!(lines(&page), ["UNREAD", "", "COLUMNS", "  SIZE"]);
+    assert!(heard(&page, &choices).contains(&("SIZE".into(), "size".into(), 2)));
+}
+
+#[test]
 fn a_menu_has_its_lists_in_order_and_its_pages_inside() {
     let request = MenuRequest {
         entries: list([

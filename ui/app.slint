@@ -156,6 +156,7 @@ export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, Im
 export { AutoReplies } from "auto-replies.slint";
 export { FolderRefusals } from "folder-refusals.slint";
 export { WholeListUi } from "whole-list.slint";
+export { ListColumn, ListColumnsUi } from "list-columns.slint";
 import { AutoReplies } from "auto-replies.slint";
 import { WholeListUi } from "whole-list.slint";
 import { Numbers } from "numbers.slint";
@@ -600,6 +601,7 @@ export global I18n {
         if (key == "Message list preference saved.") { return @tr("Message list preference saved."); }
         if (key == "Could not save message list preference: {}") { return @tr("Could not save message list preference: {}", argument); }
         if (key == "Could not save the order of this list: {}") { return @tr("Could not save the order of this list: {}", argument); }
+        if (key == "Could not save the columns of this list: {}") { return @tr("Could not save the columns of this list: {}", argument); }
         if (key == "Profile changes require local mail data.") { return @tr("Profile changes require local mail data."); }
         if (key == "Profile saved.") { return @tr("Profile saved."); }
         if (key == "Could not save profile: {}") { return @tr("Could not save profile: {}", argument); }
