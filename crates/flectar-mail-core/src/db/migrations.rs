@@ -152,6 +152,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/121_contact_name_changes.sql")),
     Migration::Plain(include_str!("migrations/122_ignored_mail.sql")),
     Migration::Plain(include_str!("migrations/123_list_post.sql")),
+    Migration::Plain(include_str!("migrations/124_text_readings.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -827,6 +828,9 @@ mod tests {
             "synced_send_files_gone",
             "synced_sends",
             "synced_snoozes",
+            "text_readings",
+            "text_readings_kept_from",
+            "text_repairs",
             "threads",
             "unfinished_recipients",
             "written_bodies",

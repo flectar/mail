@@ -118,16 +118,26 @@ export component OnboardingView inherits Rectangle {
     private property <bool> offers-exchange: ExchangeSetup.available || root.account-protocol == "exchange";
     // Signing in through the organization's sign-in page, or as the account
     // this computer holds a Kerberos sign-in for, takes the address alone.
-    private property <bool> ready-without-password: root.account-email != "" && AccountDiscovery.ready;
-    private property <bool> account-form-valid: root.account-email != ""
-        && root.account-password != ""
+    // The form's field an input method is still at a word in, or "".
+    private property <string> composing-field: "";
+    private property <bool> ready-without-password: root.filled(root.account-email, "address") && AccountDiscovery.ready;
+    private property <bool> account-form-valid: root.filled(root.account-email, "address")
+        && root.filled(root.account-password, "password")
         && AccountDiscovery.ready
         && (!root.has-servers || (
-            root.incoming-host != ""
-            && root.incoming-port != ""
-            && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
+            root.filled(root.incoming-host, "incoming-host")
+            && root.filled(root.incoming-port, "incoming-port")
+            && (!root.account-sends-mail || (root.filled(root.smtp-host, "smtp-host") && root.filled(root.smtp-port, "smtp-port")))));
 
+    // Whether a field that has to be filled is, with a word an input method
+    // is still at.
+    pure function filled(value: string, field: string) -> bool {
+        return value != "" || root.composing-field == field;
+    }
+
+    changed account-protocol => { root.composing-field = ""; }
     changed account-form-open => {
+        root.composing-field = "";
         if !root.account-form-open && root.gmail-app-password {
             root.account-password = "";
             root.gmail-app-password = false;
@@ -371,6 +381,7 @@ export component OnboardingView inherits Rectangle {
                     label: @tr("Email address");
                     label-color: root.muted-text;
                     value <=> root.account-email;
+                    changed composing => { root.composing-field = self.composing ? "address" : ""; }
                     placeholder: @tr("Email address");
                     edited(value) => {
                         if !root.gmail-app-password { root.suggest-account-settings(value); }
@@ -394,6 +405,7 @@ export component OnboardingView inherits Rectangle {
                         : @tr("Password or app password");
                     label-color: root.muted-text;
                     value <=> root.account-password;
+                    changed composing => { root.composing-field = self.composing ? "password" : ""; }
                     input-type: password;
                     placeholder: self.label;
                 }
@@ -405,6 +417,7 @@ export component OnboardingView inherits Rectangle {
                         row: 0;
                         col: 0;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("IMAP");
                         enabled: !root.account-setup-in-progress;
@@ -415,6 +428,7 @@ export component OnboardingView inherits Rectangle {
                         row: 0;
                         col: 1;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("POP3");
                         enabled: !root.account-setup-in-progress;
@@ -425,6 +439,7 @@ export component OnboardingView inherits Rectangle {
                         row: parent.two-rows ? 1 : 0;
                         col: parent.two-rows ? 0 : 2;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("JMAP");
                         enabled: !root.account-setup-in-progress;
@@ -435,8 +450,7 @@ export component OnboardingView inherits Rectangle {
                         row: parent.two-rows ? 1 : 0;
                         col: parent.two-rows ? 1 : 3;
                         horizontal-stretch: 1;
-                        // The longest label, kept whole in one row.
-                        min-width: parent.two-rows ? 64px : max(64px, self.content-width);
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("Exchange");
                         enabled: !root.account-setup-in-progress;
@@ -492,6 +506,7 @@ export component OnboardingView inherits Rectangle {
                         label: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
                         label-color: root.muted-text;
                         value <=> root.incoming-host;
+                        changed composing => { root.composing-field = self.composing ? "incoming-host" : ""; }
                         placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
                     }
                     FormField {
@@ -500,6 +515,7 @@ export component OnboardingView inherits Rectangle {
                         label: @tr("Port");
                         label-color: root.muted-text;
                         value <=> root.incoming-port;
+                        changed composing => { root.composing-field = self.composing ? "incoming-port" : ""; }
                         input-type: number;
                         placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
                     }
@@ -514,6 +530,7 @@ export component OnboardingView inherits Rectangle {
                         label: @tr("SMTP server");
                         label-color: root.muted-text;
                         value <=> root.smtp-host;
+                        changed composing => { root.composing-field = self.composing ? "smtp-host" : ""; }
                         placeholder: @tr("SMTP server");
                     }
                     FormField {
@@ -522,6 +539,7 @@ export component OnboardingView inherits Rectangle {
                         label: @tr("Port");
                         label-color: root.muted-text;
                         value <=> root.smtp-port;
+                        changed composing => { root.composing-field = self.composing ? "smtp-port" : ""; }
                         input-type: number;
                         placeholder: MailPorts.smtp(root.smtp-security);
                     }

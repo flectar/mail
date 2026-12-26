@@ -17,6 +17,13 @@ const MAX_AI_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AI_ERROR_BODY_BYTES: usize = 1024 * 1024;
 const MAX_AI_URL_BYTES: usize = 16 * 1024;
 
+/// Whether this build has AI features. AppGallery takes an app with
+/// generative AI only once China's regulator has its algorithm on file and it
+/// has passed a security assessment, so the build for it goes without.
+pub fn offered() -> bool {
+    option_env!("FLECTAR_AI") != Some("off")
+}
+
 pub struct AiConfig {
     pub base_url: String,
     pub model: String,
@@ -1656,11 +1663,13 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 

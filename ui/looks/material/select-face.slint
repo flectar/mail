@@ -11,6 +11,7 @@ export component SelectFace inherits Rectangle {
     // The content: the chosen value, or the placeholder while there is none.
     in property <string> text;
     in property <bool> has-value;
+    in property <bool> wraps;
     // The state.
     in property <bool> enabled;
     in property <bool> hovered;
@@ -20,6 +21,8 @@ export component SelectFace inherits Rectangle {
     in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
+    // What the field needs beside its text.
+    out property <length> text-room: LayoutMetrics.field-padding + 36px;
 
     // DisabledInputOpacity, for all that is on the field.
     opacity: root.enabled ? 1 : 0.38;
@@ -59,6 +62,7 @@ export component SelectFace inherits Rectangle {
             color: root.has-value ? M3.on-surface : M3.on-surface-variant;
             font-size: TypeScale.body;
             vertical-alignment: center;
+            wrap: root.wraps ? word-wrap : no-wrap;
             overflow: elide;
             accessible-role: none;
         }
@@ -98,6 +102,7 @@ export component SelectFace inherits Rectangle {
 export component SelectOptionFace inherits Rectangle {
     // The content.
     in property <string> text;
+    in property <bool> wraps;
     // The state.
     in property <bool> current;
     in property <bool> highlighted;
@@ -131,6 +136,7 @@ export component SelectOptionFace inherits Rectangle {
         font-weight: 500;
         letter-spacing: 0.1px;
         vertical-alignment: center;
+        wrap: root.wraps ? word-wrap : no-wrap;
         overflow: elide;
         accessible-role: none;
     }

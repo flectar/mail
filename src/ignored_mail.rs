@@ -145,7 +145,7 @@ pub(super) fn show_selected(reader: &ReaderRef, state: &RefCell<InboxState>) {
 fn shown_message_id(state: &RefCell<InboxState>, key: ReaderKey) -> Option<i64> {
     shown_conversation_message(state, key).or_else(|| match MailTarget::of(&row(state, key)?)? {
         MailTarget::Message { id, .. } => Some(id),
-        MailTarget::Thread(_) => None,
+        MailTarget::Thread(_) | MailTarget::Drafts(_) => None,
     })
 }
 

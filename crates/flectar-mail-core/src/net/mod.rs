@@ -2,18 +2,25 @@
 //! carries a session before and after TLS, and each account's TLS trust.
 
 mod address;
+#[cfg(test)]
+#[path = "../../tests/support/closed_port.rs"]
+mod closed_port;
 mod connect;
 pub(crate) mod dns;
 pub mod metered;
 pub mod proxy;
 pub mod retry_after;
+mod sleep;
 pub mod timeouts;
 pub mod tls;
 
 pub use address::public_ip;
 #[cfg(test)]
-pub(crate) use connect::closed_loopback_port;
+pub(crate) use closed_port::closed_loopback_port;
 pub use connect::connect_tcp;
+#[cfg(test)]
+pub(crate) use sleep::sleep_for;
+pub use sleep::slept;
 
 use std::io;
 use std::net::SocketAddr;

@@ -342,19 +342,38 @@ pub(crate) fn parse_or_text(raw: &[u8]) -> ParsedBody {
 /// attachments, sender verification, list fields, the search index, and what
 /// a read receipt reports. Returns the threads holding the message such a
 /// receipt is about, which now show it.
+///
+/// A message whose text encoding the user had repaired is stored as a repair
+/// reads it, whichever way it comes here again.
 pub(crate) fn store_body(
     conn: &Connection,
     message_id: i64,
     raw_path: &str,
     parsed: &ParsedBody,
 ) -> Result<Vec<i64>> {
-    // First, as a code in the body is offered only from a confirmed sender.
-    let verification = repo::messages::vouched_for_message(
+    let repaired = repo::text_readings::is_repaired(conn, message_id)?;
+    let repairable = parsed.repaired.is_some();
+    let parsed = match &parsed.repaired {
+        Some(other) if repaired => other.as_ref(),
+        _ => parsed,
+    };
+    // The message itself says best what a server or its header alone left
+    // open. A repair that was taken back is undone here as well.
+    let own_header = repaired || parsed.headers.reread;
+    if own_header || repo::text_readings::has_own_header(conn, message_id)? {
+        repo::text_readings::store_header(conn, message_id, &parsed.headers)?;
+    }
+    repo::text_readings::note(
         conn,
         message_id,
-        parsed.headers.authentication_stamp.as_ref(),
-        parsed.headers.sender_verification,
+        repo::text_readings::TextReading {
+            repairable,
+            repaired,
+            own_header,
+        },
     )?;
+    // First, as a code in the body is offered only from a confirmed sender.
+    let verification = repo::messages::vouched_for_message(conn, message_id, &parsed.headers)?;
     repo::messages::set_sender_verification(conn, message_id, verification)?;
     repo::messages::store_body(
         conn,
@@ -631,6 +650,65 @@ mod tests {
         let whole = crate::sync::ingest::parse_or_text(raw("older", reply_to).as_bytes());
         super::store_body(&conn, older, "/kept/older.eml", &whole).unwrap();
         assert_eq!(stored(older), expected);
+    }
+
+    /// What the server found out about a sender is about the address the
+    /// message was read with.
+    #[test]
+    fn a_verified_sender_is_the_one_that_shows() {
+        use crate::db::{repo, testutil};
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let raw = "Authentication-Results: mx.google.com;\r\n \
+                   dkim=pass header.i=@example.com header.s=s1;\r\n \
+                   dmarc=pass header.from=example.com\r\n\
+                   From: Ana <ana@example.com>\r\nTo: me@test.dev\r\n\
+                   Message-ID: <hello@example.com>\r\n\
+                   Date: Tue, 01 Sep 2026 12:00:00 +0000\r\n\r\nHello\r\n";
+        let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+        let mut importer = super::Importer::new(&conn, 1).unwrap();
+        let id = importer
+            .insert(
+                &conn,
+                &parsed.headers,
+                &super::Delivery {
+                    folder_id: 1,
+                    folder_role: Some("inbox"),
+                    uid: None,
+                    received_ms: None,
+                    seen: false,
+                    flagged: false,
+                    draft: false,
+                    has_attachments: false,
+                    size: None,
+                    receipt_handled: false,
+                },
+            )
+            .unwrap()
+            .message_id;
+        for (shown, verified) in [
+            ("ana@example.com", true),
+            ("Ana@Example.com", true),
+            ("ana@example.org", false),
+        ] {
+            conn.execute(
+                "UPDATE messages SET from_addr = ?2 WHERE id = ?1",
+                rusqlite::params![id, shown],
+            )
+            .unwrap();
+            super::store_body(&conn, id, "/kept/hello.eml", &parsed).unwrap();
+            let stored = repo::messages::detail(&conn, id).unwrap();
+            assert_eq!(
+                stored.sender_verification.is_verified(),
+                verified,
+                "{shown}"
+            );
+        }
     }
 
     #[test]

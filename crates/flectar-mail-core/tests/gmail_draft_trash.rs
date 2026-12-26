@@ -95,8 +95,19 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
         sync(&core).await;
         assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
 
-        // Opened from Trash and edited, as "Continue editing" there does, the
-        // draft goes back to Drafts. It stays one draft on Gmail.
+        // "Continue editing" takes it out of Trash before anything changes.
+        trash(&core, "invoice").await;
+        sync(&core).await;
+        let invoice = thread(&core, View::Trash, "invoice").await;
+        let outline = core.get_thread_outline(invoice).await.unwrap();
+        core.take_draft_back(outline.messages[0].id).await.unwrap();
+        assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+        sync(&core).await;
+        assert_eq!(labels("invoice"), ["DRAFT", "STARRED"]);
+        assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+
+        // Trashed while it is open and then saved, the draft goes back to
+        // Drafts, too. It stays one draft on Gmail.
         trash(&core, "invoice").await;
         sync(&core).await;
         assert_shows(&core, &["holiday", "report"], &["invoice"], [1, 1]).await;
@@ -114,6 +125,8 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
         // Each time, messages.untrash took the draft out of Trash.
         let calls = gmail.lock().unwrap().calls.clone();
         let expected = [
+            "trash invoice",
+            "untrash invoice",
             "trash invoice",
             "untrash invoice",
             "trash invoice",

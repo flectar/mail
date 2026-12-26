@@ -348,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
     assert!(dark_pixels > 100);
 }
 
+/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
+/// Linux and Apple's systems are.
+fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ctx, _) = font_ctx_with_color_emoji();
+    let mut prepared = prepare_email_html_with_font_ctx(
+        &format!(
+            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
+        ),
+        ctx,
+    )
+    .unwrap();
+    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
+        .unwrap()
+        .picture()
+}
+
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
+    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
+    pixels.iter().filter(colored).count()
+}
+
+#[test]
+fn emoji_that_are_pictures_are_in_color() {
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
+    assert!(upright > 200, "{upright} pixels in color");
+    for (what, style, times) in [
+        ("large", "font-size:48px", 4.0),
+        (
+            "turned",
+            "transform:rotate(30deg);width:30px;margin:20px",
+            1.0,
+        ),
+        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
+        ("in italics", "font-style:italic", 1.0),
+        ("on black", "background:#000", 1.0),
+    ] {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
+        ));
+        let count = colored_pixels(picture.as_slice());
+        let share = count as f64 / upright as f64 / times;
+        assert!(
+            (0.75..1.33).contains(&share),
+            "{what}: {count} pixels in color, upright {upright}"
+        );
+    }
+    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
+}
+
+/// Neighbouring tiles are painted in passes, each with a scene of its own.
+#[test]
+fn an_emoji_between_two_passes_is_whole() {
+    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
+    let rows = |above: u32| {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:{above}px"></div><div>😀</div>"#
+        ));
+        let width = picture.width() as usize;
+        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
+    };
+    let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
+    assert!(rows(seam - 14) == whole);
+}
+
 /// Fonts built like Calibri, whose outlines come with monochrome bitmap
 /// strikes. See resources/test-fonts/README.md.
 fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
@@ -1339,9 +1405,10 @@ fn culled_text_tiles_match_a_full_surface() {
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,
@@ -1821,6 +1888,24 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
     assert!(r.fragment_y("#caf%C3%A9").is_some());
     r.find("", 0);
     assert!(!r.has_selection());
+}
+
+/// By the same rules as in a message being written (`text_search`).
+#[test]
+fn find_has_whole_characters_in_every_script() {
+    let mut r = renderer(
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน 👩\u{200d}💻</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
+    );
+    assert_eq!(r.find("strasse", 0).1, 3);
+    assert_eq!(r.selected_text().as_deref(), Some("Straße"));
+    assert_eq!(r.find("οδος", 0).1, 2);
+    assert_eq!(r.find("👩", 0).1, 0);
+    assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the marks its last letter has in the message.
+    assert_eq!(r.find("cafe", 0).1, 2);
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
 }
 
 #[test]

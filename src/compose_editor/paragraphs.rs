@@ -3,7 +3,7 @@
 use super::paragraph::{self, Alignment, ParagraphDirection, ParagraphStyle, valid_offset};
 use cosmic_text::{
     Action, Affinity, Align, Attrs, AttrsList, Buffer, BufferLine, Cursor, Direction, Edit, Editor,
-    FontSystem, LineEnding, Motion, Selection, Shaping,
+    FontSystem, LayoutGlyph, LayoutRun, LineEnding, Motion, Selection, Shaping,
 };
 use std::ops::Range;
 
@@ -294,22 +294,27 @@ impl Paragraphs {
 /// the pointer landed on, including when it is on the next visual line.
 /// The engine's default position is still useful at the end of a paragraph
 /// and for insertion points inside a ligature.
-pub(super) fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> {
+fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> {
+    caret_row(buffer, cursor).map(|(x, run)| (x, run.line_top, run.line_height))
+}
+
+/// The row the caret is on, and how far along it.
+pub(super) fn caret_row(buffer: &Buffer, cursor: Cursor) -> Option<(f32, LayoutRun<'_>)> {
     let mut fallback = None;
     for run in buffer
         .layout_runs()
         .skip_while(|r| r.line_i < cursor.line)
         .take_while(|r| r.line_i == cursor.line)
     {
-        let position = |x| (x, run.line_top, run.line_height);
         if run.glyphs.is_empty() {
             let width = buffer.size().0.unwrap_or_default();
-            return Some(position(match buffer.lines[cursor.line].align() {
+            let x = match buffer.lines[cursor.line].align() {
                 Some(Align::Center) => width / 2.0,
                 Some(Align::Right) => width,
                 None if run.rtl => width,
                 _ => 0.0,
-            }));
+            };
+            return Some((x, run));
         }
         // Several glyphs can draw one letter, as Hindi and Thai vowels do
         // beside their consonant. The caret goes on the outside of them all.
@@ -332,10 +337,10 @@ pub(super) fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> 
                 (right, if right { x.max(other) } else { x.min(other) })
             });
         if let Some((_, x)) = edge {
-            return Some(position(x));
+            return Some((x, run));
         }
         if fallback.is_none() {
-            fallback = run.cursor_position(&cursor).map(position);
+            fallback = run.cursor_position(&cursor).map(|x| (x, run));
         }
     }
     fallback
@@ -383,8 +388,7 @@ fn move_cursor(editor: &mut Editor<'_>, fonts: &mut FontSystem, motion: Motion) 
                     }
             })
             .min_by(|a, b| {
-                let distance =
-                    |g: &cosmic_text::LayoutGlyph| if left { x - g.x } else { g.x + g.w - x };
+                let distance = |g: &LayoutGlyph| if left { x - g.x } else { g.x + g.w - x };
                 distance(a).total_cmp(&distance(b))
             });
         let (at, forward) = if let Some(g) = adjacent {

@@ -1,4 +1,4 @@
-# A proxy, TLS settings, uncompressed responses, null removals, one crypto library, capability fields and existing ids for jmap-client
+# A proxy, TLS settings, uncompressed responses, null removals, one crypto library, capability fields, existing ids and the reasons of refusals for jmap-client
 
 Flectar Mail sends its JMAP requests through its own HTTP client, which goes
 through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
@@ -45,10 +45,19 @@ The crate drops that id. Flectar Mail needs it to tell whether the draft's own
 earlier version is in the way of the new one, or another Email that removing
 the version wouldn't help with.
 
+A server that refuses a whole request says why in a problem details object
+(RFC 8620 section 3.6.1). The crate reads it only when the Content-Type is
+exactly `application/problem+json`. Cyrus adds `; charset=utf-8`, so its
+refusals would show an HTTP status and no reason, and Flectar Mail couldn't
+tell one limit from another. The crate also takes the status from the object
+alone, which may leave it out (RFC 9457 section 3.1.2), and turns an object it
+can't read into a parse error without a status. A rejected sign-in then
+wouldn't be known as one.
+
 ## Sources and adaptation
 
 `crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus seven patches, which are ours.
+`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus eight patches, which are ours.
 `0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
 `Client`, and gives it to every HTTP client the crate builds: the session
 request, `send`, `refresh_session`, blob upload and download, and the event
@@ -65,8 +74,11 @@ default features build what they did and a build with `ring` has one crypto
 library. `0006-unknown-capabilities.patch` lets the variant for a
 capability with no fields take only an empty object, so a capability with
 fields the crate doesn't model comes through as `Capabilities::Other`, with
-them. `0007-existing-id.patch` keeps the `existingId` of a refused object. The
-latest release, 0.4.5, still needs all seven.
+them. `0007-existing-id.patch` keeps the `existingId` of a refused object.
+`0008-problem-details.patch` compares the media type alone, without its
+parameters and in any case (RFC 9110 section 8.3.1), and takes the status from
+the response, also when the object can't be read. The latest release, 0.4.5,
+still needs all eight.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.
@@ -85,10 +97,11 @@ the crate and that their lockfiles resolve it locally.
 When a jmap-client release lets callers choose the proxy, the TLS
 configuration and whether responses come compressed, removes keywords and
 mailboxes with null, builds without aws-lc when ring is chosen, keeps the
-fields of capabilities it doesn't model, and gives the `existingId` of a
-refused object, remove
-the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and its paragraph in
+fields of capabilities it doesn't model, gives the `existingId` of a refused
+object, reads problem details whatever parameters their Content-Type has, and
+keeps the response's status with them, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and its
+paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

@@ -10,6 +10,7 @@ use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
     MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -449,6 +450,10 @@ fn restore_preferences(
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
     }
+    if let Some(width) = preferences.get("workspaceSidebarWidth") {
+        // Null is the look's own width.
+        settings.workspace_sidebar_width = width.as_i64().map(normalized_workspace_sidebar_width);
+    }
     if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
         && language.len() <= 32
     {
@@ -546,6 +551,7 @@ fn restore_preferences(
         serde_json::from_value::<flectar_mail_core::models::TranslationSettings>(value.clone()).ok()
     }) && translation.service == settings.translation.service
         && translation.libretranslate_url.trim() == settings.translation.libretranslate_url.trim()
+        && translation.microsoft_region.trim() == settings.translation.microsoft_region.trim()
     {
         let always = &settings.translation.always;
         translation
@@ -1410,6 +1416,7 @@ pub(super) fn register_data_management_callbacks(
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
+                    "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
                     "appIcon": settings.app_icon,
@@ -1665,7 +1672,7 @@ pub(super) fn register_data_management_callbacks(
         }
     });
 
-    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<(), String>>();
+    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<Option<String>, String>>();
     let data_reset_tx = UiSender::new(
         data_reset_raw_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_data_reset_updates()),
@@ -1685,7 +1692,7 @@ pub(super) fn register_data_management_callbacks(
                 return;
             };
             match update {
-                Ok(()) => {
+                Ok(left) => {
                     {
                         let mut state = data_reset_state.borrow_mut();
                         state.connected_accounts.clear();
@@ -1709,6 +1716,7 @@ pub(super) fn register_data_management_callbacks(
                             core.repeated_ends.forget_messages();
                         }
                         state.list_order = state.list_order_for_view();
+                        crate::sidebar_state::reset(&mut state);
                     }
                     crate::translation::forget_messages();
                     crate::plain_text_view::forget_messages();
@@ -1762,9 +1770,12 @@ pub(super) fn register_data_management_callbacks(
                     app.set_storage_loaded(false);
                     app.set_storage_usage(ModelRc::default());
                     app.invoke_load_storage_usage();
-                    app.set_sync_status(UiMessage::plain(
-                        "All local Flectar Mail data was deleted.",
-                    ));
+                    app.set_sync_status(match left {
+                        None => UiMessage::plain("All local Flectar Mail data was deleted."),
+                        Some(error) => {
+                            UiMessage::detail("Could not delete all local data: {}", error)
+                        }
+                    });
                 }
                 Err(error) => app.set_sync_status(UiMessage::failed(
                     "Could not delete all local data: {}",
@@ -1826,7 +1837,7 @@ mod tests {
 
     #[test]
     fn a_backup_never_weakens_privacy() {
-        use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        use flectar_mail_core::models::{MIN_WORKSPACE_SIDEBAR_WIDTH, ReadReceiptPolicy, Settings};
         use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
@@ -1877,6 +1888,18 @@ mod tests {
             settings.theme, "dark",
             "harmless preferences still come back"
         );
+
+        for (saved, restored) in [
+            (serde_json::json!(320), Some(320)),
+            (serde_json::json!(5), Some(MIN_WORKSPACE_SIDEBAR_WIDTH)),
+            (serde_json::Value::Null, None),
+        ] {
+            restore_preferences(
+                &mut settings,
+                &serde_json::json!({ "workspaceSidebarWidth": saved }),
+            );
+            assert_eq!(settings.workspace_sidebar_width, restored);
+        }
 
         // What keeps mail more private comes back, as do settings for the
         // server already set up.

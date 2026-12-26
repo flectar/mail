@@ -3,15 +3,20 @@
 //! the connection owning its calendar; two connections can never both
 //! create the same new event.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 
+use crate::calendar::alarms::Alarm;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{Calendar, CalendarConnectionKind};
+
+/// How many new events and deletions that nobody made one by one go to a
+/// connection in a cycle.
+const AT_ONCE: usize = 100;
 
 /// A pending change and the calendar it goes to.
 #[derive(Debug, Clone)]
@@ -51,6 +56,46 @@ pub struct Routes {
     pub pushes: HashMap<i64, Vec<PendingPush>>,
     /// Deleted events that never reached a server: nothing to tell anyone.
     pub discard: Vec<i64>,
+    /// The events with a change made on its own still in the queue, where an
+    /// import from a file and its undo queue one for all their events.
+    made_alone: HashSet<i64>,
+}
+
+impl Routes {
+    /// Leaves of the new events and deletions that go to the connection
+    /// `connection_id` those for one cycle, so that a large import or its
+    /// undo doesn't hold up everything else. Changes made on their own all
+    /// go, before the others. `sent` has those of the cycles before and
+    /// takes these. True when more are left for the next. A JMAP server
+    /// gets them all, as it takes many in one request.
+    pub fn hold_back(&mut self, connection_id: i64, sent: &mut HashSet<(i64, bool)>) -> bool {
+        let Some(pushes) = self.pushes.get_mut(&connection_id) else {
+            return false;
+        };
+        if pushes
+            .iter()
+            .any(|push| push.calendar.kind == CalendarConnectionKind::Jmap)
+        {
+            return false;
+        }
+        let (mut many, first): (Vec<_>, Vec<_>) =
+            std::mem::take(pushes).into_iter().partition(|push| {
+                (push.row.caldav_href.is_none() || push.row.deleted)
+                    && !self.made_alone.contains(&push.row.event.id)
+            });
+        *pushes = first;
+        // One brought back after its deletion went has to go again.
+        let change = |push: &PendingPush| (push.row.event.id, push.row.deleted);
+        many.retain(|push| !sent.contains(&change(push)));
+        // The newest go first: older ones may be what the server refuses.
+        many.sort_unstable_by_key(|push| std::cmp::Reverse(push.row.event.id));
+        let more = many.len() > AT_ONCE;
+        many.truncate(AT_ONCE);
+        sent.extend(many.iter().map(change));
+        many.sort_by_key(|push| push.calendar.id);
+        pushes.append(&mut many);
+        more
+    }
 }
 
 /// Where one pending row goes. An event already on a server stays with its
@@ -89,7 +134,10 @@ pub fn pending(
     }
     let calendars = repo::caldav::list_calendars(conn, Some(account_id))?;
     let default = repo::caldav::default_calendar(conn, account_id)?;
-    let mut routes = Routes::default();
+    let mut routes = Routes {
+        made_alone: repo::actions::queued_calendar_events(conn, account_id)?,
+        ..Routes::default()
+    };
     for row in rows {
         if row.deleted && (row.event.calendar_id.is_none() || row.caldav_href.is_none()) {
             routes.discard.push(row.event.id);
@@ -121,7 +169,7 @@ pub fn pending(
                 .or_default()
                 .push(PendingPush {
                     calendar: calendar.clone(),
-                    reminders: first_reminders(&row, defaults),
+                    reminders: first_reminders(&row, defaults, calendar.kind),
                     answers: crate::event_edit::answers_to_send_up(
                         &row,
                         calendar,
@@ -137,11 +185,24 @@ pub fn pending(
 
 /// The reminders a new copy of `row`'s event goes up with (see
 /// [`PendingPush::reminders`]).
-fn first_reminders(row: &SyncRow, defaults: &[i64]) -> Vec<i64> {
+fn first_reminders(row: &SyncRow, defaults: &[i64], kind: CalendarConnectionKind) -> Vec<i64> {
     if row.caldav_href.is_some() || row.deleted {
         return Vec::new();
     }
     row.chosen_reminders.clone().unwrap_or_else(|| {
+        // An event from a calendar file has its own in its copy, which only
+        // Outlook doesn't take.
+        let own = row
+            .ical_raw
+            .as_deref()
+            .and_then(|raw| crate::calendar::alarms::parse(raw).series);
+        if let Some(own) = own {
+            return if kind == CalendarConnectionKind::Microsoft {
+                own.iter().filter_map(Alarm::lead_minutes).collect()
+            } else {
+                Vec::new()
+            };
+        }
         if crate::event_reminders::kept_here(&row.event) && !row.event.all_day {
             defaults.to_vec()
         } else {
@@ -153,7 +214,7 @@ fn first_reminders(row: &SyncRow, defaults: &[i64]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::repo::caldav::tests::add_connection;
+    use crate::db::repo::caldav::tests::{add_connection, connection};
     use crate::db::testutil;
     use crate::models::CalendarConnectionKind;
     use rusqlite::params;
@@ -305,5 +366,87 @@ mod tests {
         assert_eq!(carried("new"), Some(vec![10, 60]));
         // The server's copy gets the choice apart.
         assert_eq!(carried("on-server"), None);
+    }
+
+    #[test]
+    fn many_at_once_go_in_parts_after_those_made_alone() {
+        for kind in [
+            CalendarConnectionKind::Generic,
+            CalendarConnectionKind::Google,
+            CalendarConnectionKind::Microsoft,
+            CalendarConnectionKind::Jmap,
+        ] {
+            let c = testutil::calendar_conn();
+            let own = if kind == CalendarConnectionKind::Jmap {
+                repo::jmap_calendars::offer(&c, 1, "https://a/", "a").unwrap();
+                let mut own = connection(1, kind);
+                own.id = c.last_insert_rowid();
+                own
+            } else {
+                add_connection(&c, 1, kind)
+            };
+            let calendar =
+                |url| repo::caldav::upsert_calendar(&c, &own, url, None, None, false).unwrap();
+            let (one, two) = (calendar("https://a/one/"), calendar("https://a/two/"));
+            for n in 0..160 {
+                let removed = format!("/{n}.ics");
+                let (href, deleted) = if n < 80 {
+                    (Some(&*removed), 1)
+                } else {
+                    (None, 0)
+                };
+                let calendar = if n % 2 == 0 { one } else { two };
+                insert(&c, &format!("{n}"), Some(calendar), href, 1, deleted);
+            }
+            insert(&c, "edited", Some(two), Some("/edited.ics"), 1, 0);
+            c.execute("UPDATE calendar_events SET is_local = 1", [])
+                .unwrap();
+            // The oldest, a deletion, was made alone, and so was a new one.
+            for event in ["0", "100"] {
+                c.execute(
+                    "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+                     SELECT 1, 'cal_put', json_object('eventId', id), 0
+                     FROM calendar_events WHERE ical_uid = ?1",
+                    [event],
+                )
+                .unwrap();
+            }
+
+            let mut sent = HashSet::new();
+            let mut part = || {
+                let mut routes = pending(&c, 1, &[], &OwnAddresses::default()).unwrap();
+                let more = routes.hold_back(own.id, &mut sent);
+                let pushes = routes.pushes.remove(&own.id).unwrap();
+                let uids: Vec<String> = pushes
+                    .iter()
+                    .map(|push| push.row.ical_uid.clone())
+                    .collect();
+                let calendars: Vec<i64> = pushes.iter().map(|push| push.calendar.id).collect();
+                (more, uids, calendars)
+            };
+            let (more, uids, calendars) = part();
+            if kind == CalendarConnectionKind::Jmap {
+                assert_eq!((more, uids.len()), (false, 161));
+                continue;
+            }
+            assert!(more);
+            assert_eq!(uids.len(), 103);
+            let mut first = uids[..3].to_vec();
+            first.sort();
+            assert_eq!(first, ["0", "100", "edited"]);
+            assert!(calendars[3..].is_sorted());
+            // The newest, those with the numbers from 59 without 100.
+            let lowest = uids[3..]
+                .iter()
+                .map(|uid| uid.parse::<i64>().unwrap())
+                .min();
+            assert_eq!(lowest, Some(59));
+
+            // None of them reached the server, and the rest go all the same.
+            let (more, later, _) = part();
+            assert!(!more);
+            assert_eq!(later.len(), 3 + 58);
+            assert!(later[3..].iter().all(|uid| !uids.contains(uid)));
+        }
     }
 }
