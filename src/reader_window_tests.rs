@@ -2782,7 +2782,7 @@ pub(crate) const MESSAGE_FILE: &str = "Authentication-Results: mx.example.com; d
     ATTENDEE:mailto:fixture@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--outer--\r\n";
 
 /// Opens a file that holds `text` in a window of its own.
-fn open_message_file(inbox: &Inbox, text: &str) -> ReaderWindow {
+pub(crate) fn open_message_file(inbox: &Inbox, text: &str) -> ReaderWindow {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("message.eml");
     std::fs::write(&path, text).unwrap();

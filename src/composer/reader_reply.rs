@@ -88,12 +88,14 @@ pub(crate) fn open_reply(message: i64) -> Option<OpenReply> {
         let host = session.host()?;
         let ui = host.ui();
         Some(match session.under.borrow().as_ref() {
-            Some(under) => OpenReply::Under {
+            // The same file may be open in two windows, and the reply is
+            // written under the message in one of them.
+            Some(under) if under.answers == message => OpenReply::Under {
                 text: under.text.clone(),
                 all: session.intent.borrow().mode == "reply_all",
                 sending: ui.get_sending() || session.reply_step.get() == Some(ReplyStep::Send),
             },
-            None => OpenReply::Composer(ui.get_body().into()),
+            _ => OpenReply::Composer(ui.get_body().into()),
         })
     })
     .flatten()
@@ -218,14 +220,24 @@ impl Composers {
     }
 
     /// The composer open with a reply to `message`: the one written under it
-    /// first.
+    /// first. No account has a message from a file, so its Message-ID says
+    /// which one a reply answers, or its number where it has none.
     fn reply_to(&self, message: i64) -> Option<Rc<ComposeSession>> {
         self.under(message).or_else(|| {
+            let file = (message < 0)
+                .then(|| self.core()?.file_core().saved_message(message))
+                .flatten();
+            let header = file.as_ref().and_then(|file| file.message_id.as_deref());
             let sessions = self.sessions.borrow();
             let answers = |session: &&Rc<ComposeSession>| {
                 let intent = session.intent.borrow();
+                let answered = intent.in_reply_to_message_id.or(intent.answered_file);
+                let named = intent.in_reply_to_header.as_deref();
                 !session.disposed.get()
-                    && intent.in_reply_to_message_id == Some(message)
+                    && (answered == Some(message)
+                        || intent.in_reply_to_message_id.is_none()
+                            && header.is_some()
+                            && named.map(|named| named.trim_matches(['<', '>'])) == header)
                     && matches!(intent.mode.as_str(), "reply" | "reply_all")
             };
             sessions.iter().find(answers).cloned()

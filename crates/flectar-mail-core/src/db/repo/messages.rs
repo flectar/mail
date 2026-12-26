@@ -287,6 +287,31 @@ pub fn draft_answering(conn: &Connection, id: i64) -> Result<Option<(i64, String
         .optional()?)
 }
 
+/// The newest draft written here that answers the message with Message-ID
+/// `header`, which isn't stored, and how its text starts: one that is neither
+/// in Trash nor waiting to be sent.
+pub fn draft_answering_header(conn: &Connection, header: &str) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT m.id, m.snippet
+               FROM drafts_meta d
+              CROSS JOIN messages m ON m.id = d.message_id
+              WHERE d.mode IN ('reply', 'reply_all')
+                AND d.in_reply_to_message_id IS NULL
+                AND d.in_reply_to_header = ?1
+                AND m.is_draft = 1
+                AND NOT EXISTS (SELECT 1 FROM folders f
+                                 WHERE f.id = m.folder_id AND f.role IN ('trash', 'spam'))
+                AND NOT EXISTS (SELECT 1 FROM pending_actions pa
+                                 WHERE pa.message_id = m.id AND pa.kind = 'send'
+                                   AND pa.state IN ('pending', 'inflight'))
+              ORDER BY m.date DESC, m.id DESC
+              LIMIT 1",
+        )?
+        .query_row(params![header], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?)
+}
+
 /// The References and In-Reply-To of a reply to stored message `parent_id`:
 /// what the parent references, in its order, then its Message-ID (RFC 5322
 /// section 3.6.4). Mail stored before that order was kept lists its
@@ -3100,6 +3125,33 @@ mod tests {
             .unwrap();
         assert_eq!(answer(), Some((97, "On its way".into())));
         assert_eq!(draft_answering(&conn, 93).unwrap(), None);
+    }
+
+    #[test]
+    fn a_message_that_is_not_stored_is_answered_by_the_newest_draft_that_names_it() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id,account_id,path,role)
+             VALUES (91,1,'My drafts','drafts'), (92,1,'My trash','trash');
+             INSERT INTO threads (id,account_id,subject_norm) VALUES (9,1,'plan');
+             INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_draft,snippet)
+             VALUES (93,1,9,91,93,'Re: Plan','me@test.dev',2,1,'Older'),
+                    (94,1,9,91,94,'Re: Plan','me@test.dev',3,1,'Newer'),
+                    (95,1,9,91,95,'Re: Plan','me@test.dev',4,1,'To another one'),
+                    (96,1,9,92,96,'Re: Plan','me@test.dev',5,1,'Deleted'),
+                    (97,1,9,91,97,'Re: Plan','me@test.dev',6,1,'On its way');
+             INSERT INTO drafts_meta (message_id,mode,in_reply_to_header)
+             VALUES (93,'reply','plan@mail.test'), (94,'reply_all','plan@mail.test'),
+                    (95,'reply','other@mail.test'), (96,'reply','plan@mail.test'),
+                    (97,'reply','plan@mail.test');
+             INSERT INTO pending_actions (account_id,message_id,kind,payload,state,created_at)
+             VALUES (1,97,'send','{}','pending',1);",
+        )
+        .unwrap();
+        let answer = |header| draft_answering_header(&conn, header).unwrap();
+        assert_eq!(answer("plan@mail.test"), Some((94, "Newer".into())));
+        assert_eq!(answer("none@mail.test"), None);
     }
 
     /// A reply left in Drafts on another device comes with its headers alone.

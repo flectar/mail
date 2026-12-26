@@ -9,6 +9,9 @@ pub(super) struct ComposeIntent {
     pub in_reply_to_message_id: Option<i64>,
     /// The Message-ID a reply answers when that message is not stored here.
     pub in_reply_to_header: Option<String>,
+    /// The number of the message from a file that a reply answers, which says
+    /// nothing once that file is closed.
+    pub answered_file: Option<i64>,
     pub draft_id: Option<i64>,
 }
 
@@ -18,6 +21,7 @@ impl Default for ComposeIntent {
             mode: "new".to_owned(),
             in_reply_to_message_id: None,
             in_reply_to_header: None,
+            answered_file: None,
             draft_id: None,
         }
     }
@@ -151,6 +155,7 @@ pub(super) fn prepare_message_compose(
                 mode: "forward".to_owned(),
                 in_reply_to_message_id: None,
                 in_reply_to_header: None,
+                answered_file: None,
                 draft_id: None,
             },
             plain_original: source.html_body.is_none(),
@@ -186,6 +191,7 @@ pub(super) fn prepare_message_compose(
             mode: action.to_owned(),
             in_reply_to_message_id: (!source.from_file).then_some(source.message_id),
             in_reply_to_header: source.header_id.clone(),
+            answered_file: source.from_file.then_some(source.message_id),
             draft_id: None,
         },
         plain_original: source.html_body.is_none(),

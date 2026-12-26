@@ -131,6 +131,7 @@ impl Composers {
             mode: "forward".to_owned(),
             in_reply_to_message_id: None,
             in_reply_to_header: None,
+            answered_file: None,
             draft_id: None,
         };
         session.show("forward", Some(sender_email));

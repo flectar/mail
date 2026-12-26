@@ -9247,10 +9247,18 @@ impl Core {
     }
 
     /// The newest draft that answers message `message_id`, and how its text starts, unless
-    /// it is on its way out.
+    /// it is on its way out. One that answers a message opened from a file names its
+    /// Message-ID.
     pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>> {
+        let file = self.saved_message(message_id);
         self.db
-            .read(move |conn| repo::messages::draft_answering(conn, message_id))
+            .read(move |conn| match file {
+                Some(file) => match file.message_id.as_deref().and_then(reply_header) {
+                    Some(header) => repo::messages::draft_answering_header(conn, &header),
+                    None => Ok(None),
+                },
+                None => repo::messages::draft_answering(conn, message_id),
+            })
             .await
     }
 
