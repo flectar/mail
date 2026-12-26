@@ -170,6 +170,24 @@ impl Reading {
             .unwrap()
     }
 
+    /// Message 1 as it's quoted, with `html`.
+    fn whole(&self, html: &str) -> ComposeSource {
+        let core = &self.inbox.core;
+        let stored = self.inbox.runtime.block_on(core.stored_compose_source(1));
+        ComposeSource {
+            html_body: Some(html.to_owned()),
+            ..stored.unwrap().source
+        }
+    }
+
+    /// The HTML of each message on its way.
+    fn sent_html(&self) -> Vec<String> {
+        self.rows(
+            "SELECT b.html_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
+              WHERE a.kind = 'send'",
+        )
+    }
+
     /// The text of each message on its way.
     fn sent(&self) -> Vec<String> {
         self.rows(
@@ -437,9 +455,25 @@ fn a_reply_under_a_message_is_checked_sent_and_can_be_taken_back() {
     preferences
         .preferences()
         .set_composer_preferences_ready(false);
-    session.reply_step.set(Some(ReplyStep::Send));
+    // They may still come.
+    session.preferences_loading.set(true);
+    reading.field().invoke_send();
+    assert!(session.is_under_message() && reading.field().get_sending());
+    // They don't.
+    session.preferences_loading.set(false);
     session.take_reply_step();
     assert!(session.is_in_app() && !main.get_sending());
+    session.dispose();
+
+    // Nor do they when Send comes later.
+    reading.turn();
+    reading.until(|| !reading.field().get_continues());
+    reading.type_in("Where?");
+    let session = reading.session();
+    let host = session.host().unwrap();
+    host.preferences().set_composer_preferences_ready(false);
+    reading.field().invoke_send();
+    assert!(!session.is_under_message());
 }
 
 /// The server never said whether it took the reply (#1621).
@@ -622,12 +656,29 @@ fn what_is_typed_after_the_message_went_away_answers_no_other() {
     assert_eq!(host.ui().get_subject(), "Re: Lunch on Friday");
 }
 
+/// All that was written is one unfinished word, as a sentence in Japanese is.
+#[test]
+fn an_unfinished_word_begins_the_reply_to_the_message_that_goes_away() {
+    let reading = reading();
+    let keys = Keys::main(&reading.inbox.app);
+    keys.focus();
+    keys.compose("안녕");
+    assert!(reading.sessions().is_empty());
+    reading.show(2);
+    assert_eq!(reading.field().get_written(), "");
+    reading.until(|| !reading.drafts().is_empty() && reading.sessions().is_empty());
+    let drafts = reading.drafts();
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].starts_with("안녕"), "{drafts:?}");
+    let answered = "SELECT CAST(in_reply_to_message_id AS TEXT) FROM drafts_meta";
+    assert_eq!(reading.rows(answered), ["1"]);
+}
+
 /// Another message was chosen, and the reader still shows the one before it.
 #[test]
-fn a_letter_waits_until_the_reader_settles_on_its_message() {
+fn a_letter_answers_the_message_it_was_written_under() {
     let reading = reading();
     let state = &reading.inbox.state;
-    let first = state.borrow().selected_id;
     let row = {
         let state = state.borrow();
         let mut rows = state.messages.iter();
@@ -635,20 +686,12 @@ fn a_letter_waits_until_the_reader_settles_on_its_message() {
     };
     state.borrow_mut().selected_id = Some(row);
     reading.type_in("Yes");
-    assert!(reading.sessions().is_empty());
     assert_eq!(reading.field().get_written(), "Yes");
-
-    // The message is the chosen one again.
-    state.borrow_mut().selected_id = first;
-    let main = reader_host::ReaderRef::main(&reading.inbox.app);
-    let shown = reader_host::shown_message(state, ReaderKey::Main).unwrap();
-    crate::quick_reply::project(&main, &shown);
-    assert_eq!(reading.field().get_written(), "Yes");
-    let host = reading.session().host().unwrap();
+    let sessions = reading.sessions();
+    assert_eq!(sessions.len(), 1);
+    let host = sessions[0].host().unwrap();
+    assert_eq!(host.ui().get_subject(), "Re: Quarterly plan");
     assert_eq!(host.ui().get_to(), "sender@example.test");
-
-    // A reply that is there takes the letter, whatever is chosen next.
-    state.borrow_mut().selected_id = Some(row);
     reading.type_in("Yes, please.");
     assert!(host.ui().get_body().starts_with("Yes, please."));
     assert_eq!(reading.sessions().len(), 1);
@@ -838,8 +881,8 @@ fn a_reply_waits_for_its_originals_pictures_only_when_it_leaves() {
     );
     reading.type_in("Nice.");
     let session = reading.session();
-    let (fetched, images) = tokio::sync::oneshot::channel();
-    *session.quoted_images.borrow_mut() = Some(images);
+    let (fetched, original) = tokio::sync::oneshot::channel();
+    *session.original_coming.borrow_mut() = Some(original);
     reading.type_in("Nice picture.");
     reading.field().invoke_send();
     reading.turn();
@@ -850,18 +893,121 @@ fn a_reply_waits_for_its_originals_pictures_only_when_it_leaves() {
     assert_eq!(reading.field().get_written(), "Nice picture.");
 
     fetched
-        .send(Some("<p>Quarterly plan, whole</p>".into()))
+        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
         .unwrap();
-    session.take_images();
+    session.take_original();
     session.take_reply_step();
     reading.until(|| reading.sessions().is_empty());
-    let sent = reading.rows(
-        "SELECT b.html_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
-          WHERE a.kind = 'send'",
-    );
+    let sent = reading.sent_html();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].contains("Quarterly plan, whole"), "{sent:?}");
     assert!(sent[0].contains("Nice picture."), "{sent:?}");
+}
+
+/// Someone pressed Send, and quits while it still waits.
+#[test]
+fn a_reply_that_waits_in_send_goes_out_when_the_app_ends() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT OR REPLACE INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,'Look','<p>Look</p>')",
+    );
+    reading.type_in("Nice picture.");
+    let session = reading.session();
+    let (fetched, original) = tokio::sync::oneshot::channel();
+    *session.original_coming.borrow_mut() = Some(original);
+    reading.field().invoke_send();
+    assert!(reading.sent().is_empty());
+    fetched
+        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
+        .unwrap();
+    save_open_messages();
+    assert!(reading.sessions().is_empty());
+    let sent = reading.sent_html();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("Quarterly plan, whole"), "{sent:?}");
+    let left = "SELECT subject FROM messages WHERE is_draft = 1
+                 AND id NOT IN (SELECT message_id FROM pending_actions WHERE kind = 'send')";
+    assert!(reading.rows(left).is_empty());
+}
+
+/// The pictures can't be fetched, as the account isn't reachable.
+#[test]
+fn a_reply_goes_out_without_pictures_that_do_not_come() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT OR REPLACE INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,'Look','<p>Look here</p><img src=\"cid:photo\">');
+         INSERT INTO attachments (message_id,part_id,content_id,filename,mime_type,size,is_inline)
+         VALUES (1,'2','photo','photo.png','image/png',9,1);",
+    );
+    reading.type_in("Nice picture.");
+    assert!(reading.sessions()[0].original_coming.borrow().is_some());
+    reading.session();
+    reading.field().invoke_send();
+    reading.until(|| reading.sessions().is_empty());
+    let sent = reading.sent_html();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("Look here"), "{sent:?}");
+    assert!(sent[0].contains("Nice picture."), "{sent:?}");
+}
+
+/// Someone answers while the message still loads: only its preview is here,
+/// and not where its replies go.
+fn answer_a_message_whose_text_comes_later(below: bool) {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "UPDATE messages SET body_state = 'none', snippet = 'The start' WHERE id = 1",
+    );
+    let core = reading.inbox.core.file_core();
+    reading
+        .inbox
+        .runtime
+        .block_on(core.set_account_reply_below_quote(1, below))
+        .unwrap();
+    reading.type_in("Yes, please.");
+    let session = reading.session();
+    let host = session.host().unwrap();
+    let quoted = || format!("{}\n{}", host.ui().get_body(), host.ui().get_quote_text());
+    assert_eq!(session.own_text_at.get() > 0, below);
+    assert!(quoted().contains("The start"));
+    assert_eq!(host.ui().get_to(), "sender@example.test");
+
+    let whole = ComposeSource {
+        text_body: "All of the plan".into(),
+        reply_to: vec![flectar_mail_core::models::Address {
+            name: None,
+            email: "sales@example.test".into(),
+        }],
+        ..reading.whole("<p>All of the plan</p>")
+    };
+    let (fetched, original) = tokio::sync::oneshot::channel();
+    fetched.send(Some(whole)).unwrap();
+    *session.original_coming.borrow_mut() = Some(original);
+    session.take_original();
+    assert!(quoted().contains("All of the plan"), "{}", quoted());
+    assert!(!quoted().contains("The start"), "{}", quoted());
+    assert_eq!(host.ui().get_to(), "sales@example.test");
+    crate::quick_reply::show_replies();
+    assert_eq!(reading.field().get_to(), "sales@example.test");
+    // What is written goes on in its place.
+    assert_eq!(reading.field().get_written(), "Yes, please.");
+    reading.type_in("Yes, please do.");
+    assert_eq!(host.ui().get_body().matches("Yes, please").count(), 1);
+    assert!(host.ui().get_body().contains("Yes, please do."));
+}
+
+#[test]
+fn a_reply_quotes_the_text_that_comes_after_its_first_letter() {
+    answer_a_message_whose_text_comes_later(false);
+}
+
+#[test]
+fn a_reply_below_the_original_quotes_the_text_that_comes_later() {
+    answer_a_message_whose_text_comes_later(true);
 }
 
 /// The message as this device has it says what is still to be fetched.

@@ -40,7 +40,7 @@ pub(crate) const REPEATED_END_WAIT: Duration = Duration::from_millis(20);
 
 /// How long opening a reply or forward waits for the original's own images
 /// to download, so they go along with it; the thread's copy serves after.
-const COMPOSE_IMAGES_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const COMPOSE_IMAGES_WAIT: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 #[derive(serde::Deserialize)]
@@ -2372,20 +2372,24 @@ impl CoreMailSource {
         })
     }
 
-    /// The HTML of message `message_id` for a reply to quote, with its images
-    /// fetched as [`Self::load_compose_source`] fetches them. `None` when that
-    /// takes too long or fails.
-    pub async fn html_with_images(&self, message_id: i64) -> Option<String> {
-        let fetched = tokio::time::timeout(
-            COMPOSE_IMAGES_WAIT,
-            self.core.get_body_for_compose(message_id),
-        );
-        fetched
+    /// Message `message_id` to reply to with its whole text and its images,
+    /// once they are fetched, for as long as that takes. `None` when its text
+    /// can't be had.
+    pub async fn whole_compose_source(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<ComposeSource>, String> {
+        let whole = self
+            .core
+            .get_whole_body_for_compose(message_id)
             .await
-            .ok()?
-            .ok()?
-            .html_body
-            .filter(|html| !html.trim().is_empty())
+            .map_err(|error| error.to_string())?;
+        let Some(whole) = whole else {
+            return Ok(None);
+        };
+        let mut source = self.stored_compose_source(message_id).await?.source;
+        source.html_body = whole.html_body.filter(|html| !html.trim().is_empty());
+        Ok(Some(source))
     }
 
     /// The messages of `target` to forward as attachments, with their subjects.
