@@ -1,6 +1,7 @@
 import { ActivitySpinner } from "activity-spinner.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { AppIcon } from "../app-icon.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 // Phones on Android, iOS and HarmonyOS refresh lists by pulling them down,
 // so their toolbars need no refresh button. It gives way to an item at the
@@ -43,6 +44,8 @@ export component PullToRefresh inherits Rectangle {
     // Where the finger was when the pull took over from the list.
     private property <length> start-y: 0px;
     private property <length> finger: 0px;
+    // Whether the finger has felt that letting go refreshes.
+    private property <bool> felt: false;
     // Let go past the trigger: the spinner waits for the refresh to end.
     private property <bool> waiting: false;
 
@@ -67,8 +70,13 @@ export component PullToRefresh inherits Rectangle {
             if !root.pulling {
                 root.pulling = true;
                 root.start-y = self.current-position.y;
+                TouchFeedback.begun();
             }
             root.finger = max(0px, self.current-position.y - root.start-y);
+            if root.felt != (root.travel >= root.trigger) {
+                root.felt = !root.felt;
+                TouchFeedback.armed(root.felt);
+            }
         }
         swiped => {
             if root.pulling && root.travel >= root.trigger {
@@ -79,10 +87,12 @@ export component PullToRefresh inherits Rectangle {
             }
             root.pulling = false;
             root.finger = 0px;
+            root.felt = false;
         }
         cancelled => {
             root.pulling = false;
             root.finger = 0px;
+            root.felt = false;
         }
 
         Rectangle {
