@@ -115,32 +115,84 @@ impl EmailAppearance {
         }
     }
 
-    fn foreground(self, color: Color, background: Backdrop) -> Color {
+    /// The color text written in `color` shows in on `background`, which the
+    /// sender drew as `authored`.
+    fn foreground(
+        self,
+        color: Color,
+        background: Backdrop,
+        authored: Backdrop,
+        large: bool,
+    ) -> Color {
         if color.components[3] == 0.0 || background.image {
             return color;
         }
-        let mut candidate = color;
-        // Keep authored white labels on colored buttons and native dark text
-        // over images. Neutral prose on the reading surface uses the palette.
-        if neutral(color)
-            && ((neutral(background.low) && neutral(background.high))
-                || (same_color(background.low, self.canvas())
-                    && same_color(background.high, self.canvas())))
-        {
+        if neutral(color) {
             let l = luminance(color);
-            if (self.dark && l < 0.45) || (!self.dark && l < 0.18) {
-                candidate = self.foreground.with_alpha(color.components[3]);
+            // Neutral prose on the reading surface uses the palette. So does
+            // text whose background moved past it, such as black on a yellow
+            // that is dark now: no shade the sender chose is left to keep.
+            // Authored white labels on colored buttons still read, and stay.
+            // Text drawn nearly in the color behind it gets no more notice.
+            let darkest_kept = if self.dark { 0.45 } else { 0.18 };
+            let prose = l < darkest_kept
+                && self.reading_surface(background.low)
+                && self.reading_surface(background.high);
+            if prose
+                || (background.contrast(color) < READABLE
+                    && authored.contrast(color) >= SEEN
+                    && authored.is_darker_than(color) != background.suits_light_text())
+            {
+                let mut text = self.foreground.with_alpha(color.components[3]);
                 if self.dark && l > 0.08 {
-                    candidate = mix(candidate, background.low, 0.2);
+                    text = mix(text, background.low, 0.2);
                 }
+                if large && background.contrast(text) >= READABLE_LARGE {
+                    return text;
+                }
+                return ensure_contrast(text, background, READABLE);
             }
-        } else if same_color(color, Color::from_rgb8(9, 105, 218)) {
-            candidate = self.link.with_alpha(color.components[3]);
         }
-        // Leave a margin above WCAG AA's 4.5:1 threshold for CSS serialization
-        // and the renderer's conversion to eight-bit color channels.
-        ensure_contrast(candidate, background, 4.55)
+        let candidate = if same_color(color, Color::from_rgb8(9, 105, 218)) {
+            self.link.with_alpha(color.components[3])
+        } else {
+            color
+        };
+        ensure_contrast(candidate, background, READABLE)
     }
+
+    /// Whether `surface` has no hue of its own. A theme's background may have
+    /// one, and the surfaces adapted to it share it.
+    fn reading_surface(self, surface: Color) -> bool {
+        let canvas = self.canvas();
+        neutral(surface)
+            || (!neutral(canvas) && {
+                let [r, g, b, _] = surface.components;
+                let [canvas_r, canvas_g, canvas_b, _] = canvas.components;
+                neutral(Color::new([r - canvas_r, g - canvas_g, b - canvas_b, 1.0]))
+            })
+    }
+}
+
+/// The contrast WCAG 2.2 asks of text in 1.4.3, 4.5:1 and 3:1 for large text,
+/// with a margin for CSS serialization and the renderer's conversion to
+/// eight-bit color channels.
+const READABLE: f32 = 4.55;
+const READABLE_LARGE: f32 = 3.05;
+/// Text with less contrast than this is hidden by its sender rather than shown.
+const SEEN: f32 = 1.5;
+
+/// Whether WCAG counts text as large, which is from 18 points, or from 14
+/// points in bold. A CSS pixel is three quarters of a point.
+fn large_text(pixels: f32, weight: f32) -> bool {
+    let points = pixels * 0.75;
+    points >= 18.0 || (points >= 14.0 && weight >= 700.0)
+}
+
+/// A color of a gradient, as the sender wrote it and as it shows.
+struct Stop {
+    authored: Color,
+    shown: Color,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +217,28 @@ impl Backdrop {
             high: composite(color, self.high),
             image: self.image && color.components[3] < 1.0,
         }
+    }
+
+    /// This surface under a gradient of `stops`.
+    fn under(self, stops: impl Iterator<Item = Color>) -> Self {
+        let mut stops: Vec<_> = stops.map(|stop| composite(stop, self.low)).collect();
+        stops.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
+        match stops[..] {
+            [] => self,
+            [low, ..] => Self {
+                low,
+                high: stops[stops.len() - 1],
+                ..self
+            },
+        }
+    }
+
+    fn is_darker_than(self, color: Color) -> bool {
+        luminance(color) > (luminance(self.low) + luminance(self.high)) / 2.0
+    }
+
+    fn suits_light_text(self) -> bool {
+        self.contrast(Color::WHITE) >= self.contrast(Color::BLACK)
     }
 
     fn contrast(self, color: Color) -> f32 {
@@ -327,15 +401,8 @@ impl AppearanceDocument {
                     backdrop.image = true;
                 }
                 authored_backdrop.image |= url_image || !stops.is_empty();
-                if !stops.is_empty() && !url_image {
-                    let mut composed: Vec<_> = stops
-                        .into_iter()
-                        .map(|c| composite(c, backdrop.low))
-                        .collect();
-                    composed.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
-                    backdrop.low = composed[0];
-                    backdrop.high = *composed.last().unwrap();
-                }
+                authored_backdrop = authored_backdrop.under(stops.iter().map(|stop| stop.authored));
+                backdrop = backdrop.under(stops.iter().map(|stop| stop.shown));
                 let authored_fg = foreground.as_color_color();
                 let mapped_fg = if !authored_backdrop.image
                     && same_color(authored_fg.with_alpha(1.0), authored_backdrop.low)
@@ -345,7 +412,13 @@ impl AppearanceDocument {
                     // colors to conceal their preview padding.
                     backdrop.low.with_alpha(authored_fg.components[3])
                 } else {
-                    self.colors.foreground(authored_fg, backdrop)
+                    let font = style.get_font();
+                    let large = large_text(
+                        font.clone_font_size().computed_size().px(),
+                        font.clone_font_weight().value(),
+                    );
+                    self.colors
+                        .foreground(authored_fg, backdrop, authored_backdrop, large)
                 };
                 let color = TextColor {
                     style: style.get_inherited_text(),
@@ -428,7 +501,7 @@ impl AppearanceDocument {
         colors
     }
 
-    fn images(&self, images: &[Image], current: &AbsoluteColor) -> (Option<String>, Vec<Color>) {
+    fn images(&self, images: &[Image], current: &AbsoluteColor) -> (Option<String>, Vec<Stop>) {
         let mut mapped = images.to_vec();
         let mut changed = false;
         let mut stops = Vec::new();
@@ -464,7 +537,7 @@ impl AppearanceDocument {
         item: &mut GenericGradientItem<GenericColor<style::values::computed::Percentage>, T>,
         current: &AbsoluteColor,
         changed: &mut bool,
-        stops: &mut Vec<Color>,
+        stops: &mut Vec<Stop>,
     ) {
         let color = match item {
             GenericGradientItem::SimpleColorStop(color)
@@ -473,7 +546,10 @@ impl AppearanceDocument {
         };
         let original = color.resolve_to_absolute(current).as_color_color();
         let mapped = self.colors.background(original);
-        stops.push(mapped);
+        stops.push(Stop {
+            authored: original,
+            shown: mapped,
+        });
         if mapped != original || !color.is_absolute() {
             let [r, g, b, a] = mapped.components;
             *color = GenericColor::Absolute(AbsoluteColor::new(ColorSpace::Srgb, r, g, b, a));
