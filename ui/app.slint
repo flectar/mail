@@ -36,7 +36,8 @@ export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
 export { Diagnostics } from "diagnostics.slint";
-export { MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+export { DigitKey, LabelKeys } from "label-keys.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -4005,6 +4006,10 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "unstar" ? @tr("Remove stars from selected mail?")
             : WholeListUi.action == "copy" ? @tr("Copy selected mail to {}?", WholeListUi.destination)
             : WholeListUi.action == "label" ? @tr("Add the label {} to selected mail?", WholeListUi.destination)
+            : WholeListUi.action == "labels" ? @tr("Add the labels {} to selected mail?", WholeListUi.destination)
+            : WholeListUi.action == "unlabel" ? @tr("Remove the label {} from selected mail?", WholeListUi.destination)
+            : WholeListUi.action == "unlabels" ? @tr("Remove the labels {} from selected mail?", WholeListUi.destination)
+            : WholeListUi.action == "unlabel_all" ? @tr("Remove all labels from selected mail?")
             : @tr("Move selected mail to {}?", WholeListUi.destination);
         subject: "";
         description: WholeListUi.narrowed
@@ -4025,6 +4030,8 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "unstar" ? @tr("Remove stars")
             : WholeListUi.action == "copy" ? @tr("Copy")
             : WholeListUi.action == "label" ? @tr("Add label")
+            : WholeListUi.action == "labels" ? @tr("Add")
+            : WholeListUi.action == "unlabel" || WholeListUi.action == "unlabels" || WholeListUi.action == "unlabel_all" ? @tr("Remove")
             : @tr("Move");
         destructive: WholeListUi.action == "delete_permanently";
         safe-default: !WholeListUi.undoable;
@@ -4035,7 +4042,8 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "mark_unread" ? Icons.mail
             : WholeListUi.action == "star" || WholeListUi.action == "unstar" ? Icons.star
             : WholeListUi.action == "copy" ? Icons.copy
-            : WholeListUi.action == "label" ? Icons.tag-filled
+            : WholeListUi.action == "label" || WholeListUi.action == "labels" || WholeListUi.action == "unlabel"
+                || WholeListUi.action == "unlabels" || WholeListUi.action == "unlabel_all" ? Icons.tag-filled
             : Icons.folder-move;
         dialog-border-color: root.border;
         title-color: root.title-color;
