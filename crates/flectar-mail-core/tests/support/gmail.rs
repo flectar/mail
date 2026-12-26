@@ -79,6 +79,8 @@ pub struct Gmail {
     /// Gmail changes no labels, and answers each request to with this status:
     /// 400 as for a change it refuses, or that of a server error.
     pub refusing: Option<u16>,
+    /// Gmail takes no draft, and answers each with 400.
+    pub refusing_drafts: bool,
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
@@ -309,6 +311,12 @@ impl Gmail {
         }
         if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
             return missing;
+        }
+        if draft_write && self.refusing_drafts {
+            return (
+                400,
+                json!({"error": {"code": 400, "message": "Invalid draft"}}),
+            );
         }
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");

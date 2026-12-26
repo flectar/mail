@@ -719,6 +719,109 @@ pub fn set_jmap_remote(
     Ok(())
 }
 
+/// Keep a draft whose text is only here, though the server no longer has the
+/// message it was a version of: it becomes a draft of this device, beside
+/// what replaced that message there. Returns whether the draft stays.
+pub fn keep_unsaved(conn: &Connection, id: i64) -> Result<bool> {
+    // What replaced it: the sent message comes first.
+    let other: Option<bool> = conn
+        .query_row(
+            "SELECT o.is_draft FROM messages m
+             JOIN messages o ON o.account_id = m.account_id
+               AND o.message_id = m.message_id AND o.id <> m.id
+             WHERE m.id = ?1 ORDER BY o.is_draft LIMIT 1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match other {
+        Some(is_draft) => part_unsaved(conn, id, !is_draft),
+        None if stays_unsaved(conn, id)? => {
+            forget_gmail_remote(conn, id)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// [`keep_unsaved`] when another message has the draft's Message-ID, or is
+/// about to be stored with it. The draft gets a new one, or it would count as
+/// sent once the other is. `went_out` tells that the other is no draft: when
+/// the draft's last try was a send, that is the message it sent.
+pub fn part_unsaved(conn: &Connection, id: i64, went_out: bool) -> Result<bool> {
+    if !stays_unsaved(conn, id)? {
+        return Ok(false);
+    }
+    let sending: bool = conn.query_row(
+        "SELECT kind = 'send' AND state = 'failed' FROM pending_actions
+         WHERE message_id = ?1 AND kind IN ('save_draft', 'send')
+         ORDER BY id DESC LIMIT 1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if went_out && sending {
+        return Ok(false);
+    }
+    set_apart(conn, id)?;
+    Ok(true)
+}
+
+/// Make a draft one of its own beside the one Gmail has: it forgets which of
+/// Gmail's messages it was, and gets a new Message-ID.
+pub fn set_apart(conn: &Connection, id: i64) -> Result<()> {
+    forget_gmail_remote(conn, id)?;
+    let (account_id, old): (i64, Option<String>) = conn.query_row(
+        "SELECT account_id, message_id FROM messages WHERE id = ?1",
+        params![id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let domain = old
+        .rsplit_once('@')
+        .map_or("localhost", |(_, domain)| domain);
+    let new: String = conn.query_row(
+        "UPDATE messages SET message_id = printf('%s@%s', lower(hex(randomblob(16))), ?2)
+         WHERE id = ?1 RETURNING message_id",
+        params![id, domain],
+        |row| row.get(0),
+    )?;
+    // Its reply reminder stays with it. The other devices know its failed
+    // send by the Message-ID that is the other message's now.
+    conn.execute(
+        "UPDATE reply_reminders SET message_id = ?3 WHERE account_id = ?1 AND message_id = ?2",
+        params![account_id, old, new],
+    )?;
+    conn.execute(
+        "UPDATE synced_sends SET action_id = NULL
+         WHERE action_id IN (SELECT id FROM pending_actions
+                             WHERE message_id = ?1 AND kind = 'send')",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Whether the text of a draft is only here, and the user's. An agent's gives
+/// way to what the user did to its draft in another app.
+fn stays_unsaved(conn: &Connection, id: i64) -> Result<bool> {
+    let agents: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    Ok(!agents && super::actions::text_is_only_here(conn, id)?)
+}
+
+/// Forget which of Gmail's messages a draft was.
+fn forget_gmail_remote(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET gm_msgid = NULL, gmail_draft_id = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Forget the Email of a message the server no longer has.
 pub fn forget_jmap_remote(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
@@ -5297,5 +5400,90 @@ mod tests {
         msg.folder_id = 2;
         let next_id = insert(&c, &msg, thread_id).unwrap();
         assert!(next_id > deleted_id, "expected {next_id} > {deleted_id}");
+    }
+
+    /// Draft 1 of Gmail, whose last action, `kind`, failed for good after it
+    /// stopped or was its save. Another message has its Message-ID.
+    fn unsaved_beside(kind: &str, other_is_draft: bool) -> Connection {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'gmail';
+             INSERT INTO threads (id, account_id, subject_norm) VALUES (7, 1, 'plans');
+             INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
+                 gmail_draft_id, message_id, subject, date, is_draft, body_state)
+               VALUES (1, 7, 1, 1, 'M1', 'D', 'plans@test.dev', 'Plans', 1, 1, 'cached'),
+                      (2, 7, 1, 1, 'M2', NULL, 'plans@test.dev', 'Plans', 2, 1, 'none');",
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE messages SET is_draft = ?1 WHERE id = 2",
+            [other_is_draft],
+        )
+        .unwrap();
+        let save = super::super::actions::queue_save(&c, 1, 1, Some(7), None).unwrap();
+        let state = if kind == "send" {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        super::super::actions::set_state(&c, save, state, None).unwrap();
+        if kind == "send" {
+            let payload = serde_json::json!({ "draftId": 1 });
+            let send =
+                super::super::actions::enqueue(&c, 1, kind, Some(1), Some(7), &payload, None)
+                    .unwrap();
+            super::super::actions::set_state(&c, send, "failed", None).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn a_text_that_is_only_here_stays_beside_what_replaced_it() {
+        for (kind, other_is_draft, stays) in [
+            ("save_draft", true, true),
+            ("send", true, true),
+            ("save_draft", false, true),
+            // Its own send, which went out after all.
+            ("send", false, false),
+        ] {
+            let c = unsaved_beside(kind, other_is_draft);
+            super::super::reply_reminders::set(&c, 1, "plans@test.dev", 9_000).unwrap();
+            assert_eq!(keep_unsaved(&c, 1).unwrap(), stays, "{kind}");
+            let (gm_msgid, draft_id, message_id): (Option<String>, Option<String>, String) = c
+                .query_row(
+                    "SELECT gm_msgid, gmail_draft_id, message_id FROM messages WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!((gm_msgid.is_none(), draft_id.is_none()), (stays, stays));
+            // With the same Message-ID, it would count as sent with the other.
+            assert_eq!(message_id != "plans@test.dev", stays);
+            assert!(message_id.ends_with("@test.dev"));
+            let reminds_of: String = c
+                .query_row("SELECT message_id FROM reply_reminders", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(reminds_of, message_id);
+        }
+    }
+
+    #[test]
+    fn an_agents_text_gives_way_to_what_the_user_wrote() {
+        let c = unsaved_beside("save_draft", true);
+        super::super::agent_drafts::record(&c, 1, "Test agent").unwrap();
+        assert!(!keep_unsaved(&c, 1).unwrap());
+    }
+
+    #[test]
+    fn a_draft_alone_with_its_message_id_keeps_it() {
+        let c = unsaved_beside("save_draft", true);
+        delete(&c, 2).unwrap();
+        assert!(keep_unsaved(&c, 1).unwrap());
+        let row = get_row(&c, 1).unwrap().unwrap();
+        assert_eq!(row.message_id.as_deref(), Some("plans@test.dev"));
+        assert!(by_gm_msgid(&c, 1, "M1").unwrap().is_none());
     }
 }
