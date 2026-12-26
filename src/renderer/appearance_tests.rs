@@ -238,6 +238,7 @@ fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
       <p id="header" style="background:#111;color:#fff">White on black</p>
       <p id="gray" style="color:#9a9a9a">A soft gray</p>
       <h1 id="heading" style="background:#4b8bff;color:#fff;font-size:32px">Large</h1>
+      <h1 id="navy" style="color:#1a2b6c;font-size:32px">Large</h1>
       <p id="small" style="background:#4b8bff;color:#fff;font-size:16px">Small</p>
       <p id="faint" style="background:#f5f5f5;color:#fff">Hardly seen</p>
     </body>"##;
@@ -248,6 +249,9 @@ fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
     assert_eq!(text(&email, "#orange"), cream, "black on orange");
     // Black on this blue has 4.4:1, enough for large text only.
     assert_eq!(text(&email, "#title"), [0; 3], "large text");
+    // Navy has to change here, and gets as light as ordinary text.
+    let navy = contrast(colors(&email, "#navy").0, hex(background));
+    assert!((4.5..4.7).contains(&navy), "a navy heading: {navy}");
     let (shown, surface) = colors(&email, "#blue");
     assert!(contrast(shown, surface) >= 4.5);
     let [r, g, b] = text(&email, "#blue");
