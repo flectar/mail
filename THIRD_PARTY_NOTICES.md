@@ -163,7 +163,7 @@ The composer uses [cosmic-text](https://github.com/pop-os/cosmic-text)
 patched library retains [LICENSE-MIT](crates/cosmic-text/LICENSE-MIT)
 and [LICENSE-APACHE](crates/cosmic-text/LICENSE-APACHE). The
 [patch notes](patches/cosmic-text/README.md) document the source checksum,
-paragraph direction and ligature changes, and removal conditions.
+paragraph direction, ligature and dependency changes, and removal conditions.
 
 ## fontique
 

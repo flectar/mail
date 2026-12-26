@@ -31,7 +31,11 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
 /// see the same faces, whichever fills the cache first.
 pub(crate) fn system_fonts() -> Database {
     let mut db = Database::new();
-    db.load_system_fonts();
+    // A phone names the few the composer needs. On iOS this would open them all.
+    let phone = crate::platform::composer_fonts();
+    if phone.is_none() {
+        db.load_system_fonts();
+    }
     // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
     // nothing; load the platform font directory explicitly. Without it the
     // composer falls back to the bundled UI font alone, which has no CJK
@@ -39,7 +43,7 @@ pub(crate) fn system_fonts() -> Database {
     if let Some(fonts) = crate::platform::email_fonts() {
         db.load_fonts_dir(fonts.dir);
     }
-    if let Some(fonts) = crate::platform::composer_fonts() {
+    if let Some(fonts) = phone {
         let han = HanLanguage::FALLBACK_ORDER
             .iter()
             .flat_map(|language| (fonts.han_families)(*language))
