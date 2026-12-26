@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
@@ -1689,18 +1689,61 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Whether the newest save of a draft failed for good or made way for a send,
-/// so that the server never got its text, but maybe from that send.
-pub fn newest_save_stopped(conn: &Connection, draft_id: i64) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT state IN ('cancelled', 'failed') FROM pending_actions
-             WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
-            params![draft_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
+/// Whether a message that went out with a draft's Message-ID may have an older
+/// text than the draft: the newest save of that waits, failed for good or made
+/// way for a send, or it made the draft anew (see [`note_made_anew`]).
+pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
+    let made_anew: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             AND json_extract(payload, '$.madeAnew') IS 1)",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    Ok(made_anew
+        || conn
+            .query_row(
+                "SELECT state <> 'done' FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
+                params![draft_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+}
+
+/// Note for the send of a draft that waits that the draft was gone from the
+/// server, and a save made it anew under the same Message-ID. It may have gone
+/// out as it was before, which the server's search doesn't show at once.
+pub fn note_made_anew(conn: &Connection, draft_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.madeAnew', json('true'))
+         WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')",
+        params![draft_id],
+    )?;
+    Ok(())
+}
+
+/// End the sends of a draft that wait or are on their way with `error`, unless
+/// the mail server took them.
+pub fn end_sends(conn: &Connection, draft_id: i64, error: &CoreError) -> Result<()> {
+    let sends = conn
+        .prepare(&format!(
+            "SELECT id FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+               AND NOT {SEND_TAKEN}"
+        ))?
+        .query_map(params![draft_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let said = error.to_string();
+    for send in sends {
+        if matches!(error, CoreError::SendUncertain(_)) {
+            fail_uncertain(conn, send, &said)?;
+        } else {
+            set_state(conn, send, "failed", Some(&said))?;
+        }
+    }
+    Ok(())
 }
 
 /// Note that the server no longer has the text of the draft, as if its newest

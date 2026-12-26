@@ -1031,6 +1031,91 @@ async fn a_send_that_checks_first_ends_when_the_draft_is_gone() {
     }
 }
 
+/// The same on a device that sends the draft for the one that scheduled it. The
+/// draft stays that device's.
+#[tokio::test]
+async fn a_send_for_another_device_that_checks_first_ends_too() {
+    for trashed in [true, false] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: Vec::from_iter(trashed.then(|| plans_draft("E1"))),
+            ..MockJmap::default()
+        })
+        .await;
+        let folder = "INSERT INTO folders (account_id, path, role, jmap_id)
+                      VALUES (?1, 'Trash', 'trash', 'trash-remote')";
+        run_sql(&ctx, folder, 1).await;
+        let place = match trashed {
+            true => draft_in("trash-remote"),
+            false => Value::Null,
+        };
+        put(&mock, "E1", place);
+        let payload = json!({
+            "scheduled": true, "checkFirst": true, "asIs": true, "jmapPreparedEmailId": "E1",
+        });
+        let send = send_of(&ctx, draft, payload).await;
+        run_due(&ctx, &config, &mock).await;
+        let (state, _, payload) = action(&ctx, send).await;
+        assert_eq!(state, "failed", "{trashed}");
+        assert_ne!(payload["uncertain"], json!(true), "{trashed}");
+        assert!(submitted(&mock).is_empty(), "{trashed}");
+        assert_eq!(here(&ctx).await, emails(&["E1"]), "{trashed}");
+        mock.task.abort();
+    }
+}
+
+/// Another device sends the draft as the server has it, while the draft is
+/// scheduled here and its newer text waits to go up. The send would take the
+/// older text for its own, so it ends with the question.
+#[tokio::test]
+async fn a_save_of_a_scheduled_draft_sent_elsewhere_ends_the_send() {
+    for when in ["before", "synced", "during"] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1")],
+            places: draft_e1(),
+            changes: Some(json!({"created": [], "updated": ["E1"], "destroyed": []})),
+            imported: Some(Arc::default()),
+            sent_meanwhile: (when == "during").then_some("E1"),
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        let send = send_of(&ctx, draft, json!({"scheduled": true})).await;
+        let later = "UPDATE pending_actions SET not_before = 99999999999999 WHERE id = ?1";
+        run_sql(&ctx, later, send).await;
+        let saves = save(&ctx, draft).await;
+        if when != "during" {
+            let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+            put(&mock, "E1", sent);
+        }
+        if when == "synced" {
+            sync_again(&ctx, &config, &mock).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "done", "{when}");
+        let (state, _, payload) = action(&ctx, send).await;
+        assert_eq!(
+            (state.as_str(), &payload["uncertain"]),
+            ("failed", &json!(true)),
+            "{when}"
+        );
+        assert!(submitted(&mock).is_empty(), "{when}");
+        // The first upload had the Message-ID of the one that went out.
+        let ours = match when {
+            "during" => "E-uploaded-2",
+            _ => "E-uploaded-1",
+        };
+        assert_eq!(there(&mock), [ours, "E1"], "{when}");
+        assert_eq!(here(&ctx).await, emails(&[ours, "E1"]), "{when}");
+        assert!(is_draft(&ctx, draft).await, "{when}");
+
+        let again = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, again).await.0, "done", "{when}");
+        assert_eq!(submitted(&mock).len(), 1, "{when}");
+        mock.task.abort();
+    }
+}
+
 /// The save of the newest text failed for good, so the server's draft isn't
 /// what goes out.
 #[tokio::test]

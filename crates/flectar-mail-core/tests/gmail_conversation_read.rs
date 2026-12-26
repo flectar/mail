@@ -602,6 +602,48 @@ async fn a_save_of_a_draft_sent_elsewhere() {
     assert_eq!(case.gmail().calls.last().unwrap(), "send offer3");
 }
 
+/// The same while the draft is scheduled. That send would take the older text
+/// for its own, so it asks. The search may know of the older one only later.
+async fn a_save_of_a_scheduled_draft_sent_elsewhere() {
+    for behind in [false, true] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+        case.gmail().change("offer2", &["SENT"], &["DRAFT"]);
+        case.gmail().search_behind = behind;
+        case.save(Some(draft), "Second").await;
+        wait_for("saved the draft on Gmail", async || {
+            case.gmail().drafts.contains_key("offer3")
+        })
+        .await;
+        case.gmail().search_behind = false;
+        let ids = ["offer2", "offer3"].map(|id| message_id(&case.gmail().drafts[id].mime));
+        assert_eq!(ids[0] == ids[1], behind);
+        if behind {
+            let said = case.refused_send(send).await;
+            assert!(
+                said.contains("a copy of this message went out already"),
+                "{said}"
+            );
+        }
+        let ended = case.core.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT state, json_extract(payload, '$.uncertain') IS 1
+                 FROM pending_actions WHERE id = ?1",
+                [send],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )?)
+        });
+        assert_eq!(ended.await.unwrap(), ("failed".to_owned(), true));
+        assert_eq!(case.gmail().calls, ["create offer2", "create offer3"]);
+        assert_eq!(case.text(draft).await, "Second");
+        let send = case.send(draft, None).await;
+        case.send_now(send).await;
+        let last = case.gmail().calls.last().unwrap().clone();
+        assert!(last.starts_with("send ") && last != "send offer2", "{last}");
+    }
+}
+
 /// A send right after a save or a send that failed for good puts the other
 /// app's text aside first.
 async fn a_send_after_a_refusal_of_a_draft_changed_elsewhere() {
@@ -717,7 +759,7 @@ async fn a_send_of_a_draft_sent_elsewhere() {
 /// A send that checks first ends when the user changed the draft on another
 /// device or threw it away there. The text here can still be saved or sent.
 async fn a_send_that_checks_first_of_a_draft_changed_elsewhere() {
-    for how in ["changed", "in Trash", "deleted"] {
+    for how in ["changed", "in Trash", "deleted", "deleted meanwhile"] {
         let case = Case::start().await;
         let draft = case.uploaded().await;
         let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
@@ -725,6 +767,8 @@ async fn a_send_that_checks_first_of_a_draft_changed_elsewhere() {
         match how {
             "changed" => case.write_elsewhere("Theirs"),
             "in Trash" => case.gmail().change("offer2", &["TRASH"], &[]),
+            // Right after the send has looked at it.
+            "deleted meanwhile" => case.gmail().discarding = Some("offer2".into()),
             _ => drop(case.gmail().drafts.remove("offer2")),
         }
         let said = case.refused_send(send).await;
@@ -748,13 +792,43 @@ async fn a_send_that_checks_first_of_a_draft_changed_elsewhere() {
         assert_eq!(case.text(draft).await, "First", "{how}");
         let send = case.send(draft, None).await;
         case.send_now(send).await;
-        let new = if how == "deleted" { "offer2" } else { "offer3" };
+        let new = if how == "in Trash" {
+            "offer3"
+        } else {
+            "offer2"
+        };
         let calls = [
             "create offer2",
             &format!("create {new}"),
             &format!("send {new}"),
         ];
         assert_eq!(case.gmail().calls, calls, "{how}");
+    }
+}
+
+/// The same on a device that sends the draft for the one that scheduled it.
+async fn a_send_for_another_device_that_checks_first() {
+    for trashed in [true, false] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+        case.check_first(send).await;
+        case.write(
+            "UPDATE pending_actions SET payload = json_set(payload, '$.asIs', json('true'))
+             WHERE kind = 'send'",
+        )
+        .await;
+        if trashed {
+            case.gmail().change("offer2", &["TRASH"], &[]);
+        } else {
+            case.gmail().drafts.remove("offer2");
+        }
+        let said = case.refused_send(send).await;
+        assert!(
+            said.starts_with("This message was changed or deleted"),
+            "{said}"
+        );
+        assert_eq!(case.gmail().calls, ["create offer2"], "{trashed}");
     }
 }
 
@@ -789,7 +863,8 @@ async fn a_refused_send_of_a_draft_sent_elsewhere() {
     assert_eq!(case.text(draft).await, "Second");
 }
 
-/// Another app threw the draft away, so nothing else has its Message-ID.
+/// Another app threw the draft away, or sent it and the search doesn't know
+/// that yet. So the new one has a Message-ID of its own.
 async fn a_later_save_of_a_draft_that_is_gone() {
     let case = Case::start().await;
     let draft = case.uploaded().await;
@@ -802,7 +877,7 @@ async fn a_later_save_of_a_draft_that_is_gone() {
     .await;
     let saved = case.gmail().drafts["offer2"].mime.clone();
     assert!(saved.contains("Second"), "{saved}");
-    assert_eq!(message_id(&saved), message_id(&gone.mime));
+    assert_ne!(message_id(&saved), message_id(&gone.mime));
 }
 
 /// The draft changes here and is scheduled before that is on Gmail, which
@@ -1026,6 +1101,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_later_save_of_a_draft_that_is_there,
         a_later_save_of_a_draft_that_is_gone,
         a_save_of_a_draft_sent_elsewhere,
+        a_save_of_a_scheduled_draft_sent_elsewhere,
         a_send_after_a_refusal_of_a_draft_changed_elsewhere,
         a_scheduled_send_that_put_a_text_aside_before,
         a_scheduled_send_that_cannot_put_a_text_aside,
@@ -1040,6 +1116,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_refused_send_of_a_draft_sent_elsewhere,
         a_send_of_a_draft_sent_elsewhere,
         a_send_that_checks_first_of_a_draft_changed_elsewhere,
+        a_send_for_another_device_that_checks_first,
         a_send_that_checks_first,
         an_archived_message,
         a_message_that_is_gone,

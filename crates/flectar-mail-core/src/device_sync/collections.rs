@@ -1648,17 +1648,19 @@ fn apply_scheduled(
         claim_until: record.claim.map(|(_, until)| until),
         sending: record.sending,
     };
+    let held = repo::synced_sends::get(conn, &sync_id)?.and_then(|send| send.action_id);
     if let Some(thread) = super::scheduled::put(conn, &sync_id, &shared, crate::models::now_ms())? {
         applied.threads_changed.push(thread);
     }
-    if shared.error == Some(super::scheduled::MAYBE_SENT) {
-        let send = repo::synced_sends::get(conn, &sync_id)?;
-        let action = send.and_then(|send| send.action_id);
+    // One that went out may have an older text than the draft here.
+    if shared.error == Some(super::scheduled::MAYBE_SENT)
+        || shared.state == repo::synced_sends::SENT
+    {
         let untold = repo::actions::untold_uncertain_sends(conn)?.into_iter();
         let untold = untold.map(|send| send.action_id);
         applied
             .maybe_sent
-            .extend(untold.filter(|send| Some(*send) == action));
+            .extend(untold.filter(|send| Some(*send) == held));
     }
     // An IMAP or POP3 message travels with its schedule, or in a file. A
     // message in a file stays here once fetched, while the record names that
@@ -3357,6 +3359,40 @@ mod tests {
         assert_eq!(change(failed.clone()), [send]);
         repo::actions::told_of_uncertain_send(&phone, send).unwrap();
         assert!(change(failed).is_empty());
+    }
+
+    /// Another device says that the message went out, before the server had the
+    /// newer text here: the app hears that it may have.
+    #[test]
+    fn a_send_of_a_newer_text_than_the_one_sent_is_told_of_here() {
+        let account = "cc".repeat(16);
+        let (phone, _) = device_with(&account, Some("plans@example.com"), 10);
+        phone
+            .execute("UPDATE messages SET is_draft = 1", [])
+            .unwrap();
+        let draft = phone
+            .query_row("SELECT id FROM messages", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let id = [5u8; 16];
+        let change = |state: &str| {
+            let body = json!({
+                "account": account, "messageId": "plans@example.com",
+                "sendAt": 4_000_000_000_000_i64, "origin": "aa", "draft": "v1",
+                "state": state, "error": null, "claim": null,
+            });
+            let mut applied = Applied::default();
+            apply_scheduled(&phone, &id, &body, &mut applied).unwrap();
+            applied.maybe_sent
+        };
+        assert!(change("scheduled").is_empty());
+        let payload = json!({"draftId": draft});
+        let queue = |kind| {
+            repo::actions::enqueue(&phone, 1, kind, Some(draft), None, &payload, None).unwrap()
+        };
+        queue("save_draft");
+        let send = queue("send");
+        repo::synced_sends::set_action(&phone, &sync_id_hex(&id), Some(send)).unwrap();
+        assert_eq!(change("sent"), [send]);
     }
 
     /// A shared mailbox that its server no longer shares goes from one device

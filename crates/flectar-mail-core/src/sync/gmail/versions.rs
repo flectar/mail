@@ -24,7 +24,8 @@ pub(super) enum Other {
     GivesWay,
     /// That one becomes a draft of its own first.
     GoesAside,
-    /// Nothing goes out, also when the draft is gone there.
+    /// Nothing goes out, also when the draft is gone there or in Trash. A
+    /// device that sends another one's draft as it is asks for that by itself.
     EndsTheSend,
 }
 
@@ -179,6 +180,32 @@ pub(super) async fn set_apart(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
         .await
 }
 
+/// Before a save makes a draft anew that is gone from Gmail, which may have
+/// `sent` it. A send of it that waits ends then, and otherwise keeps the
+/// Message-ID, by which the other devices know it. Returns whether the draft is
+/// one of its own now, and so has to be prepared again.
+pub(super) async fn leave_gone(ctx: &SyncCtx, draft_id: i64, sent: bool) -> Result<bool> {
+    let left = ctx.db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let ended = match sent {
+            true => repo::sent_drafts::end_waiting(&tx, draft_id)?,
+            false => None,
+        };
+        repo::gmail::read_again(&tx, draft_id)?;
+        let apart = ended.is_some() || repo::messages::set_apart_unless_sending(&tx, draft_id)?;
+        if !apart {
+            repo::actions::note_made_anew(&tx, draft_id)?;
+        }
+        tx.commit()?;
+        Ok((ended, apart))
+    });
+    let (ended, apart) = left.await?;
+    if let Some(send) = ended {
+        crate::queue::tell_uncertain(ctx, send);
+    }
+    Ok(apart)
+}
+
 /// Before a scheduled send updates its draft, or one after a save that failed
 /// or a send that was taken back: another app's version goes up again as a
 /// draft of its own. When that fails, so does the send for now, and nothing
@@ -239,7 +266,7 @@ pub(super) async fn sent_without(
     let said = error.to_string();
     let without = ctx.db.write(move |conn| {
         let tx = conn.transaction()?;
-        if !repo::actions::newest_save_stopped(&tx, draft_id)?
+        if !repo::actions::may_have_newer_text(&tx, draft_id)?
             || repo::sent_drafts::was_handed(&tx, action_id, &message_id)?
         {
             return Ok(false);

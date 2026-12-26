@@ -16,7 +16,7 @@ use super::engine::{
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
-use crate::error::{CoreError, LimitKind, Result};
+use crate::error::{CHANGED_ELSEWHERE, CoreError, LimitKind, Result};
 use crate::events::{CoreEvent, SyncProgress};
 use crate::http_body;
 use crate::models::{
@@ -4861,6 +4861,19 @@ async fn save_remote_draft(
     if agent_draft_replaced(ctx, api, GMAIL_API, draft_id).await? {
         return take_users_draft(ctx, config, api, draft_id).await;
     }
+    // A pass may have read already that it went out from elsewhere.
+    let ended = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let ended = repo::sent_drafts::end_if_sent(&tx, draft_id)?;
+            tx.commit()?;
+            Ok(ended)
+        })
+        .await?;
+    if let Some(send) = ended {
+        crate::queue::tell_uncertain(ctx, send);
+    }
     let mut prepared = prepare_draft(ctx, config, api, draft_id).await?;
     if beside && versions::before_save(ctx, api, draft_id, &prepared).await? {
         prepared = prepare_draft(ctx, config, api, draft_id).await?;
@@ -4881,14 +4894,12 @@ async fn save_remote_draft(
             if drop_agent_save(ctx, draft_id).await? {
                 return Ok(());
             }
-            // It went out from there. With the same Message-ID, this one would
-            // count as sent too.
-            if api
+            // If it went out from there, this one would count as sent too with
+            // the same Message-ID. Gmail's search may not know that yet.
+            let sent = api
                 .find_sent_by_message_id(GMAIL_API, &prepared.message_id)
-                .await?
-                .is_some()
-                && versions::set_apart(ctx, draft_id).await?
-            {
+                .await?;
+            if versions::leave_gone(ctx, draft_id, sent.is_some()).await? {
                 prepared = prepare_draft(ctx, config, api, draft_id).await?;
             }
             api.upsert_draft(None, &prepared.raw, prepared.provider_thread_id.as_deref())
@@ -5414,6 +5425,7 @@ async fn send_draft_as_is(
     api: &GmailApi,
     action_id: i64,
     draft_id: i64,
+    check_first: bool,
 ) -> Result<()> {
     let (provider_draft_id, message_id) = ctx
         .db
@@ -5458,11 +5470,16 @@ async fn send_draft_as_is(
                 Some(sent) => {
                     file_sent_draft(api, action_id, draft_id, sent, &message_id, false).await
                 }
+                None if check_first => Err(CoreError::NotSent(CHANGED_ELSEWHERE)),
                 None => Err(error),
             };
         }
         Err(error) => return Err(error),
     };
+    // The user may have thrown it away (see [`versions::Other::EndsTheSend`]).
+    if check_first && draft_has_label(&draft, "TRASH") {
+        return Err(CoreError::NotSent(CHANGED_ELSEWHERE));
+    }
     shared_version(&draft, shared.as_deref())?;
     let sent = send_out(
         api,
@@ -5738,10 +5755,11 @@ async fn apply_action(
             let draft_id = action.payload["draftId"]
                 .as_i64()
                 .ok_or_else(|| CoreError::Other("send omitted draftId".into()))?;
-            if action.payload["asIs"].as_bool() == Some(true) {
-                return send_draft_as_is(ctx, api, action.id, draft_id).await;
-            }
             let says = |what: &str| action.payload[what].as_bool() == Some(true);
+            if says("asIs") {
+                let check_first = says("checkFirst");
+                return send_draft_as_is(ctx, api, action.id, draft_id, check_first).await;
+            }
             let how = (says("scheduled"), says("checkFirst"));
             return send_remote_draft(ctx, config, api, action.id, draft_id, how).await;
         }

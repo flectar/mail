@@ -27,7 +27,7 @@ use super::store::{self, RecordId};
 use crate::db::repo;
 use crate::db::repo::actions::HELD;
 use crate::db::repo::synced_sends::{self, CANCELLED, FAILED, SCHEDULED, SENT, Shared, SyncedSend};
-use crate::error::Result;
+use crate::error::{CHANGED_ELSEWHERE, Result};
 use base64::Engine as _;
 use flectar_mail_sync_client::{Clock, Entry};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -496,7 +496,9 @@ pub(super) fn put(
                 && action_state(conn, action)?.is_some_and(|(state, _)| state == "cancelled") => {}
         // Sent or cancelled on another device: this device's send stops.
         SENT | CANCELLED => {
-            if shared.state == CANCELLED {
+            if shared.state == SENT && end_newer(conn, action)? {
+                // It ended as one that may have gone out.
+            } else if shared.state == CANCELLED {
                 repo::actions::take_back(conn, action)?;
             } else {
                 repo::actions::try_cancel(conn, action)?;
@@ -852,6 +854,23 @@ fn uncertain(conn: &Connection, action: i64) -> Result<bool> {
         .unwrap_or(false))
 }
 
+/// End this device's send whose message went out from elsewhere, when that one
+/// may have an older text than the draft here: the server hadn't got the newer
+/// one. The draft and its schedule end as
+/// [`repo::sent_drafts::end_waiting`] says. Returns whether it did.
+fn end_newer(conn: &Connection, action: i64) -> Result<bool> {
+    let draft: Option<i64> = conn.query_row(
+        "SELECT message_id FROM pending_actions WHERE id = ?1",
+        params![action],
+        |row| row.get(0),
+    )?;
+    let Some(draft) = draft else {
+        return Ok(false);
+    };
+    Ok(repo::actions::may_have_newer_text(conn, draft)?
+        && repo::sent_drafts::end_waiting(conn, draft)?.is_some())
+}
+
 /// This device is no longer sending: what it tried is known not to have
 /// gone out, so the next device sends without checking first.
 fn stop_sending(conn: &Connection, send: &SyncedSend, me: &str, now: i64) -> Result<bool> {
@@ -916,6 +935,9 @@ pub(crate) fn drive(
                 } else {
                     if send.state == CANCELLED {
                         repo::actions::take_back(conn, action)?;
+                        driven.nudge(send.account_id);
+                    } else if send.state == SENT && end_newer(conn, action)? {
+                        driven.maybe_sent.push(action);
                         driven.nudge(send.account_id);
                     } else {
                         repo::actions::try_cancel(conn, action)?;
@@ -986,7 +1008,10 @@ pub(crate) fn drive(
                     // Another device's send that failed here may still go
                     // out from the device that scheduled it: this one leaves
                     // it to the others, rather than failing it everywhere.
-                    if state == "failed" && !origin {
+                    // One that the user changed or threw away elsewhere
+                    // meanwhile goes out from no device.
+                    let withdrawn = error.as_deref() == Some(CHANGED_ELSEWHERE);
+                    if state == "failed" && !origin && !withdrawn {
                         leave_to_others(conn, &send, me, error.as_deref(), now)?;
                         retire(conn, action, now)?;
                         driven.upload = true;
@@ -1021,6 +1046,16 @@ pub(crate) fn drive(
 
         // Already sent, as the account's Sent shows.
         if sent_copy(conn, send.account_id, &send.message_id)? {
+            // But as another app or device had it, without the newer text here.
+            if let Some(action) = send.action_id
+                && end_newer(conn, action)?
+            {
+                driven.maybe_sent.push(action);
+                driven.nudge(send.account_id);
+                driven.thread(thread_of_action(conn, action)?);
+                driven.upload = true;
+                continue;
+            }
             if let Some(action) = send.action_id {
                 repo::actions::try_cancel(conn, action)?;
                 driven.thread(thread_of_action(conn, action)?);
@@ -2270,32 +2305,112 @@ mod tests {
         assert_eq!(send.action_id, None);
     }
 
+    fn waiting_saves(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pending_actions
+             WHERE kind = 'save_draft' AND state = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The draft and its newest save, which came to `state`, as this device
+    /// scheduled it.
+    fn scheduled_with_a_save(state: &str) -> (Connection, String, i64) {
+        let conn = setup("E1");
+        conn.execute("UPDATE messages SET body_state = 'cached'", [])
+            .unwrap();
+        let save = repo::actions::queue_save(&conn, 1, 9, Some(5), None).unwrap();
+        repo::actions::set_state(&conn, save, state, None).unwrap();
+        let (sync_id, action) = scheduled_here(&conn);
+        (conn, sync_id, action)
+    }
+
+    /// The send ended with the question, and the draft is one of its own that
+    /// is saved.
+    fn asks_and_keeps_the_draft(conn: &Connection, action: i64, state: &str) {
+        assert_eq!(action_state(conn, action), "failed", "{state}");
+        assert_eq!(payload_of(conn, action)["uncertain"], json!(true));
+        let draft: (String, bool) = conn
+            .query_row(
+                "SELECT message_id, is_draft FROM messages WHERE id = 9",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_ne!(draft.0, "plans@example.com", "{state}");
+        assert!(draft.1, "{state}");
+        assert_eq!(waiting_saves(conn), 1, "{state}");
+    }
+
+    /// The message went out from elsewhere, as Sent or another device tells.
+    /// The server never got the text here, so that one is an older text.
+    #[test]
+    fn a_newer_text_does_not_count_as_the_message_that_went_out() {
+        for state in ["pending", "cancelled", "failed"] {
+            let (conn, sync_id, action) = scheduled_with_a_save(state);
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                       from_addr, date, is_read, is_draft)
+                 VALUES (5, 1, 1, 'plans@example.com', 'Plans', 'me@test.dev', 2, 1, 0)",
+                [],
+            )
+            .unwrap();
+            let driven = drive(&conn, ORIGIN, AT - 1, Reach::Usable).unwrap();
+            assert_eq!(driven.maybe_sent, [action], "{state}");
+            assert!(driven.upload, "{state}");
+            asks_and_keeps_the_draft(&conn, action, state);
+            let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+            assert_eq!(
+                (send.state.as_str(), send.error.as_deref(), send.action_id),
+                (FAILED, Some(MAYBE_SENT), None),
+                "{state}"
+            );
+
+            let (conn, sync_id, action) = scheduled_with_a_save(state);
+            let sent = Shared {
+                state: SENT,
+                ..shared(Some("E1"), None)
+            };
+            put(&conn, &sync_id, &sent, 1).unwrap();
+            asks_and_keeps_the_draft(&conn, action, state);
+            let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+            assert_eq!((send.state.as_str(), send.action_id), (SENT, None));
+        }
+    }
+
+    /// The device that sends for another one found the message changed or
+    /// thrown away. So no device sends it.
+    #[test]
+    fn a_message_thrown_away_elsewhere_goes_out_from_no_device() {
+        let conn = setup("E1");
+        let (sync_id, action) = sending_for_the_origin(&conn);
+        repo::actions::set_state(&conn, action, "failed", Some(CHANGED_ELSEWHERE)).unwrap();
+        assert!(drive(&conn, HELPER, AT + 2, Reach::Usable).unwrap().upload);
+        let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+        assert_eq!(
+            (send.state.as_str(), send.error.as_deref()),
+            (FAILED, Some(CHANGED_ELSEWHERE))
+        );
+        assert_eq!((send.sending, send.failed_here), (None, None));
+    }
+
     /// An earlier send stopped the save of the draft. Once another device
-    /// cancels this one, the draft has to be saved, but not once it is sent.
+    /// cancels this one, the draft has to be saved, but not once its text is
+    /// sent.
     #[test]
     fn a_draft_is_saved_when_another_device_cancels_its_send() {
         for (state, saves) in [(CANCELLED, 1), (SENT, 0)] {
-            let conn = setup("E1");
-            conn.execute("UPDATE messages SET body_state = 'cached'", [])
-                .unwrap();
-            let save = repo::actions::queue_save(&conn, 1, 9, Some(5), None).unwrap();
-            repo::actions::try_cancel(&conn, save).unwrap();
-            let (sync_id, action) = scheduled_here(&conn);
+            let saved = if state == SENT { "done" } else { "cancelled" };
+            let (conn, sync_id, action) = scheduled_with_a_save(saved);
             let ended = Shared {
                 state,
                 ..shared(Some("E1"), None)
             };
             put(&conn, &sync_id, &ended, 1).unwrap();
             assert_eq!(action_state(&conn, action), "cancelled");
-            let waiting: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM pending_actions
-                     WHERE kind = 'save_draft' AND state = 'pending'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(waiting, saves, "{state}");
+            assert_eq!(waiting_saves(&conn), saves, "{state}");
         }
     }
 

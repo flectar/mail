@@ -531,6 +531,17 @@ fn changes_mail(kind: &str) -> bool {
         || matches!(kind, "mark_folder_read" | "empty_trash")
 }
 
+/// Say that `send`, which ended as [`repo::sent_drafts::end_waiting`] tells, may
+/// have gone out.
+pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
+    let error = CoreError::SendUncertain(crate::error::SENT_ALREADY.into());
+    ctx.bus.emit(CoreEvent::ActionState {
+        action_id: send,
+        state: "uncertain".into(),
+        error: Some(error.to_string()),
+    });
+}
+
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
 /// visible location and must not be overwritten by an older failure. So it is
