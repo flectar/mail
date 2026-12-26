@@ -1479,6 +1479,7 @@ fn delete_in_scheduled_takes_each_scheduled_message() {
 fn drafts_and_scheduled_count_what_their_rows_stand_for() {
     let inbox = inbox();
     add_two_drafts(&inbox);
+    index(&inbox, 1);
     let drafts = Scope::Unified(StandardMailbox::Drafts);
     // The number, and whether it is read out as that of messages to send
     // rather than of the conversation.
@@ -1652,6 +1653,7 @@ fn scheduled_offers_only_where_a_draft_can_go() {
 fn a_search_from_scheduled_lists_whole_conversations() {
     let inbox = inbox();
     add_two_drafts(&inbox);
+    index(&inbox, 1);
     schedule(&inbox, 3, 2);
     let target = || MailTarget::of(&list(&inbox, Scope::Scheduled));
     assert_eq!(target(), Some(MailTarget::Scheduled(1)));
