@@ -116,7 +116,6 @@ look-windows = [
 # alpha, as the Windows-style look's are, and its scroll bars are as chosen in
 # System Settings (src/look/apple/settings.rs). No other build has any of it.
 look-apple = [
-    "i-slint-core/drawn-images",
     "dep:i-slint-backend-winit",
     "i-slint-backend-winit/renderer-software-transparency",
     "dep:objc2-core-graphics",
@@ -258,8 +257,9 @@ slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
 ] }
 # The GPU layer guard reads the device's maximum texture dimension through
-# this crate; the renderer and the app share one i-slint-core version.
-i-slint-core = { version = "=1.19.1", default-features = false }
+# this crate; the renderer and the app share one i-slint-core version. With
+# `drawn-images` it parses an icon only as it is drawn (patches/slint-core).
+i-slint-core = { version = "=1.19.1", default-features = false, features = ["drawn-images"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing.workspace = true
 # The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.

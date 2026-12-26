@@ -150,7 +150,7 @@ enables the input method. Other platforms are unchanged. The Android backend's
 updates, so the two patches go together.
 
 `0007-drawn-images.patch` adds `Image::from_drawn()` behind the `drawn-images`
-feature, which the app turns on with `look-apple` alone. The image holds a
+feature. The app turns it on for its icons too (0051). The image holds a
 natural size and a closure, and a renderer that asks it for pixels at a size
 gets what the closure draws at exactly that size. It rides on the image kind
 Slint already renders on demand, an SVG. With the feature, `graphics/image.rs`
@@ -428,6 +428,17 @@ callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
 `patches/slint-compiler/0052-smaller-code-around-components.patch`.
 
+`0051-icons-parsed-as-they-are-drawn.patch` keeps an SVG that is part of the
+program as it is there and parses it each time it is drawn at a new size. Until
+then it reads the size alone, where the root element has it in plain numbers.
+Slint parsed each icon as its component was created and kept the result, also of
+those that never showed. An SVG with a style sheet or text in it, or whose size
+takes more than that, is parsed at once as before. The change is in
+`graphics/image/drawn.rs`, so it needs the `drawn-images` feature. What is wrong
+with an SVG after its root element shows only as it is drawn: it is reported
+then, and nothing is drawn. `tests/embedded_icons.rs` compares all of ours with
+the parsed ones.
+
 `0052-bindings-when-first-read.patch` creates a binding when something first
 reads its property. About half of the app's bindings are never read, because
 they belong to a part of the window that isn't shown. Until then the property
@@ -456,6 +467,8 @@ one for text without spare room only save memory and time, and don't have to
 outlive the others. When a Slint release
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the one
 for bindings only save memory and time, and don't have to outlive the others. When a Slint release
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth and those
+for bindings and icons only save memory and time, and don't have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
