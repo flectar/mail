@@ -1,0 +1,19 @@
+name: Buffer release times
+on:
+  push:
+    branches: [tmp/shm-release]
+permissions:
+  contents: read
+jobs:
+  fedora:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Compositors on Fedora 43
+        run: |
+          (sudo modprobe vgem || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" >/dev/null && sudo modprobe vgem; }) || echo "no vgem"
+          dev=; [ -d /dev/dri ] && { sudo chmod a+rw /dev/dri/*; dev="--device /dev/dri"; }
+          docker run --rm $dev --cap-add SYS_NICE -v "$PWD:/w" registry.fedoraproject.org/fedora:43 bash -c '
+            dnf install -y -q --setopt=install_weak_deps=False mutter kwin weston sway mesa-dri-drivers mesa-libEGL mesa-libgbm dbus-daemon python3 gsettings-desktop-schemas >/tmp/dnf.log 2>&1 || tail -20 /tmp/dnf.log
+            bash /w/run.sh'
