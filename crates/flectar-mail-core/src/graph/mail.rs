@@ -12,6 +12,7 @@ use crate::exchange::mail::MAX_MESSAGE_BYTES;
 use crate::http_body;
 use crate::net::{proxy::Owner, timeouts};
 use crate::oauth::tokens::TokenProvider;
+use crate::sync::progress;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -73,6 +74,7 @@ fn invalid(what: &str) -> CoreError {
 
 async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
     let bytes = http_body::bytes(response, MAX_GRAPH_RESPONSE_BODY_BYTES, "Graph mail").await?;
+    progress::moved();
     serde_json::from_slice(&bytes).map_err(|_| invalid("mail response"))
 }
 
@@ -191,6 +193,12 @@ impl Mail {
         }
     }
 
+    /// Makes sure of a sign-in for the next request. That can mean waiting for
+    /// the device's store of sign-ins, which has no time limit.
+    pub(crate) async fn signed_in(&self) -> Result<()> {
+        self.token().await.map(drop)
+    }
+
     fn endpoint(&self, segments: &[&str]) -> Result<Url> {
         if segments.iter().any(|id| matches!(*id, "" | "." | "..")) {
             return Err(invalid("resource ID"));
@@ -271,6 +279,7 @@ impl Mail {
                 }
                 Err(error) => return Err(transport_error(error)),
             };
+            progress::moved();
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 self.tokens.invalidate_rejected(self.owner, &token).await;

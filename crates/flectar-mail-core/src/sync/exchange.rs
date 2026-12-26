@@ -49,7 +49,7 @@ use crate::sync::engine::{
     set_state_error, wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
-use crate::sync::pacing;
+use crate::sync::{pacing, progress};
 use crate::waiting::large_step;
 use futures::FutureExt;
 use push::Scope;
@@ -179,6 +179,14 @@ impl Mailbox {
             MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
             MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
             _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
+        }
+    }
+
+    /// Makes sure of a sign-in for the next request (see [`Mail::signed_in`]).
+    async fn signed_in(&self) -> Result<()> {
+        match self {
+            Self::Graph(graph) => graph.signed_in().await,
+            Self::Ews(_) => Ok(()),
         }
     }
 }
@@ -459,7 +467,7 @@ async fn actor(
             let mut session = match reused {
                 Some(session) => session,
                 None => Session {
-                    client: Mailbox::open(&ctx, &config).await?,
+                    client: progress::watched(config.id, Mailbox::open(&ctx, &config)).await?,
                     folders: None,
                     rounds: HashMap::new(),
                 },
@@ -473,7 +481,7 @@ async fn actor(
             if make_changes(&ctx, &config, &mut session).await? {
                 this = Scope::Everything;
             }
-            let mut pass = sync_mail(
+            let read = sync_mail(
                 &ctx,
                 &config,
                 &mut session,
@@ -481,8 +489,8 @@ async fn actor(
                 live_since,
                 &checks,
                 &mut counted,
-            )
-            .await?;
+            );
+            let mut pass = progress::watched(config.id, read).await?;
             if pass.inbox_current {
                 caught_up(&ctx, config.id, started).await;
             }
@@ -723,7 +731,13 @@ async fn make_changes(
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<bool> {
-    known_folders(session).await?;
+    // Only until a change goes out: ending one halfway would leave open
+    // whether the server made it, and each request has a limit of its own.
+    progress::watched(config.id, async {
+        known_folders(session).await?;
+        session.client.signed_in().await
+    })
+    .await?;
     let mut misplaced = false;
     match run_actions(ctx, config, &session.client, &mut misplaced).await {
         Err(error @ CoreError::Network(_)) => {
@@ -818,6 +832,7 @@ async fn sync_mail(
     checks: &HashSet<i64>,
     counted: &mut HashSet<i64>,
 ) -> Result<Pass> {
+    progress::at("reading the folders", None);
     let known = known_folders(session).await?;
     let client = &session.client;
     match client {
@@ -844,6 +859,7 @@ async fn sync_mail(
         if !(synced || checked) || !(checked || scope.covers(&folder.ews_id)) {
             continue;
         }
+        progress::at("reading the changes of a folder", Some(folder.id));
         let round = session.rounds.entry(folder.id).or_default();
         let read = sync_items(
             ctx,
@@ -873,6 +889,7 @@ async fn sync_mail(
     }
     // The counts only explain the badges, so they never fail a sync.
     if !to_count.is_empty() {
+        progress::at("counting the unread mail", None);
         match sync_counts(ctx, config, client, &to_count).await {
             Ok(()) => counted.extend(to_count.iter().map(|folder| folder.id)),
             Err(error @ CoreError::RateLimited { .. }) => return Err(error),
@@ -1427,6 +1444,7 @@ async fn sync_items(
             live_since,
         )
         .await?;
+        progress::moved();
         if !page.left_out.is_empty() {
             (round.settled, round.asked) = (false, 0);
         }
@@ -2248,7 +2266,10 @@ async fn fetch_waiting_bodies(
     waiting: Vec<i64>,
 ) -> Result<()> {
     for message_id in waiting {
-        match fetch_body(ctx, config, client, message_id, BodyFetch::Open).await {
+        client.signed_in().await?;
+        // A large one may take long on a slow connection.
+        let fetch = fetch_body(ctx, config, client, message_id, BodyFetch::Open);
+        match progress::own_limits(fetch).await {
             Ok(thread_ids) => {
                 if !thread_ids.is_empty() {
                     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
