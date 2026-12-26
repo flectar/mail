@@ -440,6 +440,7 @@ pub(crate) fn register(
                         let path = document.as_ref().map(|document| document.path().to_owned());
                         match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected.as_ref(), path, name.as_deref())).await {
                             Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
+                            Ok(ServiceOutput::Waiting(changes)) => Ok(Output::Waiting(changes)),
                             Ok(ServiceOutput::Status(Status::LinkCreated(link))) => Ok(Output::Link(link)),
                             Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
                             Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
@@ -552,6 +553,10 @@ pub(crate) fn register(
                         )));
                         ui.set_transfers_open(true);
                     }
+                    Ok(Output::Waiting(changes)) => {
+                        ui.set_waiting(changes.try_into().unwrap_or(i32::MAX));
+                        ui.set_dialog("disconnect".into());
+                    }
                     Ok(Output::Preview(preview)) => show_preview(preview),
                     // What the storage described is written out here, where
                     // the UI language is known.
@@ -581,6 +586,8 @@ pub(crate) fn register(
 }
 enum Output {
     Operations(Vec<files::store::Operation>),
+    /// Disconnecting would drop this many waiting changes.
+    Waiting(u32),
     Status(UiMessage),
     /// A new link to a file, for the clipboard.
     Link(String),

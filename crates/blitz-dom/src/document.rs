@@ -438,6 +438,9 @@ pub struct BaseDocument {
     /// dedicated storage on the node because their style changed (populated by
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
+    /// Whether an `image-set()` in `content` picked its image for the screen's
+    /// density, so another density needs the styles again.
+    pub(crate) content_image_sets: bool,
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
@@ -587,6 +590,7 @@ impl BaseDocument {
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
+            content_image_sets: false,
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
             net_provider,
@@ -1393,13 +1397,7 @@ impl BaseDocument {
                                 .and_then(|url| self.pending_images.get(url))
                             {
                                 for &(id, kind) in waiting {
-                                    if matches!(kind, ImageType::Image)
-                                        && self
-                                            .get_node(id)
-                                            .is_some_and(|node| !image_has_fixed_size(self, node))
-                                    {
-                                        updates.layout = true;
-                                    }
+                                    updates.layout |= self.image_changes_layout(id, kind);
                                     updates.paint_nodes.push(id);
                                 }
                             }
@@ -1591,19 +1589,48 @@ impl BaseDocument {
         self.mark_images_unavailable(&waiting);
         self.resource_updates.changed = true;
         for &(id, kind) in &waiting {
-            if matches!(kind, ImageType::Image)
-                && self
-                    .get_node(id)
-                    .is_some_and(|node| !image_has_fixed_size(self, node))
-            {
-                self.resource_updates.layout = true;
-            }
+            self.resource_updates.layout |= self.image_changes_layout(id, kind);
             self.resource_updates.paint_nodes.push(id);
+        }
+    }
+
+    /// Whether a node needs a new layout once its image has loaded or failed.
+    fn image_changes_layout(&self, id: NodeId, kind: ImageType) -> bool {
+        match kind {
+            // It takes the place of the element's children, whatever the size.
+            ImageType::Content => true,
+            ImageType::Image => self
+                .get_node(id)
+                .is_some_and(|node| !image_has_fixed_size(self, node)),
+            ImageType::Background(_) | ImageType::Mask(_) => false,
         }
     }
 
     pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
         for &(id, kind) in waiting {
+            if matches!(kind, ImageType::Content) {
+                let mut parents = None;
+                if let Some(node) = self.get_node_mut(id)
+                    && let Some(content) = node
+                        .element_data_mut()
+                        .and_then(|element| element.content_image.as_mut())
+                    && content.status != Status::Error
+                {
+                    content.status = Status::Error;
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
+                    parents = Some((node.parent, node.layout_parent.get()));
+                }
+                if let Some((parent, layout_parent)) = parents {
+                    for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+                        if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                            ancestor.clear_layout_cache();
+                            ancestor.insert_damage(ALL_DAMAGE);
+                        }
+                    }
+                }
+                continue;
+            }
             if !matches!(kind, ImageType::Image) {
                 continue;
             }
@@ -1668,12 +1695,34 @@ impl BaseDocument {
                         node.insert_damage(ALL_DAMAGE);
                     }
                 }
+                ImageType::Content => {
+                    let mut parents = None;
+                    if let Some(content) = node
+                        .element_data_mut()
+                        .and_then(|el| el.content_image.as_mut())
+                        && content.url.as_str() == url
+                    {
+                        content.status = Status::Ok;
+                        content.image = image.clone();
+                        node.clear_layout_cache();
+                        node.insert_damage(ALL_DAMAGE);
+                        parents = Some((node.parent, node.layout_parent.get()));
+                    }
+                    if let Some((parent, layout_parent)) = parents {
+                        for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+                            if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                                ancestor.clear_layout_cache();
+                                ancestor.insert_damage(ALL_DAMAGE);
+                            }
+                        }
+                    }
+                }
                 ImageType::Background(idx) | ImageType::Mask(idx) => {
                     let layer_image = node.element_data_mut().and_then(|el| {
                         let images = match image_type {
                             ImageType::Background(_) => &mut el.background_images,
                             ImageType::Mask(_) => &mut el.mask_images,
-                            ImageType::Image => unreachable!(),
+                            ImageType::Image | ImageType::Content => unreachable!(),
                         };
                         images.get_mut(idx)
                     });
@@ -2355,7 +2404,10 @@ impl BaseDocument {
         // Color-scheme changes affect values that are resolved at cascade time
         // (`light-dark()`, system colors) without necessarily flipping any
         // media query result, so conservatively recascade the whole tree.
-        if changes.contains(DeviceChanges::COLOR_SCHEME) {
+        // `image-set()` picks its image then too, by the scale.
+        if changes.contains(DeviceChanges::COLOR_SCHEME)
+            || (self.content_image_sets && changes.contains(DeviceChanges::SCALE))
+        {
             if let Some(root_id) = self.try_root_element().map(|el| el.id) {
                 self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
             }
@@ -3689,6 +3741,229 @@ mod hover_invalidation_tests {
             background_image_url(&doc, div).as_deref(),
             Some("https://example.com/a.png"),
             "unhover should flush the restored background image"
+        );
+    }
+
+    #[test]
+    fn content_url_image_loads_for_hidpi_media_query() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            "@media (-webkit-min-device-pixel-ratio: 2) { \
+             .logo { content: url(\"https://a.example/logo-2x.png\"); } }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+        let attr = |name: QualName, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(
+            qual_name!("body"),
+            vec![attr(qual_name!("style"), "margin:0")],
+        );
+        let logo = mutator.create_element(
+            qual_name!("img"),
+            vec![
+                attr(qual_name!("class"), "logo"),
+                attr(qual_name!("src"), "https://a.example/logo-1x.png"),
+            ],
+        );
+        mutator.append_children(body, &[logo]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[logo]
+                .data
+                .downcast_element()
+                .unwrap()
+                .content_image
+                .is_none(),
+            "1x viewport should not activate -webkit-min-device-pixel-ratio: 2 content URL"
+        );
+
+        doc.set_viewport(Viewport::new(400, 300, 2.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        let url = doc.nodes[logo]
+            .data
+            .downcast_element()
+            .unwrap()
+            .content_image
+            .as_ref()
+            .map(|img| img.url.as_str().to_string());
+        assert_eq!(url.as_deref(), Some("https://a.example/logo-2x.png"));
+
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/logo-2x.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                200,
+                80,
+                Arc::new(vec![255; 200 * 80 * 4]),
+            )),
+        });
+        let raster = doc.nodes[logo]
+            .data
+            .downcast_element()
+            .unwrap()
+            .raster_image_data()
+            .expect("loaded content URL should override element raster_image_data");
+        assert_eq!((raster.width, raster.height), (200, 80));
+    }
+
+    #[test]
+    fn pseudo_element_content_url_image_loads() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            ".badge::before { content: url(\"https://a.example/badge.png\"); }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let badge = mutator.create_element(
+            qual_name!("span"),
+            vec![Attribute {
+                name: qual_name!("class"),
+                value: String::from("badge"),
+            }],
+        );
+        mutator.append_children(body, &[badge]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        doc.resolve(0.0);
+        let before = doc.nodes[badge]
+            .before()
+            .expect("pseudo-element should be created");
+        let url = doc.nodes[before]
+            .data
+            .downcast_element()
+            .unwrap()
+            .content_image
+            .as_ref()
+            .map(|img| img.url.as_str().to_string());
+        assert_eq!(url.as_deref(), Some("https://a.example/badge.png"));
+
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/badge.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                32,
+                24,
+                Arc::new(vec![255; 32 * 24 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        let elem = doc.nodes[before].data.downcast_element().unwrap();
+        assert!(elem.has_loaded_content_image());
+        assert_eq!(
+            elem.raster_image_data().map(|r| (r.width, r.height)),
+            Some((32, 24))
+        );
+    }
+
+    #[test]
+    fn content_url_on_table_does_not_panic_and_non_empty_div_waits_for_load() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            ".logo { content: url(\"https://a.example/logo.png\"); } \
+             table.pic { content: url(\"https://a.example/tbl.png\"); }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+        let attr = |name: QualName, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let div = mutator.create_element(
+            qual_name!("div"),
+            vec![attr(qual_name!("class"), "logo")],
+        );
+        let text = mutator.create_text_node("Brand");
+        mutator.append_children(div, &[text]);
+        let table = mutator.create_element(
+            qual_name!("table"),
+            vec![attr(qual_name!("class"), "pic")],
+        );
+        mutator.append_children(body, &[div, table]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        // Must not panic while loading or after failure.
+        doc.resolve(0.0);
+        assert!(
+            !doc.nodes[div]
+                .data
+                .downcast_element()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+        doc.fail_image("https://a.example/tbl.png");
+        doc.resolve(0.0);
+
+        // Late response for an old URL must not overwrite a newer content URL.
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/stale.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                10,
+                10,
+                Arc::new(vec![255; 10 * 10 * 4]),
+            )),
+        });
+        assert!(
+            !doc.nodes[div]
+                .data
+                .downcast_element()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/logo.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                120,
+                40,
+                Arc::new(vec![255; 120 * 40 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        let div_el = doc.nodes[div].data.downcast_element().unwrap();
+        assert!(div_el.has_loaded_content_image());
+        assert_eq!(
+            div_el.raster_image_data().map(|r| (r.width, r.height)),
+            Some((120, 40))
         );
     }
 }

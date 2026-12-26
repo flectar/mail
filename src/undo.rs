@@ -1,17 +1,25 @@
 //! Taking back what was just done, from a notice at the foot of the main
 //! window: a message sent with an undo delay, which waits out the delay the
-//! user chose (#225), or mail just archived, moved, deleted, marked or
-//! starred (#226). Without a delay the composer waits for a message itself
+//! user chose (#225), or mail just archived, moved, deleted, marked,
+//! starred (#226) or labeled. Without a delay the composer waits for a message itself
 //! (src/composer.rs).
 
 mod permission;
+mod saves;
+#[cfg(all(test, desktop))]
+mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
+pub(super) use saves::{Ended, ended, saving};
 
 use super::*;
-use crate::mail_work::UndoableBatch;
-use flectar_mail_core::models::QueueSendResult;
+use crate::{mail_scope::label_category, mail_work::UndoableBatch};
+use flectar_mail_core::{
+    DraftHold, db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+    unshared_drafts::MovedDrafts,
+};
+use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
 const SENT_NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -27,6 +35,10 @@ const ANSWER_NOTICE_FOR: Duration = Duration::from_secs(4);
 struct Pending {
     action_id: i64,
     draft_id: i64,
+    /// What discarding the message takes back, once its sending is undone.
+    own: Option<composer::OwnSave>,
+    /// Keeps the files of the draft that `own` gives back.
+    _files: Option<DraftHold>,
     /// Taken back: how it ended is no news.
     undone: bool,
     /// Waits for the user to let the app send for this account.
@@ -68,10 +80,24 @@ enum Shown {
         address: String,
         action_ids: Vec<i64>,
     },
+    /// Conversations, or the replies to a message, that are ignored now.
+    Ignore(flectar_mail_core::ignored_mail::Ignoring),
+    /// The events a calendar file just added.
+    Import { added: Vec<i64> },
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
+    /// A message that may have been sent already, and its draft.
+    Uncertain { action_id: i64, draft_id: i64 },
+    /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
+    Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
     Working,
+    /// Messages are being saved as files.
+    Saving,
+    /// How that ended.
+    Saved,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -87,6 +113,12 @@ struct Undo {
     /// The accounts whose mail waits for a permission to send it. Their
     /// notice comes back after others, until the user decides.
     asking: RefCell<std::collections::BTreeMap<i64, Request>>,
+    /// The core may know of sends that may have gone out. Their notices come
+    /// back after others too, until the user closes each.
+    uncertain: Cell<bool>,
+    /// The moved drafts the user hasn't closed the notice of. It comes back
+    /// after others too, as nothing else tells of them.
+    moved: RefCell<Vec<MovedDrafts>>,
     /// The browser asks for one now.
     consenting: Cell<Option<Request>>,
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -96,6 +128,7 @@ struct Undo {
     failed: RefCell<startup::FailedChanges>,
     /// The notice of them waits until the one that shows is gone.
     untold: Cell<bool>,
+    saves: RefCell<saves::Saves>,
     /// Counts the notices shown, so that a timer hides only its own.
     serial: Cell<u64>,
     hide: slint::Timer,
@@ -128,12 +161,15 @@ pub(super) fn install(
             runtime: runtime.clone(),
             opener,
             asking: RefCell::default(),
+            uncertain: Cell::new(false),
+            moved: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
             shown: RefCell::default(),
             failed: RefCell::default(),
             untold: Cell::new(false),
+            saves: RefCell::default(),
             serial: Cell::new(0),
             hide: slint::Timer::default(),
             working: slint::Timer::default(),
@@ -144,12 +180,37 @@ pub(super) fn install(
     notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
 }
 
+/// While the notice offers Undo, its key does what its button does, wherever
+/// the focus in `window` is. A text field keeps the key for its own undo, and
+/// a dialog waits for its answer. Returns whether `press` was that key.
+#[cfg(desktop)]
+pub(super) fn key_pressed(
+    app: &AppWindow,
+    window: &slint::Window,
+    press: &crate::shortcuts::Press,
+) -> bool {
+    let notice = app.global::<Notice>();
+    let single_keys = app.global::<Shortcuts>().get_single_keys();
+    let undoes = notice.get_can_undo()
+        && !app.get_dialog_open()
+        && !app.global::<ComposerUi>().get_modal()
+        && !app.get_calendar_editor_shown()
+        && !crate::shortcuts::recording()
+        && !WindowInner::from_pub(window).text_input_focused()
+        && crate::shortcuts::runs(press, "undo", single_keys);
+    if undoes {
+        notice.invoke_act();
+    }
+    undoes
+}
+
 /// Say so when the folders of the mail kept a change from some or all of it.
 pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
     match acted {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -159,9 +220,9 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
 }
 
 /// A message left its composer and waits out its delay.
-pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
+pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<composer::OwnSave>) {
     with_undo(|undo| {
-        if !undo.watch(queued.action_id, queued.draft_id) {
+        if !undo.watch(queued.action_id, queued.draft_id, own) {
             return;
         }
         undo.show(
@@ -182,10 +243,18 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
 pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatch) {
     with_undo(|undo| {
         let failed = undo.some_failed(&action_ids);
+        let message = match batch.kind {
+            "label" | "unlabel" => {
+                let state = undo.state.borrow();
+                let names = label_names(app, &state, &batch.labels);
+                labels_message(batch.kind == "label", &names)
+            }
+            _ => gesture_message(&batch),
+        };
         undo.show(
             app,
             Shown::Gesture { action_ids },
-            gesture_message(batch),
+            message,
             "undo",
             Some(GESTURE_NOTICE_FOR),
         );
@@ -214,16 +283,50 @@ pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     });
 }
 
-/// A rule just ran on `count` messages in the Inbox: tell of it, with Undo.
-pub(super) fn ruled(app: &AppWindow, count: i32, action_ids: Vec<i64>) {
+/// The user just ignored mail: tell of it, with Undo.
+pub(super) fn ignored(
+    app: &AppWindow,
+    message: UiMessage,
+    done: flectar_mail_core::ignored_mail::Ignoring,
+) {
     with_undo(|undo| {
+        let hide_after = Some(GESTURE_NOTICE_FOR);
+        undo.show(app, Shown::Ignore(done), message, "undo", hide_after);
+    });
+}
+
+/// A rule just ran on mail in the Inbox: tell how much of it changed, with
+/// Undo, and whether folders kept some or all of it as it was.
+pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
+    if run.changed == 0 && run.refused > 0 {
+        return not_allowed(app);
+    }
+    with_undo(|undo| {
+        let failed = undo.some_failed(&run.action_ids);
+        // Nothing changed, or only labels that no action is kept for.
+        let action = if run.action_ids.is_empty() {
+            ""
+        } else {
+            "undo"
+        };
         undo.show(
             app,
-            Shown::Gesture { action_ids },
-            UiMessage::detail("Rule applied to {} messages.", count),
-            "undo",
+            Shown::Gesture {
+                action_ids: run.action_ids,
+            },
+            UiMessage::detail("Rule applied to {} messages.", run.changed),
+            action,
             Some(GESTURE_NOTICE_FOR),
         );
+        if failed {
+            // The notice says so already.
+        } else if run.refused > 0 {
+            app.global::<Notice>().set_note(partly_allowed_message());
+        } else if let Some(error) = &run.failure {
+            let words = shown_words(&error.to_string(), MAX_WORDS);
+            let failed = UiMessage::detail("Message action failed: {}", words);
+            app.global::<Notice>().set_note(failed);
+        }
     });
 }
 
@@ -242,6 +345,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
     );
 }
 
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
+}
+
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take
 /// back.
 pub(super) fn partly_allowed(app: &AppWindow) {
@@ -252,11 +366,60 @@ fn partly_allowed_message() -> UiMessage {
     UiMessage::plain("You don't have permission to change some of this mail.")
 }
 
+/// A calendar file was just imported: tell what came in, with Undo, and
+/// what couldn't be read.
+pub(super) fn imported(app: &AppWindow, import: flectar_mail_core::models::EventImport) {
+    with_undo(|undo| {
+        let count = import.added.len();
+        let (shown, message, action) = if count == 0 {
+            let message = UiMessage::plain("No new events to import.");
+            (Shown::Note, message, "")
+        } else {
+            let message = UiMessage::detail("Imported {} events.", count);
+            let added = import.added;
+            (Shown::Import { added }, message, "undo")
+        };
+        undo.show(app, shown, message, action, Some(GESTURE_NOTICE_FOR));
+        if import.unreadable > 0 {
+            app.global::<Notice>().set_note(UiMessage::detail(
+                "{} events can't be read and are left out",
+                import.unreadable,
+            ));
+        }
+    });
+}
+
 /// Tell of something the user must not miss: it stays until they close it
 /// or another notice replaces it, so on a phone it shows once the composer
 /// that covers the window closes.
 pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
+}
+
+/// Unsent messages moved to Drafts, as their mailboxes are no longer shared:
+/// tell of each mailbox until the user closes the notice of it.
+pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
+    with_undo(|undo| {
+        undo.moved.replace(moved);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+fn moved_message(moved: &MovedDrafts) -> UiMessage {
+    let mailbox = flectar_mail_core::link_safety::shown_email(&moved.mailbox);
+    if moved.may_be_sent {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.",
+            mailbox,
+        )
+    } else {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.",
+            mailbox,
+        )
+    }
 }
 
 /// The server didn't make changes: say why. A notice that told of them as
@@ -267,7 +430,7 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
         {
             let mut failed = undo.failed.borrow_mut();
             failed.action_ids.extend(changes.action_ids);
-            failed.error = changes.error;
+            failed.why = changes.why;
         }
         let shown = undo.shown.borrow().clone();
         match shown {
@@ -285,26 +448,72 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
     });
 }
 
-/// Why changes failed, mostly in the server's own words, so without the
-/// characters that would change how the rest of the text reads.
-fn failure_message(error: &str) -> UiMessage {
-    let error = flectar_mail_core::mime::without_bidi_controls(error);
-    let error = error.replace(char::is_control, " ");
-    UiMessage::detail("Message action failed: {}", error)
+/// The most characters of a server's words that show, as many as of an AI
+/// server's answer.
+const MAX_WORDS: usize = 400;
+
+/// Words from elsewhere, `most` characters of them, without those that would
+/// change how the rest of the text reads.
+fn shown_words(words: &str, most: usize) -> String {
+    let words = flectar_mail_core::mime::without_bidi_controls(words);
+    let mut words = words.replace(char::is_control, " ");
+    if let Some((end, _)) = words.char_indices().nth(most) {
+        words.truncate(end);
+        words.push('…');
+    }
+    words
+}
+
+/// Why changes failed.
+fn failure_message(why: &ChangeFailure) -> UiMessage {
+    match why {
+        ChangeFailure::Said(words) => UiMessage::detail(
+            "The mail server didn't make the change. It said: {}",
+            shown_words(words, MAX_WORDS),
+        ),
+        ChangeFailure::Unsaid => UiMessage::plain("The mail server didn't make the change."),
+        ChangeFailure::Unanswered => UiMessage::plain(
+            "The mail server didn't answer, so the change may not have been made. Try again later.",
+        ),
+        ChangeFailure::MovedOn => moved_on_message(),
+        ChangeFailure::TrashGrew => UiMessage::plain(
+            "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
+        ),
+    }
+}
+
+fn moved_on_message() -> UiMessage {
+    UiMessage::plain("Could not undo. The mail was moved or deleted in the meantime.")
+}
+
+/// Why Undo took back nothing, or not all of it.
+fn not_undone(error: &CoreError) -> UiMessage {
+    match error {
+        CoreError::NotFound(what) if what == repo::actions::MOVED_ON => moved_on_message(),
+        // The folders let only a part of the mail go back.
+        CoreError::NotAllowed(_) => partly_allowed_message(),
+        CoreError::NotFound(what) if what == repo::labels::GONE => {
+            UiMessage::plain("A label was deleted in the meantime and can't be put back.")
+        }
+        error => UiMessage::detail("Could not undo: {}", error),
+    }
 }
 
 /// An action on a lot of mail starts: the notice says so if it takes a while.
 pub(super) fn working() {
     with_undo(|undo| {
         let weak = Rc::downgrade(undo);
-        undo.working
-            .start(slint::TimerMode::SingleShot, WORKING_NOTICE_AFTER, move || {
+        undo.working.start(
+            slint::TimerMode::SingleShot,
+            WORKING_NOTICE_AFTER,
+            move || {
                 if let Some(undo) = weak.upgrade()
                     && let Some(app) = undo.app.upgrade()
                 {
                     undo.show(&app, Shown::Working, UiMessage::plain("Working…"), "", None);
                 }
-            });
+            },
+        );
     });
 }
 
@@ -319,8 +528,31 @@ pub(super) fn worked() {
     });
 }
 
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
+            undo.hide_notice();
+        }
+    });
+}
+
 /// What the notice says of a batch.
-fn gesture_message(batch: UndoableBatch) -> UiMessage {
+fn gesture_message(batch: &UndoableBatch) -> UiMessage {
     let count = batch.count;
     match (batch.kind, batch.conversations) {
         ("archive", true) => UiMessage::detail("{} conversations archived.", count),
@@ -339,6 +571,47 @@ fn gesture_message(batch: UndoableBatch) -> UiMessage {
         ("star", false) => UiMessage::detail("{} messages starred.", count),
         (_, true) => UiMessage::detail("{} conversations unstarred.", count),
         (_, false) => UiMessage::detail("{} messages unstarred.", count),
+    }
+}
+
+/// The most labels a notice names, and the most characters of each name.
+const MAX_LABELS: usize = 4;
+const MAX_LABEL_NAME: usize = 60;
+
+/// What the window calls `labels`, each name once: two accounts can both have
+/// a label of that name.
+fn label_names(app: &AppWindow, state: &InboxState, labels: &[i64]) -> Vec<String> {
+    let mut names = Vec::new();
+    for label in labels
+        .iter()
+        .filter_map(|id| state.labels.iter().find(|label| label.id == *id))
+    {
+        let (mailbox, text) = label_category(label)
+            .map_or_else(|| MailTitle::Text(label.name.clone()), MailTitle::Category)
+            .ui();
+        let name = app.global::<MailboxWords>().invoke_title(mailbox, text);
+        let name = shown_words(&name, MAX_LABEL_NAME);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// What the notice says of labels put on mail (`added`) or taken off it.
+fn labels_message(added: bool, names: &[String]) -> UiMessage {
+    let mut shown = names[..names.len().min(MAX_LABELS)].join(", ");
+    if names.len() > MAX_LABELS {
+        shown.push('…');
+    }
+    match (added, names.len()) {
+        // The label is gone already.
+        (true, 0) => UiMessage::plain("Label added."),
+        (false, 0) => UiMessage::plain("Label removed."),
+        (true, 1) => UiMessage::detail("Label added: {}", shown),
+        (false, 1) => UiMessage::detail("Label removed: {}", shown),
+        (true, _) => UiMessage::detail("Labels added: {}", shown),
+        (false, _) => UiMessage::detail("Labels removed: {}", shown),
     }
 }
 
@@ -374,23 +647,75 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
     });
 }
 
-pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
+pub(super) fn handed_over_finished(action_id: i64, result: Result<(), mail::NotSent>) {
     with_undo(|undo| undo.finished(action_id, result));
+}
+
+/// Messages may have been sent, now or before the app started: tell of each
+/// until the user closes its notice.
+pub(super) fn sends_uncertain(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.uncertain.set(true);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+/// A composer tells that its message may have been sent.
+pub(super) fn told_of_uncertain(action_id: i64) {
+    with_undo(|undo| undo.told_of_uncertain(action_id));
+}
+
+/// Mail, a send or the accounts changed: the notice of a message that may have
+/// been sent goes once that is over, as when it was sent again or deleted.
+pub(super) fn sends_changed() {
+    with_undo(|undo| {
+        let Some(Shown::Uncertain { action_id, .. }) = undo.shown.borrow().clone() else {
+            return;
+        };
+        let untold = undo.untold_uncertain();
+        if untold.is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)) {
+            undo.hide_notice();
+        }
+    });
+}
+
+/// A question that was answered takes the focus with it when it closes, and
+/// then no key reaches the mail view, Undo's neither. The view takes the keys
+/// back once the question is gone, unless something else has them.
+fn give_keys_back(app: &AppWindow) {
+    let app = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let window = WindowInner::from_pub(app.window());
+        window.ensure_tree_instantiated();
+        let nothing_focused = window.focus_item.borrow().upgrade().is_none();
+        if nothing_focused {
+            let notice = app.global::<Notice>();
+            notice.set_keys_back(notice.get_keys_back().wrapping_add(1));
+        }
+    });
 }
 
 impl Undo {
     /// Follow the send `action_id` of draft `draft_id` to its end. False
     /// without a mail store.
-    fn watch(&self, action_id: i64, draft_id: i64) -> bool {
+    fn watch(&self, action_id: i64, draft_id: i64, own: Option<composer::OwnSave>) -> bool {
         let Some(core) = self.state.borrow().core.clone() else {
             return false;
         };
         // A phone keeps the app running until the message is out.
         let awake = Awake::default();
         awake.hold();
+        let gives_back = matches!(own, Some(composer::OwnSave::Changed(..)));
         self.pending.borrow_mut().push(Pending {
             action_id,
             draft_id,
+            _files: gives_back.then(|| core.file_core().hold_draft_files(draft_id)),
+            own,
             undone: false,
             needs_permission: None,
             awake: awake.clone(),
@@ -451,6 +776,9 @@ impl Undo {
             }
             None => self.hide.stop(),
         }
+        if action == "undo" {
+            give_keys_back(app);
+        }
         if some_failed {
             self.note_failure(app);
         }
@@ -468,7 +796,7 @@ impl Undo {
 
     /// Say why changes failed, in a notice of its own.
     fn show_failure(self: &Rc<Self>, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         self.show(app, Shown::Failed, message, "", None);
         self.untold.set(false);
     }
@@ -476,7 +804,7 @@ impl Undo {
     /// Say it in the second line of the notice that shows, which then stays
     /// until the user closes it.
     fn note_failure(&self, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         app.global::<Notice>().set_note(message);
         self.hide.stop();
         self.untold.set(false);
@@ -484,7 +812,8 @@ impl Undo {
 
     fn hide_notice(self: &Rc<Self>) {
         self.hide.stop();
-        *self.shown.borrow_mut() = None;
+        let gone = self.shown.take();
+        self.saves_read(gone.as_ref());
         if let Some(app) = self.app.upgrade() {
             app.global::<Notice>().set_shown(false);
             if self.untold.get() {
@@ -492,6 +821,7 @@ impl Undo {
             } else {
                 self.failed.borrow_mut().action_ids.clear();
                 self.ask_again(&app);
+                self.show_saves();
             }
         }
     }
@@ -504,8 +834,25 @@ impl Undo {
                 self.cancel_allow()
             }
             Some(Shown::Permission(request)) => self.decline(request),
+            Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
+            Some(Shown::Moved(moved)) => self.told_of(moved),
+            Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }
+    }
+
+    /// The user has read which drafts moved.
+    fn told_of(self: &Rc<Self>, moved: MovedDrafts) {
+        self.moved.borrow_mut().retain(|other| *other != moved);
+        if let Some(core) = self.state.borrow().core.clone() {
+            let core = core.file_core();
+            self.runtime.spawn(async move {
+                if let Err(error) = core.told_of_moved_drafts(moved).await {
+                    tracing::warn!(%error, "the notice of moved drafts comes back");
+                }
+            });
+        }
+        self.hide_notice();
     }
 
     /// The notice's button: take back what it tells of, or open the draft
@@ -531,13 +878,85 @@ impl Undo {
                     action_ids,
                 },
             ) => self.undo_block(&app, address, action_ids),
+            ("undo", Shown::Ignore(done)) => self.undo_ignore(&app, done),
+            ("undo", Shown::Import { added }) => self.undo_import(&app, added),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
             }
+            (
+                "open-draft",
+                Shown::Uncertain {
+                    action_id,
+                    draft_id,
+                },
+            ) => {
+                if composer::reopen_draft(draft_id) {
+                    self.told_of_uncertain(action_id);
+                }
+            }
             ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
             ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),
+            ("cancel-save", Shown::Saving) => self.cancel_saves(),
             _ => {}
+        }
+    }
+
+    /// The sends the user hasn't been told may have gone out, oldest first.
+    fn untold_uncertain(&self) -> Option<Vec<flectar_mail_core::models::UncertainSend>> {
+        let core = self.state.borrow().core.clone()?;
+        self.runtime
+            .block_on(core.file_core().untold_uncertain_sends())
+            .inspect_err(|error| tracing::warn!(%error, "could not read which sends may be out"))
+            .ok()
+    }
+
+    /// The oldest send the user hasn't been told may have gone out.
+    fn show_uncertain(self: &Rc<Self>, app: &AppWindow) {
+        let Some(sends) = self.untold_uncertain() else {
+            return;
+        };
+        let Some(send) = sends.into_iter().next() else {
+            self.uncertain.set(false);
+            return;
+        };
+        let subject = flectar_mail_core::mime::without_bidi_controls(&send.subject);
+        let subject = subject.replace(char::is_control, " ");
+        let message = match subject.trim() {
+            "" => mail::NotSent::MayBeOut.message(),
+            subject => UiMessage::detail(
+                "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.",
+                subject,
+            ),
+        };
+        let shown = Shown::Uncertain {
+            action_id: send.action_id,
+            draft_id: send.draft_id,
+        };
+        self.show(app, shown, message, "open-draft", None);
+    }
+
+    /// The user has read that this send may have gone out.
+    fn told_of_uncertain(self: &Rc<Self>, action_id: i64) {
+        if let Some(core) = self.state.borrow().core.clone()
+            && let Err(error) = self
+                .runtime
+                .block_on(core.file_core().told_of_uncertain_send(action_id))
+        {
+            tracing::warn!(%error, "the notice of a send that may be out comes back");
+            // Not right away, or its Close button would do nothing.
+            self.uncertain.set(false);
+        }
+        self.hide_uncertain(action_id);
+    }
+
+    fn hide_uncertain(self: &Rc<Self>, action_id: i64) {
+        let shows = matches!(
+            &*self.shown.borrow(),
+            Some(Shown::Uncertain { action_id: shown, .. }) if *shown == action_id
+        );
+        if shows {
+            self.hide_notice();
         }
     }
 
@@ -551,6 +970,7 @@ impl Undo {
         };
         match self.runtime.block_on(core.cancel_send(action_id)) {
             Ok(true) => {
+                let mut own = None;
                 if let Some(pending) = self
                     .pending
                     .borrow_mut()
@@ -558,9 +978,10 @@ impl Undo {
                     .find(|pending| pending.action_id == action_id)
                 {
                     pending.undone = true;
+                    own = pending.own.take();
                 }
                 self.hide_notice();
-                composer::reopen_draft(draft_id);
+                composer::reopen_unsent(draft_id, own);
             }
             // Already on its way: its end comes as usual.
             Ok(false) => self.show(
@@ -585,7 +1006,10 @@ impl Undo {
             return;
         };
         // The mail list follows the core's update of the mail put back.
-        self.take_back(app, async move { core.undo_actions(action_ids).await });
+        self.take_back(app, async move {
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
+        });
     }
 
     fn undo_block(self: &Rc<Self>, app: &AppWindow, address: String, action_ids: Vec<i64>) {
@@ -593,12 +1017,49 @@ impl Undo {
             return;
         };
         if let Err(error) = self.runtime.block_on(core.unblock_sender(&address)) {
-            self.taken_back(self.serial.get(), Err(error));
+            let message = UiMessage::detail("Could not undo: {}", error);
+            self.taken_back(self.serial.get(), Err(message));
             return;
         }
         crate::block_sender::unblocked(&address);
         self.take_back(app, async move {
-            Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+            if action_ids.is_empty() {
+                return Ok(true);
+            }
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
+        });
+    }
+
+    fn undo_ignore(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        done: flectar_mail_core::ignored_mail::Ignoring,
+    ) {
+        let Some(core) = self.state.borrow().core.clone() else {
+            return;
+        };
+        // The marks in the list follow the core's update of its mail.
+        let core = core.file_core();
+        self.take_back(app, async move {
+            let undone = core.undo_ignore(done).await;
+            undone.map(|()| true).map_err(|error| not_undone(&error))
+        });
+    }
+
+    fn undo_import(self: &Rc<Self>, app: &AppWindow, added: Vec<i64>) {
+        let core = self
+            .state
+            .borrow()
+            .core
+            .as_ref()
+            .map(CoreMailSource::file_core);
+        let Some(core) = core else {
+            return;
+        };
+        self.take_back(app, async move {
+            let undone = core.undo_event_import(added).await;
+            undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }
 
@@ -607,7 +1068,7 @@ impl Undo {
     fn take_back(
         self: &Rc<Self>,
         app: &AppWindow,
-        undo: impl Future<Output = Result<bool, String>> + Send + 'static,
+        undo: impl Future<Output = Result<bool, UiMessage>> + Send + 'static,
     ) {
         self.hide.stop();
         app.global::<Notice>().set_action("".into());
@@ -621,7 +1082,7 @@ impl Undo {
     }
 
     /// What the notice `serial` told of is taken back, or could not be.
-    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, String>) {
+    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, UiMessage>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -634,13 +1095,13 @@ impl Undo {
                 return;
             }
             Ok(false) => UiMessage::plain("This can no longer be undone."),
-            Err(error) => UiMessage::detail("Could not undo: {}", error),
+            Err(message) => message,
         };
         self.show(&app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR));
     }
 
     /// A message left, or could not.
-    fn finished(self: &Rc<Self>, action_id: i64, result: Result<(), String>) {
+    fn finished(self: &Rc<Self>, action_id: i64, result: Result<(), mail::NotSent>) {
         let ended = {
             let mut pending = self.pending.borrow_mut();
             pending
@@ -674,14 +1135,17 @@ impl Undo {
                 Some(SENT_NOTICE_FOR),
             ),
             Ok(()) => {}
+            // A notice of its own, that comes back until the user closes it.
+            Err(mail::NotSent::MayBeOut) => {
+                self.uncertain.set(true);
+                if showing {
+                    self.hide_notice();
+                } else if self.shown.borrow().is_none() {
+                    self.ask_again(&app);
+                }
+            }
             // The draft stays in Drafts to fix and send again.
-            Err(error) => self.show(
-                &app,
-                shown,
-                UiMessage::detail("Message was not sent: {} Your draft is preserved.", error),
-                "open-draft",
-                None,
-            ),
+            Err(error) => self.show(&app, shown, error.message(), "open-draft", None),
         }
     }
 }

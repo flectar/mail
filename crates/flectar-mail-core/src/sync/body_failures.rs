@@ -48,7 +48,22 @@ impl BodyFailure {
             {
                 Self::Unreachable
             }
+            // A worker's error, which comes as its words.
+            CoreError::Other(words) => Self::of_words(words),
             _ => Self::Failed,
+        }
+    }
+
+    fn of_words(words: &str) -> Self {
+        let unreachable = match words.split_once(" error: ") {
+            Some(("network", reason)) => never_answered(reason),
+            Some(("imap" | "jmap", reason)) => crate::queue::is_connection_failure(reason),
+            _ => words == CoreError::Offline.to_string(),
+        };
+        if unreachable {
+            Self::Unreachable
+        } else {
+            Self::Failed
         }
     }
 
@@ -229,7 +244,50 @@ impl BodyFailures {
         self.asked_map().remove(&message_id);
     }
 
-    /// Forget the failures of an account, whose worker is replaced.
+    /// Forget the failures of an account whose worker is replaced: the new
+    /// one may well download what the old one couldn't. Its readers still
+    /// wait for what they asked for (see [`Self::asked_threads`]).
+    pub fn forget_failures(&self, account_id: i64) {
+        self.map().retain(|_, entry| entry.account_id != account_id);
+    }
+
+    /// Whether a reader asked for a body of the account.
+    pub fn asked_any(&self, account_id: i64) -> bool {
+        self.asked_map()
+            .values()
+            .any(|asked| asked.account_id == account_id)
+    }
+
+    /// The conversations a reader asked for a body of that isn't stored yet
+    /// and didn't fail.
+    pub fn asked_threads(&self, conn: &Connection, account_id: i64) -> rusqlite::Result<Vec<i64>> {
+        let asked: Vec<(i64, String)> = self
+            .asked_map()
+            .iter()
+            .filter(|(_, asked)| asked.account_id == account_id)
+            .map(|(message_id, asked)| (*message_id, asked.identity.clone()))
+            .collect();
+        let mut thread_ids = Vec::new();
+        for (message_id, identity) in asked {
+            if asked_identity(conn, message_id)?.as_ref() != Some(&identity) {
+                continue;
+            }
+            let waits: Option<i64> = conn
+                .query_row(
+                    "SELECT thread_id FROM messages WHERE id = ?1 AND body_state <> 'cached'",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            thread_ids.extend(waits);
+        }
+        thread_ids.sort_unstable();
+        thread_ids.dedup();
+        Ok(thread_ids)
+    }
+
+    /// Forget all about an account, which is removed.
     pub fn forget_account(&self, account_id: i64) {
         self.map().retain(|_, entry| entry.account_id != account_id);
         self.asked_map()
@@ -293,6 +351,24 @@ pub(crate) fn announce(ctx: &SyncCtx, thread_ids: Vec<i64>) {
     }
 }
 
+/// Those of `message_ids` that are still claimed after a request for them
+/// that ended well. Such a message moved while it downloaded, so what came
+/// wasn't stored. It is asked for once more, where it is now, and then
+/// released: a claim left open would count against what the account's worker
+/// is asked for at once until that worker ends.
+pub(crate) async fn still_claimed(ctx: &SyncCtx, message_ids: Vec<i64>) -> Vec<i64> {
+    let asked = message_ids.clone();
+    let through = ctx
+        .db
+        .read(move |conn| repo::messages::not_fetching(conn, asked))
+        .await
+        .unwrap_or_default();
+    message_ids
+        .into_iter()
+        .filter(|message_id| !through.contains(message_id))
+        .collect()
+}
+
 /// Release `message_ids`, which all failed as `failure` says.
 pub(crate) async fn release_all(
     ctx: &SyncCtx,
@@ -319,6 +395,7 @@ pub(crate) mod testing {
 
     pub(crate) struct Refused {
         pub(crate) _dir: tempfile::TempDir,
+        _port_in_use: (std::net::TcpStream, std::net::TcpStream),
         pub(crate) ctx: SyncCtx,
         pub(crate) config: AccountConfig,
         pub(crate) thread_id: i64,
@@ -337,12 +414,7 @@ pub(crate) mod testing {
             Arc::new(crate::config::Paths::for_tests(dir.path())),
             store,
         );
-        // A port nothing listens on.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let (port, port_in_use) = crate::net::closed_loopback_port();
         let (config, thread_id) = ctx
             .db
             .write(move |conn| {
@@ -385,6 +457,7 @@ pub(crate) mod testing {
         let events = ctx.bus.subscribe();
         Refused {
             _dir: dir,
+            _port_in_use: port_in_use,
             ctx,
             config,
             thread_id,
@@ -466,6 +539,8 @@ mod tests {
             ),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Unreachable, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(BodyFailure::of(&words), BodyFailure::Unreachable, "{error}");
         }
         // A server that answered, if only to say to ask again later.
         for error in [
@@ -483,6 +558,8 @@ mod tests {
             CoreError::Network("mail.test.dev closed the connection before answering".into()),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(BodyFailure::of(&words), BodyFailure::Failed, "{error}");
         }
     }
 

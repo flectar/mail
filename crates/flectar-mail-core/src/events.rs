@@ -65,6 +65,22 @@ pub struct SharedAccountsListed {
     pub accounts: Vec<crate::jmap::client::SessionMailAccount>,
 }
 
+/// Why a change to mail won't be made on the server, as the user is told.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ChangeFailure {
+    /// The server turned it down with these words of its own.
+    Said(String),
+    /// It wasn't made, and the server said nothing about it.
+    #[default]
+    Unsaid,
+    /// The server didn't answer.
+    Unanswered,
+    /// An Undo whose mail isn't where the change had put it any more.
+    MovedOn,
+    /// An Empty Trash that ended, as mail went to Trash while it waited.
+    TrashGrew,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
@@ -82,11 +98,11 @@ pub enum CoreEvent {
     },
     /// A change to mail that the user made here, such as a move, a mark or a
     /// deletion, won't be made on the server: it was refused, or failed too
-    /// often. `error` says why. One that the app made by itself fails quietly
-    /// (see `repo::actions::note_automatic`).
+    /// often. One that the app made by itself fails quietly (see
+    /// `repo::actions::note_automatic`).
     ChangeFailed {
         action_id: i64,
-        error: String,
+        why: ChangeFailure,
     },
     /// Reload the durable list, including any requests missed during startup.
     SendPermissionsChanged,

@@ -1,7 +1,7 @@
 //! Exercise the real mailbox worker, SQLite and durable queue over HTTP.
 use super::*;
 use crate::accounts::providers::GRAPH;
-use crate::graph::test_server::{MockGraph, Response};
+use crate::graph::test_server::{MockGraph, Response, grant};
 use serde_json::{Value, json};
 
 const FOLDERS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$deltatoken=folders";
@@ -370,7 +370,7 @@ async fn a_limit_inside_a_graph_batch_holds_up_only_what_met_it() {
         let id = f.message_id(&format!("m{at}")).await.unwrap();
         f.act(id, ActionKind::MarkRead, None).await;
     }
-    let ran = run_actions(&f.ctx, &f.config, &f.session.client).await;
+    let ran = run_actions(&f.ctx, &f.config, &f.session.client, &mut false).await;
     assert!(matches!(
         ran,
         Err(crate::error::CoreError::RateLimited { .. })
@@ -400,6 +400,8 @@ async fn a_graph_deletion_waits_for_the_move_before_it() {
             status: 500,
             body: Value::Null,
         },
+        // Where it is, as the move may have gone through.
+        Response::json(message("inbox")),
         Response {
             status: 201,
             body: json!({"id":"stable"}),
@@ -786,4 +788,486 @@ async fn outlook_edits_refresh_a_draft_but_leave_local_changes_in_a_separate_cop
     assert_eq!(local, "Local");
     let requests = f._server.finish().await;
     assert!(requests[10].path.contains("changeKey"));
+}
+
+/// A Graph id stays the same when a message moves, so the server is asked for
+/// its folder before the move is taken back, and nothing moves that is there.
+#[tokio::test]
+async fn undo_after_a_lost_graph_answer_asks_where_the_message_is() {
+    for (now_in, moves) in [("archive", 2), ("inbox", 1)] {
+        let mut replies = vec![
+            delta(
+                FOLDERS,
+                vec![folder("inbox", "Inbox"), folder("archive", "Archive")],
+            ),
+            delta(INBOX, vec![message("inbox")]),
+            delta(ARCHIVE, vec![]),
+            count(1),
+            count(0),
+            Response {
+                status: 502,
+                body: json!({}),
+            },
+            Response::json(json!({"id": "stable", "parentFolderId": now_in})),
+        ];
+        if moves == 2 {
+            replies.push(Response {
+                status: 201,
+                body: json!({"id": "stable"}),
+            });
+        }
+        let mut f = graph_fixture(replies).await;
+        f.pass().await;
+        let id = f.message_id("stable").await.unwrap();
+        f.act(id, ActionKind::Archive, None).await;
+        f.actions().await;
+        assert!(f.undo().await);
+        f.try_again().await;
+        assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+        let requests = f._server.finish().await;
+        let moved = requests.iter().filter(|it| it.path.ends_with("/move"));
+        let moved = moved.map(|it| it.body["destinationId"].clone());
+        assert_eq!(moved.collect::<Vec<_>>(), ["archive", "inbox"][..moves]);
+    }
+}
+
+/// The first sync of an Inbox with one message, and then these `replies`.
+fn from_the_start(replies: Vec<Response>) -> Vec<Response> {
+    let folders = vec![folder("inbox", "Inbox"), folder("archive", "Archive")];
+    let mut all = vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![message("inbox")]),
+        delta(ARCHIVE, vec![]),
+        count(1),
+        count(0),
+    ];
+    all.extend(replies);
+    all
+}
+
+fn moved_message() -> Response {
+    Response {
+        status: 201,
+        body: json!({"id": "stable"}),
+    }
+}
+
+/// The message is in the Inbox with nothing left to do. After the first `tries`,
+/// Graph was told to archive it, and then to move it back.
+async fn is_back(f: &mut Fixture<MockGraph>, tries: usize) {
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+    assert!(f.unfinished().await.is_empty());
+    let requests = f._server.finish().await;
+    let moved = requests.iter().filter(|it| it.path.ends_with("/move"));
+    let moved = moved.map(|it| it.body["destinationId"].clone());
+    let moved = moved.collect::<Vec<_>>();
+    assert_eq!(moved[tries..], ["archive", "inbox"]);
+}
+
+/// Undo comes while Graph is asked where the message is, which it never moved.
+/// So the move goes out first, and Undo after it.
+#[tokio::test]
+async fn undo_while_graph_is_asked_goes_out_last() {
+    let mut f = graph_fixture(from_the_start(vec![
+        Response {
+            status: 502,
+            body: json!({}),
+        },
+        Response::json(message("inbox")),
+        moved_message(),
+        Response::json(message("archive")),
+        moved_message(),
+    ]))
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::Archive, None).await;
+    f.actions().await;
+    let due = f.ctx.db.write(|conn| {
+        let sql = "UPDATE pending_actions SET not_before = NULL WHERE state = 'pending'";
+        Ok(conn.execute(sql, [])?)
+    });
+    due.await.unwrap();
+    f.undo_meanwhile(&f.session.client).await.unwrap();
+    f.try_again().await;
+    // The first try, whose answer was a gateway's error.
+    is_back(&mut f, 1).await;
+}
+
+/// Undo comes during the first try, which never reaches Graph, as the sign-in
+/// ran out. So the move still goes out before it.
+#[tokio::test]
+async fn undo_during_a_try_without_a_sign_in_goes_out_last() {
+    let mut f = graph_fixture(from_the_start(vec![
+        moved_message(),
+        Response::json(message("archive")),
+        moved_message(),
+    ]))
+    .await;
+    let token = f._server.token.clone();
+    let sign_in = "undo-without-a-sign-in";
+    let client = "11111111-2222-4333-8444-555555555555".into();
+    let (tokens, account_id) = (&f.ctx.tokens, f.config.id);
+    let stored = tokens.store_initial(
+        account_id,
+        token.clone(),
+        Some(3600),
+        Some(sign_in.into()),
+        client,
+        None,
+    );
+    stored.await.unwrap();
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::Archive, None).await;
+    grant(sign_in, "", None);
+    f.ctx.tokens.invalidate_rejected(account_id, &token).await;
+    let error = f.undo_meanwhile(&f.session.client).await.unwrap_err();
+    assert!(matches!(error, CoreError::NeedsReauth), "{error:?}");
+    grant(sign_in, "", Some(&token));
+    f.try_again().await;
+    is_back(&mut f, 0).await;
+}
+
+/// A draft in Trash with version "one" that moves to Drafts here, and what
+/// Graph answers from the move on: `before` is the version it has just before.
+async fn graph_draft_moves(before: &str, then: Vec<Response>) -> (Fixture<MockGraph>, i64) {
+    let mut first = vec![
+        delta(
+            FOLDERS,
+            vec![
+                folder("inbox", "Inbox"),
+                folder("drafts", "Drafts"),
+                folder("deleteditems", "Deleted Items"),
+            ],
+        ),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![graph_draft("deleteditems", "one", "Plan")]),
+        delta(DRAFTS, vec![]),
+        count(0),
+        count(0),
+        count(0),
+        Response::json(graph_draft("deleteditems", before, "Plan")),
+        Response {
+            status: 201,
+            body: graph_draft("drafts", "two", "Plan"),
+        },
+    ];
+    first.extend(then);
+    let mut f = graph_fixture(first).await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    assert_eq!(f.messages().await[0].0, "Deleted Items");
+    let target = f.folder_id("Drafts").await;
+    f.act(id, ActionKind::Move, Some(target)).await;
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert_eq!(f.messages().await, [kept("Drafts", "Plan", true, true)]);
+    assert_eq!(f.message_id("stable").await, Some(id));
+    (f, id)
+}
+
+const DRAFTS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/drafts/messages/delta?drafts";
+
+fn graph_draft(folder: &str, version: &str, subject: &str) -> Value {
+    let mut draft = message(folder);
+    draft["isDraft"] = json!(true);
+    draft["isRead"] = json!(true);
+    draft["changeKey"] = json!(version);
+    draft["subject"] = json!(subject);
+    draft
+}
+
+/// A sync that finds the draft in Drafts, in this version.
+fn found_in_drafts(version: &str, subject: &str) -> Vec<Response> {
+    vec![
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(
+            TRASH,
+            vec![json!({"id":"stable","@removed":{"reason":"deleted"}})],
+        ),
+        delta(DRAFTS, vec![graph_draft("drafts", version, subject)]),
+        count(0),
+        count(0),
+    ]
+}
+
+/// A draft goes from Trash back to Drafts as itself: Graph moves the message,
+/// and nothing is created (#1370).
+#[tokio::test]
+async fn a_draft_leaves_trash_for_drafts_on_graph() {
+    let mut then = found_in_drafts("two", "Plan");
+    // Then Outlook edits it.
+    then.extend([
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![]),
+        delta(DRAFTS, vec![graph_draft("drafts", "three", "Plan B")]),
+        count(0),
+    ]);
+    let (mut f, id) = graph_draft_moves("one", then).await;
+    // Written on since, it is still one draft once a sync meets it there.
+    f.write_draft(id, "Local").await;
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Drafts", "Local", true, true)]);
+    assert_eq!(f.message_id("stable").await, Some(id));
+    f.pass().await;
+    f.has_both_drafts(id, "Local", "Plan B").await;
+    let requests = f._server.finish().await;
+    let moves = requests
+        .iter()
+        .filter(|request| request.path.ends_with("/move"));
+    assert_eq!(moves.count(), 1);
+}
+
+/// Outlook edits the draft right after the move, or while the move waits
+/// here: its text shows beside what was written here.
+#[tokio::test]
+async fn an_edit_around_a_move_is_seen_on_graph() {
+    for (before, after) in [("one", "three"), ("edited", "two")] {
+        for written in [true, false] {
+            let then = found_in_drafts(after, "Plan B");
+            let (mut f, id) = graph_draft_moves(before, then).await;
+            if written {
+                f.write_draft(id, "Local").await;
+            }
+            f.pass().await;
+            if written {
+                f.has_both_drafts(id, "Local", "Plan B").await;
+            } else {
+                assert_eq!(f.messages().await, [kept("Drafts", "Plan B", true, true)]);
+            }
+            f._server.finish().await;
+        }
+    }
+}
+
+/// The server refuses to show one of two drafts that move at once. That one
+/// stays where it was, and the other one moves.
+#[tokio::test]
+async fn a_draft_the_server_refuses_to_show_holds_up_no_other() {
+    let mut other = graph_draft("deleteditems", "one", "Other");
+    other["id"] = json!("other");
+    other["internetMessageId"] = json!("<other@example.com>");
+    let mut moved = other.clone();
+    moved["parentFolderId"] = json!("drafts");
+    moved["changeKey"] = json!("two");
+    let folders = vec![
+        folder("inbox", "Inbox"),
+        folder("drafts", "Drafts"),
+        folder("deleteditems", "Deleted Items"),
+    ];
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![]),
+        delta(
+            TRASH,
+            vec![graph_draft("deleteditems", "one", "Plan"), other.clone()],
+        ),
+        delta(DRAFTS, vec![]),
+        count(0),
+        count(0),
+        count(0),
+        Response {
+            status: 403,
+            body: json!({"error":{"code":"ErrorAccessDenied"}}),
+        },
+        Response::json(other),
+        Response {
+            status: 201,
+            body: moved,
+        },
+    ])
+    .await;
+    f.pass().await;
+    let target = f.folder_id("Drafts").await;
+    for id in ["stable", "other"] {
+        let id = f.message_id(id).await.unwrap();
+        f.act(id, ActionKind::Move, Some(target)).await;
+    }
+    f.actions().await;
+    let left = f.unfinished().await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].1, "failed");
+    let messages = f.messages().await;
+    assert_eq!(messages.len(), 2);
+    assert!(messages.contains(&kept("Drafts", "Other", true, true)));
+    assert!(messages.contains(&kept("Deleted Items", "Plan", true, true)));
+    f._server.finish().await;
+}
+
+/// A draft goes out while its move to Drafts is under way, or the move comes
+/// due while it goes out: it ends in Sent, and no draft is left in Drafts.
+#[tokio::test]
+async fn a_send_and_the_move_of_its_draft_take_turns_on_graph() {
+    for move_first in [true, false] {
+        let replies = if move_first {
+            vec![
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                Response {
+                    status: 201,
+                    body: graph_draft("drafts", "two", "Plan"),
+                },
+                status(202),
+                Response::json(graph_draft("drafts", "two", "Plan")),
+                status(204),
+            ]
+        } else {
+            vec![
+                status(202),
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                status(204),
+            ]
+        };
+        let (mut f, id) = graph_draft_in_trash(replies).await;
+        let target = f.folder_id("Drafts").await;
+        f.act(id, ActionKind::Move, Some(target)).await;
+        f.send_beside_the_move(id, move_first).await;
+        assert_eq!(
+            f.messages().await,
+            [kept("Sent Items", "Plan", true, true)],
+            "{move_first}"
+        );
+        let expected: &[_] = if move_first {
+            &[
+                "messages/stable/move",
+                "sendMail",
+                "mailFolders/drafts/messages/stable",
+            ]
+        } else {
+            &["sendMail", "mailFolders/deleteditems/messages/stable"]
+        };
+        assert_eq!(changes(&mut f).await, expected);
+    }
+}
+
+/// What Graph was asked to change, in order.
+async fn changes(f: &mut Fixture<MockGraph>) -> Vec<String> {
+    let requests = f._server.finish().await;
+    let asked = requests.iter().filter(|request| request.method != "GET");
+    let asked = asked.map(|request| request.path.trim_start_matches("/v1.0/me/").to_owned());
+    asked.collect()
+}
+
+/// A draft in Trash with the version "one" on Graph, and what that answers from
+/// then on.
+async fn graph_draft_in_trash(then: Vec<Response>) -> (Fixture<MockGraph>, i64) {
+    let sent = "https://graph.microsoft.com/v1.0/me/mailFolders/sentitems/messages/delta?sent";
+    let folders = vec![
+        folder("inbox", "Inbox"),
+        folder("drafts", "Drafts"),
+        folder("deleteditems", "Deleted Items"),
+        folder("sentitems", "Sent Items"),
+    ];
+    let mut replies = vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![graph_draft("deleteditems", "one", "Plan")]),
+        delta(DRAFTS, vec![]),
+        delta(sent, vec![]),
+    ];
+    replies.extend((0..4).map(|_| count(0)));
+    replies.extend(then);
+    let mut f = graph_fixture(replies).await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    (f, id)
+}
+
+fn status(status: u16) -> Response {
+    Response {
+        status,
+        body: json!({}),
+    }
+}
+
+/// A move and a star that never went out hold up no send on Graph either.
+#[tokio::test]
+async fn a_draft_goes_out_before_changes_that_wait_on_graph() {
+    let (mut f, id) = graph_draft_in_trash(vec![
+        status(202),
+        // The sent message, and its star.
+        Response::json(json!({"value": [{"id": "sent"}]})),
+        Response::json(json!({"id": "sent"})),
+        Response::json(graph_draft("deleteditems", "one", "Plan")),
+        status(204),
+    ])
+    .await;
+    f.act(id, ActionKind::Unstar, None).await;
+    let target = f.folder_id("Drafts").await;
+    f.act(id, ActionKind::Move, Some(target)).await;
+    f.send_draft(id).await;
+    assert_eq!(f.sends().await, 1);
+    f.actions().await;
+    assert_eq!(
+        changes(&mut f).await,
+        [
+            "sendMail",
+            "messages/sent",
+            "mailFolders/deleteditems/messages/stable"
+        ]
+    );
+}
+
+/// Graph made a change to a draft written on here, but its answer got lost.
+/// The send waits until the next try learns the version, and the draft goes.
+/// One that was edited meanwhile stays.
+#[tokio::test]
+async fn a_send_waits_for_a_change_whose_answer_was_lost_on_graph() {
+    let mime = |text: &str| {
+        let raw = format!("From: jo@example.com\r\nSubject: Plan\r\n\r\n{text}");
+        Response::json(json!(raw))
+    };
+    for moves in [true, false] {
+        for edited in [false, true] {
+            let folder = if moves { "drafts" } else { "deleteditems" };
+            let there = || Response::json(graph_draft(folder, "two", "Plan"));
+            let mut then = vec![
+                mime("Hi"),
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                status(502),
+            ];
+            if moves {
+                then.push(there());
+            }
+            then.extend([there(), mime(if edited { "Ho" } else { "Hi" })]);
+            let version = if moves { "two" } else { "three" };
+            let now = || Response::json(graph_draft(folder, version, "Plan"));
+            if !moves {
+                then.push(now());
+            }
+            then.extend([status(202), now()]);
+            if !edited {
+                then.push(status(204));
+            }
+            let (mut f, id) = graph_draft_in_trash(then).await;
+            fetch_body(&f.ctx, &f.config, &f.session.client, id, BodyFetch::Open)
+                .await
+                .unwrap();
+            if moves {
+                let target = f.folder_id("Drafts").await;
+                f.act(id, ActionKind::Move, Some(target)).await;
+            } else {
+                f.act(id, ActionKind::Unstar, None).await;
+            }
+            f.write_draft(id, "Local").await;
+            f.actions().await;
+            f.send_draft(id).await;
+            assert_eq!(f.sends().await, 0);
+            f.try_again().await;
+            assert_eq!(f.sends().await, 1);
+            f.actions().await;
+            let mut expected = if moves {
+                vec!["messages/stable/move", "sendMail"]
+            } else {
+                vec!["messages/stable", "messages/stable", "sendMail"]
+            };
+            let deletion = format!("mailFolders/{folder}/messages/stable");
+            if !edited {
+                expected.push(&deletion);
+            }
+            assert_eq!(changes(&mut f).await, expected, "{moves} {edited}");
+        }
+    }
 }

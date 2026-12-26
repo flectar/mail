@@ -1,6 +1,6 @@
 //! Durable projections and operation history. Every projection update and its
 //! sync cursor commit in the same SQLite transaction.
-use super::{ConnectionSettings, FileNode};
+use super::{ConnectionSettings, FileNode, dav::Contents, jmap::StateMove};
 use crate::{Core, db::Db, error::Result};
 use rusqlite::{OptionalExtension, params};
 use std::fmt::Write as _;
@@ -14,9 +14,11 @@ pub struct Operation {
     pub bytes: u64,
     pub description: String,
 }
+/// The latest changes, and those that still wait, however old they are. The
+/// newest comes first, so a change keeps its place when it no longer waits.
 pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
     db.read(move |c| {
-        let mut query=c.prepare("SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY id DESC LIMIT 100")?;
+        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state='queued' DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
         let rows=query.query_map([account],|r|{
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
@@ -199,6 +201,34 @@ pub async fn cached(
         Ok(nodes)
     }).await
 }
+/// All that is known to be in a WebDAV folder, or None when one of the folders
+/// in it was never listed.
+pub async fn contents(db: &Db, space: i64, folder: String) -> Result<Option<Contents>> {
+    db.read(move |c| {
+        let mut listed = c.prepare(
+            "SELECT 1 FROM collections WHERE space_id=?1 AND parent_id=?2 AND complete=1",
+        )?;
+        let mut children =
+            c.prepare("SELECT node_json FROM nodes WHERE space_id=?1 AND parent_id=?2")?;
+        let mut nodes = Vec::new();
+        let mut folders = vec![folder];
+        while let Some(folder) = folders.pop() {
+            if !listed.exists(params![space, folder])? {
+                return Ok(None);
+            }
+            let mut rows = children.query(params![space, folder])?;
+            while let Some(row) = rows.next()? {
+                let node: FileNode = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                if node.is_directory() {
+                    folders.push(node.id.clone());
+                }
+                nodes.push(node);
+            }
+        }
+        Ok(Contents::of(&nodes))
+    })
+    .await
+}
 pub async fn selected_space(db: &Db, account: i64) -> Result<Option<i64>> {
     db.read(move |c|Ok(c.query_row("SELECT s.id FROM spaces s JOIN connections c ON c.account_id=s.account_id AND c.selected_space=s.remote_id WHERE s.account_id=?1",[account],|r|r.get(0)).optional()?)).await
 }
@@ -222,6 +252,17 @@ pub async fn begin(
 ) -> Result<i64> {
     db.write(move |c| {let now=chrono::Utc::now().timestamp_millis();c.execute("INSERT INTO operations(account_id,space_id,action,payload_json,state,created_at,updated_at) VALUES(?1,?2,?3,?4,'queued',?5,?5)",params![account,space,action,payload,now])?;Ok(c.last_insert_rowid())}).await
 }
+/// How many changes of the account wait for a Resume.
+pub async fn waiting(db: &Db, account: i64) -> Result<u32> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM operations WHERE account_id=?1 AND state='queued'",
+            [account],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
 pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Result<()> {
     let state = state.to_owned();
     let bytes = super::progress::bytes().min(i64::MAX as u64) as i64;
@@ -231,6 +272,40 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
             params![id, state, error, chrono::Utc::now().timestamp_millis(),bytes],
         )?;
         Ok(())
+    })
+    .await
+}
+/// Lets the changes still waiting follow what `operation` did to a storage. An
+/// earlier one could undo it, so only later ones do, and uploads, which touch
+/// nothing that is there. The others stay as they are, like those made in any
+/// other state, and are refused on Resume.
+pub async fn follow(db: &Db, account: i64, operation: i64, moves: Vec<StateMove>) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    db.write(move |c| {
+        let tx = c.transaction()?;
+        for StateMove { storage, from, to } in moves {
+            tx.execute(
+                "UPDATE operations SET payload_json=json_set(payload_json,'$.state',?4) WHERE account_id=?1 AND state='queued' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?2) AND json_extract(payload_json,'$.state')=?3 AND (id>?5 OR action='upload')",
+                params![account, storage, from, to, operation],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+}
+/// Whether a change made after `operation` went to the storage `target`, or may
+/// have. A copy to another storage is kept with the one it comes from, which it
+/// doesn't change.
+pub async fn changed_later(db: &Db, account: i64, operation: i64, target: String) -> Result<bool> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE account_id=?1 AND id>?2 AND state IN ('completed','uncertain','running') AND (action!='copy-space' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?3) OR action='copy-space' AND substr(json_extract(payload_json,'$.b'),1,length(?3)+1)=?3||'|'))",
+            params![account, operation, target],
+            |r| r.get(0),
+        )?)
     })
     .await
 }

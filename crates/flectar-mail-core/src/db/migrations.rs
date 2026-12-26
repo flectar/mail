@@ -150,6 +150,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/119_open_messages.sql")),
     Migration::Plain(include_str!("migrations/120_search_index_again.sql")),
     Migration::Plain(include_str!("migrations/121_contact_name_changes.sql")),
+    Migration::Plain(include_str!("migrations/122_ignored_mail.sql")),
+    Migration::Plain(include_str!("migrations/123_list_post.sql")),
+    Migration::Plain(include_str!("migrations/124_text_readings.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -506,7 +509,7 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
     {
         let target = (index + 1) as i64;
         apply(conn, migration, target)?;
-        tracing::info!("applied mail db migration {target}");
+        tracing::info!(version = target, "applied mail db migration");
     }
     Ok(())
 }
@@ -780,6 +783,8 @@ mod tests {
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
+            "ignored_mail",
+            "ignored_message_ids",
             "jmap_address_books",
             "jmap_card_books",
             "jmap_cards",
@@ -800,6 +805,7 @@ mod tests {
             "messages",
             "messages_fts",
             "messages_to_index_again",
+            "mute_keywords",
             "notification_outbox",
             "oldest_first_lists",
             "open_message_parts",
@@ -822,6 +828,9 @@ mod tests {
             "synced_send_files_gone",
             "synced_sends",
             "synced_snoozes",
+            "text_readings",
+            "text_readings_kept_from",
+            "text_repairs",
             "threads",
             "unfinished_recipients",
             "written_bodies",

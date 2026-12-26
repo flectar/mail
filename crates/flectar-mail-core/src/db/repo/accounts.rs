@@ -2,6 +2,7 @@ use crate::accounts::{mailbox_key, same_mailbox};
 use crate::error::Result;
 use crate::models::*;
 use crate::pop3::Expire;
+use crate::removal_notes::IN_KEYRING;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
@@ -112,6 +113,21 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     )?;
     let rows = stmt
         .query_map(params![CREDENTIAL_SETUP_STATE], config_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The accounts with a server, in their order, each with its sync state.
+pub fn sync_states(conn: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sync_state FROM accounts
+         WHERE sync_state <> ?1 AND mail_protocol <> 'local'
+         ORDER BY sort_order, id",
+    )?;
+    let rows = stmt
+        .query_map(params![CREDENTIAL_SETUP_STATE], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -253,8 +269,9 @@ pub(crate) const NUMBERS_TAKEN: &str = "accounts.numbers_taken";
 
 /// The number a new account gets: the one above every account's, as SQLite
 /// would give it, above every number of an account that a start over could
-/// not keep, and above that of every account whose removal has not come to
-/// its end. What such an account left outside the store is named by its
+/// not keep, above that of every account whose removal has not come to its
+/// end, and above every number that the keyring may still hold something of
+/// (`crate::removal_notes`). What such an account left outside the store is named by its
 /// number until a launch has removed it, and what is left to do of a removal
 /// is done to whatever account has the number then.
 pub(super) fn next_id(conn: &Connection) -> Result<i64> {
@@ -263,8 +280,11 @@ pub(super) fn next_id(conn: &Connection) -> Result<i64> {
                     COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings
                               WHERE key = ?1), 0),
                     COALESCE((SELECT MAX(account_id) FROM cross_store_operations
-                              WHERE kind = 'remove_account'), 0)) + 1",
-        [NUMBERS_TAKEN],
+                              WHERE kind = 'remove_account'), 0),
+                    COALESCE((SELECT MAX(CAST(substr(key, length(?2) + 1) AS INTEGER))
+                              FROM app_settings
+                              WHERE substr(key, 1, length(?2)) = ?2), 0)) + 1",
+        [NUMBERS_TAKEN, IN_KEYRING],
         |row| row.get(0),
     )?)
 }
@@ -384,7 +404,9 @@ pub fn set_name(conn: &Connection, id: i64, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()> {
+/// Store how a password account connects from now on. Returns its sends that
+/// were under way and may have gone out.
+pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<Vec<i64>> {
     let (old_protocol, old_jmap_url, old_jmap_account_id, old_outgoing, old_incoming_host): (
         MailProtocol,
         String,
@@ -448,14 +470,9 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     // interrupted at that instant is inherently uncertain and must never be
     // replayed automatically. Other same-account operations are safe to
     // release back to the durable queue.
+    let mut uncertain = Vec::new();
     for account_id in std::iter::once(id).chain(opened.iter().map(|mailbox| mailbox.id)) {
-        conn.execute(
-            "UPDATE pending_actions
-             SET state='failed',finished_at=?2,
-                 last_error='account connection changed during submission; check Sent before retrying'
-             WHERE account_id=?1 AND kind='send' AND state='inflight'",
-            params![account_id, now_ms()],
-        )?;
+        uncertain.extend(super::actions::end_sends_elsewhere(conn, account_id)?);
         conn.execute(
             "UPDATE pending_actions SET state='pending',not_before=?2
              WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
@@ -582,7 +599,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             super::jmap_contacts::list_again(conn, mailbox.id)?;
         }
     }
-    Ok(())
+    Ok(uncertain)
 }
 
 /// Forgets what the JMAP server that account `id` read until now called its
@@ -847,6 +864,22 @@ pub fn reorder(conn: &mut Connection, source_id: i64, target_id: i64, after: boo
 mod tests {
     use super::*;
     use crate::db::testutil::account_settings as settings;
+
+    #[test]
+    fn no_account_gets_a_number_the_keyring_may_hold_something_of() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        assert_eq!(next_id(&conn).unwrap(), 2);
+        // The app's own passwords are noted under 0.
+        for (number, next) in [(0, 2), (5, 6)] {
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, '{}')",
+                [format!("{IN_KEYRING}{number}")],
+            )
+            .unwrap();
+            assert_eq!(next_id(&conn).unwrap(), next, "{number}");
+        }
+    }
 
     #[test]
     fn deleting_an_account_drops_its_search_entries() {

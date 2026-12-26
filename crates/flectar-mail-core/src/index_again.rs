@@ -5,7 +5,7 @@
 //! time from the latest down, and only what is indexed another way now is
 //! written: a message, the names of its files, and the text of those.
 //! Until then a search finds them as it did before. Sync, the user's actions
-//! and bodies still to download go first.
+//! and bodies being downloaded go first.
 
 use crate::Core;
 use crate::db::repo;
@@ -88,13 +88,14 @@ impl Core {
     /// Indexes the next batch of messages again where that changes something,
     /// unless `look` finds the foreground busy.
     pub(crate) async fn index_messages_again(&self, look: bool) -> Result<Turn> {
+        let pace = self.pace.clone();
         let next = self
             .db
             .read(move |conn| {
                 let Some(below) = stands_at(conn)? else {
                     return Ok(Next::Done { noted: false });
                 };
-                if look && repo::messages::foreground_busy(conn)? {
+                if look && repo::messages::foreground_busy(conn, &pace)? {
                     return Ok(Next::Busy);
                 }
                 Ok(match next_batch(conn, below)? {

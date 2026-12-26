@@ -1,6 +1,10 @@
 use super::*;
 use crate::email_document::append_escaped;
+use crate::remote::{ResourceState, resource_key};
+use std::collections::HashMap;
 use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
+use style::values::computed::LengthPercentage;
+use style::values::generics::length::{MaxSize, Size};
 
 fn reads_rtl(node: &blitz_dom::Node) -> bool {
     if let Some(inline) = node
@@ -45,13 +49,22 @@ fn boundary(output: &mut String, count: usize) {
 /// with, so it shows what the section holds, as mail clients without
 /// collapsible sections do.
 pub(super) fn plain_text(document: &HtmlDocument) -> String {
-    text_under(document, document.root_node().id, true)
+    text_under(document, document.root_node().id, None, true)
 }
 /// The text under `root` that the reader shows.
 pub(super) fn subtree_text(document: &HtmlDocument, root: NodeId) -> String {
-    text_under(document, root, false)
+    text_under(document, root, None, false)
 }
-fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> String {
+/// Text that a CSS image has taken the place of is still read aloud and
+/// quoted, as this follows the document. CSS Generated Content calls it
+/// suppressed, but behind a logo it is mostly the name the logo shows. Search,
+/// selection and links follow the layout, which doesn't have it.
+fn text_under(
+    document: &HtmlDocument,
+    root: NodeId,
+    without: Option<NodeId>,
+    closed_sections: bool,
+) -> String {
     let mut output = String::new();
     let mut stack = vec![(root, false, false)];
     while let Some((id, end, pre)) = stack.pop() {
@@ -59,6 +72,9 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
             continue;
         };
         if metadata(node)
+            || without == Some(id)
+            // Text right inside a section has no box of its own to be hidden.
+            || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
                 && !(closed_sections && details::hidden_by_closed_section(document, id)))
         {
@@ -135,6 +151,20 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
     output.trim().to_owned()
 }
 
+/// Whether the rows that are no links hold all of the text that shows, once.
+fn hold_all<'a>(rows: impl IntoIterator<Item = &'a crate::ReaderItem>, shown: &str) -> bool {
+    shown.is_empty()
+        || rows
+            .into_iter()
+            .filter(|item| item.url.is_empty())
+            .flat_map(|item| item.name.as_str().split_whitespace())
+            .eq(shown.split_whitespace())
+}
+
+fn is_action(item: &crate::ReaderItem) -> bool {
+    !item.url.is_empty() || item.kind == "section"
+}
+
 impl GpuEmailRenderer {
     pub fn reader_items(&self) -> Vec<crate::ReaderItem> {
         let Some(email) = &self.email else {
@@ -142,6 +172,11 @@ impl GpuEmailRenderer {
         };
         let sections = details::sections(&email.document);
         let mut items = Vec::new();
+        // The button of what the message repeats, and how many rows are in
+        // the section that it opens.
+        let quote = quotes::section(&email.document);
+        let mut button = None;
+        let mut quoted = 0;
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
             if !visible(node)
@@ -156,8 +191,18 @@ impl GpuEmailRenderer {
                 return;
             }
             if let Some((section, open)) = details::summarized_section(&email.document, id) {
+                let repeated = quote == Some(section);
+                if repeated {
+                    button = Some(items.len());
+                } else if quote.is_some_and(|quote| chain.contains(&quote)) {
+                    quoted += 1;
+                }
                 items.push(crate::ReaderItem {
-                    name: subtree_text(&email.document, id).into(),
+                    name: if repeated {
+                        (&*quotes::name()).into()
+                    } else {
+                        subtree_text(&email.document, id).into()
+                    },
                     kind: "section".into(),
                     rtl: reads_rtl(node),
                     section: sections
@@ -220,6 +265,7 @@ impl GpuEmailRenderer {
             } else {
                 String::new()
             };
+            quoted += usize::from(quote.is_some_and(|quote| chain.contains(&quote)));
             items.push(crate::ReaderItem {
                 name: name.into(),
                 rtl: reads_rtl(node),
@@ -236,55 +282,82 @@ impl GpuEmailRenderer {
                 ..Default::default()
             });
         });
-        let shown = subtree_text(&email.document, email.document.root_node().id);
-        if !shown.is_empty() {
-            // Mixed inline/block containers can leave visible text in an
-            // anonymous layout box with no semantic element of its own. A
-            // reader projection built only from retained element layouts
-            // would silently omit that text. Try the laid-out paragraphs
-            // (including anonymous ones) before falling back to plain text.
-            let complete = |rows: &[crate::ReaderItem]| {
-                rows.iter()
-                    .filter(|item| item.url.is_empty())
-                    .flat_map(|item| item.name.as_str().split_whitespace())
-                    .eq(shown.split_whitespace())
-            };
-            if !complete(&items) {
-                items.retain(|item| !item.url.is_empty() || item.kind == "section");
-                let mut paragraphs: Vec<_> = self
-                    .unit_order
-                    .iter()
-                    .filter_map(|&id| {
-                        let inline = text::inline(&email.document, id)?;
-                        let name = inline.document_text(0..inline.text.len())?;
-                        (!name.trim().is_empty()).then(|| crate::ReaderItem {
-                            name: name.as_ref().into(),
-                            rtl: inline.layout.is_rtl(),
-                            kind: "text".into(),
-                            ..Default::default()
-                        })
-                    })
-                    .collect();
-                if !complete(&paragraphs) {
-                    // Image descriptions and list markers may have no layout
-                    // text. Keep them and resolve each line independently.
-                    paragraphs = shown
-                        .lines()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|line| crate::ReaderItem {
-                            rtl: unicode_bidi::get_base_direction(line)
-                                == unicode_bidi::Direction::Rtl,
-                            name: line.into(),
-                            kind: "text".into(),
-                            ..Default::default()
-                        })
-                        .collect();
-                }
-                paragraphs.append(&mut items);
-                return paragraphs;
+        let document = &email.document;
+        let root = document.root_node().id;
+        let Some((quote, button)) = quote.zip(button) else {
+            let shown = subtree_text(document, root);
+            if !hold_all(items.iter(), &shown) {
+                self.put_all_first(document, &mut items, &shown, |_| true);
             }
+            return items;
+        };
+        // What the message repeats is checked apart, so that its rows come
+        // after its button and the button stays where it is.
+        let mut after = items.split_off(button + 1 + quoted);
+        let mut repeated = items.split_off(button + 1);
+        let button = items.pop();
+        let shown = text_under(document, root, Some(quote), false);
+        if !hold_all(items.iter().chain(&after), &shown) {
+            after.retain(is_action);
+            self.put_all_first(document, &mut items, &shown, |id| {
+                !document.node_chain(id).contains(&quote)
+            });
         }
+        let shown = subtree_text(document, quote);
+        if !hold_all(repeated.iter(), &shown) {
+            self.put_all_first(document, &mut repeated, &shown, |id| {
+                document.node_chain(id).contains(&quote)
+            });
+        }
+        items.extend(button);
+        items.append(&mut repeated);
+        items.append(&mut after);
         items
+    }
+    /// Puts one row for each paragraph that `within` takes before the rows of
+    /// links and sections, which are all that is left of the others. Mixed
+    /// inline/block containers can leave visible text in an anonymous layout
+    /// box with no semantic element of its own, and rows built only from
+    /// retained element layouts would silently omit that text.
+    fn put_all_first(
+        &self,
+        document: &HtmlDocument,
+        rows: &mut Vec<crate::ReaderItem>,
+        shown: &str,
+        within: impl Fn(NodeId) -> bool,
+    ) {
+        let mut paragraphs: Vec<_> = self
+            .unit_order
+            .iter()
+            .filter(|&&id| within(id))
+            .filter_map(|&id| {
+                let inline = text::inline(document, id)?;
+                let name = inline.document_text(0..inline.text.len())?;
+                (!name.trim().is_empty()).then(|| crate::ReaderItem {
+                    name: name.as_ref().into(),
+                    rtl: inline.layout.is_rtl(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if !hold_all(&paragraphs, shown) {
+            // Image descriptions and list markers may have no layout
+            // text. Keep them and resolve each line independently.
+            paragraphs = shown
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .map(|line| crate::ReaderItem {
+                    rtl: unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl,
+                    name: line.into(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        rows.retain(is_action);
+        paragraphs.append(rows);
+        *rows = paragraphs;
     }
     pub fn plain_text(&self) -> String {
         self.email
@@ -315,21 +388,55 @@ impl GpuEmailRenderer {
             .and_then(|email| email.document.hit(x / self.zoom, y / self.zoom))
             .is_some_and(|hit| hit.is_text)
     }
-    /// The attachment that the image at a point shows, when it is one of
-    /// the message's own: the core names it on each image it draws in.
+    /// The attachment that the image at a point shows, or would if it could
+    /// be shown, when it is one of the message's own.
     pub fn image_at(&self, x: f32, y: f32) -> Option<i64> {
         let email = self.email.as_ref()?;
-        let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
-        let node = email.document.get_node(hit.node_id)?;
-        if !node.data.is_element_with_tag_name(&local_name!("img")) {
-            return None;
+        let shown = email
+            .document
+            .hit(x / self.zoom, y / self.zoom)
+            .and_then(|hit| email.document.get_node(hit.node_id))
+            .filter(|node| node.data.is_element_with_tag_name(&local_name!("img")));
+        match shown {
+            Some(node) => attachment(node),
+            None => self.missing_image_at(x, y, |node, _| attachment(node)),
         }
-        node.data
-            .attr(blitz_dom::LocalName::from(
-                flectar_mail_core::mime::IMAGE_ATTACHMENT_ATTRIBUTE,
-            ))?
-            .parse()
-            .ok()
+    }
+    /// The web address of the image at a point that was loaded and can't be
+    /// shown. One that wasn't allowed to load has none here, so its server
+    /// never hears of the reader this way.
+    pub fn missing_image_url_at(&self, x: f32, y: f32) -> Option<String> {
+        self.missing_image_at(x, y, |node, state| {
+            // The provider records either one only for an image it may load.
+            if !matches!(state, Some(ResourceState::Limited | ResourceState::Failed)) {
+                return None;
+            }
+            let source = node.data.attr(local_name!("src"))?.trim();
+            url::Url::parse(source)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .map(String::from)
+        })
+    }
+    /// What `find` says of the missing image whose box is at a point.
+    fn missing_image_at<T>(
+        &self,
+        x: f32,
+        y: f32,
+        find: impl Fn(&blitz_dom::Node, Option<ResourceState>) -> Option<T>,
+    ) -> Option<T> {
+        let (x, y) = (x / self.zoom, y / self.zoom);
+        let mut found = None;
+        self.missing_images(|node, state| {
+            let pos = node.absolute_position(0.0, 0.0);
+            let size = node.final_layout().size;
+            if (pos.x..pos.x + size.width).contains(&x)
+                && (pos.y..pos.y + size.height).contains(&y)
+            {
+                found = find(node, state);
+            }
+        });
+        found
     }
     /// Where a link to `fragment` within the message scrolls to. Like a
     /// browser, it targets the first element with that id, or else the first
@@ -372,76 +479,135 @@ impl GpuEmailRenderer {
     }
 }
 
+/// The images of a message that don't show and that its reader would miss.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissingImageCounts {
+    /// Loading went wrong, and may work another time.
+    pub failed: i32,
+    /// Over a limit of size or number, which no retry changes.
+    pub limited: i32,
+}
+
+/// The smallest side of an image anyone looks at. Smaller ones are trackers
+/// and spacers.
+const SMALLEST_IMAGE: f32 = 4.0;
+
+/// Whether the message itself asks for an image smaller than
+/// [`SMALLEST_IMAGE`]. One that names no size isn't tiny, though it takes no
+/// room until it loads, and neither is one whose box is larger all the same.
+fn tiny(node: &blitz_dom::Node) -> bool {
+    let Some(style) = node.primary_styles() else {
+        return false;
+    };
+    let size = node.final_layout().size;
+    if size.width >= SMALLEST_IMAGE && size.height >= SMALLEST_IMAGE {
+        return false;
+    }
+    let position = style.get_position();
+    let small = |length: &LengthPercentage| {
+        let length = length.to_length();
+        length.is_some_and(|length| length.px() < SMALLEST_IMAGE)
+    };
+    let capped = [&position.max_width, &position.max_height]
+        .into_iter()
+        .any(|size| matches!(size, MaxSize::LengthPercentage(length) if small(&length.0)));
+    if capped {
+        return true;
+    }
+    [
+        (&position.width, local_name!("width")),
+        (&position.height, local_name!("height")),
+    ]
+    .into_iter()
+    .any(|(size, attribute)| match size {
+        Size::LengthPercentage(length) => small(&length.0),
+        Size::Auto => node
+            .data
+            .attr(attribute)
+            .and_then(|value| value.trim().trim_end_matches("px").parse::<f32>().ok())
+            .is_some_and(|length| length < SMALLEST_IMAGE),
+        _ => false,
+    })
+}
+
+/// The attachment an image shows, when it is one of the message's own: the
+/// core names it.
+fn attachment(node: &blitz_dom::Node) -> Option<i64> {
+    node.data
+        .attr(blitz_dom::LocalName::from(
+            flectar_mail_core::mime::IMAGE_ATTACHMENT_ATTRIBUTE,
+        ))?
+        .parse()
+        .ok()
+}
+
+/// What became of loading an image, or `None` if it was never asked for.
+fn image_state(
+    ledger: &HashMap<(usize, u64), ResourceState>,
+    document: &HtmlDocument,
+    node: &blitz_dom::Node,
+) -> Option<ResourceState> {
+    let source = node.data.attr(local_name!("src"))?;
+    // The core draws the message's own images in, and leaves this of one over
+    // its limits.
+    if source == "cid:" && attachment(node).is_some() {
+        return Some(ResourceState::Limited);
+    }
+    let state = |url: &str| ledger.get(&resource_key(document.id(), url)).copied();
+    // The provider knows an address as the URL parser writes it.
+    state(source).or_else(|| state(url::Url::parse(source.trim()).ok()?.as_str()))
+}
+
 impl GpuEmailRenderer {
-    pub fn failed_images(&self) -> i32 {
+    /// Calls `each` with every image that should show and doesn't, and with
+    /// what became of loading it.
+    fn missing_images(&self, mut each: impl FnMut(&blitz_dom::Node, Option<ResourceState>)) {
         let Some(email) = &self.email else {
-            return 0;
+            return;
         };
         let ledger = self
             .resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut count = 0;
         email.document.visit(|id, node| {
-            let Some(element) = node.element_data() else {
-                return;
-            };
-            if element.name.local.as_str() != "img"
-                || element.raster_image_data().is_some()
-                || email
+            if node.data.is_element_with_tag_name(&local_name!("img"))
+                && node
+                    .element_data()
+                    .is_some_and(|element| element.raster_image_data().is_none())
+                && !email
                     .document
                     .node_chain(id)
                     .iter()
                     .any(|id| email.document.get_node(*id).is_some_and(excluded))
             {
-                return;
-            }
-            let source = node.data.attr(local_name!("src")).unwrap_or("");
-            if !matches!(
-                ledger.get(&crate::remote::resource_key(email.document.id(), source)),
-                Some(crate::remote::ResourceState::Loading | crate::remote::ResourceState::Blocked)
-            ) {
-                count += 1;
+                each(node, image_state(&ledger, &email.document, node));
             }
         });
-        count
     }
+
+    pub fn missing_image_counts(&self) -> MissingImageCounts {
+        let mut counts = MissingImageCounts::default();
+        self.missing_images(|node, state| match state {
+            Some(ResourceState::Loading | ResourceState::Blocked) => {}
+            _ if tiny(node) => {}
+            Some(ResourceState::Limited) => counts.limited += 1,
+            _ => counts.failed += 1,
+        });
+        counts
+    }
+
     pub fn image_placeholders(&self) -> Vec<crate::ReaderImage> {
-        let Some(email) = &self.email else {
-            return vec![];
-        };
-        let ledger = self
-            .resources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items = Vec::new();
-        email.document.visit(|id, node| {
-            if !visible(node)
-                || email
-                    .document
-                    .node_chain(id)
-                    .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
-            {
-                return;
-            }
-            let Some(element) = node.element_data() else {
-                return;
-            };
-            if element.name.local.as_str() != "img" || element.raster_image_data().is_some() {
-                return;
-            }
+        self.missing_images(|node, state| {
             let pos = node.absolute_position(0.0, 0.0);
             let size = node.final_layout().size;
-            if size.width < 4.0 || size.height < 4.0 {
+            if size.width < SMALLEST_IMAGE || size.height < SMALLEST_IMAGE {
                 return;
             }
-            let source = node.data.attr(local_name!("src")).unwrap_or("");
-            let state = match ledger.get(&crate::remote::resource_key(email.document.id(), source))
-            {
-                Some(crate::remote::ResourceState::Loading) => "loading",
-                Some(crate::remote::ResourceState::Blocked) => "blocked",
-                Some(crate::remote::ResourceState::Limited) => "limited",
+            let state = match state {
+                Some(ResourceState::Loading) => "loading",
+                Some(ResourceState::Blocked) => "blocked",
+                Some(ResourceState::Limited) => "limited",
                 _ => "failed",
             };
             items.push(crate::ReaderImage {

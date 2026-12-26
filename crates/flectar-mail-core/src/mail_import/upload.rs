@@ -663,6 +663,9 @@ impl crate::Core {
         }
         let session = self.imap_session(config, session).await?;
         if *selected != Some(target.folder_id) {
+            // Whatever was open closes, also when this folder is refused
+            // (RFC 9051 6.3.2).
+            *selected = None;
             let folder = imap::select(session, &target.path).await?;
             *selected = Some(target.folder_id);
             if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -684,7 +687,11 @@ impl crate::Core {
         let present = match queue::uid_by_message_id(session, message_id).await {
             Ok(uid) => uid.is_some(),
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(folder = %target.path, "import duplicate check refused: {reply}");
+                tracing::warn!(
+                    folder = %target.path,
+                    %reply,
+                    "import duplicate check refused"
+                );
                 false
             }
             Err(error) => return Err(error),

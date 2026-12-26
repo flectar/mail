@@ -274,6 +274,8 @@ struct State {
     damaged: HashMap<String, Damage>,
     /// Requests to hang up on, by operation, once read.
     hang_ups: Vec<String>,
+    /// Requests whose answer never arrives, by operation.
+    lost_answers: Vec<String>,
     /// The operations that a gateway answers in the server's place.
     away: Vec<String>,
     /// The server fails over requests that hold one of these, without a word.
@@ -578,7 +580,8 @@ impl Mailbox {
         self.state().refusals.push((operation.into(), code.into()));
     }
 
-    /// Turns down the next change to the item `id` with `code`.
+    /// Turns down the next change to the item `id` with `code`, which may
+    /// have the server's words after it, as in "ErrorItemSave: It is locked.".
     pub(crate) fn refuse_item(&self, id: &str, code: &str) {
         let refused = (id.into(), code.into(), false);
         self.state().refused_items.push(refused);
@@ -626,6 +629,12 @@ impl Mailbox {
     /// Hangs up on the next request for `operation` once it's read.
     pub(crate) fn hang_up_on(&self, operation: &str) {
         self.state().hang_ups.push(operation.into());
+    }
+
+    /// Carries out the next request for `operation`, and hangs up instead of
+    /// answering it.
+    pub(crate) fn lose_answer_to(&self, operation: &str) {
+        self.state().lost_answers.push(operation.into());
     }
 
     /// The server is away for `operations`, and its gateway says so, until
@@ -815,6 +824,11 @@ impl Mailbox {
             "DeleteFolder" => vec![state.delete_folder(&operation)],
             other => panic!("the fake mailbox doesn't answer {other}"),
         };
+        let mut lost = state.lost_answers.iter();
+        if let Some(index) = lost.position(|name| *name == operation.name) {
+            state.lost_answers.remove(index);
+            return Reply::hang_up();
+        }
         Reply::new(200, &envelope_of(&operation.name, &messages.concat()))
     }
 }
@@ -2037,14 +2051,16 @@ fn refused(operation: &str, code: &str) -> String {
 }
 
 fn error(operation: &str, code: &str, empty: &str) -> String {
+    let (code, words) = code.split_once(": ").unwrap_or((code, code));
     format!(
         concat!(
             r#"<m:{operation}ResponseMessage ResponseClass="Error">"#,
-            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:MessageText>{words}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
             "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey><m:{empty}/>",
             "</m:{operation}ResponseMessage>",
         ),
         operation = operation,
+        words = words,
         code = code,
         empty = empty,
     )

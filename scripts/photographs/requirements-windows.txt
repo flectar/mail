@@ -1,0 +1,13 @@
+winrt-runtime==3.2.1 --hash=sha256:28f3dab083412625ff4d2b46e81246932e6bebddf67bea7f05e01712f54e6159
+winrt-Windows.Foundation==3.2.1 --hash=sha256:2a8c1204db5c352f6a563130a5a41d25b887aff7897bb677d4ff0b660315aad4
+winrt-Windows.Foundation.Collections==3.2.1 --hash=sha256:34b556255562f1b36d07fba933c2bcd9f0db167fa96727a6cbb4717b152ad7a2
+winrt-Windows.Graphics==3.2.1 --hash=sha256:191992bb509c2b1b0061e253390d430d05b8108a424d13d7333764d1ca92eae5
+winrt-Windows.Graphics.Capture==3.2.1 --hash=sha256:b0aff51d0ea9a670236b4051292a8057bdc52b00753b03771986a7555a104878
+winrt-Windows.Graphics.Capture.Interop==3.2.1 --hash=sha256:51a8a89b08a5a19305c39ee54d390db2965df41f63a31f182186cb1f2e3e4e75
+winrt-Windows.Graphics.DirectX==3.2.1 --hash=sha256:b2cd39a3a920cc4db89506a7f9eeb34ef01e55f05a76c3a217a5d94441728755
+winrt-Windows.Graphics.DirectX.Direct3D11==3.2.1 --hash=sha256:efb63b3fe889bf35f7b6cd9d9010ca65600430e40c651a0d6fad66e00eb82cf4
+winrt-Windows.Graphics.DirectX.Direct3D11.Interop==3.2.1 --hash=sha256:36fd4f7a1f598b05af444814b717cb81db4b193c3677f87d93076e380bf4dbdb
+winrt-Windows.Graphics.Imaging==3.2.1 --hash=sha256:a8eb06ba156e65a42ef47bf18d2fc7cd3f558cc72af3b2743fb5f8ef92778117
+winrt-Windows.Storage.Streams==3.2.1 --hash=sha256:ca3c5ec0aab60895006bf61053a1aca6418bc7f9a27a34791ba3443b789d230d
+pillow==13.0.0 --hash=sha256:40a266371ece581e5de13b6635ef78d7487824af80561b6ca27694a88c19bc0f
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8

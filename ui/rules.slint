@@ -2,6 +2,7 @@
 // Settings and the editor (src/mail_rules.rs).
 
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+import { FormFocus } from "form-focus.slint";
 
 // A rule in the list, in the order rules are tried.
 export struct RuleRow {
@@ -106,6 +107,8 @@ export global MailRules {
     // Closes the editor, once changes may go.
     public function leave() {
         if root.busy { return; }
+        // A click beside it or Back can come in the middle of a word.
+        FormFocus.finish-word();
         if root.unsaved() {
             UnsavedChanges.ask(UnsavedForm.rule);
         } else {

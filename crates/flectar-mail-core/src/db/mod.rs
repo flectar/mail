@@ -15,7 +15,7 @@ use crate::{
     error::{CoreError, Result},
     models::{
         AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
-        normalized_workspace_list_pane_width,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use rusqlite::config::DbConfig;
@@ -292,7 +292,7 @@ impl StatisticsKeeper {
             Ok(false) => {}
             Err(error) => {
                 let error = self.damage.named(error);
-                tracing::debug!("refreshing the planner's statistics: {error}");
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
             }
         }
     }
@@ -638,6 +638,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("workspaceListPaneWidth")
             .and_then(serde_json::Value::as_i64)
             .map(normalized_workspace_list_pane_width),
+        workspace_sidebar_width: value
+            .get("workspaceSidebarWidth")
+            .and_then(serde_json::Value::as_i64)
+            .map(normalized_workspace_sidebar_width),
         window_frame: value
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
@@ -1190,6 +1194,27 @@ pub(crate) mod testutil {
         c
     }
 
+    /// Wait until a started core has sorted the conversations it found, which
+    /// it does once and then tells of. A test that listens for events and
+    /// adds mail after the start could otherwise hear of it too.
+    pub async fn sorted_after_start(core: &crate::Core) {
+        while !core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM route_cache
+                                   WHERE sender_domain = '__routing_backfill__')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Settings of a test account that connects with TLS.
     pub fn account_settings() -> crate::models::AccountSettings {
         use crate::models::{AccountSettings, ConnectionSecurity, MailConnectionSettings};
@@ -1211,6 +1236,27 @@ pub(crate) mod testutil {
         c.execute(
             "INSERT INTO folders (id, account_id, path, role) VALUES (1,1,'INBOX','inbox')",
             [],
+        )
+        .unwrap();
+    }
+
+    /// Folders of account 1 inside Trash and Spam, as IMAP and JMAP have them,
+    /// and others that only look like them: 2 to 4 are in Trash, 5, 6 and 11
+    /// in Spam, 7 to 10 in neither. The archive in Trash keeps the folder in
+    /// it, and 11 was a JMAP folder that the server has no more.
+    pub fn seed_folders_inside_trash(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, delimiter, role, jmap_id, parent_id)
+             VALUES (2, 1, 'Trash', '/', 'trash', NULL, NULL),
+                    (3, 1, 'Trash/Old project', '/', NULL, NULL, 2),
+                    (4, 1, 'Trash/Old project/2024', '/', NULL, NULL, 3),
+                    (5, 1, 'Junk', '/', 'spam', 'junk', NULL),
+                    (6, 1, 'Junk / Offers', '/', NULL, 'offers', 5),
+                    (7, 1, 'Trash bags', '/', NULL, NULL, NULL),
+                    (8, 1, 'Trash/Archive', '/', 'archive', NULL, 2),
+                    (9, 1, 'Projects', '/', NULL, NULL, NULL),
+                    (10, 1, 'Trash/Archive/2024', '/', NULL, NULL, 8),
+                    (11, 1, 'Junk / Old', '/', NULL, NULL, 5);",
         )
         .unwrap();
     }
@@ -1951,7 +1997,7 @@ mod damage_tests {
 #[cfg(test)]
 mod startup_preference_tests {
     use super::startup_presentation;
-    use crate::models::{AppIcon, MIN_WORKSPACE_LIST_PANE_WIDTH};
+    use crate::models::{AppIcon, MAX_WORKSPACE_SIDEBAR_WIDTH, MIN_WORKSPACE_LIST_PANE_WIDTH};
     use rusqlite::Connection;
 
     #[test]
@@ -1971,6 +2017,36 @@ mod startup_preference_tests {
             startup_presentation(&path).workspace_list_pane_width,
             Some(672)
         );
+    }
+
+    #[test]
+    fn startup_has_the_sidebar_width_somebody_chose() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (chosen, starts_with) in [
+            (None, None),
+            (Some(344), Some(344)),
+            (Some(9000), Some(MAX_WORKSPACE_SIDEBAR_WIDTH)),
+        ] {
+            let settings = crate::models::Settings {
+                workspace_sidebar_width: chosen,
+                ..Default::default()
+            };
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('settings', ?1)",
+                [serde_json::to_string(&settings).unwrap()],
+            )
+            .unwrap();
+            assert_eq!(
+                startup_presentation(&path).workspace_sidebar_width,
+                starts_with
+            );
+        }
     }
 
     #[test]

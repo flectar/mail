@@ -5,6 +5,7 @@
 
 pub mod discovery;
 pub mod http;
+pub mod listing;
 pub(crate) mod origins;
 pub mod push;
 pub mod route;
@@ -83,6 +84,13 @@ pub fn collection_identity(url: &str) -> String {
     }
 }
 
+/// Whether the collection at `url` is the home set at `home`, or in it.
+pub(crate) fn lies_in(url: &str, home: &str) -> bool {
+    collection_identity(url)
+        .strip_prefix(&collection_identity(home))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 pub fn err(msg: impl Into<String>) -> CoreError {
     CoreError::CalDav(msg.into())
 }
@@ -137,6 +145,15 @@ mod tests {
             collection_identity("https://dav.example.com/cal/b/")
         );
         assert_eq!(collection_identity("AAMkAGI2"), "AAMkAGI2");
+    }
+
+    #[test]
+    fn a_collection_lies_in_its_home_set_only() {
+        let home = "https://dav.example.com/cal/sam/";
+        assert!(lies_in("https://DAV.example.com/cal/sam/work", home));
+        assert!(lies_in("https://dav.example.com/cal/sam", home));
+        assert!(!lies_in("https://dav.example.com/cal/samuel/work/", home));
+        assert!(!lies_in("https://cal.example.com/cal/sam/work/", home));
     }
 
     #[test]

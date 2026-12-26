@@ -152,12 +152,18 @@ pub(crate) async fn sync_connection(
                 | CoreError::Auth(_)
                 | CoreError::RateLimited { .. }),
             ) => {
-                tracing::warn!("Exchange calendars stopped syncing: {error}");
-                synced.calendar_error = Some(error_text(&signed_out(error)));
+                tracing::warn!(%error, "Exchange calendars stopped syncing");
+                let error = signed_out(error);
+                synced.calendar_error = Some(error_text(&error));
+                synced.stopped = Some(error);
                 break;
             }
             Err(error) => {
-                tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
+                tracing::warn!(
+                    calendar_id = calendar.id,
+                    %error,
+                    "Exchange calendar sync failed"
+                );
                 let name = calendar.display_name.as_deref();
                 synced
                     .calendar_error
@@ -714,7 +720,7 @@ impl Reading<'_> {
         }
         match self.client.error(problem) {
             CoreError::Exchange(error) => {
-                tracing::warn!("Exchange: an event couldn't be read this time: {error}");
+                tracing::warn!(%error, "Exchange: an event couldn't be read this time");
                 self.failures += 1;
                 Ok(Missing::Failed(error))
             }

@@ -1,0 +1,25 @@
+name: Something doesn't work
+description: An account doesn't connect, mail is missing, or something else goes wrong.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What goes wrong?
+      description: >-
+        Describe what you did, what happened and what you expected instead. A
+        screenshot helps. Leave out passwords, and cover names and email
+        addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        If Settings → About has Copy diagnostics, click it and paste here: the
+        version, your system and the app's log, without addresses, passwords or
+        anything from your mail. Otherwise write the version shown there and
+        your system.
+      render: text
+    validations:
+      required: true

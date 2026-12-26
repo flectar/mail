@@ -52,6 +52,8 @@ const CARRIED: &[&str] = &[
     "cross_store_operations",
     "folders",
     "gmail_labels",
+    "ignored_mail",
+    "ignored_message_ids",
     "jmap_address_books",
     "jmap_card_books",
     "jmap_cards",
@@ -70,6 +72,7 @@ const CARRIED: &[&str] = &[
     "server_rule_mirrors",
     "server_rules",
     "snippets",
+    "text_repairs",
 ];
 
 /// The tables that start as a new store has them: mail and what hangs off
@@ -110,6 +113,7 @@ const LEFT: &[&str] = &[
     "message_translations",
     "messages",
     "messages_to_index_again",
+    "mute_keywords",
     // A new store numbers its messages from the start, and the numbers the
     // calendar store still names are cleared: see `Aftermath::mail_links`.
     "message_id_floor",
@@ -129,6 +133,8 @@ const LEFT: &[&str] = &[
     "synced_send_files_gone",
     "synced_sends",
     "synced_snoozes",
+    "text_readings",
+    "text_readings_kept_from",
     "threads",
     "unfinished_recipients",
     "written_bodies",
@@ -2322,14 +2328,18 @@ pub(crate) fn forget_mail_folder(
 
 /// Remove every account's mail folder: no account is left, and nothing of
 /// one stays on the device, the files of mail that did not read among it.
+/// One that can't be removed keeps none of the others, and is told of.
 pub(crate) fn forget_mail_folders(paths: &Paths) -> Result<()> {
+    let mut removed = Ok(());
     for account in numbered(&paths.mail_root())? {
         match std::fs::remove_dir_all(paths.mail_dir(account)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                removed = removed.and(Err(error.into()));
+            }
             _ => {}
         }
     }
-    Ok(())
+    removed
 }
 
 #[cfg(test)]
@@ -4148,6 +4158,8 @@ mod tests {
         )
         .await
         .unwrap();
+        // The launch ends it once the keyring has answered.
+        assert!(core.finish_removals().await.unwrap().is_none());
         let told = core.started_over().await.unwrap().unwrap();
         assert_eq!(told.damaged_file, kept.damaged_file);
         assert!(!told.damaged_file.exists());

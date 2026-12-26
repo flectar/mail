@@ -423,3 +423,30 @@ fn a_menu_moves_into_the_window() {
     ui.invoke_open_below(300.0, 60.0, 36.0, 36.0);
     assert_eq!(card(window, "Message").right, 390.0);
 }
+
+/// A menu's button in a popup says where it is in that popup.
+#[test]
+fn a_menu_in_a_popup_opens_under_its_button() {
+    macro_rules! opens {
+        ($look:ident) => {{
+            let ui = show!($look, 800, 600);
+            ui.invoke_open_in_popup();
+            let position = slint::LogicalPosition::new(230.0, 190.0);
+            let button = PointerEventButton::Left;
+            send(ui.window(), WindowEvent::PointerMoved { position });
+            send(
+                ui.window(),
+                WindowEvent::PointerPressed { position, button },
+            );
+            send(
+                ui.window(),
+                WindowEvent::PointerReleased { position, button },
+            );
+            let card = card(ui.window(), "In a popup");
+            assert_eq!((card.left, card.top), (220.0, 208.0), stringify!($look));
+        }};
+    }
+    std::thread::spawn(|| opens!(flectar)).join().unwrap();
+    std::thread::spawn(|| opens!(windows)).join().unwrap();
+    std::thread::spawn(|| opens!(material)).join().unwrap();
+}

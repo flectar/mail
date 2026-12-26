@@ -22,6 +22,7 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{AccountConfig, Address as MailAddress, now_ms, roles};
 use crate::sync::engine::SyncCtx;
+use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::response::{
     EmailSetResponse, EmailSubmissionGetResponse, EmailSubmissionSetResponse,
 };
@@ -135,36 +136,63 @@ async fn submissions(c: &ConnectedClient, ids: &[String]) -> Result<HashMap<Stri
         .collect())
 }
 
-/// A submission of the Email that sends or sent it. A cancelled one never
+/// The submissions of the Email that send or sent it. A cancelled one never
 /// went out, so the Email may still be sent.
-pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Result<Option<String>> {
+async fn live_submissions(
+    c: &ConnectedClient,
+    email_id: &str,
+) -> Result<HashMap<String, Submission>> {
     let ids = c
         .email_submission_query(Filter::email_ids([email_id.to_owned()]))
         .await
         .map_err(client::map_error)?
         .ids()
         .to_vec();
-    Ok(submissions(c, &ids)
-        .await?
-        .into_iter()
-        .find(|(_, submission)| submission.undo != UndoStatus::Canceled)
-        .map(|(id, _)| id))
+    let mut live = submissions(c, &ids).await?;
+    live.retain(|_, submission| submission.undo != UndoStatus::Canceled);
+    Ok(live)
+}
+
+/// One of [`live_submissions`].
+pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Result<Option<String>> {
+    Ok(live_submissions(c, email_id).await?.into_keys().next())
+}
+
+/// Whether the Email went out though it is still in Scheduled. A final
+/// submission can't be cancelled any more, and one may stay pending after its
+/// message went out (RFC 8621 section 7).
+async fn went_from_scheduled(c: &ConnectedClient, email_id: &str) -> Result<bool> {
+    let now = now_ms();
+    let live = live_submissions(c, email_id).await?;
+    Ok(live
+        .values()
+        .any(|submission| submission.undo != UndoStatus::Pending || submission.send_at <= now))
 }
 
 /// The account's EmailSubmission state, for a submission that must fail if
 /// another one was made since (RFC 8620 `ifInState`): two of the user's
-/// devices then can't both submit the same Email. `None` where the server
-/// keeps no submissions to compare.
-pub(super) async fn submission_state(c: &ConnectedClient) -> Option<String> {
+/// devices then can't both submit the same Email, nor can a worker beside a
+/// request of the one before it that the server still works on. `None` where
+/// the server can't tell it.
+pub(super) async fn submission_state(c: &ConnectedClient) -> Result<Option<String>> {
     let mut request = c.request();
     request
         .get_email_submission()
         .account_id(&c.account_id)
         .ids(std::iter::empty::<&str>());
-    c.send_single::<EmailSubmissionGetResponse>(request)
-        .await
-        .ok()
-        .map(|response| response.state().to_owned())
+    match c.send_single::<EmailSubmissionGetResponse>(request).await {
+        Ok(response) => Ok(Some(response.state().to_owned())),
+        Err(jmap_client::Error::Method(error))
+            if matches!(
+                error.error(),
+                MethodErrorType::UnknownMethod | MethodErrorType::InvalidArguments
+            ) =>
+        {
+            Ok(None)
+        }
+        // Unknown for now: the send waits rather than go out unguarded.
+        Err(error) => Err(client::map_error(error)),
+    }
 }
 
 /// Where the server keeps an Email.
@@ -213,8 +241,8 @@ pub(super) enum Standing {
     Draft,
     /// It waits in Scheduled (RFC 9979). A server that sends it from there
     /// moves it out, as Cyrus does, or leaves it for [`reconcile`] to file in
-    /// Sent, as Stalwart does, so what stays there never went out as far as
-    /// a draft is concerned.
+    /// Sent, as Stalwart does. Until then its submission shows that it went
+    /// out, and it counts as [`Self::Sent`].
     Scheduled,
     /// It left Drafts as no draft: it went out. A submission's
     /// `onSuccessUpdateEmail` moves it out of Drafts and takes its `$draft`
@@ -238,7 +266,11 @@ pub(super) async fn standing(
         None => Standing::Gone,
         Some(place) if place.in_mailbox(drafts) => Standing::Draft,
         Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
-            Standing::Scheduled
+            if went_from_scheduled(c, email_id).await? {
+                Standing::Sent
+            } else {
+                Standing::Scheduled
+            }
         }
         Some(place) if place.draft => Standing::Draft,
         Some(_) => Standing::Sent,
@@ -294,7 +326,9 @@ async fn hold(
     };
     let remote_email = prepared_email(ctx, config, c, action, draft_id, false).await?;
 
-    // A lost response must not hand it over twice.
+    // A lost response must not hand it over twice. The state comes first, so
+    // a submission made after this check makes the server refuse this one.
+    let state = submission_state(c).await?;
     let submission_id = match live_submission(c, &remote_email).await? {
         Some(id) => id,
         None => {
@@ -308,6 +342,9 @@ async fn hold(
             let hold_for = ((send_at - now_ms()) / 1000).max(1);
             let mut request = c.request();
             let set = request.set_email_submission().account_id(&c.account_id);
+            if let Some(state) = &state {
+                set.if_in_state(state);
+            }
             let create_id = set
                 .create()
                 .email_id(&remote_email)

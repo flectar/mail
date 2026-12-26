@@ -90,15 +90,15 @@ fn review_notice(preview: &ContactImportPreview) -> Option<UiMessage> {
     }
 }
 
-/// The file's bytes, up to one more than an import takes, so that the core
-/// can tell a file too large from one that just fits.
-async fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+/// The file's bytes, up to one more than the `most` an import takes, so that
+/// the core can tell a file too large from one that just fits.
+pub(super) async fn read_file(path: &std::path::Path, most: usize) -> Result<Vec<u8>, String> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
+    file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| error.to_string())?;
@@ -140,7 +140,7 @@ impl Controller {
             let Some(document) = import.await? else {
                 return Ok(None);
             };
-            let file = read_file(document.path()).await?;
+            let file = read_file(document.path(), MAX_FILE_BYTES).await?;
             let preview = core.preview_contact_import(file.clone()).await?;
             let destination = match account {
                 Some(account) => core.contact_destination(account).await?,
@@ -167,7 +167,7 @@ impl Controller {
                 Err(error) => {
                     undo::tell(
                         &app,
-                        UiMessage::detail("Could not read the contacts file: {}", error),
+                        UiMessage::failed("Could not read the contacts file: {}", error),
                     );
                     return;
                 }
@@ -219,7 +219,7 @@ impl Controller {
                     UiMessage::detail("Imported {} contacts.", outcome.added + outcome.merged)
                 }
                 Ok(_) => UiMessage::plain("No new contacts to import."),
-                Err(error) => UiMessage::detail("Could not import contacts: {}", error),
+                Err(error) => UiMessage::failed("Could not import contacts: {}", error),
             };
             undo::tell(&app, message);
         });
@@ -278,7 +278,7 @@ impl Controller {
                 Ok(Some(0)) => undo::tell(&app, UiMessage::plain("No saved contacts to export.")),
                 Ok(Some(count)) => undo::tell(&app, UiMessage::detail("Exported {} contacts.", count)),
                 Ok(None) => {}
-                Err(error) => undo::tell(&app, UiMessage::detail("Could not export contacts: {}", error)),
+                Err(error) => undo::tell(&app, UiMessage::failed("Could not export contacts: {}", error)),
             }
         });
     }

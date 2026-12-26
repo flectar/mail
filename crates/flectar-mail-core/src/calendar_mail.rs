@@ -66,7 +66,8 @@ pub(crate) struct Cancelled {
 }
 
 impl Cancelled {
-    /// The meeting `event`, whose UID is `uid` and SEQUENCE `sequence`.
+    /// The meeting `event`, whose UID is `uid` and SEQUENCE `sequence`, with
+    /// all its guests, its organizer not among them.
     pub(crate) fn of(event: &CalendarEvent, uid: &str, sequence: i64) -> Self {
         Self {
             uid: uid.to_owned(),
@@ -78,6 +79,10 @@ impl Cancelled {
             attendees: event
                 .attendees
                 .iter()
+                .filter(|attendee| {
+                    let organizer = event.organizer.as_deref().unwrap_or_default().trim();
+                    !attendee.email.trim().eq_ignore_ascii_case(organizer)
+                })
                 .map(|attendee| Address {
                     name: attendee.name.clone(),
                     email: attendee.email.clone(),
@@ -160,7 +165,7 @@ impl Core {
                     Err(error) => Err(error.into()),
                 };
                 let failure = sent.err().map(|error| {
-                    tracing::warn!(%error, "calendar mail owed {id} could not be sent");
+                    tracing::warn!(id, %error, "calendar mail owed could not be sent");
                     error.to_string()
                 });
                 let attempts = action.attempts;

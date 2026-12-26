@@ -3,7 +3,7 @@
 //! where the reading starts, so a large mailbox opens at once after it. The
 //! bodies are read here in the background, a few at a time from the latest
 //! message down, and stored as a downloaded body is. Sync, the user's
-//! actions and bodies still to download go first, as they do for the
+//! actions and bodies being downloaded go first, as they do for the
 //! semantic index.
 
 use crate::Core;
@@ -112,6 +112,7 @@ impl Core {
     /// Reads the next batch of bodies again, unless `look` finds the
     /// foreground busy, and tells the app of the conversations that changed.
     pub(crate) async fn read_html_bodies_again(&self, look: bool) -> Result<Turn> {
+        let pace = self.pace.clone();
         let next = self
             .db
             .read(move |conn| {
@@ -121,7 +122,7 @@ impl Core {
                 if ids.is_empty() {
                     return Ok(Next::Done { noted: true });
                 }
-                if look && repo::messages::foreground_busy(conn)? {
+                if look && repo::messages::foreground_busy(conn, &pace)? {
                     return Ok(Next::Busy);
                 }
                 kept_bodies(conn, ids).map(Next::Listed)

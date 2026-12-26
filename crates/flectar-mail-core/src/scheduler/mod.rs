@@ -219,7 +219,7 @@ pub fn spawn(
                     if let Some(handle) = handles.get(&account_id) {
                         handle.send(SyncCmd::RunActions);
                     }
-                    cal_tasks.nudge(Some(account_id)).await;
+                    cal_tasks.wake(account_id).await;
                 }
             }
             next_look = reminders_at;

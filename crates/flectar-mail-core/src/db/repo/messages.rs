@@ -55,6 +55,8 @@ pub struct NewMessage {
     pub list_unsubscribe_post: Option<String>,
     /// The List-Id identifier, lowercase (see mime::list_id).
     pub list_id: Option<String>,
+    /// The address that takes mail for the list (see mime::list_post).
+    pub list_post: Option<String>,
     /// Transmitting party misaligned with From: (see mime::resolve_via):
     /// email or bare DKIM domain, shown as "via" in the UI. None when the
     /// transmitting domain aligns with From:.
@@ -162,6 +164,16 @@ pub fn get_row(conn: &Connection, id: i64) -> Result<Option<MessageRow>> {
     Ok(stmt.query_row(params![id], row_basic).optional()?)
 }
 
+/// Whether the message is in its account's Sent.
+pub fn is_in_sent(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+                        WHERE m.id = ?1 AND f.role = 'sent')",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn by_folder_uid(conn: &Connection, folder_id: i64, uid: i64) -> Result<Option<MessageRow>> {
     let mut stmt =
         conn.prepare_cached(basic_message_select!("WHERE folder_id = ?1 AND uid = ?2"))?;
@@ -246,9 +258,9 @@ pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, 
     Ok((references, in_reply_to))
 }
 
-/// Find an existing message row for this account by RFC Message-ID (used to
-/// re-link after UIDVALIDITY resets and to dedupe Gmail label-folders). Of
-/// several, the one still to be linked to the server comes first.
+/// Find an existing message row for this account by RFC Message-ID. Of
+/// several, a draft comes last, as it can have the Message-ID of a message
+/// that went out.
 pub fn by_message_id(
     conn: &Connection,
     account_id: i64,
@@ -256,7 +268,7 @@ pub fn by_message_id(
 ) -> Result<Option<MessageRow>> {
     let mut stmt = conn.prepare_cached(basic_message_select!(
         "WHERE account_id = ?1 AND message_id = ?2
-         ORDER BY relink_pending DESC, uid IS NULL DESC, id LIMIT 1"
+         ORDER BY is_draft, relink_pending DESC, uid IS NULL DESC, id LIMIT 1"
     ))?;
     Ok(stmt
         .query_row(params![account_id, message_id], row_basic)
@@ -691,8 +703,8 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
-            reply_to, id)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
+            reply_to, id, list_post)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
     )?
     .execute(params![
         m.account_id,
@@ -732,6 +744,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         m.importance.as_i64(),
         addresses_or_null(&m.reply_to)?,
         next_id,
+        m.list_post,
     ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
@@ -811,19 +824,21 @@ pub fn from_known_senders(
 }
 
 /// Of `ids`, the messages whose invitations stay out of the calendar: mail
-/// in Spam or Trash, as a folder or a label, and mail from a blocked sender.
+/// in Spam or Trash or in a folder inside them, as a folder or a label, and
+/// mail from a blocked sender.
 pub fn kept_from_calendar(
     conn: &Connection,
     ids: &[i64],
 ) -> Result<std::collections::HashSet<i64>> {
-    let mut statement = conn.prepare(
-        "SELECT EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role IN ('spam', 'trash'))
-             OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                        WHERE mf.message_id = m.id AND f.role IN ('spam', 'trash'))
+    let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+    let away = super::folders::id_list(&away);
+    let mut statement = conn.prepare(&format!(
+        "SELECT COALESCE(m.folder_id IN ({away}), 0)
+             OR EXISTS (SELECT 1 FROM message_folders mf
+                        WHERE mf.message_id = m.id AND +mf.folder_id IN ({away}))
              OR EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
-         FROM messages m WHERE m.id = ?1",
-    )?;
+         FROM messages m WHERE m.id = ?1"
+    ))?;
     let mut kept = std::collections::HashSet::new();
     for &id in ids {
         let out: Option<bool> = statement.query_row([id], |row| row.get(0)).optional()?;
@@ -832,6 +847,35 @@ pub fn kept_from_calendar(
         }
     }
     Ok(kept)
+}
+
+/// The stored message that a server's message with this Message-ID is, to link
+/// it after a move or a UIDVALIDITY reset and to store it once. Of several,
+/// the one still to be linked comes first. A draft has the Message-ID of its
+/// last send, and stands for what the server delivered or filed in Sent only
+/// while that send is under way. After one that may have gone out, the
+/// server's is a message of its own, and the draft stays where it is. `draft`
+/// says that the server's message is a draft itself, and `drafts_in` names a
+/// folder whose messages can be, though nothing marks them.
+pub fn of_server_message(
+    conn: &Connection,
+    account_id: i64,
+    message_id: &str,
+    draft: bool,
+    drafts_in: Option<i64>,
+) -> Result<Option<MessageRow>> {
+    let mut stmt = conn.prepare_cached(basic_message_select!(
+        "WHERE account_id = ?1 AND message_id = ?2
+           AND (?3 OR is_draft = 0
+                OR (?4 IS NOT NULL AND (folder_id = ?4 OR relink_pending = 1))
+                OR EXISTS (SELECT 1 FROM pending_actions
+                           WHERE message_id = messages.id AND kind = 'send'
+                             AND state = 'inflight'))
+         ORDER BY relink_pending DESC, uid IS NULL DESC, id LIMIT 1"
+    ))?;
+    Ok(stmt
+        .query_row(params![account_id, message_id, draft, drafts_in], row_basic)
+        .optional()?)
 }
 
 pub fn set_uid_and_folder(
@@ -886,15 +930,17 @@ pub fn filed_before(conn: &Connection, id: i64, payload: &serde_json::Value) -> 
 
 /// What the server said about the account's mail, or a folder's, no longer
 /// holds: another server or protocol took over, or the mailbox was recreated.
-/// UIDs go, and the mail that came from a server waits to be matched by
-/// Message-ID with its copy on the current one. The account's own drafts and
-/// the sent mail only this device holds keep their place.
+/// UIDs go, and the mail that came from a server, drafts written on here since
+/// too, waits to be matched by Message-ID with its copy on the current one. The
+/// account's own drafts and the sent mail only this device holds keep their
+/// place.
 pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) -> Result<()> {
     conn.execute(
         "UPDATE messages SET relink_pending = 1
          WHERE account_id = ?1 AND (?2 IS NULL OR folder_id = ?2)
            AND (uid IS NOT NULL OR jmap_id IS NOT NULL OR is_outgoing = 0)
-           AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id)",
+           AND (uid IS NOT NULL
+                OR NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id))",
         params![account_id, folder_id],
     )?;
     conn.execute(
@@ -903,6 +949,27 @@ pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) 
         params![account_id, folder_id],
     )?;
     Ok(())
+}
+
+/// Leaves a draft that was written on here as one of this device alone, once
+/// its IMAP server has no such message any more. Returns whether it is one:
+/// what was thrown away goes for good.
+pub fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
+    let detached = conn.execute(
+        "UPDATE messages SET uid = NULL, message_id = NULL
+         WHERE id = ?1 AND is_draft = 1
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM folders f
+                           WHERE f.id = messages.folder_id AND f.role = 'trash')",
+        [id],
+    )?;
+    // Nor does an earlier move say that the server has it.
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
+         WHERE message_id = ?1 AND ?2 AND json_extract(payload, '$.srcUid') IS NOT NULL",
+        params![id, detached == 1],
+    )?;
+    Ok(detached == 1)
 }
 
 /// When the oldest message of the account still waiting to be matched with
@@ -1152,22 +1219,30 @@ pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
     )? != 0)
 }
 
+/// Those of `ids` whose body isn't being downloaded, or whose message is gone.
+pub fn not_fetching(conn: &Connection, ids: Vec<i64>) -> Result<Vec<i64>> {
+    let mut fetching = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND body_state = 'fetching')",
+    )?;
+    let mut others = Vec::new();
+    for id in ids {
+        if !fetching.query_row([id], |row| row.get::<_, bool>(0))? {
+            others.push(id);
+        }
+    }
+    Ok(others)
+}
+
 /// Release every body-fetch claim of an account whose worker stopped, so
 /// that opening those messages asks for them again. A body stored in the
-/// meantime stays. Returns the threads of the released messages.
-pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
-    let mut statement = conn.prepare(
+/// meantime stays.
+pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
         "UPDATE messages SET body_state = 'none'
-         WHERE account_id = ?1 AND body_state = 'fetching'
-         RETURNING thread_id",
+         WHERE account_id = ?1 AND body_state = 'fetching'",
+        [account_id],
     )?;
-    let mut thread_ids = statement
-        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
-        .filter_map(|thread_id| thread_id.transpose())
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    thread_ids.sort_unstable();
-    thread_ids.dedup();
-    Ok(thread_ids)
+    Ok(())
 }
 
 pub fn set_mime_plan(conn: &Connection, id: i64, plan: Option<&MimePlan>) -> Result<()> {
@@ -1466,6 +1541,24 @@ pub fn written_body(conn: &Connection, id: i64) -> Result<Option<crate::mime::Wr
         .optional()?)
 }
 
+/// The country of message `id`'s sender ([`crate::mime::country_of`]).
+pub fn sender_country(conn: &Connection, id: i64) -> Result<Option<String>> {
+    let sender = conn
+        .prepare_cached("SELECT from_addr FROM messages WHERE id = ?1")?
+        .query_row([id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    Ok(sender.as_deref().and_then(crate::mime::country_of))
+}
+
+/// Read message `id`'s body again when it's next opened
+/// ([`body_to_read_again`]).
+pub fn read_body_again_later(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO bodies_to_read_again (message_id) VALUES (?1)")?
+        .execute([id])?;
+    Ok(())
+}
+
 /// A message whose kept body is to be read again (#455), with its account
 /// and the original kept on this device, if any.
 pub fn body_to_read_again(conn: &Connection, id: i64) -> Result<Option<(i64, Option<String>)>> {
@@ -1500,36 +1593,21 @@ pub fn fetch_body_again(conn: &Connection, id: i64) -> Result<()> {
     body_read_again(conn, id)
 }
 
-/// Whether live mail, the user's actions or bodies still to download are
-/// under way: an account syncing, a mail action waiting for the server, or
-/// an IMAP body to download whose download hasn't failed. Background work
-/// waits for them. With none under way, looking reads every message, so a
-/// worker looks every few seconds at most.
-pub fn foreground_busy(conn: &Connection) -> Result<bool> {
+/// Whether live mail, the user's actions or message bodies are under way: an
+/// account syncing, a mail action the server gets now, an IMAP message someone
+/// opened, or IMAP bodies downloading ahead. Background work waits for them,
+/// and for nothing that can last for days: not for an action that comes due
+/// later, nor for bodies no one downloads now, as in an account that is
+/// offline or downloads only headers.
+pub(crate) fn foreground_busy(conn: &Connection, pace: &crate::sync::pacing::Pace) -> Result<bool> {
+    if pace.bodies_download() || super::actions::any_under_way(conn, now_ms())? {
+        return Ok(true);
+    }
     Ok(conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM accounts WHERE sync_state = 'syncing'
             UNION ALL
-            SELECT 1 FROM pending_actions
-             WHERE state IN ('pending','inflight')
-               AND kind NOT LIKE 'cal!_%' ESCAPE '!'
-            UNION ALL
-            SELECT 1
-              FROM messages m
-              JOIN accounts a ON a.id = m.account_id
-              JOIN folders f ON f.id = m.folder_id
-             WHERE m.uid IS NOT NULL
-               AND (a.provider = 'gmail' OR COALESCE(f.role, '') <> 'all')
-               AND (
-                 m.body_state = 'fetching'
-                 OR (
-                   m.body_state = 'none'
-                   AND NOT EXISTS (
-                     SELECT 1 FROM sync_failures sf
-                      WHERE sf.stage = 'content' AND sf.message_id = m.id
-                   )
-                 )
-               )
+            SELECT 1 FROM messages WHERE uid IS NOT NULL AND body_state = 'fetching'
          )",
         [],
         |row| row.get(0),
@@ -1696,14 +1774,22 @@ pub fn fill_list_headers(
     list_unsubscribe: Option<&str>,
     list_unsubscribe_post: Option<&str>,
     list_id: Option<&str>,
+    list_post: Option<&str>,
 ) -> Result<()> {
     conn.execute(
         "UPDATE messages SET
              list_unsubscribe_post = CASE WHEN ?2 IS NULL THEN list_unsubscribe_post ELSE ?3 END,
              list_unsubscribe = COALESCE(?2, list_unsubscribe),
-             list_id = COALESCE(?4, list_id)
+             list_id = COALESCE(?4, list_id),
+             list_post = COALESCE(?5, list_post)
          WHERE id = ?1",
-        params![id, list_unsubscribe, list_unsubscribe_post, list_id],
+        params![
+            id,
+            list_unsubscribe,
+            list_unsubscribe_post,
+            list_id,
+            list_post
+        ],
     )?;
     Ok(())
 }
@@ -1837,24 +1923,33 @@ pub fn vouched(
     )
 }
 
-/// `verification`, found in the topmost Authentication-Results field
-/// `stamp`, as far as the server of message `id`'s account vouches for it.
+/// What `headers` of message `id` say of its sender, as far as the server of
+/// its account vouches for it. It counts for the address they were read with,
+/// so none is left for a message that is stored with another one.
 pub fn vouched_for_message(
     conn: &Connection,
     id: i64,
-    stamp: Option<&crate::mime::AuthenticationStamp>,
-    verification: SenderVerification,
+    headers: &crate::mime::ParsedHeaders,
 ) -> Result<SenderVerification> {
-    let account_id: Option<i64> = conn
+    let sender: Option<(i64, Option<String>)> = conn
         .query_row(
-            "SELECT account_id FROM messages WHERE id = ?1",
+            "SELECT account_id, from_addr FROM messages WHERE id = ?1",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    match account_id {
-        Some(account_id) => vouched(conn, account_id, stamp, verification),
-        None => Ok(SenderVerification::None),
+    match (sender, &headers.from) {
+        (Some((account_id, Some(shown))), Some(from))
+            if from.email.trim().eq_ignore_ascii_case(shown.trim()) =>
+        {
+            vouched(
+                conn,
+                account_id,
+                headers.authentication_stamp.as_ref(),
+                headers.sender_verification,
+            )
+        }
+        _ => Ok(SenderVerification::None),
     }
 }
 
@@ -2151,12 +2246,24 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let subject: String = row.get("subject")?;
     let prefix: String = row.get("local_subject_prefix")?;
     let automation_note = row.get::<_, String>("local_body_note")?;
+    let from_name: Option<String> = row.get("from_name")?;
+    let text_body: Option<String> = row.get("text_body")?;
+    let html_body: Option<String> = row.get("html_body")?;
+    let text_repair = super::text_readings::text_repair(
+        row.get("text_repair")?,
+        &[
+            Some(subject.as_str()),
+            from_name.as_deref(),
+            text_body.as_deref(),
+            html_body.as_deref(),
+        ],
+    );
     Ok(MessageDetail {
         id: row.get("id")?,
         thread_id: row.get::<_, Option<i64>>("thread_id")?.unwrap_or(0),
         account_id: row.get("account_id")?,
         from: Address {
-            name: row.get("from_name")?,
+            name: from_name,
             email: row
                 .get::<_, Option<String>>("from_addr")?
                 .unwrap_or_default(),
@@ -2180,12 +2287,13 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         snippet: row.get("snippet")?,
         body_state: row.get("body_state")?,
         body_failure: None,
-        text_body: row.get("text_body")?,
-        html_body: row.get("html_body")?,
+        text_body,
+        html_body,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
         attachments: Vec::new(),
         list_unsubscribe: row.get("list_unsubscribe")?,
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
+        list_post: row.get("list_post")?,
         via: row.get("sender_addr")?,
         sender_verification: SenderVerification::from_storage(
             &row.get::<_, String>("sender_verification")?,
@@ -2193,11 +2301,13 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
         in_spam: row.get("in_spam")?,
+        in_drafts: row.get("in_drafts")?,
         in_shared_mailbox: row.get("in_shared_mailbox")?,
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
         shows_messages_inside: row.get("shows_messages_inside")?,
+        text_repair,
     })
 }
 
@@ -2324,13 +2434,16 @@ fn detail_message_cols() -> String {
     m.is_read AS is_read, m.is_starred AS is_starred, m.is_draft AS is_draft,
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
-    m.list_unsubscribe_post AS list_unsubscribe_post, m.sender_addr AS sender_addr,
+    m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
+    m.sender_addr AS sender_addr,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'spam') AS in_spam,
+    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'drafts')
+        AS in_drafts,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'trash') AS in_trash,
@@ -2339,7 +2452,9 @@ fn detail_message_cols() -> String {
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked,
     EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
-        AS shows_messages_inside"
+        AS shows_messages_inside,
+    {} AS text_repair",
+        super::text_readings::STATE_COLUMN
     )
 }
 
@@ -2829,6 +2944,52 @@ mod tests {
     use super::*;
     use crate::db::{repo::sync_failures, testutil};
 
+    /// Invitations in a folder that was moved into Trash as a whole stay out
+    /// of the calendar like those in Trash (#1622), also when it is one of
+    /// several the message is in.
+    #[test]
+    fn invitations_in_folders_inside_trash_and_spam_stay_out_of_the_calendar() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        testutil::seed_folders_inside_trash(&conn);
+        let (_, message) = testutil::seed_message(&conn, "ana@example.org", "Lunch", false);
+        let kept = |home: Option<i64>, others: &[i64]| {
+            conn.execute(
+                "DELETE FROM message_folders WHERE message_id = ?1",
+                [message],
+            )
+            .unwrap();
+            for folder in others {
+                conn.execute(
+                    "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+                    [message, *folder],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                params![home, message],
+            )
+            .unwrap();
+            kept_from_calendar(&conn, &[message])
+                .unwrap()
+                .contains(&message)
+        };
+        let inside = |folder: i64| !(7..=10).contains(&folder);
+        for folder in 2..=11 {
+            assert_eq!(kept(Some(folder), &[]), inside(folder), "{folder}");
+            assert_eq!(kept(Some(1), &[1, folder]), inside(folder), "{folder}");
+        }
+        // Mail in no folder is in none of them, and may be from a blocked sender.
+        assert!(!kept(None, &[]));
+        conn.execute(
+            "INSERT INTO blocked_senders (address, blocked_at) VALUES ('ana@example.org', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(kept(None, &[]));
+    }
+
     /// The topmost Authentication-Results field of a message whose one field
     /// is `field`.
     fn stamp(field: &str) -> Option<crate::mime::AuthenticationStamp> {
@@ -3192,6 +3353,49 @@ mod tests {
         );
     }
 
+    /// Gmail keeps the label DRAFT on a draft in Trash, which is out of
+    /// Drafts all the same.
+    #[test]
+    fn a_gmail_draft_in_trash_is_not_in_drafts() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role)
+             VALUES (10, 1, 'DRAFT', 'drafts'), (11, 1, 'TRASH', 'trash');",
+        )
+        .unwrap();
+        let (_, draft) = testutil::seed_message(&conn, "me@example.com", "Plans", false);
+        conn.execute(
+            "UPDATE messages SET is_draft = 1, folder_id = 10 WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 10)",
+            [draft],
+        )
+        .unwrap();
+        assert!(detail(&conn, draft).unwrap().in_drafts);
+
+        conn.execute("UPDATE messages SET folder_id = 11 WHERE id = ?1", [draft])
+            .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 11)",
+            [draft],
+        )
+        .unwrap();
+        let labels: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM message_folders WHERE message_id = ?1",
+                [draft],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(labels, 2, "it carries both labels");
+        assert!(!detail(&conn, draft).unwrap().in_drafts);
+    }
+
     /// Mail only in folders this device leaves out of its sync waits until
     /// it's opened, and mail in a synced folder too downloads (#253).
     #[test]
@@ -3495,6 +3699,7 @@ mod tests {
             list_unsubscribe: None,
             list_unsubscribe_post: None,
             list_id: None,
+            list_post: None,
             sender_addr: None,
             sender_verification: SenderVerification::Domain,
             receipt_to: Vec::new(),
@@ -3775,7 +3980,7 @@ mod tests {
         set_body_state(&conn, message_id, "cached").unwrap();
         cancel_body_fetch(&conn, message_id).unwrap();
         assert_eq!(state(&conn), "cached");
-        assert!(release_account_body_fetches(&conn, 1).unwrap().is_empty());
+        release_account_body_fetches(&conn, 1).unwrap();
         assert_eq!(state(&conn), "cached");
     }
 
@@ -3783,7 +3988,7 @@ mod tests {
     fn releasing_an_account_frees_only_its_claims() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        let (first_thread, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
+        let (_, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
         let (_, second) = testutil::seed_message(&conn, "b@test.dev", "Two", false);
         let (_, third) = testutil::seed_message(&conn, "c@test.dev", "Three", false);
         conn.execute(
@@ -3802,10 +4007,7 @@ mod tests {
         }
         set_body_state(&conn, second, "cached").unwrap();
 
-        assert_eq!(
-            release_account_body_fetches(&conn, 1).unwrap(),
-            [first_thread]
-        );
+        release_account_body_fetches(&conn, 1).unwrap();
         let states = conn
             .prepare("SELECT body_state FROM messages ORDER BY id")
             .unwrap()
@@ -3948,6 +4150,7 @@ mod tests {
             Some("<https://x.dev/u>"),
             Some("List-Unsubscribe=One-Click"),
             Some("news.x.dev"),
+            Some("news@x.dev"),
         )
         .unwrap();
         assert_eq!(
@@ -3967,9 +4170,10 @@ mod tests {
             Some("List-Unsubscribe=One-Click")
         );
         // A message without the fields keeps what is stored.
-        fill_list_headers(&c, msg_id, None, None, None).unwrap();
+        fill_list_headers(&c, msg_id, None, None, None, None).unwrap();
         let d = detail(&c, msg_id).unwrap();
         assert_eq!(d.list_unsubscribe.as_deref(), Some("<https://x.dev/u>"));
+        assert_eq!(d.list_post.as_deref(), Some("news@x.dev"));
         let list_id: Option<String> = c
             .query_row(
                 "SELECT list_id FROM messages WHERE id = ?1",

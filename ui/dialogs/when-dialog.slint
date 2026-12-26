@@ -7,7 +7,10 @@ import { DateTimeFields } from "../components/date-time-fields.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { PickerRowArea } from "../components/picker-card.slint";
+import { FormFocus } from "../form-focus.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -250,8 +253,6 @@ export component WhenDialog inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: keys;
-    accessible-role: groupbox;
-    accessible-label: root.title;
 
     function choose-highlighted() {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
@@ -260,8 +261,8 @@ export component WhenDialog inherits Rectangle {
     }
 
     init => {
-        root.highlighted = 0;
-        keys.focus();
+        // Fingers need no mark.
+        root.highlighted = FormFocus.on-screen-keyboard ? -1 : 0;
     }
 
     // Android's back and a mouse's back button close it as Escape does.
@@ -273,9 +274,15 @@ export component WhenDialog inherits Rectangle {
         clicked => { WhenUi.open = false; }
     }
 
-    card := DialogSurface {
+    card := FormCard {
+        name: root.title;
+        // It starts on its list.
+        typing: true;
+        enter => { keys.focus(); }
+        leave => { WhenUi.open = false; }
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
+        height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
+        form-height: layout.preferred-height;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         picker: true;
@@ -296,10 +303,6 @@ export component WhenDialog inherits Rectangle {
                 }
                 if event.text == Key.Return {
                     root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    WhenUi.open = false;
                     return accept;
                 }
                 reject
@@ -332,10 +335,16 @@ export component WhenDialog inherits Rectangle {
                 VerticalLayout {
                     accessible-role: list;
                     accessible-label: root.title;
-                    for choice[index] in WhenUi.choices : Rectangle {
+                    for choice[index] in WhenUi.choices : row := PressSurface {
+                        property <bool> lit: index == root.highlighted || hit.pressed;
+                        property <bool> inverse: ControlMetrics.contrast && self.lit;
+
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
                         height: root.row-height;
                         border-radius: LayoutMetrics.small-radius;
-                        background: index == root.highlighted ? AppTheme.control-bg : transparent;
+                        background: self.lit ? card.row-fill : transparent;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -343,13 +352,13 @@ export component WhenDialog inherits Rectangle {
                             Image {
                                 width: LayoutMetrics.icon-size;
                                 source: choice.kind == "none" ? Icons.x : root.row-icon;
-                                colorize: AppTheme.secondary;
+                                colorize: row.inverse ? ControlMetrics.contrast-ink : AppTheme.secondary;
                                 image-fit: contain;
                                 accessible-role: none;
                             }
                             Text {
                                 text: WhenUi.label(choice.kind);
-                                color: AppTheme.heading;
+                                color: row.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
                                 font-size: TypeScale.body;
                                 font-weight: 500;
                                 vertical-alignment: center;
@@ -359,13 +368,13 @@ export component WhenDialog inherits Rectangle {
                             }
                             Text {
                                 text: choice.when;
-                                color: AppTheme.muted;
+                                color: row.inverse ? ControlMetrics.contrast-ink : row.lit ? card.row-muted : AppTheme.muted;
                                 font-size: TypeScale.secondary;
                                 vertical-alignment: center;
                                 accessible-role: none;
                             }
                         }
-                        TouchArea {
+                        hit := PickerRowArea {
                             accessible-role: button;
                             accessible-label: WhenUi.label(choice.kind) + ", " + choice.when;
                             accessible-item-index: index;
@@ -373,14 +382,11 @@ export component WhenDialog inherits Rectangle {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            changed has-hover => {
-                                if self.has-hover { root.highlighted = index; }
-                            }
+                            pointed-at => { root.highlighted = index; }
                             clicked => {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }
