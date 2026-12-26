@@ -2418,6 +2418,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let runtime = app_runtime.handle().clone();
     #[cfg(desktop)]
     let launch_links = mailto_links::launch_links(std::env::args_os().skip(1));
+    #[cfg(desktop)]
+    mailto_links::note(launch_links.iter().flatten());
     // A mail link launch always shows the window, whatever else it says.
     #[cfg(desktop)]
     let background_launch = launch_links.is_none() && autostart::launched_in_background();
@@ -2653,10 +2655,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         instance.serve(&runtime, move |activation| {
             // Kept from here: the UI thread may be stuck in the graphics
             // driver, and then never gets to it before the app is replaced.
+            mailto_links::note(&activation.links);
             window_chrome::launched_again(activation.activation_token.clone());
             let _ = app.upgrade_in_event_loop(move |app| {
                 window_controller::activate(&app, activation.activation_token);
-                mailto_links::open(&app, "forwarded", activation.links);
+                mailto_links::open_noted(&app, "forwarded", activation.links);
             });
         });
     }
@@ -2788,7 +2791,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     )?;
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
-    mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
+    mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
     // The launcher's token was meant for this window: it lets the desktop
     // focus it (Wayland) and ends the launch feedback (X11).
     #[cfg(desktop)]
@@ -2831,7 +2834,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 #[cfg(desktop)]
                 if gpu_start::frame() {
                     // Runs once this frame is presented.
-                    Timer::single_shot(Duration::ZERO, gpu_start::presented);
+                    let app = app_weak_for_notifier.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        gpu_start::presented();
+                        if let Some(app) = app.upgrade() {
+                            mailto_links::open_pending_soon(&app);
+                        }
+                    });
                 }
                 if !reported_device {
                     // A layer (a rounded clip, for example) must not ask the
