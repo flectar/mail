@@ -64,6 +64,28 @@ fn an_unchanged_draft_goes_out_with_its_own_html() {
     }
 }
 
+/// Nor does it once the find bar has gone through it and changed nothing.
+#[test]
+fn a_searched_draft_goes_out_with_its_own_html() {
+    let setup = setup();
+    let session = opened(&setup, 7, "Hello Ben", &page());
+    let before = saved(&session, true);
+    let host = session.host().unwrap();
+    let find = host.global::<crate::FindInText>();
+    find.invoke_show();
+    for direction in [0, 1, -1] {
+        find.invoke_find("ben".into(), direction);
+        assert_eq!(find.get_places(), 1);
+    }
+    find.invoke_replace("ben".into(), "Ben".into());
+    find.invoke_replace_all("ben".into(), "Ben".into());
+    find.invoke_replace_all("nobody".into(), "Ben".into());
+    let draft = saved(&session, true);
+    assert!(draft.body_html.as_ref().unwrap().contains("class=\"note\""));
+    assert_eq!(draft.body_html, before.body_html);
+    assert_eq!(draft.body_text, before.body_text);
+}
+
 #[test]
 fn a_changed_draft_keeps_its_formatting_and_opens_the_same_again() {
     let setup = setup();

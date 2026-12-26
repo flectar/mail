@@ -264,7 +264,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "
 tracing.workspace = true
 # The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
-unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
 url = "2"
 webbrowser = "1.2"
 
