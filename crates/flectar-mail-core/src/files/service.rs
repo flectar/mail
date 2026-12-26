@@ -519,7 +519,7 @@ impl FilesService {
                             return self.listed(core, account).await;
                         }
                     };
-                    super::store::finish(&core.files_db, id, "running", None)
+                    super::store::start(&core.files_db, id)
                         .await
                         .map_err(|e| e.to_string())?;
                     let node = pending.selection(0);
@@ -711,7 +711,7 @@ impl FilesService {
             if self.offline {
                 return Ok(Output::Status(Status::Queued(id)));
             }
-            super::store::finish(&core.files_db, id, "running", None)
+            super::store::start(&core.files_db, id)
                 .await
                 .map_err(|e| e.to_string())?;
             Some(id)

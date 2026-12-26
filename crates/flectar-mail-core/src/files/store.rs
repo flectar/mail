@@ -276,6 +276,18 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
     })
     .await
 }
+/// The server is asked for a change from now on. Not even a power loss may undo
+/// that, or the change would look as if it could be sent again.
+pub async fn start(db: &Db, id: i64) -> Result<()> {
+    db.write_durable(move |c| {
+        c.execute(
+            "UPDATE operations SET state='running',error=NULL,updated_at=?2 WHERE id=?1",
+            params![id, chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    })
+    .await
+}
 /// Settles the changes that were cut off, such as by Cancel or another choice of
 /// accounts. Only for whoever holds `Core::file_work_lock`, so that nothing is
 /// being sent now.
