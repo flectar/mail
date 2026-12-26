@@ -1360,11 +1360,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_offline() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
         let error = crate::net::tls::client_builder()
             .no_proxy()
             .build()

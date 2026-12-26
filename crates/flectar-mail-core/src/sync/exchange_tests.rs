@@ -1685,9 +1685,7 @@ async fn changes_outlast_an_exchange_server_out_of_reach() {
     let id = fixture.message_id("m-1").await.unwrap();
     fixture.act(id, ActionKind::Archive, None).await;
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let (port, _port_in_use) = crate::net::closed_loopback_port();
     let config = at_port(&fixture.config, port);
     let away = super::Mailbox::open(&fixture.ctx, &config).await.unwrap();
     for _ in 0..10 {

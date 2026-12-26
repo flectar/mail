@@ -1854,9 +1854,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (caught_up_at, arrived) = (now - 60 * minute, now - 10 * minute);
@@ -1932,9 +1930,7 @@ mod tests {
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let store = paths.db_file();
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (arrived, caught_up_at) = (now - 60 * minute, now - 10 * minute);

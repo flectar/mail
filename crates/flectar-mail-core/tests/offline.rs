@@ -6,9 +6,12 @@
 //! No live server needed - an immediately-refused localhost port stands in
 //! for "no network". The replay-on-reconnect half is covered by the gated
 //! send_e2e/dovecot_e2e tests.
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/core.rs"]
 mod test_core;
 
+use closed_port::closed_loopback_port;
 use flectar_mail_core::Core;
 use flectar_mail_core::accounts::credentials::{self, DevelopmentFileCredentialStore, Slot};
 use flectar_mail_core::config::Paths;
@@ -35,14 +38,6 @@ where
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-}
-
-/// A localhost port with nothing listening: connections are refused instantly.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
 }
 
 /// Seed an account (pointing at unreachable servers), its folders, and one
@@ -147,7 +142,7 @@ async fn offline_actions_queue_locally_and_survive_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
-    let port = dead_port();
+    let (port, _port_in_use) = closed_loopback_port();
 
     let db = Db::open(&paths.db_file()).unwrap();
     let (account_id, thread_id) = seed(&db, port).await;
@@ -315,7 +310,8 @@ async fn a_check_of_an_unreachable_account_answers_at_once() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let (account_id, _) = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let (account_id, _) = seed(&db, port).await;
     let store = Arc::new(DevelopmentFileCredentialStore::new(
         tmp.path().join("credentials.json"),
     ));
@@ -345,7 +341,8 @@ async fn a_check_of_an_account_that_needs_a_sign_in_answers_at_once() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed_unsigned_outlook(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed_unsigned_outlook(&db, port).await;
     let (core, _) = start_with_store(tmp.path()).await;
     // Its worker tried and gave up, as on a device it never signed in on.
     wait_for("a failed connect", Duration::from_secs(15), || async {

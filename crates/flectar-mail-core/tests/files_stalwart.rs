@@ -1,5 +1,10 @@
 //! Opt-in interoperability against a disposable Stalwart account. Only creates
 //! and removes resources under a unique test folder. Never point at production.
+
+#[path = "support/closed_port.rs"]
+mod closed_port;
+
+use closed_port::closed_loopback_port;
 use flectar_mail_core::files::{dav::DavClient, jmap::FileClient};
 use serde_json::json;
 
@@ -403,9 +408,8 @@ async fn stalwart_durable_sync_and_offline_queue() {
         .await
         .unwrap();
     // Simulate discovery being unavailable without changing the saved endpoint.
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    service.settings.endpoint = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let (closed, _port_in_use) = closed_loopback_port();
+    service.settings.endpoint = format!("http://127.0.0.1:{closed}");
     service.client = None;
     service
         .execute(&core, "refresh", "", "", None, None, None)
