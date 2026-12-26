@@ -692,7 +692,11 @@ pub(super) fn render_current(
                 .conversation_messages
                 .get(state.conversation_selected_index)
         {
-            state.restore_thread_message = Some((owner, message.id));
+            let shown = message.id;
+            state.restore_thread_message =
+                message_to_reopen(&state, owner).map(|message| (owner, message));
+            let mut renderer = state.email_renderer.borrow_mut();
+            renderer.left_end = renderer.repeated_end.take().map(|end| (shown, end));
         }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();

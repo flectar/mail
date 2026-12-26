@@ -3610,6 +3610,96 @@ fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
     ));
 }
 
+/// A hidden window lets go of the message it shows. A reply that showed whole
+/// comes back so, although what it repeats was found meanwhile, and folds when
+/// it is opened another time.
+#[test]
+fn a_hidden_window_brings_a_reply_back_as_it_showed() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let colors = crate::message_appearance::EmailAppearance::from_app(app);
+    let ends = &inbox.core.repeated_ends;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    let found = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    assert!(found.repeated_end.html.is_some());
+    let whole = MailMessage {
+        repeated_end: RepeatedEnd::default(),
+        ..found.clone()
+    };
+    let reader = ReaderRef::main(app);
+    let renderer = Rc::clone(&state.borrow().email_renderer);
+    let folds = |message: &MailMessage| {
+        reader.email().set_message_id(-1);
+        apply_email(&reader, message.clone(), &renderer, false, false).unwrap();
+        renderer.borrow().quote_button().is_some()
+    };
+    let hide_and_show = |shown: &MailMessage| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![row.clone()];
+            state.conversation_owner_id = Some(row.id);
+            state.conversation_messages = vec![shown.clone()];
+            state.conversation_selected_index = 0;
+        }
+        app.set_active_view("mail".into());
+        app.invoke_release_view();
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        app.invoke_restore_view();
+        state.borrow_mut().restore_thread_message.take()
+    };
+
+    assert!(!folds(&whole));
+    assert_eq!(hide_and_show(&whole), Some((row.id, found.id)));
+    assert!(!folds(&found));
+    assert!(folds(&found));
+    // One that was folded comes back folded, whatever is found by then.
+    assert_eq!(hide_and_show(&found), Some((row.id, found.id)));
+    assert!(folds(&whole));
+    assert!(!folds(&whole));
+}
+
+/// The draft that Drafts opened by itself can be sent before the window shows
+/// again, which then opens the draft there is by then.
+#[test]
+fn a_hidden_window_comes_back_to_the_draft_there_is_then() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let message = |id: i32, label: &str| MailMessage {
+        id,
+        label: label.into(),
+        ..MailMessage::default()
+    };
+    app.set_active_view("mail".into());
+    app.invoke_release_view();
+    let reopens = |shown| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![message(7, "DRAFT")];
+            state.conversation_owner_id = Some(7);
+            state.conversation_messages = vec![
+                message(69, "MAIL"),
+                message(70, "DRAFT"),
+                message(71, "DRAFT"),
+            ];
+            state.conversation_selected_index = shown;
+        }
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        state.borrow_mut().restore_thread_message.take()
+    };
+    assert_eq!([0, 1, 2].map(reopens), [Some((7, 69)), Some((7, 70)), None]);
+}
+
 /// The core and the reader read the same message the same way, whatever its
 /// quote holds, so that what the one finds the other folds.
 #[test]
