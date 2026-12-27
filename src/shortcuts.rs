@@ -380,7 +380,7 @@ fn writing_key(chord: &Chord) -> bool {
         "0" | "1" | "2" | "3" => command && chord.alt,
         // Lists and quotes.
         "7" | "8" | "9" => list_key(chord.control, chord.alt, shift, chord.meta),
-        F10 => shift,
+        F10 | INSERT => shift,
         UP | DOWN | LEFT | RIGHT | HOME | END | PAGE_UP | PAGE_DOWN | BACKSPACE | DELETE => true,
         _ => false,
     }
@@ -1515,6 +1515,7 @@ mod tests {
             &["Control", "\u{F72B}"],
             &["Control", "\u{8}"],
             &["Control", "\u{7f}"],
+            &["Control", "Shift", INSERT],
         ] {
             assert_eq!(
                 refused(SEND_AND_ARCHIVE, parts),
