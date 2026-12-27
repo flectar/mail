@@ -21,6 +21,7 @@ use crate::models::{
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -423,11 +424,16 @@ pub(crate) fn take_on_new_settings(conn: &mut Connection) -> Result<usize> {
         if new.is_empty() {
             continue;
         }
-        let Some(mirrored) = mirrored_entry(&tx, &id)?
-            .filter(|mirrored| mirrored.collection == ACCOUNT && readable(mirrored))
+        let Some(mirrored) =
+            mirrored_entry(&tx, &id)?.filter(|mirrored| mirrored.collection == ACCOUNT)
         else {
             continue;
         };
+        // The group's until this device can read it.
+        if !readable(&mirrored) {
+            set_local_hash(&tx, &id, None)?;
+            continue;
+        }
         let mut taken = false;
         for key in new {
             if let Some(theirs) = mirrored.body["settings"].get(&key) {
@@ -438,18 +444,9 @@ pub(crate) fn take_on_new_settings(conn: &mut Connection) -> Result<usize> {
         if !taken {
             continue;
         }
-        match serde_json::from_value::<AccountSettings>(Value::Object(stored)) {
-            Ok(settings) => {
-                repo::accounts::set_settings(&tx, account, &settings)?;
-                changed += 1;
-            }
-            // A still newer version's value: the record is the group's until
-            // this device can read it, like one it never took on.
-            Err(error) => {
-                tracing::warn!(%error, "a synced account setting does not fit this version");
-                set_local_hash(&tx, &id, None)?;
-            }
-        }
+        let settings: AccountSettings = serde_json::from_value(Value::Object(stored))?;
+        repo::accounts::set_settings(&tx, account, &settings)?;
+        changed += 1;
     }
     tx.commit()?;
     Ok(changed)
@@ -835,7 +832,10 @@ enum Outcome {
     /// version cannot use. Never treated as this device's item.
     Ignored,
     /// Deleted for the group, and this device has its own: a later look
-    /// shares it again if the account it belongs to syncs again.
+    /// shares it again if the account it belongs to syncs again. Or written
+    /// by a newer version in a way this one can't read: every run tries it
+    /// again, and until this device has updated and takes it on, no change
+    /// here goes up over it.
     Kept,
 }
 
@@ -874,9 +874,13 @@ pub(crate) struct Applied {
     pub settled: Vec<RecordId>,
 }
 
-/// Whether this version reads the record, rather than leaving it alone.
+/// Whether this version reads the record, rather than leaving it alone. An
+/// account's holds many settings, and one with a value this version doesn't
+/// know can't be taken on. Nor may a change here go up, with this device's
+/// own value for that setting.
 pub(super) fn readable(entry: &Entry) -> bool {
     newest_schema(&entry.collection).is_some_and(|known| entry.schema <= known)
+        && (entry.collection != ACCOUNT || PortableAccountConfig::deserialize(&entry.body).is_ok())
 }
 
 /// Collections that other records refer to come first, and within one,
@@ -928,6 +932,9 @@ pub(crate) fn apply(
         // Edited here while the run talked to the server: the edit and the
         // other device's change merge, and the next run uploads the result.
         if local_before.get(&id) != local_now.get(&id) {
+            if local_now.contains_key(&id) && next.is_some_and(|next| !readable(next)) {
+                set_local_hash(conn, &id, None)?;
+            }
             if let (Some(next), Some(local)) = (next, local_now.get(&id))
                 && readable(next)
                 && local.collection == next.collection
@@ -959,7 +966,7 @@ pub(crate) fn apply(
             &mut applied,
             |conn, settings, applied| {
                 Ok(match (previous, next) {
-                    (_, Some(next)) if !readable(next) => Outcome::Waiting,
+                    (_, Some(next)) if !readable(next) => Outcome::Kept,
                     (_, Some(next)) => apply_put(conn, settings, &id, next, applied)?,
                     (Some(previous), None) if went_with_account(conn, settings, &id, previous)? => {
                         Outcome::Kept
@@ -2331,7 +2338,8 @@ mod tests {
             account_entry(&config, json!({})).schema,
             JMAP_SHARED_MAILBOX_SCHEMA
         );
-        assert!(readable(&account_entry(&config, json!({}))));
+        let body = record.body.clone();
+        assert!(readable(&account_entry(&config, body.clone())));
         // So has one the user can't send from, which versions that know only
         // those they can send from leave alone.
         config.settings.receives_only = true;
@@ -2339,7 +2347,7 @@ mod tests {
             account_entry(&config, json!({})).schema,
             RECEIVING_SHARED_MAILBOX_SCHEMA
         );
-        assert!(readable(&account_entry(&config, json!({}))));
+        assert!(readable(&account_entry(&config, body)));
         assert!(!readable(&Entry {
             schema: RECEIVING_SHARED_MAILBOX_SCHEMA + 1,
             ..record
@@ -2596,6 +2604,42 @@ mod tests {
         let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
         assert!(!config.settings.archived_by_date);
         assert_eq!(goes_up(&conn, id), (0, None));
+
+        // Nor after the next run, which looks at the record again, when
+        // something else of the account changes here.
+        let run = || {
+            let mirror = super::super::store::load_mirror(&conn).unwrap();
+            let local = || {
+                let own = ([1; 16], json!({}));
+                snapshot(&conn, &Names::default(), &mirror, own).unwrap()
+            };
+            let waiting = BTreeMap::from([(id, theirs.clone())]);
+            let applied = apply(&conn, &BTreeMap::new(), &waiting, &local(), &local()).unwrap();
+            settle(&conn, &applied.settled, &local()).unwrap();
+        };
+        run();
+        let mut settings = config.settings;
+        settings.sender_name = Some("Ada".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        assert_eq!(goes_up(&conn, id), (0, None));
+        run();
+        assert_eq!(goes_up(&conn, id), (0, None));
+
+        // A change that waited before the update goes up as it is.
+        let mut waiting = theirs.clone();
+        waiting.body["name"] = json!("Office");
+        conn.execute(
+            "INSERT INTO device_sync_outbox (record_id, base_seq, stamp_ms, stamp_counter,
+               stamp_device, collection, schema, body) VALUES (?1, 1, 2, 0, ?1, ?2, 1, ?3)",
+            params![&id[..], ACCOUNT, waiting.body.to_string()],
+        )
+        .unwrap();
+        let mirror = super::super::store::load_mirror(&conn).unwrap();
+        let here = snapshot(&conn, &Names::default(), &mirror, ([1; 16], json!({}))).unwrap();
+        let clock = Clock::new([1; 16], None);
+        super::super::store::track_only(&conn, &here, &clock).unwrap();
+        let outbox = super::super::store::load_outbox(&conn).unwrap();
+        assert_eq!(outbox[&id].content.entry(), Some(&waiting));
     }
 
     /// One device chose, the other only updated. Neither had the other's
