@@ -3003,10 +3003,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 #[cfg(not(desktop))]
                 let starting = false;
                 if starting || !reported_device {
+                    let drawn = std::time::Instant::now();
                     // Runs once this frame is presented.
                     let app = app_weak_for_notifier.clone();
                     let renderer = Rc::downgrade(&email_renderer_for_notifier);
                     Timer::single_shot(Duration::ZERO, move || {
+                        i_slint_core::graphics::wgpu_30::step(
+                            &format!("first picture: drawn, in {:.1} ms", drawn.elapsed().as_secs_f64() * 1000.0),
+                            || (),
+                        );
                         gpu_build::begin(renderer);
                         #[cfg(desktop)]
                         if starting {
