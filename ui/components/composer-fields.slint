@@ -769,6 +769,8 @@ export component ComposerRecipients inherits Rectangle {
     in-out property <string> cc;
     in-out property <string> bcc;
     in property <[ComposeContact]> contacts: [];
+    // They were found for what was typed before, so none can be taken.
+    in property <bool> contacts-outdated: false;
     in property <color> accent-background;
     in property <color> accent-color;
     in property <color> background-color;
@@ -960,6 +962,7 @@ export component ComposerRecipients inherits Rectangle {
                     chip-bg: root.raised-color;
                     chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
+                    suggestions-outdated: root.contacts-outdated;
                     edited(value) => { root.search-field(0, value); }
                     finished => { root.go-on-after(0); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
@@ -970,6 +973,7 @@ export component ComposerRecipients inherits Rectangle {
                 cc-row := RecipientRow {
                     visible: root.show-cc;
                     suggestions-open: root.contact-menu-open;
+                    suggestions-outdated: root.contacts-outdated;
                     edited(value) => { root.search-field(1, value); }
                     finished => { root.go-on-after(1); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
@@ -990,6 +994,7 @@ export component ComposerRecipients inherits Rectangle {
                 bcc-row := RecipientRow {
                     visible: root.show-bcc;
                     suggestions-open: root.contact-menu-open;
+                    suggestions-outdated: root.contacts-outdated;
                     edited(value) => { root.search-field(2, value); }
                     finished => { root.go-on-after(2); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }

@@ -30,7 +30,7 @@ fn setup_that_downloads() -> (Setup, CoreMailSource, std::sync::mpsc::Receiver<E
     (setup, core, events)
 }
 
-fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
+pub(super) fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
     let data = setup._dir.path().join("data");
     let core = setup
         ._runtime

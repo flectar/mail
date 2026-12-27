@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::mail_scope::{LabelKind, category_named};
+use crate::retained_model::sync_rows;
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
 use flectar_mail_core::tasks::SpawnTask as _;
@@ -1872,22 +1873,6 @@ fn request_list_restore(app: &AppWindow, offset: f32, view: String) {
     ui.set_list_restore(offset);
     ui.set_list_restore_view(view.into());
     ui.set_list_restore_request(ui.get_list_restore_request().wrapping_add(1));
-}
-
-/// Update rows in place, so each tab keeps its element.
-fn sync_rows(model: &VecModel<TabRow>, rows: impl Iterator<Item = TabRow>) {
-    let mut count = 0;
-    for (index, row) in rows.enumerate() {
-        count = index + 1;
-        match model.row_data(index) {
-            Some(current) if current == row => {}
-            Some(_) => model.set_row_data(index, row),
-            None => model.push(row),
-        }
-    }
-    while model.row_count() > count {
-        model.remove(model.row_count() - 1);
-    }
 }
 
 /// The mailbox a saved tab reopens, or `None` once it is gone: a deleted

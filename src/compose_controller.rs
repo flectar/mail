@@ -636,9 +636,12 @@ pub(super) fn apply_compose_contacts(
     let rows = contacts
         .iter()
         .enumerate()
-        .map(|(index, contact)| suggested_contact(contact, index >= local_count))
-        .collect::<Vec<_>>();
-    ui.set_contact_suggestions(ModelRc::new(VecModel::from(rows)));
+        .map(|(index, contact)| suggested_contact(contact, index >= local_count));
+    let model = ui.get_contact_suggestions();
+    match model.as_any().downcast_ref::<VecModel<ComposeContact>>() {
+        Some(model) => crate::retained_model::sync_rows(model, rows),
+        None => ui.set_contact_suggestions(ModelRc::new(rows.collect::<VecModel<_>>())),
+    }
 }
 
 pub(super) fn apply_email_templates(
