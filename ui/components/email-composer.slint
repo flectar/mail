@@ -520,22 +520,35 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
-    // Where FormFocus keeps the field that had the cursor before the templates.
-    private property <int> templates-place;
-    private property <int> templates-opening;
+    // Where FormFocus keeps what had the focus before the templates or the
+    // addresses to send from.
+    private property <int> focus-place;
+    private property <int> focus-opening;
+    function keep-focus() {
+        root.focus-place = FormFocus.question-opened();
+        root.focus-opening = root.openings;
+    }
+    // Gives it back, unless another message opened or a question about this
+    // one.
+    function return-focus() -> bool {
+        if !root.open || root.focus-opening != root.openings || root.confirm-discard {
+            return false;
+        }
+        FormFocus.question-closed(root.focus-place, true);
+        true
+    }
+    private property <bool> senders-open: AccountMailPreferences.composer-sender-picker-open;
+    changed senders-open => {
+        if !root.senders-open { root.return-focus(); }
+    }
     function open-templates() {
-        root.templates-place = FormFocus.question-opened();
-        root.templates-opening = root.openings;
+        root.keep-focus();
         root.templates-open = true;
     }
-    // The cursor goes back to its field, unless another message opened or a
-    // question about this one. One in a tool goes to the text, but doesn't
-    // bring up a phone's keyboard.
+    // A cursor goes back to its field. The focus of a tool goes to the text,
+    // but doesn't bring up a phone's keyboard.
     changed templates-open => {
-        if root.templates-open || !root.open || root.templates-opening != root.openings || root.confirm-discard {
-            return;
-        }
-        FormFocus.question-closed(root.templates-place, true);
+        if root.templates-open || !root.return-focus() { return; }
         if body-input.has-focus || (!TextInputInterface.text-input-focused && !FormFocus.on-screen-keyboard) {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
@@ -830,6 +843,7 @@ export component EmailComposer inherits Rectangle {
                     more-senders => {
                         AccountMailPreferences.composer-sender-query = "";
                         AccountMailPreferences.composer-sender-search("");
+                        root.keep-focus();
                         AccountMailPreferences.composer-sender-picker-open = true;
                     }
                     signature-chosen(index) => {
