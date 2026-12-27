@@ -1,0 +1,15 @@
+[package]
+name = "fontdb-time"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fontdb = { version = "=0.23.0", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
+skrifa = { version = "=0.40.0", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+[workspace]

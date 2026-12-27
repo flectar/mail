@@ -1,0 +1,37 @@
+name: Mac starts after purge
+on:
+  push:
+    branches: [tmp/perf-mac-cold]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  start:
+    name: Starts
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: mac-*
+          merge-multiple: true
+          run-id: 52101166585
+          github-token: ${{ github.token }}
+      - run: for b in old new; do ditto -x -k $b.zip $b; done
+      - run: python3 -I kit/cold.py old/*.app new/*.app out
+      - name: Time the list of installed fonts
+        if: always()
+        run: |
+          cargo build --release --locked --manifest-path fontdb-time/Cargo.toml --target-dir "$RUNNER_TEMP/fontdb"
+          "$RUNNER_TEMP/fontdb/release/fontdb-time" 6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: cold-starts
+          path: out
+          retention-days: 5
