@@ -66,10 +66,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Inbox waiting for no more than 2,048 of them.
 const PAGES_PER_PASS: usize = 4;
 
-/// How long after its start a pass goes on with the pages of folders that are
-/// still being listed with Graph. Large pages take many seconds on some
-/// accounts, and new mail and the changes made here wait for the next pass.
-/// Each folder reads one page at least.
+/// How long after it read the folders a pass goes on with the pages of those
+/// that are still being listed with Graph. Large pages take many seconds on
+/// some accounts, and new mail and the changes made here wait for the next
+/// pass. Folders it didn't get to go first in that one (see [`Turn`]).
 const LISTING_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The wait before a pass that only goes on with older mail. It leaves room for
@@ -308,6 +308,19 @@ struct Session {
     folders: Option<WellKnown>,
     /// How far the changes of each folder were read, by its id.
     rounds: HashMap<i64, Round>,
+    /// The first folder whose listing had to wait in the last pass.
+    waited: Option<i64>,
+}
+
+/// What a pass reads of a folder that is still being listed with Graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// A page of the listing at least, so that each pass gets on.
+    Sure,
+    /// Nothing once the pass took its time.
+    IfTime,
+    /// Only the new mail, as another folder goes first. That is for the Inbox.
+    NewMail,
 }
 
 /// A round of a folder's changes, from one state of it to the next. The first
@@ -491,6 +504,7 @@ async fn actor(
                     client: progress::watched(config.id, Mailbox::open(&ctx, &config)).await?,
                     folders: None,
                     rounds: HashMap::new(),
+                    waited: None,
                 },
             };
             if !quietly {
@@ -856,7 +870,8 @@ struct Pass {
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
 /// first, and those left out that `checks` names (#253), then the unread
-/// counts of the folders that changed. A pass of what the server's events
+/// counts of the folders that changed. If folders had to wait with their
+/// listings in the last pass, the first of them follows the Inbox. A pass of what the server's events
 /// named reads the tree only when they said it changed, and only the
 /// folders they named of those.
 async fn sync_mail(
@@ -888,14 +903,64 @@ async fn sync_mail(
     let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
     let mut pass = Pass::default();
     let mut to_count = Vec::new();
-    let listing_until = tokio::time::Instant::now() + LISTING_TIME;
-    for folder in folders {
-        let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
-            || !config.settings.unsynced_folders.contains(&folder.path);
-        let checked = checks.contains(&folder.id);
-        if !(synced || checked) || !(checked || scope.covers(&folder.ews_id)) {
-            continue;
+    let mut folders = folders
+        .into_iter()
+        .filter_map(|folder| {
+            let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
+                || !config.settings.unsynced_folders.contains(&folder.path);
+            let checked = checks.contains(&folder.id);
+            ((synced || checked) && (checked || scope.covers(&folder.ews_id)))
+                .then_some((folder, synced))
+        })
+        .collect::<Vec<_>>();
+    let is_inbox = |folder: &SyncedFolder| folder.role.as_deref() == Some(roles::INBOX);
+    let waited = session
+        .waited
+        .and_then(|id| folders.iter().position(|(folder, _)| folder.id == id));
+    let mut inbox_turn = Turn::Sure;
+    let mut first = None;
+    if let Some(at) = waited {
+        if !is_inbox(&folders[at].0) {
+            inbox_turn = Turn::NewMail;
+            first = Some(at);
         }
+    } else if matches!(client, Mailbox::Graph(_))
+        && session.rounds.is_empty()
+        && folders
+            .first()
+            .is_some_and(|(inbox, _)| is_inbox(inbox) && inbox.item_state.is_some())
+    {
+        // Nothing tells which one waited before this session began. Any of
+        // them gets a page, so none stays behind if sessions are short.
+        let listed = (1..folders.len())
+            .filter(|at| {
+                let folder = &folders[*at].0;
+                folder.listing || folder.item_state.is_none()
+            })
+            .collect::<Vec<_>>();
+        if !listed.is_empty() {
+            first = Some(listed[rand::random::<u32>() as usize % listed.len()]);
+        }
+    }
+    let others = usize::from(folders.first().is_some_and(|(folder, _)| is_inbox(folder)));
+    let before = first.map_or(0, |at| at - others);
+    folders[others..].rotate_left(before);
+    // The Inbox's own turn comes between the last folder and the next one.
+    let inbox_place = folders.len() - before;
+    let mut inbox_waits = None;
+    let mut waits = None;
+    let mut sure = true;
+    let listing_until = tokio::time::Instant::now() + LISTING_TIME;
+    for (at, (folder, synced)) in folders.into_iter().enumerate() {
+        if at == inbox_place {
+            waits = waits.or(inbox_waits);
+        }
+        let inbox = is_inbox(&folder);
+        let turn = match (inbox, sure) {
+            (true, _) => inbox_turn,
+            (false, true) => Turn::Sure,
+            (false, false) => Turn::IfTime,
+        };
         progress::at("reading the changes of a folder", Some(folder.id));
         let round = session.rounds.entry(folder.id).or_default();
         let read = sync_items(
@@ -907,9 +972,20 @@ async fn sync_mail(
             round,
             cutoff,
             live_since,
+            turn,
             listing_until,
         )
         .await?;
+        if read.listed && !(inbox && first.is_some()) {
+            sure = false;
+        }
+        if read.waits {
+            if inbox {
+                inbox_waits = Some(folder.id);
+            } else {
+                waits = waits.or(Some(folder.id));
+            }
+        }
         if read.more {
             pass.more = true;
             pass.at_once |= !read.older;
@@ -917,7 +993,7 @@ async fn sync_mail(
                 pass.unfinished_checks.push(folder.id);
             }
         }
-        if folder.role.as_deref() == Some(roles::INBOX) {
+        if inbox {
             pass.inbox_current = read.current || read.newest;
             pass.inbox_complete = (read.current && !read.more) || read.older;
         }
@@ -925,6 +1001,7 @@ async fn sync_mail(
             to_count.push(folder);
         }
     }
+    session.waited = waits.or(inbox_waits);
     // The counts only explain the badges, so they never fail a sync.
     if !to_count.is_empty() {
         progress::at("counting the unread mail", None);
@@ -1346,6 +1423,10 @@ struct FolderRead {
     /// Its mail changed on the server, or here, so its unread count may
     /// have. Changes to mail before the account's history count too.
     changed: bool,
+    /// It took a turn at its listing.
+    listed: bool,
+    /// Its listing waits for another pass, without a turn in this one.
+    waits: bool,
 }
 
 /// Reads the changes of `folder` since its state, or lists all of it,
@@ -1354,8 +1435,8 @@ struct FolderRead {
 /// as does one whose state the server no longer takes, and one that runs
 /// while the history is shorter keeps that its later pages skip more.
 /// `places` has the account's folders by their ids on the server, and `round`
-/// is where the last pass ended. With Graph, a listing ends its turn with the
-/// page that is there after `listing_until`.
+/// is where the last pass ended. With Graph, `turn` tells what a listing may
+/// read, and it ends its turn with the page that is there after `listing_until`.
 #[allow(clippy::too_many_arguments)]
 async fn sync_items(
     ctx: &SyncCtx,
@@ -1366,6 +1447,7 @@ async fn sync_items(
     round: &mut Round,
     cutoff: Option<i64>,
     live_since: i64,
+    turn: Turn,
     listing_until: tokio::time::Instant,
 ) -> Result<FolderRead> {
     let mut read = FolderRead::default();
@@ -1385,6 +1467,16 @@ async fn sync_items(
             .await?;
         folder.history_from = cutoff;
     }
+    let in_turns = matches!(client, Mailbox::Graph(_));
+    if in_turns
+        && folder.listing
+        && turn == Turn::IfTime
+        && tokio::time::Instant::now() >= listing_until
+    {
+        (read.more, read.older, read.waits) = (true, true, true);
+        return Ok(read);
+    }
+    read.listed = folder.listing;
     // The rest of a round is about older mail.
     let goes_on = folder.item_state.is_some() && (folder.listing || round.open);
     // The round lists the folder from its newest message on.
@@ -1412,6 +1504,11 @@ async fn sync_items(
     // Some of the newest mail here may be new. It shows once a page tells how
     // far the listing got, so that one is small.
     let mut placeless = goes_on && folder.listing && round.passed.is_none() && !read.newest;
+    if in_turns && turn == Turn::NewMail && goes_on && folder.listing && !placeless {
+        round.open = true;
+        (read.more, read.older, read.waits) = (true, read.newest, true);
+        return Ok(read);
+    }
     let mut relisted = false;
     let mut visited = HashSet::new();
     for _ in 0..PAGES_PER_PASS {
@@ -1593,15 +1690,16 @@ async fn sync_items(
             read.current = true;
             return Ok(read);
         }
-        if matches!(client, Mailbox::Graph(_))
+        if in_turns
             && folder.listing
-            && tokio::time::Instant::now() >= listing_until
+            && (tokio::time::Instant::now() >= listing_until || turn == Turn::NewMail && !lists)
         {
             break;
         }
     }
     round.open = true;
     read.more = true;
+    read.waits = in_turns && folder.listing && turn == Turn::NewMail;
     read.older = folder.listing && read.newest;
     Ok(read)
 }
