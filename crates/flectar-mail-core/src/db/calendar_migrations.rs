@@ -178,6 +178,7 @@ CREATE INDEX idx_calendar_actions_due
     )),
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
     Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
+    Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1550,6 +1551,27 @@ mod tests {
             conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn colors_stored_before_count_as_the_servers() {
+        let mut conn = staged(25);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, color)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/', '#3B87E0FF');",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 26).unwrap();
+
+        let stored: (String, Option<String>) = conn
+            .query_row("SELECT color, own_color FROM calendars", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(stored, ("#3B87E0FF".to_owned(), None));
     }
 
     #[test]

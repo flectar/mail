@@ -16,16 +16,17 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
-    CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
-    CalendarWeekDay, ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow,
-    ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi,
-    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
-    ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
-    MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
-    OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay,
+    CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
+    CalendarTimedBlock, CalendarWeekDay, ComposerUi, ComposerWindow, ContactAccountRow,
+    ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
+    ContactValueRow, EmailRow, FilesUi, FindInText, ImportAccountRow, ImportFailureRow,
+    ImportFindingRow, ImportProfileRow, ListColumn, ListColumnsUi, LocalizedMessage,
+    MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
+    MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -422,7 +423,7 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
         title: title.into(),
         detail: "Conference room 2 · Alex Morgan".into(),
         iso_date: format!("2026-10-{:02}", 19 + day_index).into(),
-        color_index: id % 4,
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
         provider: "CalDAV".into(),
         account: "alex.morgan@example.com".into(),
         calendar: "Work".into(),
@@ -749,11 +750,20 @@ fn apply_fixture(app: &AppWindow) {
         account_name: "Alex Morgan".into(),
         email: "alex.morgan@example.com".into(),
         provider: "CalDAV".into(),
-        color: "#3b82f6".into(),
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+        color_here: true,
         enabled: true,
         is_default: true,
         last_synced: "Synced 2 minutes ago".into(),
         ..Default::default()
+    }]));
+    app.set_calendar_agenda_filters(model(vec![CalendarAgendaFilterRow {
+        id: 1,
+        name: "Work".into(),
+        account: "alex.morgan@example.com".into(),
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+        checked: true,
+        source: 0,
     }]));
     app.set_calendar_month_title("October 2026".into());
     app.set_calendar_period_title("Oct 19 – 25, 2026".into());
@@ -1468,6 +1478,29 @@ fn states() -> Vec<State> {
                 app.set_calendar_view_mode("week".into());
                 let label =
                     translate("View details for {}").replace("{}", "Quarterly planning review");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            // A phone's calendar opens them from the filter, below.
+            desktop_only: true,
+            ..state("calendar details", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("week".into());
+                let label = translate("View details for {}").replace("{}", "Work");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("calendar details from the filter", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("month".into());
+                press(app, "Filter calendars");
+                slint::platform::update_timers_and_animations();
+                let label = translate("View details for {}").replace("{}", "Work");
                 press_labelled(app, &label);
             })
         },

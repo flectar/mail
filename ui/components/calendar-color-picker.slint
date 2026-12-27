@@ -1,0 +1,93 @@
+import { CalendarColors } from "../calendar-colors.slint";
+import { ProfileColorChoice } from "profile-controls.slint";
+
+// The colors a calendar can have, in even rows. The one it has is marked,
+// unless its server gave it another. Tab stops once here, and the arrow keys
+// go from color to color, which Space or Enter then chooses.
+export component CalendarColorPicker inherits Rectangle {
+    in property <color> current;
+    in property <string> label;
+    in property <bool> enabled: true;
+    // Under a finger the colors are larger.
+    in property <bool> compact;
+    callback chosen(color);
+
+    private property <int> count: CalendarColors.palette.length;
+    private property <length> size: root.compact ? 40px : 32px;
+    private property <length> pitch: root.size + 8px;
+    private property <int> columns: root.width >= 12 * root.pitch - 8px ? 12
+        : root.width >= 8 * root.pitch - 8px ? 8
+        : root.width >= 6 * root.pitch - 8px ? 6 : 5;
+    // The color the arrow keys are on, -1 until they moved.
+    private property <int> reached: -1;
+    // The color the calendar has, or else the first.
+    private property <int> marked: 0;
+    // Where Tab stops.
+    private property <int> stop: root.reached >= 0 ? root.reached : root.marked;
+
+    function go(index: int) {
+        if index >= 0 && index < root.count {
+            root.reached = index;
+        }
+    }
+
+    opacity: root.enabled ? 1 : 0.5;
+    height: ceil(root.count / root.columns) * root.pitch - 8px;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.LeftArrow { root.go(root.stop - 1); return accept; }
+            if event.text == Key.RightArrow { root.go(root.stop + 1); return accept; }
+            if event.text == Key.UpArrow { root.go(root.stop - root.columns); return accept; }
+            if event.text == Key.DownArrow { root.go(root.stop + root.columns); return accept; }
+            if event.text == Key.Home { root.go(0); return accept; }
+            if event.text == Key.End { root.go(root.count - 1); return accept; }
+            reject
+        }
+
+        for option[index] in CalendarColors.palette : ProfileColorChoice {
+            private property <bool> is-reached: root.reached == index;
+            changed is-reached => {
+                if self.is-reached && !self.has-focus {
+                    self.focus();
+                }
+            }
+            init => {
+                if self.selected {
+                    root.marked = index;
+                }
+            }
+            changed selected => {
+                if self.selected {
+                    root.marked = index;
+                }
+            }
+            // A click moves the stop here too.
+            focus-changed-event => {
+                if self.has-focus {
+                    root.reached = index;
+                }
+            }
+            x: mod(index, root.columns) * root.pitch;
+            y: floor(index / root.columns) * root.pitch;
+            width: root.size;
+            height: root.size;
+            focus-on-tab-navigation: index == root.stop;
+            value: option.value;
+            selected: option.value == root.current;
+            label: option.name;
+            chosen => {
+                if root.enabled {
+                    root.chosen(option.value);
+                }
+            }
+        }
+    }
+}
