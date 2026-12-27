@@ -786,7 +786,7 @@ fn draft(
             continue;
         }
         if is_account {
-            if let Some(address) = identity.reply_to.as_deref().and_then(sender_address)
+            if let Some(address) = identity.reply_to.as_deref().and_then(reply_to_address)
                 && !address.eq_ignore_ascii_case(&mapping.email)
             {
                 findings.push(Finding::new(FindingCode::ReplyToNotImported, address));
@@ -805,7 +805,7 @@ fn draft(
             email,
             display_name: clean(identity.display_name.as_deref())
                 .filter(|name| name.chars().count() <= MAX_DISPLAY_NAME_CHARS),
-            reply_to: identity.reply_to.as_deref().and_then(sender_address),
+            reply_to: identity.reply_to.as_deref().and_then(reply_to_address),
             approved: false,
         });
     }
@@ -912,6 +912,39 @@ fn draft(
         signatures,
         color: candidate.color.clone(),
     }
+}
+
+/// Reply-To can be a single named mailbox (RFC 5322 §3.4). Never pick
+/// one recipient from a list or let the header parser repair the address.
+fn reply_to_address(value: &str) -> Option<String> {
+    use mail_parser::{Address, HeaderValue, parsers::MessageStream};
+
+    // Bound the work on an untrusted settings field to one header line
+    // (RFC 5322 §2.1.1), even if it contains thousands of comma-separated names.
+    if value.chars().nth(998).is_some() || value.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    let value = value.trim();
+    if !value.contains(['<', '>']) {
+        return sender_address(value);
+    }
+    let (_, address) = value.strip_suffix('>')?.rsplit_once('<')?;
+    if address.contains(['<', '>', ',', ';']) {
+        return None;
+    }
+    let HeaderValue::Address(Address::List(list)) =
+        MessageStream::new(value.as_bytes()).parse_address()
+    else {
+        return None;
+    };
+    let [mailbox] = list.as_slice() else {
+        return None;
+    };
+    let parsed = mailbox.address.as_deref()?;
+    if parsed != address.trim() {
+        return None;
+    }
+    sender_address(parsed)
 }
 
 /// An address Flectar can send from, checked as Settings checks sender
@@ -1325,6 +1358,29 @@ mod tests {
         let mut account = candidate("me@example.com");
         account.incoming.as_mut().unwrap().host = "imap example.com".into();
         assert_eq!(codes(&plan_one(account)), [FindingCode::InvalidServer]);
+    }
+
+    #[test]
+    fn account_review_names_the_mailbox_that_would_have_received_replies() {
+        for field in ["Support Team <help@Example.com>", "<help@example.com>"] {
+            let mut account = candidate("me@example.com");
+            account.identities[0].reply_to = Some(field.into());
+            let plan = plan_one(account);
+            assert_eq!(codes(&plan), [FindingCode::ReplyToNotImported]);
+            assert_eq!(plan.findings[0].detail, "help@example.com");
+        }
+        let mut account = candidate("me@example.com");
+        account.identities[0].reply_to = Some("Me <me@example.com>".into());
+        assert!(plan_one(account).findings.is_empty());
+        assert_eq!(
+            reply_to_address("A <a@example.com>, B <b@example.com>"),
+            None
+        );
+        assert_eq!(reply_to_address("A\r\nBcc: <b@example.com>"), None);
+        assert_eq!(
+            reply_to_address(&format!("{} <b@example.com>", "a".repeat(998))),
+            None
+        );
     }
 
     #[test]

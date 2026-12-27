@@ -2211,6 +2211,30 @@ mod tests {
     }
 
     #[test]
+    fn sender_review_uses_the_mailbox_inside_a_named_reply_to() {
+        let mut inventory = migration::k9::parse(include_bytes!(
+            "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
+        ))
+        .unwrap();
+        for (field, mailbox, selected) in [
+            ("Support Team <help@example.com>", "help@example.com", false),
+            ("<help@example.com>", "help@example.com", false),
+            (
+                r#""Doe, Jane" <jane@example.com>"#,
+                "jane@example.com",
+                true,
+            ),
+            ("Team <support@example.com>", "support@example.com", true),
+        ] {
+            inventory.accounts[0].identities[1].reply_to = Some(field.into());
+            let draft = migration::plan(&inventory, &[]).remove(0).draft.unwrap();
+            let (senders, _) = outgoing_rows(&[draft]);
+            assert_eq!(senders[0].reply_to, mailbox);
+            assert_eq!(senders[0].selected, selected);
+        }
+    }
+
+    #[test]
     fn only_secondary_addresses_with_no_redirection_start_checked() {
         let inventory = migration::k9::parse(include_bytes!(
             "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
