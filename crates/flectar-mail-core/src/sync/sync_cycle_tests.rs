@@ -189,6 +189,22 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 "UID" if fields[2] == "FETCH" && fields[3] == "42" => {
                     format!("{tag} OK fetched\r\n")
                 }
+                // The texts come right after the headers.
+                "UID" if fields[2] == "FETCH" && command.contains("BODYSTRUCTURE") => format!(
+                    "* 1 FETCH (UID {} BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") \
+                     NIL NIL \"7BIT\" 5 1))\r\n{tag} OK fetched\r\n",
+                    fields[3]
+                ),
+                "UID" if fields[2] == "FETCH" && command.contains("BODY.PEEK[TEXT]") => {
+                    let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                    format!(
+                        "* 1 FETCH (UID {} BODY[HEADER.FIELDS (CONTENT-TYPE \
+                         CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{header} BODY[TEXT] {{5}}\r\n\
+                         Hello)\r\n{tag} OK fetched\r\n",
+                        fields[3],
+                        header.len()
+                    )
+                }
                 "UID" if fields[2] == "FETCH" => {
                     assert!(command.contains(" LIST-POST "), "{command:?}");
                     let (uid, message_id, subject) = if selected == "INBOX" {
@@ -573,7 +589,8 @@ pub(super) async fn deleted_mail_context(
     (dir, ctx, config, folder)
 }
 
-/// An account on the server at `port`, with an Inbox whose history is here.
+/// An account on the server at `port`, with an Inbox whose history is here. As
+/// stored it leaves texts on the server, as few of the servers here have any.
 async fn account_with_inbox(ctx: &SyncCtx, port: u16) -> (AccountConfig, Folder) {
     let (mut config, folder) = ctx
         .db
@@ -596,7 +613,10 @@ async fn account_with_inbox(ctx: &SyncCtx, port: u16) -> (AccountConfig, Folder)
                     smtp_host: "127.0.0.1",
                     smtp_port: 465,
                 },
-                &crate::db::testutil::account_settings(),
+                &AccountSettings {
+                    download: crate::models::DownloadPolicy::Headers,
+                    ..crate::db::testutil::account_settings()
+                },
             )?;
             let folder_id =
                 repo::folders::upsert(conn, account_id, "INBOX", Some("/"), Some(roles::INBOX))?;
@@ -608,6 +628,7 @@ async fn account_with_inbox(ctx: &SyncCtx, port: u16) -> (AccountConfig, Folder)
         })
         .await
         .unwrap();
+    config.settings.download = Default::default();
     config.settings.connection = MailConnectionSettings {
         incoming_security: ConnectionSecurity::Tls,
         smtp_security: ConnectionSecurity::Tls,
@@ -1809,13 +1830,15 @@ async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
 /// A server that turns every search down, as one whose search index broke
 /// does, and opens INBOX with three messages up to UID 44.
 async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
-    server_answering_search("NO [SERVERBUG] Internal error occurred", "").await
+    server_answering_search("NO [SERVERBUG] Internal error occurred", "", 45).await
 }
 
-/// The same server with this answer to each search, after `found`.
+/// The same server with this answer to each search, after `found`, and with
+/// `next` as its UIDNEXT.
 async fn server_answering_search(
     answer: &'static str,
     found: &'static str,
+    next: u32,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1831,7 +1854,7 @@ async fn server_answering_search(
                 "LOGIN" => format!("{tag} OK logged in\r\n"),
                 "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
                 "SELECT" => format!(
-                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {next}] next\r\n{tag} OK selected\r\n"
                 ),
                 "UID" if fields[2] == "SEARCH" => {
                     format!("{found}{tag} {answer}\r\n")
@@ -1915,7 +1938,7 @@ async fn a_draft_written_on_here_outlives_its_copy_on_the_server() {
 }
 
 async fn a_draft_loses_its_copy(thrown_away: bool) {
-    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n").await;
+    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n", 45).await;
     let (_dir, ctx, config, mut folder) = deleted_mail_context(port).await;
     folder.backfill_cursor = Some(1);
     let headers = [42, 43, 44].map(|uid| deletion_header(uid, false));
@@ -1980,7 +2003,9 @@ async fn a_draft_loses_its_copy(thrown_away: bool) {
 /// "nothing new" skipped them for good (#939).
 #[tokio::test]
 async fn a_refused_search_for_new_mail_skips_none() {
-    let (port, server) = refusing_search_server().await;
+    let next = 44;
+    let refusal = "NO [SERVERBUG] Internal error occurred";
+    let (port, server) = server_answering_search(refusal, "", next).await;
     let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
     store_headers(
         &ctx,
@@ -5899,6 +5924,9 @@ struct Shelves {
     /// holds this.
     elsewhere: Option<Elsewhere>,
     commands: Vec<String>,
+    /// How long the text of the message with a UID is. The structure of one
+    /// with 0 can't be read.
+    texts: Option<fn(u32) -> usize>,
     numbers: Numbers,
     /// Each folder's mod-sequence, and that of each message by its UID, with
     /// the flags it stands for.
@@ -6022,6 +6050,14 @@ impl Shelves {
         self.folder(path).3.retain(|mail| mail.name != name);
     }
 
+    /// The commands since the last call that hold one of `parts`, each as that.
+    fn asked(&mut self, parts: &[&'static str]) -> Vec<&'static str> {
+        std::mem::take(&mut self.commands)
+            .iter()
+            .filter_map(|command| parts.iter().copied().find(|part| command.contains(part)))
+            .collect()
+    }
+
     /// How often a FETCH asked for headers since the last call.
     fn header_fetches(&mut self) -> usize {
         std::mem::take(&mut self.commands)
@@ -6130,6 +6166,7 @@ impl Shelves {
                     numbers.retain(|_, (number, _)| *number > since);
                     numbers
                 });
+                let texts = self.texts;
                 for (index, mail) in self.folder(selected).3.iter().enumerate() {
                     if !in_set(fields[3], mail.uid) {
                         continue;
@@ -6149,7 +6186,7 @@ impl Shelves {
                         sent,
                     } = mail;
                     let place = index + 1;
-                    if command.contains("HEADER.FIELDS") {
+                    if command.contains("HEADER.FIELDS (MESSAGE-ID") {
                         let answers = answers
                             .map(|name| format!("In-Reply-To: <{name}@example.test>\r\n"))
                             .unwrap_or_default();
@@ -6163,6 +6200,27 @@ impl Shelves {
                              RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT DATE)] \
                              {{{}}}\r\n{header})\r\n",
                             header.len()
+                        ));
+                    } else if command.contains("BODYSTRUCTURE") {
+                        let structure = match texts.unwrap()(*uid) {
+                            0 => "(\"TEXT\")".to_owned(),
+                            size => format!(
+                                "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {size} 1)"
+                            ),
+                        };
+                        reply.push_str(&format!(
+                            "* {place} FETCH (UID {uid} BODYSTRUCTURE {structure})\r\n"
+                        ));
+                    } else if command.contains("BODY.PEEK[TEXT]") {
+                        let text = "a".repeat(texts.unwrap()(*uid));
+                        // A message of one part comes with its content headers.
+                        let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                        reply.push_str(&format!(
+                            "* {place} FETCH (UID {uid} \
+                             BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n\
+                             {header} BODY[TEXT] {{{}}}\r\n{text})\r\n",
+                            header.len(),
+                            text.len(),
                         ));
                     } else {
                         reply.push_str(&format!(
@@ -6372,6 +6430,46 @@ impl ShelvedAccount {
             .await
             .unwrap()
             .0
+    }
+
+    /// The account downloads texts too, as `texts` says how long they are. It
+    /// has the text of its first message already.
+    async fn with_texts(texts: fn(u32) -> usize) -> Self {
+        let mut account = Self::new(&[LISTS]).await;
+        account.server().texts = Some(texts);
+        account.server().put("INBOX", "first", "\\Seen");
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        crate::db::testutil::store_settings(&account.ctx.db, &account.config).await;
+        let first = account.ctx.db.write(|conn| {
+            conn.execute("UPDATE messages SET body_state = 'cached'", [])?;
+            Ok(())
+        });
+        first.await.unwrap();
+        account.server().commands.clear();
+        account
+    }
+
+    /// The names of the messages whose text came, in order.
+    async fn read_offline(&self) -> Vec<String> {
+        let texts = self.ctx.db.read(|conn| {
+            let sql = "SELECT subject FROM messages WHERE body_state = 'cached'
+                       AND subject <> 'first' ORDER BY uid";
+            let mut stmt = conn.prepare(sql)?;
+            let names = stmt.query_map([], |row| row.get(0))?;
+            Ok(names.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        texts.await.unwrap()
+    }
+
+    /// Whether the end of the check wakes the background download.
+    async fn text_waits(&self) -> bool {
+        let id = self.config.id;
+        let waits = self
+            .ctx
+            .db
+            .read(move |conn| repo::messages::text_waits_since(conn, id, None));
+        waits.await.unwrap()
     }
 
     /// Closes the app and starts it again.
@@ -8455,5 +8553,143 @@ async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
             [(message_id, trips.id, Some(5), true, true)],
             "{case:?}"
         );
+    }
+}
+
+/// What a check asks for to bring the texts of new mail.
+const TEXTS: [&str; 4] = [
+    "LOGIN",
+    "HEADER.FIELDS (MESSAGE-ID",
+    "BODYSTRUCTURE",
+    "BODY.PEEK[TEXT]",
+];
+
+/// The texts of a few new messages come over the connection that brought their
+/// headers, once those are shown. Nothing is left for another connection.
+#[tokio::test]
+async fn the_texts_of_a_few_new_messages_come_with_their_headers() {
+    let mut account = ShelvedAccount::with_texts(|_| 40).await;
+    account.server().put("INBOX", "second", "");
+    account.server().put("INBOX", "third", "");
+    account.server().put("Lists", "fourth", "");
+    let mut events = account.ctx.bus.subscribe();
+    let (told, first) = std::sync::mpsc::channel();
+    account.server().meanwhile = Some((
+        "BODYSTRUCTURE",
+        Box::new(move || {
+            let mut shown = false;
+            while let Ok(event) = events.try_recv() {
+                shown |= matches!(event, CoreEvent::MailUpdated { .. });
+            }
+            told.send(shown).unwrap();
+        }),
+    ));
+    account.check().await.unwrap();
+    let one_folder = &TEXTS[1..4];
+    assert_eq!(
+        account.server().asked(&TEXTS),
+        [one_folder, one_folder].concat()
+    );
+    assert!(first.recv().unwrap(), "shown before the text");
+    let read = account.read_offline().await;
+    assert_eq!(read.len(), 3, "{read:?}");
+    assert!(!account.text_waits().await);
+}
+
+/// More than a few texts, or large ones, are left to the background download,
+/// and so are all of them if the account wants headers only.
+#[tokio::test]
+async fn many_or_large_texts_are_left_to_the_background_download() {
+    let arrive = async |account: &mut ShelvedAccount, count: u32| {
+        for _ in 0..count {
+            let name = format!("mail{}", account.server().folder("INBOX").2);
+            account.server().put("INBOX", &name, "");
+        }
+        account.check().await.unwrap();
+        account.server().asked(&TEXTS[2..])
+    };
+    let mut account = ShelvedAccount::with_texts(|_| 40).await;
+    assert_eq!(arrive(&mut account, 11).await, [""; 0]);
+    assert!(account.text_waits().await);
+    assert_eq!(arrive(&mut account, 10).await, TEXTS[2..4]);
+
+    let mut account = ShelvedAccount::with_texts(|_| 130 * 1024).await;
+    assert_eq!(arrive(&mut account, 1).await, TEXTS[2..3]);
+    assert!(account.text_waits().await);
+
+    // A newsletter comes by itself, also beside small ones.
+    let mut account = ShelvedAccount::with_texts(|_| 100 * 1024).await;
+    assert_eq!(arrive(&mut account, 1).await, TEXTS[2..4]);
+    assert!(!account.text_waits().await);
+    let one_large = |uid| if uid == 4 { 100 * 1024 } else { 40 };
+    let mut account = ShelvedAccount::with_texts(one_large).await;
+    let asked = arrive(&mut account, 6).await;
+    assert_eq!(asked, [TEXTS[2], TEXTS[3], TEXTS[3]]);
+    assert!(!account.text_waits().await);
+
+    // The newest go first, one for each command and 256 KB together.
+    let mut account = ShelvedAccount::with_texts(|_| 60 * 1024).await;
+    let asked = arrive(&mut account, 6).await;
+    assert_eq!(asked[0], TEXTS[2]);
+    assert!(asked.len() <= 5, "{asked:?}");
+    let read = account.read_offline().await;
+    let newest = ["mail4", "mail5", "mail6", "mail7"];
+    assert_eq!(read, newest[newest.len() - (asked.len() - 1)..]);
+
+    let mut account = ShelvedAccount::with_texts(|_| 40).await;
+    account.config.settings.download = crate::models::DownloadPolicy::Headers;
+    crate::db::testutil::store_settings(&account.ctx.db, &account.config).await;
+    assert_eq!(arrive(&mut account, 1).await, [""; 0]);
+}
+
+/// A change that the user makes while the texts come goes out first: the texts
+/// that are left come later.
+#[tokio::test]
+async fn a_change_does_not_wait_for_the_texts_of_new_mail() {
+    let mut account = ShelvedAccount::with_texts(|_| 40).await;
+    let (db, id) = (account.ctx.db.clone(), account.config.id);
+    let first = account.row("first").await;
+    account.server().put("INBOX", "second", "");
+    account.server().meanwhile = Some((
+        "BODYSTRUCTURE",
+        Box::new(move || {
+            meanwhile(&db, move |conn| {
+                let payload = serde_json::json!({});
+                let thread = first.thread_id;
+                repo::actions::enqueue(
+                    conn,
+                    id,
+                    "mark_read",
+                    Some(first.id),
+                    thread,
+                    &payload,
+                    None,
+                )?;
+                Ok(())
+            });
+        }),
+    ));
+    account.check().await.unwrap();
+    let asked = account
+        .server()
+        .asked(&["BODYSTRUCTURE", "BODY.PEEK[TEXT]", "STORE"]);
+    assert_eq!(asked, ["BODYSTRUCTURE", "STORE"]);
+    assert!(account.text_waits().await);
+}
+
+/// A text that the server turns down, or whose structure can't be read, holds
+/// up neither the check nor the mail after it.
+#[tokio::test]
+async fn new_mail_whose_text_fails_still_comes() {
+    for sizes in [(|_| 40) as fn(u32) -> usize, |_| 0] {
+        let mut account = ShelvedAccount::with_texts(sizes).await;
+        account.server().denied = Some(("BODY.PEEK[TEXT]", 1));
+        account.server().put("INBOX", "second", "");
+        account.server().put("Lists", "third", "\\Seen");
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+        assert!(account.text_waits().await);
+        account.check().await.unwrap();
+        account.assert_in_step().await;
     }
 }

@@ -61,6 +61,20 @@ const PRIORITY_BODY_FETCH_CHUNK: usize = 25;
 /// network round trip and permits hundreds of small messages per second on a
 /// fast server.
 const BODY_FETCH_CHUNK: usize = 200;
+/// Of how many new messages in a folder a check brings the texts too. The
+/// texts of more, and of large ones, come over the pool's connections, so
+/// that the account's own stays free for what comes next.
+const NEW_TEXTS_MOST: usize = 10;
+/// How large those texts are together at most, by their BODYSTRUCTURE.
+const NEW_TEXTS_BYTES: u64 = 256 * 1024;
+/// How much of them one command asks for. Nothing else can go over the
+/// connection until that is here, on a slow line too.
+const NEW_TEXTS_PART: u64 = 64 * 1024;
+/// How large a text that has a command to itself can be. Newsletters stay just
+/// below 102 KB, where Gmail cuts them off.
+const NEW_TEXT_ALONE: u64 = 128 * 1024;
+/// How long a check goes on asking for them.
+const NEW_TEXTS_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 /// Each round queues at most this many missing IDs across the account,
 /// regardless of mailbox size. Older rows are reached through keyset pages.
 const BODY_PLAN_PAGE: i64 = 2 * BODY_FETCH_CHUNK as i64;
@@ -4447,6 +4461,9 @@ async fn sync_selected(
                 })
                 .await?;
         }
+        if arrivals > 0 && !forward_remaining {
+            fetch_new_texts(ctx, config, session, &fresh_folder, last_seen).await?;
+        }
         let (flags, mut removals) = check.reconcile(arrivals, unseen_arrivals, !forward_remaining);
         let since = check.since().filter(|_| flags);
         let changed = match since {
@@ -5400,6 +5417,128 @@ async fn fetch_waiting_bodies(
             Ok(())
         }
     }
+}
+
+/// Fetch on this connection the texts of the mail that came to `folder` after
+/// the UID `after`, if it is little, so that no other connection signs in for
+/// it. What is left out here comes with the background download, which the end
+/// of the check wakes.
+///
+/// The connection also carries the user's changes and tells of new mail. So
+/// this neither waits for the share of memory that the downloads of all
+/// accounts have, nor goes on while a change waits for the server.
+async fn fetch_new_texts(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folder: &Folder,
+    after: u32,
+) -> Result<()> {
+    if ctx.metered.downloads_wait() {
+        return Ok(());
+    }
+    let (account_id, folder_id) = (config.id, folder.id);
+    let items = ctx
+        .db
+        .read(move |conn| {
+            let most = NEW_TEXTS_MOST + 1;
+            repo::messages::new_without_text(conn, account_id, folder_id, after, most)
+        })
+        .await?;
+    if items.is_empty() || items.len() > NEW_TEXTS_MOST {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    // The background download asks again for those without a plan, and notes
+    // what is wrong with them.
+    let planned = match prepare_body_fetches(ctx, session, folder_id, &items).await {
+        Ok((planned, _)) => planned,
+        Err(error) => return leave_texts(ctx, config, session, folder, error).await,
+    };
+    for (sections, batch) in small_text_parts(planned) {
+        let bytes = batch.iter().map(planned_text_bytes).sum();
+        let Some(memory_permit) = try_reserve_background_body_bytes(bytes) else {
+            break;
+        };
+        let change_waits = ctx
+            .db
+            .read(move |conn| queue::any_due(conn, account_id))
+            .await?;
+        if change_waits || started.elapsed() >= NEW_TEXTS_TIME {
+            break;
+        }
+        let fetched = fetch_batch_texts(ctx, session, batch, &sections, memory_permit).await;
+        let (decoded, memory_permit) = match fetched {
+            Ok(fetched) => fetched,
+            Err(BodyChunkError::Reconnect(error)) => {
+                return leave_texts(ctx, config, session, folder, error).await;
+            }
+            Err(BodyChunkError::Fatal(error)) => return Err(error),
+        };
+        persist_selective_batch(
+            ctx,
+            account_id,
+            SelectivePersistGuard::Background { folder_id },
+            decoded,
+            Some(memory_permit),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Goes on without the texts of new mail after `error`. The check fails only
+/// if the connection did, or if the server asks to wait. After an answer that
+/// can't be read, the rest of the check has a new one, with `folder` open.
+async fn leave_texts(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folder: &Folder,
+    error: CoreError,
+) -> Result<()> {
+    match error {
+        CoreError::ImapRefused(_) => {}
+        CoreError::ImapParse(_) | CoreError::ResponseTooLarge { .. } => {
+            *session = connect(ctx, config).await?;
+            imap::select(session, &folder.path).await?;
+        }
+        error => return Err(error),
+    }
+    tracing::warn!(account_id = config.id, %error, "receive: texts of new mail left for later");
+    Ok(())
+}
+
+/// The commands for the texts of a few new messages: those whose texts are in
+/// the same sections, as many as one brings. The newest messages go first, up
+/// to [`NEW_TEXTS_BYTES`] together. The ones over [`NEW_TEXT_ALONE`], without
+/// text or fetched whole are left out.
+fn small_text_parts(
+    mut planned: Vec<PlannedBodyFetch>,
+) -> Vec<(Vec<crate::mime::PartLocation>, Vec<PlannedBodyFetch>)> {
+    planned.sort_unstable_by_key(|item| std::cmp::Reverse(item.uid));
+    let mut parts = Vec::<(Vec<_>, Vec<PlannedBodyFetch>)>::new();
+    let mut left = NEW_TEXTS_BYTES;
+    for item in planned {
+        let bytes = planned_text_bytes(&item);
+        if item.plan.text_sections.is_empty()
+            || fetch_receipt_whole(&item.plan)
+            || bytes > NEW_TEXT_ALONE.min(left)
+        {
+            continue;
+        }
+        left -= bytes;
+        let sections = item.plan.text_parts();
+        let fits = parts.iter_mut().find(|(same, batch)| {
+            let taken: u64 = batch.iter().map(planned_text_bytes).sum();
+            *same == sections && taken + bytes <= NEW_TEXTS_PART
+        });
+        match fits {
+            Some((_, batch)) => batch.push(item),
+            None => parts.push((sections, vec![item])),
+        }
+    }
+    parts
 }
 
 /// What `store_headers` does with headers that match no local message.
@@ -6434,10 +6573,7 @@ const BACKGROUND_BODY_BUDGET_KIB: u32 = 16 * 1024;
 static BACKGROUND_BODY_BUDGET: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::OnceLock::new();
 
-pub(crate) async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
-    let permits = bytes
-        .div_ceil(1024)
-        .clamp(1, u64::from(BACKGROUND_BODY_BUDGET_KIB)) as u32;
+fn background_body_budget() -> std::sync::Arc<tokio::sync::Semaphore> {
     BACKGROUND_BODY_BUDGET
         .get_or_init(|| {
             std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -6445,9 +6581,26 @@ pub(crate) async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::Ow
             ))
         })
         .clone()
-        .acquire_many_owned(permits)
+}
+
+fn background_body_permits(bytes: u64) -> u32 {
+    bytes
+        .div_ceil(1024)
+        .clamp(1, u64::from(BACKGROUND_BODY_BUDGET_KIB)) as u32
+}
+
+pub(crate) async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
+    background_body_budget()
+        .acquire_many_owned(background_body_permits(bytes))
         .await
         .expect("body budget is never closed")
+}
+
+/// [`reserve_background_body_bytes`], if they are free now.
+fn try_reserve_background_body_bytes(bytes: u64) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    background_body_budget()
+        .try_acquire_many_owned(background_body_permits(bytes))
+        .ok()
 }
 
 fn planned_text_bytes(item: &PlannedBodyFetch) -> u64 {
@@ -7600,45 +7753,8 @@ async fn fetch_body_chunk(
                     .fold(0u64, u64::saturating_add),
             )
             .await;
-            let uids: Vec<u32> = batch.iter().map(|item| item.uid).collect();
-            let fetched = imap::fetch_content_sections_batch(session, &uids, &sections)
-                .await
-                .map_err(BodyChunkError::Reconnect)?;
-            let mut by_uid: std::collections::HashMap<_, _> = fetched
-                .into_iter()
-                .map(|message| (message.uid, message.sections))
-                .collect();
-            let (decoded, batch_failures, memory_permit) =
-                crate::tasks::spawn_blocking(move || {
-                    let mut decoded = Vec::with_capacity(batch.len());
-                    let mut failures = Vec::new();
-                    for item in batch {
-                        let message_id = item.message_id;
-                        match by_uid
-                            .remove(&item.uid)
-                            .ok_or_else(|| {
-                                CoreError::Imap(format!(
-                                    "server omitted selective content for UID {}",
-                                    item.uid
-                                ))
-                            })
-                            .and_then(|sections| decode_selective_content(item, sections))
-                        {
-                            Ok(content) => decoded.push(content),
-                            Err(error) => failures.push((message_id, error.to_string())),
-                        }
-                    }
-                    (decoded, failures, memory_permit)
-                })
-                .await
-                .map_err(|error| {
-                    BodyChunkError::Fatal(CoreError::Other(format!(
-                        "content decode task failed: {error}"
-                    )))
-                })?;
-            record_content_failure_details(ctx, batch_failures)
-                .await
-                .map_err(BodyChunkError::Fatal)?;
+            let (decoded, memory_permit) =
+                fetch_batch_texts(ctx, session, batch, &sections, memory_permit).await?;
             ctx.db.bulk_turn().await;
             cached += persist_selective_batch(
                 ctx,
@@ -7654,6 +7770,62 @@ async fn fetch_body_chunk(
         }
     }
     Ok(cached)
+}
+
+/// Fetches the texts of `batch`, which are in the same `sections` of each
+/// message, and reads them. Notes the ones that fail.
+async fn fetch_batch_texts(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    batch: Vec<PlannedBodyFetch>,
+    sections: &[crate::mime::PartLocation],
+    memory_permit: tokio::sync::OwnedSemaphorePermit,
+) -> std::result::Result<
+    (
+        Vec<DecodedSelectiveContent>,
+        tokio::sync::OwnedSemaphorePermit,
+    ),
+    BodyChunkError,
+> {
+    let uids: Vec<u32> = batch.iter().map(|item| item.uid).collect();
+    let fetched = imap::fetch_content_sections_batch(session, &uids, sections)
+        .await
+        .map_err(BodyChunkError::Reconnect)?;
+    let mut by_uid: std::collections::HashMap<_, _> = fetched
+        .into_iter()
+        .map(|message| (message.uid, message.sections))
+        .collect();
+    let (decoded, batch_failures, memory_permit) = crate::tasks::spawn_blocking(move || {
+        let mut decoded = Vec::with_capacity(batch.len());
+        let mut failures = Vec::new();
+        for item in batch {
+            let message_id = item.message_id;
+            match by_uid
+                .remove(&item.uid)
+                .ok_or_else(|| {
+                    CoreError::Imap(format!(
+                        "server omitted selective content for UID {}",
+                        item.uid
+                    ))
+                })
+                .and_then(|sections| decode_selective_content(item, sections))
+            {
+                Ok(content) => decoded.push(content),
+                Err(error) => failures.push((message_id, error.to_string())),
+            }
+        }
+        (decoded, failures, memory_permit)
+    })
+    .await
+    .map_err(|error| {
+        BodyChunkError::Fatal(CoreError::Other(format!(
+            "content decode task failed: {error}"
+        )))
+    })?;
+    record_content_failure_details(ctx, batch_failures)
+        .await
+        .map_err(BodyChunkError::Fatal)?;
+    Ok((decoded, memory_permit))
 }
 
 /// Load persisted MIME plans in one DB call and discover legacy/null plans in
