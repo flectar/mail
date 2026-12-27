@@ -700,7 +700,10 @@ pub(super) fn render_current(
             state.restore_thread_message =
                 message_to_reopen(&state, owner).map(|message| (owner, message));
             let mut renderer = state.email_renderer.borrow_mut();
-            renderer.left_end = renderer.repeated_end.take().map(|end| (shown, end));
+            // Mail that comes meanwhile gets here again, with nothing to take.
+            if let Some(end) = renderer.repeated_end.take() {
+                renderer.left_end = Some((shown, end));
+            }
         }
         // The message shown last is gone, and the one after it opens when the
         // window shows.
