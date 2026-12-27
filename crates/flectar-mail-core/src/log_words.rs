@@ -94,6 +94,7 @@ const PHRASES: &[&str] = &[
     "closed the connection",
     "connection closed before message completed",
     "closed before the IMAP greeting",
+    "didn't answer as an IMAP server does",
     "connection lost",
     "broken pipe",
     "not connected",
@@ -678,6 +679,10 @@ mod tests {
             (
                 "imap error: Server closed before the IMAP greeting.",
                 "imap, closed before the IMAP greeting",
+            ),
+            (
+                "imap error: The server didn't answer as an IMAP server does. Check the server port and security mode. It said: 220 mail.example.com ESMTP",
+                "imap, didn't answer as an IMAP server does",
             ),
             ("auth failed: sign-in cancelled", "auth, sign-in cancelled"),
             (
