@@ -176,6 +176,17 @@ impl Default for LayoutData {
 /// [`LayoutData`] has never been allocated.
 pub(crate) static DEFAULT_LAYOUT_DATA: LayoutData = LayoutData::new();
 
+/// Parse the text of a style attribute.
+pub(crate) fn parse_style(css: &str, url: &UrlExtraData) -> PropertyDeclarationBlock {
+    parse_style_attribute(
+        &crate::util::rewrite_legacy_word_break(css),
+        url,
+        None,
+        QuirksMode::NoQuirks,
+        CssRuleType::Style,
+    )
+}
+
 impl ElementData {
     /// This element's layout output state, or a shared default if layout has
     /// never written to this element.
@@ -720,15 +731,9 @@ impl ElementData {
     }
 
     pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
-        self.style_attribute = self.attr(local_name!("style")).map(|style_str| {
-            ServoArc::new(guard.wrap(parse_style_attribute(
-                &crate::util::rewrite_legacy_word_break(style_str),
-                url_extra_data,
-                None,
-                QuirksMode::NoQuirks,
-                CssRuleType::Style,
-            )))
-        });
+        self.style_attribute = self
+            .attr(local_name!("style"))
+            .map(|style_str| ServoArc::new(guard.wrap(parse_style(style_str, url_extra_data))));
     }
 
     pub fn set_style_property(

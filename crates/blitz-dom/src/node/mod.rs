@@ -22,6 +22,7 @@ pub use element::{
     ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, RasterImageStrip,
     SpecialElementData, SpecialElementType, Status,
 };
+pub(crate) use element::parse_style;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use stylo_data::ComputedStyleRef;
