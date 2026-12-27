@@ -107,7 +107,7 @@ pub struct MailMessage {
     /// Its send was tried and is tried again by itself, as after a sign-in
     /// the server refused: `send_error` says why it hasn't gone out yet.
     pub send_waiting: bool,
-    /// It is a draft on its way out, sent at once.
+    /// It is a draft on its way out, also while its send is tried again.
     pub being_sent: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
@@ -6675,7 +6675,8 @@ fn detail_to_message(
         detached: false,
     };
     let mut shown = with_send(shown, send);
-    shown.being_sent = message.is_draft && message.send_state.as_deref() == Some("queued");
+    shown.being_sent =
+        message.is_draft && matches!(message.send_state.as_deref(), Some("queued" | "retrying"));
     // Also of one sent at once, which isn't among the scheduled ones.
     shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
     shown

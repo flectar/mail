@@ -2556,14 +2556,15 @@ pub struct MessageDetail {
     /// Strongest trusted sender-authentication result available to the UI.
     pub sender_verification: SenderVerification,
     /// Delivery state for a local draft that has been queued to send:
-    /// `"queued"` while its send is still in flight, `"failed"` once a dispatch
-    /// attempt errored (e.g. the account needs re-authentication, or SMTP
-    /// rejected it). `None` for received mail and for drafts never sent. Lets the
+    /// `"queued"` while its send is still in flight, `"retrying"` once an
+    /// attempt errored and another follows by itself (e.g. the account needs
+    /// re-authentication), and `"failed"` when none does (e.g. SMTP rejected
+    /// it). `None` for received mail and for drafts never sent. Lets the
     /// UI keep a failed send visible with an error instead of it silently
     /// reverting to a plain draft. `"uncertain"` when it may have gone out,
     /// the mail server never having confirmed it.
     pub send_state: Option<String>,
-    /// The last delivery error when `send_state` is `"failed"`.
+    /// The last delivery error when `send_state` is `"retrying"` or `"failed"`.
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
