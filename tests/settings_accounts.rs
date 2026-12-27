@@ -4,7 +4,7 @@
 
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ItemWeak};
-use i_slint_core::items::DropArea;
+use i_slint_core::items::{AccessibleRole, DropArea};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -172,6 +172,15 @@ impl App {
                 .as_deref()
                 == Some(name)
         })
+    }
+
+    /// The one control called `name`. A text or a page of Settings can have
+    /// the same name.
+    fn control(&self, role: AccessibleRole, name: &str) -> ItemRc {
+        let mut found = self.named(name);
+        found.retain(|item| item.accessible_role() == role);
+        assert_eq!(found.len(), 1, "{role:?} {name}");
+        found.remove(0)
     }
 
     fn cards(&self) -> Vec<ItemWeak> {
@@ -352,10 +361,10 @@ fn a_refused_choice_shows_the_accounts_state_again() {
     app.ui
         .set_accounts(ModelRc::new(VecModel::from(vec![row.clone()])));
     app.show("Accounts");
+    let switch = || app.control(AccessibleRole::Switch, "Contacts");
     let checked = || {
-        app.named("Contacts")
-            .iter()
-            .find_map(|item| item.accessible_string_property(AccessibleStringProperty::Checked))
+        switch()
+            .accessible_string_property(AccessibleStringProperty::Checked)
             .unwrap()
     };
     let chosen = Rc::new(RefCell::new(Vec::new()));
@@ -363,15 +372,7 @@ fn a_refused_choice_shows_the_accounts_state_again() {
     app.ui
         .on_choose_contacts(move |id, enabled| choices.borrow_mut().push((id, enabled)));
     assert_eq!(checked(), "true");
-    let switch = app
-        .named("Contacts")
-        .into_iter()
-        .find(|item| {
-            item.accessible_string_property(AccessibleStringProperty::Checked)
-                .is_some()
-        })
-        .unwrap();
-    switch.accessible_action(&AccessibilityAction::Default);
+    switch().accessible_action(&AccessibilityAction::Default);
     app.settle();
     assert_eq!(*chosen.borrow(), [(1, false)]);
     assert_eq!(checked(), "false");
@@ -405,8 +406,12 @@ fn the_sign_in_help_keeps_its_address_while_the_sign_in_runs() {
     let app = App::new(1);
     app.ui.set_signing_in(true);
     app.show("Accounts");
+    let open_help = || {
+        app.control(AccessibleRole::Button, HELP)
+            .accessible_action(&AccessibilityAction::Default);
+    };
     assert!(app.named(ADDRESS).is_empty());
-    app.press(HELP, 0);
+    open_help();
     app.settle();
     app.write(ADDRESS, "http://localhost/?code=1");
     app.show("General");
@@ -419,7 +424,7 @@ fn the_sign_in_help_keeps_its_address_while_the_sign_in_runs() {
     app.ui.set_signing_in(true);
     app.settle();
     assert!(app.named(ADDRESS).is_empty());
-    app.press(HELP, 0);
+    open_help();
     app.settle();
     assert_eq!(app.text(ADDRESS), "");
 }
