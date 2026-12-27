@@ -1,0 +1,237 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 2a9e9b000a..0b8923bebb 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -99,6 +99,13 @@ mod renderer {
+         // Got WindowEvent::Occluded
+         fn occluded(&self, _: bool) {}
+ 
++        // The window system has discarded what was presented, as when a window is mapped. Returns
++        // whether the renderer sees to it that the next frame shows the whole window. Otherwise
++        // the whole window has to be marked as changed.
++        fn present_again(&self) -> bool {
++            false
++        }
++
+         // The application took the window off the screen a while ago. Unlike a covered or minimized
+         // one, no window list shows its picture, and the next frame is drawn before the window is
+         // shown.
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index e938a7a525..407c044690 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -6,8 +6,9 @@
+ use core::num::NonZeroU32;
+ use core::ops::DerefMut;
+ use i_slint_core::graphics::Rgb8Pixel;
++use i_slint_core::lengths::{LogicalRect, logical_size_from_api};
+ use i_slint_core::platform::PlatformError;
+-use i_slint_core::renderer::DrawOutcome;
++use i_slint_core::renderer::{DrawOutcome, RendererSealed};
+ pub use i_slint_renderer_software::SoftwareRenderer;
+ use i_slint_renderer_software::{PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
+ use std::cell::RefCell;
+@@ -17,6 +18,7 @@ use winit::event_loop::ActiveEventLoop;
+ 
+ use super::WinitCompatibleRenderer;
+ 
++mod kept_picture;
+ #[cfg(target_os = "macos")]
+ mod kept_surfaces;
+ mod opaque_blend;
+@@ -28,6 +30,7 @@ pub struct WinitSoftwareRenderer {
+     surface: RefCell<
+         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
+     >,
++    kept: RefCell<kept_picture::KeptPicture>,
+     /// Presents instead of softbuffer, whose GDI blits can tear.
+     #[cfg(target_os = "windows")]
+     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
+@@ -118,6 +121,7 @@ impl WinitSoftwareRenderer {
+             renderer: SoftwareRenderer::new(),
+             _context: RefCell::new(None),
+             surface: RefCell::new(None),
++            kept: RefCell::new(kept_picture::KeptPicture::new()),
+             #[cfg(target_os = "windows")]
+             swap_chain: RefCell::new(None),
+             #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+@@ -141,6 +145,7 @@ impl WinitSoftwareRenderer {
+ 
+         *self._context.borrow_mut() = Some(context);
+         *self.surface.borrow_mut() = Some(surface);
++        *self.kept.borrow_mut() = kept_picture::KeptPicture::new();
+         Ok(())
+     }
+ 
+@@ -266,9 +271,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+             .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
+ 
+         let age = target_buffer.age();
++        let kept = self.kept.borrow();
++        let draws_all = kept.draws_all(age);
++        if draws_all {
++            let all = logical_size_from_api(size.to_logical(window.scale_factor()));
++            self.renderer.mark_dirty_region(LogicalRect::from_size(all).into());
++        }
+         self.renderer.set_repaint_buffer_type(match age {
+             1 => RepaintBufferType::ReusedBuffer,
+             2 => RepaintBufferType::SwappedBuffers,
++            // Slint forgets what a frame into a new buffer drew, and draws the next one whole
++            // too. The next one of a window that shows for the first time only presents this one.
++            _ if draws_all => RepaintBufferType::ReusedBuffer,
+             _ => RepaintBufferType::NewBuffer,
+         });
+ 
+@@ -306,17 +320,24 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+             })
+         };
+ 
+-        let damage = region
+-            .iter()
+-            .filter_map(|(pos, size)| {
+-                Some(softbuffer::Rect {
+-                    x: pos.x as u32,
+-                    y: pos.y as u32,
+-                    width: NonZeroU32::new(size.width)?,
+-                    height: NonZeroU32::new(size.height)?,
++        let everything = region.iter().any(|(pos, size)| {
++            (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
++        });
++        let damage = if kept.drawn(everything) {
++            vec![softbuffer::Rect { x: 0, y: 0, width, height }]
++        } else {
++            region
++                .iter()
++                .filter_map(|(pos, size)| {
++                    Some(softbuffer::Rect {
++                        x: pos.x as u32,
++                        y: pos.y as u32,
++                        width: NonZeroU32::new(size.width)?,
++                        height: NonZeroU32::new(size.height)?,
++                    })
+                 })
+-            })
+-            .collect::<Vec<_>>();
++                .collect::<Vec<_>>()
++        };
+         if !damage.is_empty() {
+             winit_window.pre_present_notify();
+             target_buffer
+@@ -350,9 +371,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+     }
+ 
+     fn occluded(&self, occluded: bool) {
+-        // On X11 and Windows, the buffer is completely cleared when the window is hidden
+-        // and the buffer age doesn't respect that, so clean the partial rendering cache
+-        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
++        // On X11 and Windows, what the window shows is completely cleared when the window is
++        // hidden and the buffer age doesn't respect that, so present all of the buffer again, or
++        // clean the partial rendering cache without softbuffer
++        if !self.present_again() {
++            self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
++        }
+         // A minimized or covered window doesn't need its window-sized buffers. The next frame
+         // makes them again.
+         #[cfg(target_os = "macos")]
+@@ -363,6 +387,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         let _ = occluded;
+     }
+ 
++    fn present_again(&self) -> bool {
++        self.kept.borrow().discard();
++        self.surface.borrow().is_some()
++    }
++
+     #[cfg(target_os = "macos")]
+     fn hidden(&self) {
+         if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+@@ -474,6 +503,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+             presenter.release_staging();
+             return true;
+         }
++        self.kept.borrow().give_back();
+         self.surface
+             .try_borrow_mut()
+             .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
+diff --git a/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs b/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs
+new file mode 100644
+index 0000000000..ad3fc69aee
+--- /dev/null
++++ b/crates/i-slint-backend-winit/renderer/sw/kept_picture.rs
+@@ -0,0 +1,51 @@
++//! What softbuffer's buffer still holds of the window. The window system can discard what was
++//! presented, as when a window is mapped or was covered. The picture then only has to be
++//! presented again, as long as the buffer has all of it.
++
++use core::cell::Cell;
++
++pub struct KeptPicture {
++    /// Every pixel of the buffer is the window's. After its pages were given back, only what is
++    /// drawn since is there, until a frame draws everything.
++    whole: Cell<bool>,
++    /// The window doesn't show what was presented.
++    discarded: Cell<bool>,
++}
++
++impl KeptPicture {
++    /// Of a window that hasn't shown anything.
++    pub fn new() -> Self {
++        Self {
++            whole: Cell::new(false),
++            discarded: Cell::new(true),
++        }
++    }
++
++    /// The window system discarded what was presented.
++    pub fn discard(&self) {
++        self.discarded.set(true);
++    }
++
++    /// The buffer's pages were given back. Its age stays 1, as frames that only draw what changed
++    /// still can.
++    pub fn give_back(&self) {
++        self.whole.set(false);
++    }
++
++    /// Before a frame goes into a buffer of this age. Returns whether it has to draw everything,
++    /// whatever the age says.
++    pub fn draws_all(&self, age: u8) -> bool {
++        if age == 0 {
++            self.whole.set(false);
++        }
++        self.discarded.get() && !self.whole.get()
++    }
++
++    /// After the frame. Returns whether to present everything, and not only what was drawn.
++    pub fn drawn(&self, everything: bool) -> bool {
++        if everything {
++            self.whole.set(true);
++        }
++        self.discarded.take()
++    }
++}
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 91bdba97ed..e4e8af7809 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -2355,12 +2355,14 @@ impl WinitWindowAdapter {
+ 
+             // X11 and Windows discard what is drawn into a window that isn't mapped,
+             // which the buffer age a software surface reports doesn't account for.
+-            self.renderer().as_core_renderer().mark_dirty_region(
+-                LogicalRect::from_size(logical_size_from_api(
+-                    self.size.get().to_logical(scale_factor as f32),
+-                ))
+-                .into(),
+-            );
++            if !self.renderer().present_again() {
++                self.renderer().as_core_renderer().mark_dirty_region(
++                    LogicalRect::from_size(logical_size_from_api(
++                        self.size.get().to_logical(scale_factor as f32),
++                    ))
++                    .into(),
++                );
++            }
+ 
+             // Refresh the SlintContext color-scheme now that the window is mapped: on some platforms
+             // `winit_window.theme()` only reports a real value once the window is shown.

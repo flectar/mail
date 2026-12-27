@@ -54,10 +54,10 @@ index 9b8204744..dedf11338 100644
      }
  }
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 91bdba97e..3868e7912 100644
+index e4e8af780..8e32123c0 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
-@@ -2960,6 +2960,14 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+@@ -2962,6 +2962,14 @@ impl WindowAdapterInternal for WinitWindowAdapter {
          false
      }
  

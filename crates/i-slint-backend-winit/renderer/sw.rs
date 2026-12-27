@@ -6,8 +6,9 @@
 use core::num::NonZeroU32;
 use core::ops::DerefMut;
 use i_slint_core::graphics::Rgb8Pixel;
+use i_slint_core::lengths::{LogicalRect, logical_size_from_api};
 use i_slint_core::platform::PlatformError;
-use i_slint_core::renderer::DrawOutcome;
+use i_slint_core::renderer::{DrawOutcome, RendererSealed};
 pub use i_slint_renderer_software::SoftwareRenderer;
 use i_slint_renderer_software::{PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
 use std::cell::RefCell;
@@ -17,6 +18,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+mod kept_picture;
 #[cfg(target_os = "macos")]
 mod kept_surfaces;
 mod opaque_blend;
@@ -28,6 +30,7 @@ pub struct WinitSoftwareRenderer {
     surface: RefCell<
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
     >,
+    kept: RefCell<kept_picture::KeptPicture>,
     /// Presents instead of softbuffer, whose GDI blits can tear.
     #[cfg(target_os = "windows")]
     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
@@ -118,6 +121,7 @@ impl WinitSoftwareRenderer {
             renderer: SoftwareRenderer::new(),
             _context: RefCell::new(None),
             surface: RefCell::new(None),
+            kept: RefCell::new(kept_picture::KeptPicture::new()),
             #[cfg(target_os = "windows")]
             swap_chain: RefCell::new(None),
             #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
@@ -141,6 +145,7 @@ impl WinitSoftwareRenderer {
 
         *self._context.borrow_mut() = Some(context);
         *self.surface.borrow_mut() = Some(surface);
+        *self.kept.borrow_mut() = kept_picture::KeptPicture::new();
         Ok(())
     }
 
@@ -272,9 +277,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
 
         let age = target_buffer.age();
+        let kept = self.kept.borrow();
+        let draws_all = kept.draws_all(age);
+        if draws_all {
+            let all = logical_size_from_api(size.to_logical(window.scale_factor()));
+            self.renderer.mark_dirty_region(LogicalRect::from_size(all).into());
+        }
         self.renderer.set_repaint_buffer_type(match age {
             1 => RepaintBufferType::ReusedBuffer,
             2 => RepaintBufferType::SwappedBuffers,
+            // Slint forgets what a frame into a new buffer drew, and draws the next one whole
+            // too. The next one of a window that shows for the first time only presents this one.
+            _ if draws_all => RepaintBufferType::ReusedBuffer,
             _ => RepaintBufferType::NewBuffer,
         });
 
@@ -312,17 +326,24 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             })
         };
 
-        let damage = region
-            .iter()
-            .filter_map(|(pos, size)| {
-                Some(softbuffer::Rect {
-                    x: pos.x as u32,
-                    y: pos.y as u32,
-                    width: NonZeroU32::new(size.width)?,
-                    height: NonZeroU32::new(size.height)?,
+        let everything = region.iter().any(|(pos, size)| {
+            (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
+        });
+        let damage = if kept.drawn(everything) {
+            vec![softbuffer::Rect { x: 0, y: 0, width, height }]
+        } else {
+            region
+                .iter()
+                .filter_map(|(pos, size)| {
+                    Some(softbuffer::Rect {
+                        x: pos.x as u32,
+                        y: pos.y as u32,
+                        width: NonZeroU32::new(size.width)?,
+                        height: NonZeroU32::new(size.height)?,
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
+                .collect::<Vec<_>>()
+        };
         if !damage.is_empty() {
             winit_window.pre_present_notify();
             target_buffer
@@ -356,9 +377,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     }
 
     fn occluded(&self, occluded: bool) {
-        // On X11 and Windows, the buffer is completely cleared when the window is hidden
-        // and the buffer age doesn't respect that, so clean the partial rendering cache
-        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        // On X11 and Windows, what the window shows is completely cleared when the window is
+        // hidden and the buffer age doesn't respect that, so present all of the buffer again, or
+        // clean the partial rendering cache without softbuffer
+        if !self.present_again() {
+            self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        }
         // A minimized or covered window doesn't need its window-sized buffers. The next frame
         // makes them again.
         #[cfg(target_os = "macos")]
@@ -367,6 +391,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = occluded;
+    }
+
+    fn present_again(&self) -> bool {
+        self.kept.borrow().discard();
+        self.surface.borrow().is_some()
     }
 
     #[cfg(target_os = "macos")]
@@ -480,6 +509,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             presenter.release_staging();
             return true;
         }
+        self.kept.borrow().give_back();
         self.surface
             .try_borrow_mut()
             .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
