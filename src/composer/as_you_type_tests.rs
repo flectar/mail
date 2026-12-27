@@ -57,3 +57,45 @@ fn plain_text_and_pasted_text_stay_as_they_are() {
     writing.type_keys("- eggs");
     assert_eq!(writing.body(), "- Buy milk\n- eggs");
 }
+
+#[test]
+fn markdown_follows_the_switch_while_a_message_is_open() {
+    let writing = Writing::new("Hi");
+    writing.type_keys(" **a** ");
+    assert_eq!(writing.body(), "Hi **a** ");
+    let app = writing.session.composers().unwrap().app.upgrade().unwrap();
+    app.set_compose_markdown(true);
+    writing.type_keys("**b** _c_ ");
+    assert_eq!(writing.body(), "Hi **a** b c ");
+    writing.type_keys("`d`");
+    writing.key(Key::Backspace);
+    assert_eq!(writing.body(), "Hi **a** b c `d`");
+    // An input method still at a word has not put it in yet.
+    writing.type_keys(" *");
+    writing.compose("안");
+    assert_eq!(writing.body(), "Hi **a** b c `d` *");
+    app.set_compose_markdown(false);
+    writing.compose("");
+    writing.type_keys("e*");
+    assert_eq!(writing.body(), "Hi **a** b c `d` *e*");
+}
+
+#[test]
+fn a_pasted_mark_ends_nothing() {
+    let writing = Writing::new("Hi");
+    let app = writing.session.composers().unwrap().app.upgrade().unwrap();
+    app.set_compose_markdown(true);
+    writing.type_keys(" *a");
+    let ui = writing.host.ui();
+    ui.set_pasting(true);
+    ui.invoke_edit_body("Hi *a*".into(), 6, 6, "".into());
+    ui.set_pasting(false);
+    assert_eq!(writing.body(), "Hi *a*");
+
+    writing.session.set_plain_text(true);
+    writing.settle();
+    writing.key(Key::End);
+    writing.key(Key::Return);
+    writing.type_keys("*b* # c");
+    assert_eq!(writing.body(), "Hi *a*\n*b* # c");
+}

@@ -3,7 +3,7 @@
 use crate::{
     AppWindow, CalendarDescription, CalendarEditorForm, ComposeEditorTile, EventReminders,
     compose_editor::{ComposeEditorStyle, LazyComposeEditor},
-    rich_compose::{ComposeSelection, RichComposeDocument},
+    rich_compose::{ComposeSelection, Markdown, RichComposeDocument},
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
@@ -930,7 +930,14 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 if app.global::<CalendarDescription>().get_pasting() {
                     state.document.synchronize(&text, anchor, cursor);
                 } else {
-                    state.document.type_text(&text, anchor, cursor, "");
+                    let markdown = if app.get_compose_markdown() {
+                        Markdown::Description
+                    } else {
+                        Markdown::Off
+                    };
+                    state
+                        .document
+                        .type_text(&text, anchor, cursor, "", markdown);
                 }
                 state.apply(&app);
             }
@@ -1905,6 +1912,16 @@ mod tests {
         edit("•Agenda", 3);
         assert_eq!(description.get_text(), "- Agenda");
         assert_eq!(form.borrow().document.text(), "- Agenda");
+
+        edit("*Agenda", 1);
+        edit("*Agenda*", 8);
+        assert_eq!(description.get_text(), "*Agenda*", "Markdown is off");
+        app.set_compose_markdown(true);
+        edit("Agenda", 0);
+        edit("*Agenda", 1);
+        edit("*Agenda*", 8);
+        assert_eq!(description.get_text(), "Agenda");
+        assert!(form.borrow().document.body_html().unwrap().contains("<em>"));
 
         edit("Agenda", 0);
         edit("-Agenda", 1);

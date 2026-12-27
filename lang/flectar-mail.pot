@@ -13106,6 +13106,10 @@ msgid "Reply under the open message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Format Markdown as you type"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr ""
 
@@ -13635,6 +13639,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "A field below the message takes a short reply and sends it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Turns marks such as **bold**, # Heading and [text](link) into formatting "
+"while you write."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

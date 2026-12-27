@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::mail::{DraftRefused, NotQueued, NotSent};
-use crate::rich_compose::{EditMark, EditState, PastedLayout};
+use crate::rich_compose::{EditMark, EditState, Markdown, PastedLayout};
 use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
@@ -3709,9 +3709,14 @@ impl ComposeSession {
             if let Some(session) = weak.upgrade() {
                 let typed = !session.plain_text.get()
                     && session.host().is_some_and(|host| !host.ui().get_pasting());
+                let markdown = session
+                    .composers()
+                    .and_then(|composers| composers.app.upgrade())
+                    .filter(|app| app.get_compose_markdown())
+                    .map_or(Markdown::Off, |_| Markdown::Message);
                 session.edit(|document| {
                     if typed {
-                        document.type_text(&body, anchor, cursor, &key_text)
+                        document.type_text(&body, anchor, cursor, &key_text, markdown)
                     } else {
                         document.synchronize_key_edit(&body, anchor, cursor, &key_text)
                     }
