@@ -510,54 +510,10 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-one for text without spare room only save memory and time, and don't have to
-outlive the others. When a Slint release
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the one
-for bindings only save memory and time, and don't have to outlive the others. When a Slint release
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth and those
-for bindings and icons only save memory and time, and don't have to outlive the others. When a Slint release
-one that puts thread-local values in a box only save memory and time, and don't
-have to outlive the others. When a Slint release
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth, the
-one for text without spare room and the one for an unseen input only save
-memory and time, and don't have to outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
-read-only text, shows an image the application draws at the size it takes, lets
-the application choose its own motion preference, stops blinking the text cursor
-after a while, doesn't repaint an input of which nothing shows, gives a list's
-rows the swipes across them and a list the quick drags over its scroll bar,
-keeps a touch when the mouse pointer leaves, lets the application ask for the
-keyboard, clicks nothing with two fingers, gives the hover to what is under the
-mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
-and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
-(the times of patch 0032 can go before that, once a release has slint#15678 and
-its winit backend passes the time, which master doesn't yet, and GTK's measure
-and glide with slint#15680, though KDE's glide isn't in either),
-remove the vendored crate, this directory, the three manifest patches, the root
-workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
-its paragraph in
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth
-and the one that leaves out components only save memory and time, and don't have
-to outlive the others. When a Slint release keeps flings with reduced motion,
-eighteenth, the twenty-second and the fortieth patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
-eighteenth, the twenty-second and the fortieth patch. The thirteenth, the
-fourteenth and the forty-first only save memory and time, and don't have to
-outlive the others. When a Slint release keeps flings with reduced motion,
-scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
-limit, places the Android text menu of read-only text, shows an image the
-application draws at the size it takes, lets the application choose its own
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
-0041, 0043, 0044, 0046, 0050, 0051 and 0052 only save memory and time, and don't
-have to outlive the others. 0042 only saves memory too, but
+0041, 0043, 0044, 0046, 0048, 0050, 0051 and 0052 only save memory and time, and
+don't have to outlive the others. 0042 only saves memory too, but
 `src/packed_tiles.rs` calls it. When a Slint release keeps flings with reduced
 motion, scrolls a `Flickable` for a drag near its edge, reports a reliable layer
 texture limit, places the Android text menu of read-only text, shows an image
