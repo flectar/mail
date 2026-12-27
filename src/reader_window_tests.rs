@@ -1793,6 +1793,33 @@ fn a_scheduled_reply_opens_from_the_inbox() {
     );
 }
 
+/// A reply sent at once that may have gone out opens as before too, so that it
+/// says so before someone answers twice. Its card isn't marked as a draft, and
+/// Reply answers the mail.
+#[test]
+fn a_reply_that_may_be_out_opens_from_the_inbox() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+         VALUES (21,1,'send',3,'{\"uncertain\":true}','failed',1)",
+    );
+    let uncertain = (3, true, String::new());
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [uncertain.clone(), uncertain.clone(), uncertain]
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let load = inbox.core.load_conversation(&row, None);
+    let messages = inbox.runtime.block_on(load).unwrap().messages;
+    let marked = messages.iter().filter(|message| message.is_unsent_draft());
+    assert!(marked.map(|message| message.id).eq([4]));
+    let source = inbox.core.load_compose_source(&row, None);
+    let source = inbox.runtime.block_on(source).unwrap();
+    assert_eq!(source.message_id, 1);
+}
+
 /// Drafts goes on to the draft that is left once the one it shows is sent, but
 /// stays on other mail the user opened there.
 #[test]
