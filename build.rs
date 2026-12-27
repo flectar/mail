@@ -136,13 +136,26 @@ fn main() {
             .expect("failed to embed the Windows icons and manifest");
         println!("cargo:rerun-if-changed=resources/app-icon/flectar-mail.ico");
         println!("cargo:rerun-if-changed=platform/windows/flectar-mail.manifest.xml");
-        // Only the GPU renderer calls OpenGL's library, which brings another
-        // one along. So Windows loads it at the first call instead of at each
-        // start, in the program and in the look's library.
-        if std::env::var_os("CARGO_FEATURE_GPU_RENDERER").is_some()
-            && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        {
-            println!("cargo:rustc-link-arg=/DELAYLOAD:opengl32.dll");
+        // Windows loads these libraries at the first call into them instead of
+        // before the program starts, in the program and in the look's library.
+        // The window's thread calls none of them on its way to the first
+        // picture, unless the GPU renderer draws it. The thread that collects
+        // the fonts calls dwrite, and the one that makes the software
+        // renderer's device d3d11 and dxgi. Connections need crypt32, dnsapi,
+        // secur32 and winhttp, the app's shortcuts propsys, and the sandbox of
+        // the PDF preview userenv.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            let mut libraries = vec![
+                "crypt32", "d3d11", "dnsapi", "dwrite", "dxgi", "propsys", "secur32", "userenv",
+                "winhttp",
+            ];
+            if std::env::var_os("CARGO_FEATURE_GPU_RENDERER").is_some() {
+                // OpenGL's library brings another one along.
+                libraries.extend(["opengl32", "setupapi"]);
+            }
+            for library in libraries {
+                println!("cargo:rustc-link-arg=/DELAYLOAD:{library}.dll");
+            }
             println!("cargo:rustc-link-arg=delayimp.lib");
         }
     }
