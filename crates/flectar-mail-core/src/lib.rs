@@ -32775,7 +32775,7 @@ mod body_read_again_tests {
 
         let source = core.get_body_for_compose(id).await.unwrap();
         assert_eq!(source.text_body.as_deref(), Some("Outer body."));
-        assert!(!source.html_body.unwrap().contains("Forwarded body."));
+        assert_eq!(source.html_body, None);
         let names: Vec<_> = source
             .attachments
             .iter()

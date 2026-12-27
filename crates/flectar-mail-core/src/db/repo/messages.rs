@@ -1675,18 +1675,33 @@ pub fn store_written_body(
     Ok(())
 }
 
+/// Whether the kept body of message `m` may have been read from the whole
+/// message. A draft keeps what was written here.
+pub(crate) const READ_WHOLE: &str = "(m.raw_path IS NOT NULL AND m.is_draft = 0)";
+
+/// The text and HTML of a kept body, from its columns and [`READ_WHOLE`].
+pub(crate) fn kept_body(row: &rusqlite::Row) -> rusqlite::Result<(Option<String>, Option<String>)> {
+    let (text, mut html): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
+    if row.get(2)? {
+        html = crate::mime::without_parsed_text(html, text.as_deref());
+    }
+    Ok((text, html))
+}
+
 /// What message `id`'s body was as written, when the body stored shows the
 /// messages it carries below that (#257).
 pub fn written_body(conn: &Connection, id: i64) -> Result<Option<crate::mime::WrittenBody>> {
     Ok(conn
         .query_row(
-            "SELECT text_body, html_body FROM written_bodies WHERE message_id = ?1",
+            &format!(
+                "SELECT w.text_body, w.html_body, {READ_WHOLE}
+                 FROM written_bodies w JOIN messages m ON m.id = w.message_id
+                 WHERE w.message_id = ?1"
+            ),
             [id],
             |row| {
-                Ok(crate::mime::WrittenBody {
-                    text: row.get(0)?,
-                    html: row.get(1)?,
-                })
+                let (text, html) = kept_body(row)?;
+                Ok(crate::mime::WrittenBody { text, html })
             },
         )
         .optional()?)
@@ -2397,7 +2412,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let automation_note = row.get::<_, String>("local_body_note")?;
     let from_name: Option<String> = row.get("from_name")?;
     let text_body: Option<String> = row.get("text_body")?;
-    let html_body: Option<String> = row.get("html_body")?;
+    let mut html_body: Option<String> = row.get("html_body")?;
+    if row.get("read_whole")? {
+        html_body = crate::mime::without_parsed_text(html_body, text_body.as_deref());
+    }
     let text_repair = super::text_readings::text_repair(
         row.get("text_repair")?,
         &[
@@ -2602,6 +2620,7 @@ fn detail_message_cols() -> String {
         AS sender_blocked,
     EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
         AS shows_messages_inside,
+    {READ_WHOLE} AS read_whole,
     {} AS text_repair",
         super::text_readings::STATE_COLUMN
     )
