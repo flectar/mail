@@ -391,24 +391,11 @@ fn list_key(control: bool, alt: bool, shift: bool, meta: bool) -> bool {
     control && shift && !alt && !meta
 }
 
-#[cfg(desktop)]
-thread_local! {
-    /// The digit printed on the key pressed last.
-    static DIGIT: Cell<Option<char>> = const { Cell::new(None) };
-}
-
-/// Takes note of the digit printed on a key before the window hears of the
-/// character it types.
-#[cfg(desktop)]
-pub(crate) fn note_digit(digit: Option<char>) {
-    DIGIT.set(digit);
-}
-
 /// Whether the key pressed last has 7, 8 or 9 printed on it. With Shift most
 /// keyboards type something else on those.
 #[cfg(desktop)]
 fn on_list_digit() -> bool {
-    matches!(DIGIT.get(), Some('7'..='9'))
+    matches!(crate::label_keys::digit_on_key(), Some('7'..='9'))
 }
 
 /// The digit in what it types is all a phone's system tells of a key.
@@ -1550,6 +1537,8 @@ mod tests {
     #[cfg(desktop)]
     #[test]
     fn send_and_archive_leaves_the_keys_of_lists_alone() {
+        use crate::label_keys::{forget_digit, note_printed};
+
         STATE.set(Some(state(defaults(&[]), Saved::new())));
         let press = Press {
             shift: true,
@@ -1562,7 +1551,10 @@ mod tests {
             (Some('9'), true),
             (None, false),
         ] {
-            note_digit(digit);
+            match digit {
+                Some(digit) => note_printed(digit),
+                None => forget_digit(),
+            }
             let expected = if refused {
                 Outcome::Refused("writing")
             } else {
@@ -1571,7 +1563,7 @@ mod tests {
             assert_eq!(check(SEND_AND_ARCHIVE, &press), expected, "{digit:?}");
             assert!(matches!(check("archive", &press), Outcome::Add(_)));
         }
-        note_digit(Some('7'));
+        note_printed('7');
         assert!(matches!(
             check(SEND_AND_ARCHIVE, &control("&")),
             Outcome::Add(_)
