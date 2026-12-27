@@ -1051,8 +1051,11 @@ sidebar's head, and the capsule comes after them. Under them the profile
 switcher is a pop-up button with a quiet fill. With tabs on, the strip starts
 beside the sidebar (`TabStripMetrics.beside-sidebar`), whose head then holds the
 window's buttons and the profile switcher, a capsule of glass as tall as the
-tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). While no
-sidebar shows, the column of destinations starts under that row. In every look
+tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). The switcher
+starts where the sidebar's rows do, or after the window's buttons. In a language
+whose "All accounts" is too long for that room it stands beside the sidebar
+instead, before the tabs. While no sidebar shows, the column of destinations
+starts under that row. In every look
 AppKit places a Mac's window buttons itself: the window has an empty toolbar,
 which puts them in the middle of a row 52 px tall (`WindowChrome.band-height`,
 `src/window_chrome/macos.rs`). The message list has its name over it, with the
