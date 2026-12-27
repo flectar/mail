@@ -1547,6 +1547,7 @@ pub(super) fn make_thread_rows(
                 to: message.to.clone().into(),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
+                draft: message.is_unsent_draft(),
                 // A body that couldn't be downloaded shows its preview.
                 body_pending: message.body_pending && message.body_failure.is_empty(),
                 selected: index == selected_index,
@@ -3116,6 +3117,26 @@ mod tests {
     }
 
     #[test]
+    fn a_card_says_draft_until_something_sends_it() {
+        let draft = |id| {
+            let mut draft = message(id);
+            draft.label = "DRAFT".into();
+            draft.is_outgoing = true;
+            draft
+        };
+        let mut sent = message(1);
+        sent.label = "SENT".into();
+        let mut scheduled = draft(3);
+        scheduled.send_at = Some(1);
+        let mut leaving = draft(4);
+        leaving.being_sent = true;
+        let messages = [sent, draft(2), scheduled, leaving];
+        let rows = make_thread_rows(&messages, 0, &HashMap::new(), &[]);
+        let drafts = rows.iter().map(|row| row.draft).collect::<Vec<_>>();
+        assert_eq!(drafts, [false, true, false, false]);
+    }
+
+    #[test]
     fn account_scopes_match_by_id_whatever_the_display_name() {
         let mut row = message(1);
         row.starred = true;
@@ -3159,6 +3180,7 @@ mod tests {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),

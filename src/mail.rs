@@ -107,6 +107,8 @@ pub struct MailMessage {
     /// Its send was tried and is tried again by itself, as after a sign-in
     /// the server refused: `send_error` says why it hasn't gone out yet.
     pub send_waiting: bool,
+    /// It is a draft on its way out, sent at once.
+    pub being_sent: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
     /// That time came with no reply.
@@ -227,6 +229,7 @@ impl MailMessage {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: email.to.to_owned(),
@@ -320,6 +323,11 @@ impl MailMessage {
     /// conversation.
     pub(crate) fn is_draft(&self) -> bool {
         self.label == "DRAFT"
+    }
+
+    /// Whether it is a draft that nothing sends yet.
+    pub(crate) fn is_unsent_draft(&self) -> bool {
+        self.is_draft() && self.send_at.is_none() && !self.being_sent
     }
 
     /// Makes it a row of Drafts, which lists a conversation for its drafts.
@@ -6230,6 +6238,7 @@ fn summary_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: thread.reply_reminder_at,
         reply_reminder_due: thread.reply_reminder_due,
         to: String::new(),
@@ -6368,6 +6377,7 @@ fn message_summary_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: message.reply_reminder_at,
         reply_reminder_due: message.reply_reminder_due,
         to: recipients_line(&message.to, &[]),
@@ -6550,6 +6560,7 @@ fn detail_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: row.reply_reminder_at,
         reply_reminder_due: row.reply_reminder_due,
         to: recipients_line(&message.to, &message.cc),
@@ -6644,6 +6655,7 @@ fn detail_to_message(
         detached: false,
     };
     let mut shown = with_send(shown, send);
+    shown.being_sent = message.is_draft && message.send_state.as_deref() == Some("queued");
     // Also of one sent at once, which isn't among the scheduled ones.
     shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
     shown

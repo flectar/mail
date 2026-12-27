@@ -17641,6 +17641,11 @@ msgstr ""
 msgid "You"
 msgstr ""
 
+#. On the card of a message that was written and not sent.
+#: ui/views/mail-reading-pane.slint
+msgid "Draft"
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Show who it was sent to"
 msgstr ""

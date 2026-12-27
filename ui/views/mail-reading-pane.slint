@@ -5,6 +5,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, MessagePerson, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
+import { Badge } from "../components/badge.slint";
 import { Button } from "../components/button.slint";
 import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -773,6 +774,7 @@ component ThreadMessageHeader inherits Rectangle {
     // The open message's details, which its header shows when clicked.
     in property <MessageDetails> details;
     in property <bool> outgoing: false;
+    in property <bool> draft: false;
     in property <bool> unread: false;
     in property <bool> body-pending: false;
     in property <bool> selected: false;
@@ -788,6 +790,9 @@ component ThreadMessageHeader inherits Rectangle {
     // The pane positions every header from these, so it supplies them.
     in property <length> sender-height: 23px;
     in property <length> detail-height: 24px;
+    // The room a draft's mark takes.
+    in property <length> draft-mark-width: 0px;
+    in property <length> draft-mark-text-height: 0px;
     // Open below its header while another message is the one the reader
     // acts on. It looks open, and a click makes it that one.
     in property <bool> expanded: false;
@@ -817,6 +822,7 @@ component ThreadMessageHeader inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.thread-interactive || root.selected;
     accessible-label: @tr("Message from {}", root.outgoing ? @tr("You") : root.sender)
+        + (root.draft ? ", " + @tr("Draft") : "")
         + (root.body-pending ? ", " + @tr("Loading message…") : root.preview == "" ? "" : ", " + root.preview);
     accessible-description: root.selected ? @tr("Show who it was sent to") : "";
     accessible-action-default => { root.activate(); }
@@ -909,8 +915,20 @@ component ThreadMessageHeader inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
     }
-    detail-line := Text {
+    // It leads the line under the name, which has room for it at every width.
+    if root.draft : Badge {
         x: root.content-x;
+        y: detail-line.y + (detail-line.height - self.height) / 2;
+        width: root.draft-mark-width;
+        // As tall as a badge is, or as larger text needs.
+        height: max(self.min-width, root.draft-mark-text-height);
+        // The card says it.
+        accessible-role: none;
+        text: @tr("Draft");
+        tone: "word";
+    }
+    detail-line := Text {
+        x: root.content-x + (root.draft ? root.draft-mark-width + 8px : 0px);
         y: sender-label.y + sender-label.height + 1px;
         // The open message leaves room for the chevron of its details.
         width: root.selected
@@ -1466,6 +1484,8 @@ export component MailReadingPane inherits FocusScope {
     }
     thread-sender-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 700; }
     thread-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
+    // On the card of a message that was written and not sent.
+    draft-mark-probe := Badge { visible: false; text: @tr("Draft"); }
     attachment-heading-probe := Text { visible: false; text: "Ag"; font-weight: 600; }
     attachment-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 600; }
     attachment-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
@@ -2824,6 +2844,9 @@ export component MailReadingPane inherits FocusScope {
                                                 secondary-text: root.secondary-text;
                                                 sender-height: root.thread-sender-height;
                                                 detail-height: root.thread-detail-height;
+                                                draft: row.draft;
+                                                draft-mark-width: draft-mark-probe.preferred-width;
+                                                draft-mark-text-height: attachment-detail-probe.preferred-height;
                                                 open => { root.select_thread_message(row.index); }
                                                 collapse => { OpenMessages.collapse(row.index); }
                                                 copy-text(text) => { root.copy-to-clipboard(text); }

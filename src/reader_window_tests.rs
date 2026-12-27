@@ -1659,6 +1659,40 @@ fn an_unsent_reply_leaves_its_conversation_to_the_mail() {
     assert_eq!(source.message_id, 1);
 }
 
+/// The cards of a conversation's drafts say so, but for one that is on its way
+/// out or scheduled.
+#[test]
+fn a_draft_that_goes_out_is_no_longer_marked() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let marked = || {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_conversation(&row, None))
+            .unwrap();
+        loaded
+            .messages
+            .iter()
+            .filter(|message| message.is_unsent_draft())
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked(), [3, 4]);
+    let send = flectar_mail_core::models::QueueSendArgs {
+        draft_id: 4,
+        send_at: None,
+        remind_at: None,
+    };
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().queue_send(send))
+        .unwrap();
+    assert_eq!(marked(), [3]);
+    schedule(&inbox, 3, 2);
+    assert_eq!(marked(), [0; 0]);
+}
+
 /// Trash opens a conversation on the draft that was thrown away, as that is
 /// what it lists there. Elsewhere the mail opens.
 #[test]

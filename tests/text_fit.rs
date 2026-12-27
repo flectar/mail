@@ -472,6 +472,34 @@ fn show_profile_menu(app: &AppWindow) {
     menu.set_entries(model(entries));
 }
 
+/// The open conversation: a message, and the user's own after it.
+fn thread_messages() -> [ThreadMessageRow; 2] {
+    [
+        ThreadMessageRow {
+            index: 0,
+            sender: "Jamie Rivera".into(),
+            address: "jamie.rivera@example.com".into(),
+            initials: "JR".into(),
+            preview: "Here are the notes from today.".into(),
+            time: "Oct 18".into(),
+            to: "Alex Morgan".into(),
+            ..Default::default()
+        },
+        ThreadMessageRow {
+            index: 1,
+            sender: "Alex Morgan".into(),
+            address: "alex.morgan@example.com".into(),
+            initials: "AM".into(),
+            preview: "Thanks, I added two questions.".into(),
+            time: "9:41 AM".into(),
+            to: "Jamie Rivera".into(),
+            outgoing: true,
+            selected: true,
+            ..Default::default()
+        },
+    ]
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
@@ -562,30 +590,7 @@ fn apply_fixture(app: &AppWindow) {
         reply_to: model(vec!["Support Team <support@example.org>".into()]),
         ..Default::default()
     });
-    reader.set_thread_messages(model(vec![
-        ThreadMessageRow {
-            index: 0,
-            sender: "Jamie Rivera".into(),
-            address: "jamie.rivera@example.com".into(),
-            initials: "JR".into(),
-            preview: "Here are the notes from today.".into(),
-            time: "Oct 18".into(),
-            to: "Alex Morgan".into(),
-            ..Default::default()
-        },
-        ThreadMessageRow {
-            index: 1,
-            sender: "Alex Morgan".into(),
-            address: "alex.morgan@example.com".into(),
-            initials: "AM".into(),
-            preview: "Thanks, I added two questions.".into(),
-            time: "9:41 AM".into(),
-            to: "Jamie Rivera".into(),
-            outgoing: true,
-            selected: true,
-            ..Default::default()
-        },
-    ]));
+    reader.set_thread_messages(model(thread_messages().into()));
     let labels: Vec<MailLabelRow> = [("Travel", "#22a06b"), ("Receipts", "#8b5cf6")]
         .into_iter()
         .enumerate()
@@ -849,6 +854,8 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(thread_messages().into()));
     let reply = app.global::<QuickReply>();
     reply.set_offered(false);
     reply.set_continues(false);
@@ -1183,6 +1190,26 @@ fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
     }
 }
 
+/// Opens the conversation's first message, with the second one a draft.
+fn show_unsent_reply(app: &AppWindow) {
+    // The phone shows the message on a page of its own.
+    app.global::<TabsUi>().set_shown_conversation(true);
+    app.global::<TabsUi>().set_shown(1);
+    let [mut answered, mut draft] = thread_messages();
+    (answered.selected, draft.selected) = (true, false);
+    draft.draft = true;
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(vec![answered, draft]));
+    slint::platform::update_timers_and_animations();
+}
+
+/// What a screen reader says of that draft's card.
+fn unsent_reply() -> String {
+    let from = translate("Message from {}").replace("{}", &translate("You"));
+    let draft = translate("Draft");
+    format!("{from}, {draft}, Thanks, I added two questions.")
+}
+
 fn states() -> Vec<State> {
     let mut states = vec![
         state("mail", |_| {}),
@@ -1242,6 +1269,18 @@ fn states() -> Vec<State> {
                 reply.set_draft("Thanks, see you on Friday.".into());
             })
         },
+        // The mark of a draft, beside its text and on the open one.
+        state("mail with an unsent reply", |app| {
+            show_unsent_reply(app);
+            press_labelled(app, &unsent_reply());
+        }),
+        state("mail with its draft open", |app| {
+            show_unsent_reply(app);
+            let mut rows = thread_messages();
+            rows[1].draft = true;
+            app.global::<ReaderUi>()
+                .set_thread_messages(model(rows.into()));
+        }),
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

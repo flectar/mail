@@ -1547,7 +1547,8 @@ doesn't open offline.
 A conversation with a reply you haven't sent opens on its newest message that
 isn't a draft, so Archive, Star and Reply act on that one. From **Drafts** it
 opens on the draft, from **Trash** on its last message, and a scheduled reply
-opens as other messages do.
+opens like one you sent. The card of a draft in a conversation says
+**Draft**.
 
 **Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
 opens. A draft you keep in another folder stays there until you save it. **Move
