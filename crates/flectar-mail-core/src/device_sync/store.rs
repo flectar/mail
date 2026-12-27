@@ -1287,6 +1287,44 @@ mod tests {
 
     /// The server gives the last version of each record, so a number missing
     /// between two changes was that of a version this device never sees.
+    /// Both devices are new to a preference. On one of them somebody chose,
+    /// the other one's app was closed all the while and only updated.
+    #[test]
+    fn a_chosen_preference_wins_over_the_default_of_a_device_that_updated() {
+        let id = [4u8; 16];
+        let reply = |value: bool| Entry {
+            collection: "pref".into(),
+            schema: 1,
+            body: json!({"key": "replyUnderMessage", "value": value}),
+        };
+        for (here, there, there_ms, joined) in [
+            (false, true, 20, true),
+            (false, true, u64::MAX >> 8, true),
+            (true, false, 20, true),
+            (true, false, u64::MAX >> 8, true),
+            (false, false, 20, false),
+        ] {
+            let conn = testutil::conn();
+            create_row(&conn, "https://sync.test", &[], false, 1).unwrap();
+            let clock = Arc::new(Clock::new([7; 16], None));
+            // The first run looks for changes before it pulls.
+            let local = BTreeMap::from([(id, reply(here))]);
+            assert_eq!(track(&conn, &local, &clock).unwrap(), 1);
+            let row = load_row(&conn).unwrap().unwrap();
+            let mut run = RunStore::load(&conn, &row, clock).unwrap();
+            let change = Remote {
+                record_id: id,
+                seq: 1,
+                stamp: stamp(there_ms, 8),
+                content: Content::Entry(reply(there)),
+            };
+            run.apply(&[change], 1).unwrap();
+            let case = format!("{here} {there} {there_ms}");
+            assert_eq!(run.incoming[&id].next, Some(reply(joined)), "{case}");
+            assert_eq!(run.outbox.contains_key(&id), joined != there, "{case}");
+        }
+    }
+
     #[test]
     fn a_deleted_send_has_its_last_version_unless_one_was_missed() {
         let id = [4u8; 16];
