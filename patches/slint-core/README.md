@@ -108,10 +108,14 @@ Slint 1.19 shows an interface from left to right only
 ([Slint #2294](https://github.com/slint-ui/slint/issues/2294)). For Arabic an
 application has to place everything by hand a second time.
 
+It puts a value into a translated text as it is. An Arabic name in an English
+sentence then changes places with a number or a bracket next to it, and so does
+an English name in an Arabic one.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-six patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-seven patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -448,6 +452,20 @@ cursor also shows there at the end of a line that is full, and at the edge where
 text goes on beyond its input. The winit backend's
 `0060-accessibility-from-right-to-left.patch` goes together with it.
 
+`0061-values-of-translated-texts.patch` puts the marks of
+[Unicode's bidirectional algorithm](https://www.unicode.org/reports/tr9/) around
+each value of `@tr` that has letters from right to left, as
+[MessageFormat 2](https://www.unicode.org/reports/tr35/tr35-messageFormat.html#default-bidi-strategy)
+does. In an interface from right to left it does so for every value with letters.
+A value of digits, such as a number or a time, never gets any. So an English
+sentence has none until an Arabic name is in it. An Arabic sentence that starts
+with an English name gets the mark that has it start on the right. `isolate()`,
+`follow_interface()` and `format_translation()` are public for lines that the
+application puts together itself, also on a thread without a window.
+`set_count_digits()` gives the counts in `@tr` the digits of the language, such
+as those of most Arabic countries. What the application writes itself calls
+`track_translations()`, so that it's written again in another language.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -483,8 +501,9 @@ selection beside its own letter, pastes a line without its line break, asks the
 font for emoji first for an emoji, glides after a touchpad as other apps do (the
 times of patch 0032 can go before that, once a release has slint#15678 and its
 winit backend passes the time, which master doesn't yet, and GTK's measure and
-glide with slint#15680, though KDE's glide isn't in either) and shows an
-interface from right to left, remove the vendored crate, this directory, the
-three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
-Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+glide with slint#15680, though KDE's glide isn't in either), shows an interface
+from right to left and keeps the values of a translated text apart from its
+words, remove the vendored crate, this directory, the three manifest patches,
+the root workspace exclusion, the `.gitattributes` entry, the verifier, its CI
+step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three
+lockfiles and `packaging/flatpak/cargo-sources.json`.
