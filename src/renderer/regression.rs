@@ -3365,6 +3365,26 @@ fn giving_up_the_gpu_through_one_renderer_repaints_the_others() {
 }
 
 #[test]
+fn a_message_that_opened_before_the_gpu_was_ready_stays_with_the_cpu() {
+    let mut r = GpuEmailRenderer::default();
+    assert!(!r.stays_on_cpu(false), "nothing to paint");
+    let open = |r: &mut GpuEmailRenderer| {
+        let prepared = r.prepare_email_html(BODY, false).unwrap();
+        r.set_email(prepared);
+    };
+    open(&mut r);
+    assert!(r.stays_on_cpu(false));
+    assert!(r.stays_on_cpu(true), "it is being read");
+    r.set_zoom(1.5);
+    assert!(r.stays_on_cpu(true));
+
+    open(&mut r);
+    assert!(!r.stays_on_cpu(true), "the next one is the GPU's");
+    r.refuse_gpu();
+    assert!(r.stays_on_cpu(true), "unless it can't paint it");
+}
+
+#[test]
 fn suspending_through_one_renderer_stops_every_renderer() {
     let backend = Rc::default();
     let mut first = sharing(&backend, &long_message());

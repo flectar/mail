@@ -243,6 +243,13 @@ pub struct PaintBackend {
     renderer: Option<vello::Renderer>,
     #[cfg(feature = "gpu-renderer")]
     gpu_context: Option<(wgpu::Device, wgpu::Queue)>,
+    /// `renderer` is being built, for this device or one that is gone. There
+    /// is one build at a time.
+    #[cfg(feature = "gpu-renderer")]
+    gpu_building: bool,
+    /// Why `renderer` could not be built for this device.
+    #[cfg(feature = "gpu-renderer")]
+    gpu_error: Option<String>,
     #[cfg(feature = "gpu-renderer")]
     scene: vello::Scene,
     #[cfg(all(test, feature = "gpu-renderer"))]
@@ -273,6 +280,31 @@ impl PaintBackend {
                 active_device == device && active_queue == queue
             })
     }
+}
+
+/// A device that `build_vello` is called for.
+#[cfg(feature = "gpu-renderer")]
+pub struct GpuBuild {
+    pub device: wgpu::Device,
+    generation: u64,
+}
+
+/// Build Vello's pipelines, which takes from a few hundred milliseconds to
+/// several seconds, by the graphics driver.
+#[cfg(feature = "gpu-renderer")]
+pub fn build_vello(device: &wgpu::Device) -> Result<vello::Renderer, String> {
+    vello::Renderer::new(
+        device,
+        vello::RendererOptions {
+            use_cpu: false,
+            // Area AA is the lowest-memory Vello pipeline and is
+            // sufficient for email text and vector decoration.
+            antialiasing_support: vello::AaSupport::area_only(),
+            num_init_threads: NonZeroUsize::new(1),
+            pipeline_cache: None,
+        },
+    )
+    .map_err(|error| format!("could not initialize Vello GPU renderer: {error:?}"))
 }
 
 /// How much of what is missing one call paints on the CPU.
@@ -361,6 +393,10 @@ pub struct GpuEmailRenderer {
     shown_tiles: Vec<u32>,
     /// Height of `tiles` in document pixels, a whole number of device pixels.
     tile_height: f32,
+    /// The document that opened before the GPU could paint. It stays with the
+    /// CPU, so that its letters don't change while they are read.
+    #[cfg(any(feature = "gpu-renderer", test))]
+    opened_on_cpu: Option<usize>,
     /// The document the GPU couldn't paint, until its zoom is chosen anew.
     #[cfg(any(feature = "gpu-renderer", test))]
     gpu_refused: Option<usize>,
@@ -433,6 +469,8 @@ impl GpuEmailRenderer {
             shown_tiles: Vec::new(),
             tile_height: CPU_TILE_ROWS as f32,
             #[cfg(any(feature = "gpu-renderer", test))]
+            opened_on_cpu: None,
+            #[cfg(any(feature = "gpu-renderer", test))]
             gpu_refused: None,
             pointer_down: false,
             last_pointer_down: None,
@@ -481,6 +519,27 @@ impl GpuEmailRenderer {
         self.email.as_ref().is_some_and(|email| {
             email.node_count > MAX_GPU_EMAIL_NODES || self.gpu_refused == Some(email.document.id())
         })
+    }
+
+    /// Whether the CPU paints the message, from when it opened until another
+    /// one does or the device goes. `ready` tells whether the GPU can paint.
+    #[cfg(any(feature = "gpu-renderer", test))]
+    fn stays_on_cpu(&mut self, ready: bool) -> bool {
+        let Some(id) = self.email.as_ref().map(|email| email.document.id()) else {
+            return false;
+        };
+        if !ready {
+            self.opened_on_cpu = Some(id);
+        }
+        self.opened_on_cpu == Some(id) || self.prefers_software_rendering()
+    }
+
+    /// Whether the CPU paints the message in GPU mode: one that is too complex
+    /// for the GPU, or that opened before the GPU could paint.
+    #[cfg(feature = "gpu-renderer")]
+    pub fn paints_on_cpu(&mut self) -> bool {
+        let ready = self.backend.borrow().renderer.is_some();
+        self.stays_on_cpu(ready)
     }
 
     #[cfg(any(feature = "gpu-renderer", test))]
@@ -802,39 +861,73 @@ impl GpuEmailRenderer {
         self.backend.borrow().shares_gpu(device, queue)
     }
 
+    /// Paint on Slint's device from now on, once `renderer` is built for it.
+    /// What belongs to another device goes.
     #[cfg(feature = "gpu-renderer")]
-    pub fn initialize_gpu(
+    pub fn use_gpu(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.shares_gpu(device, queue) {
+            return;
+        }
+        if self.backend.borrow().gpu_context.is_some() {
+            self.teardown_gpu();
+        }
+        self.backend.borrow_mut().gpu_context = Some((device.clone(), queue.clone()));
+    }
+
+    #[cfg(feature = "gpu-renderer")]
+    fn initialize_gpu(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(), String> {
-        let replaced = {
-            let backend = self.backend.borrow();
-            backend.gpu_context.is_some() && !backend.shares_gpu(device, queue)
-        };
-        if replaced {
-            self.teardown_gpu();
-        }
+        self.use_gpu(device, queue);
         let mut backend = self.backend.borrow_mut();
         if backend.renderer.is_none() {
-            backend.renderer = Some(
-                vello::Renderer::new(
-                    device,
-                    vello::RendererOptions {
-                        use_cpu: false,
-                        // Area AA is the lowest-memory Vello pipeline and is
-                        // sufficient for email text and vector decoration.
-                        antialiasing_support: vello::AaSupport::area_only(),
-                        num_init_threads: NonZeroUsize::new(1),
-                        pipeline_cache: None,
-                    },
-                )
-                .map_err(|error| format!("could not initialize Vello GPU renderer: {error:?}"))?,
-            );
-            backend.gpu_context = Some((device.clone(), queue.clone()));
+            backend.renderer = Some(build_vello(device)?);
         }
-
         Ok(())
+    }
+
+    /// What `build_vello` is to be called for, unless it was already or is
+    /// still building. `finish_gpu_build` takes the result.
+    #[cfg(feature = "gpu-renderer")]
+    pub fn begin_gpu_build(&mut self) -> Option<GpuBuild> {
+        let mut backend = self.backend.borrow_mut();
+        if backend.gpu_building || backend.renderer.is_some() || backend.gpu_error.is_some() {
+            return None;
+        }
+        let (device, _) = backend.gpu_context.clone()?;
+        backend.gpu_building = true;
+        Some(GpuBuild {
+            device,
+            generation: backend.device_generation,
+        })
+    }
+
+    /// Returns whether the build was for the device in use. The result of one
+    /// for a device that is gone is dropped.
+    #[cfg(feature = "gpu-renderer")]
+    pub fn finish_gpu_build(
+        &mut self,
+        build: GpuBuild,
+        built: Result<vello::Renderer, String>,
+    ) -> bool {
+        let mut backend = self.backend.borrow_mut();
+        backend.gpu_building = false;
+        if backend.device_generation != build.generation || backend.gpu_context.is_none() {
+            return false;
+        }
+        match built {
+            Ok(renderer) => backend.renderer = Some(renderer),
+            Err(error) => backend.gpu_error = Some(error),
+        }
+        true
+    }
+
+    /// Why the GPU paints no messages on this device.
+    #[cfg(feature = "gpu-renderer")]
+    pub fn gpu_error(&self) -> Option<String> {
+        self.backend.borrow().gpu_error.clone()
     }
 
     /// Drop resources tied to Slint's WGPU device. The next frame will build
@@ -851,10 +944,12 @@ impl GpuEmailRenderer {
             }
             backend.renderer = None;
             backend.gpu_context = None;
+            backend.gpu_error = None;
             backend.scene = vello::Scene::new();
             backend.device_generation += 1;
             self.tiles_generation = backend.device_generation;
         }
+        self.opened_on_cpu = None;
         self.forget_device_tiles();
     }
 

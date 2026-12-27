@@ -8,9 +8,9 @@
 //! Two things end that:
 //!
 //! - A guard file exists from before the driver is first called until a frame
-//!   of the window is on screen. A launch that finds it knows that the last
-//!   GPU start did not finish, and puts the choice back to CPU
-//!   (`renderer_preferences::recover`).
+//!   of the window is on screen and the painter for messages is built. A
+//!   launch that finds it knows that the last GPU start did not finish, and
+//!   puts the choice back to CPU (`renderer_preferences::recover`).
 //! - A watchdog thread restarts the app in CPU mode when a call into the
 //!   driver has not returned in time. The UI thread, stuck in that call,
 //!   cannot do it.
@@ -27,8 +27,13 @@
 //! 2. Creating the window's component looks for one again.
 //! 3. Showing the window only asks for it. The event loop creates the native
 //!    window on its next turn, and the device with it (`showing`, `beat`).
-//! 4. The first frame builds the pipelines, draws and presents (`frame`,
-//!    `presented`).
+//! 4. The first frame builds the window's pipelines, draws and presents
+//!    (`frame`, `presented`).
+//!
+//! The pipelines that paint messages are built after that, on a thread of
+//! their own (`gpu_build`). The window works without them, so the watchdog
+//! only notes when that takes too long. The guard file then stays as the app
+//! ends, and the next launch doesn't try that driver again.
 //!
 //! The window is shown more than once. Closed to the background it is
 //! destroyed, and showing it again starts from the third point, so each
@@ -60,6 +65,14 @@ struct State {
     /// A start is under way, with its guard file: the driver was called and
     /// no frame of the window it is showing has been presented yet.
     unfinished: bool,
+    /// How many builds of the painter for messages are inside the driver.
+    builds: usize,
+    /// How long they have been there, as the watchdog counts it.
+    build_waited: Duration,
+    /// That was longer than any driver takes that returns at all.
+    build_stuck: bool,
+    /// The guard file was written, and not yet removed.
+    guarded: bool,
     /// The start did not finish and never will: its guard file stays.
     failed: bool,
     /// Counts the calls into the driver that were watched.
@@ -169,6 +182,36 @@ pub(crate) fn abandoned() {
     STARTS.finish();
 }
 
+/// The painter for messages is about to be built, until what this returns is
+/// dropped.
+#[cfg_attr(not(feature = "gpu-renderer"), allow(dead_code))]
+pub(crate) fn building() -> Building {
+    STARTS.building();
+    Building(())
+}
+
+pub(crate) struct Building(());
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        STARTS.built();
+    }
+}
+
+/// The app ends in order, and takes its guard file with it. The system may end
+/// the process right after this, without a [`Session`] being dropped.
+pub(crate) fn ended() {
+    STARTS.end(false);
+}
+
+/// The app has ended in order and only the process is left. While a build is
+/// inside the driver, a usual exit would unload the driver under it.
+pub(crate) fn end_during_build() {
+    if STARTS.state().builds > 0 {
+        end_process(0);
+    }
+}
+
 /// The graphics stack refused to show the window, or left it blank. Ends the
 /// app in order: `run` returns the error, and a CPU process takes over for
 /// this run.
@@ -194,6 +237,10 @@ impl Starts {
             state: Mutex::new(State {
                 guard: None,
                 unfinished: false,
+                builds: 0,
+                build_waited: Duration::ZERO,
+                build_stuck: false,
+                guarded: false,
                 failed: false,
                 call: 0,
                 watched: None,
@@ -217,16 +264,30 @@ impl Starts {
     /// has a start to guard.
     fn begin(&self) -> Option<u64> {
         let mut state = self.state();
-        let path = state.guard.clone()?;
-        if !state.unfinished {
-            // Without its file the start is still timed.
-            if let Err(error) = write_guard(&path) {
-                eprintln!("could not guard the GPU start: {error}");
-            }
-            state.unfinished = true;
-            self.unfinished.store(true, Ordering::Relaxed);
-        }
+        state.guard.as_ref()?;
+        put_guard(&mut state);
+        state.unfinished = true;
+        self.unfinished.store(true, Ordering::Relaxed);
         Some(self.watch(&mut state))
+    }
+
+    fn building(&self) {
+        let mut state = self.state();
+        put_guard(&mut state);
+        if state.builds == 0 {
+            state.build_waited = Duration::ZERO;
+        }
+        state.builds += 1;
+        self.wake.notify_all();
+    }
+
+    fn built(&self) {
+        let mut state = self.state();
+        state.builds -= 1;
+        if state.builds == 0 {
+            state.build_stuck = false;
+        }
+        remove_guard(&mut state);
     }
 
     fn returned(&self) {
@@ -256,7 +317,16 @@ impl Starts {
     fn finish(&self) {
         let mut state = self.state();
         state.watched = None;
-        self.remove_guard(&mut state);
+        self.over(&mut state);
+        remove_guard(&mut state);
+    }
+
+    /// A failed start is never over.
+    fn over(&self, state: &mut State) {
+        if !state.failed {
+            state.unfinished = false;
+            self.unfinished.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Returns whether this process draws with the GPU, and so has a start
@@ -275,7 +345,14 @@ impl Starts {
         let mut state = self.state();
         state.watched = None;
         state.failed |= panicking && state.unfinished;
-        self.remove_guard(&mut state);
+        self.over(&mut state);
+        // A build that is still under way did not end the app. One that never
+        // returns keeps the file.
+        if !state.build_stuck {
+            let builds = std::mem::take(&mut state.builds);
+            remove_guard(&mut state);
+            state.builds = builds;
+        }
         state.guard = None;
     }
 
@@ -290,44 +367,65 @@ impl Starts {
     /// which fails the start. Run by the watchdog thread.
     fn overdue(&self, limit: Duration, tick: Duration) {
         let mut state = self.state();
+        let mut call = None;
+        let mut waited = Duration::ZERO;
         loop {
-            let Some(call) = state.watched else {
+            if state.watched != call {
+                call = state.watched;
+                waited = Duration::ZERO;
+            }
+            if call.is_none() && (state.builds == 0 || state.build_stuck) {
                 state = self
                     .wake
                     .wait(state)
                     .unwrap_or_else(PoisonError::into_inner);
                 continue;
-            };
-            let mut waited = Duration::ZERO;
-            while state.watched == Some(call) {
-                let started = Instant::now();
-                state = self
-                    .wake
-                    .wait_timeout(state, tick)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
-                waited += counted(started.elapsed(), tick);
-                if state.watched == Some(call) && waited >= limit {
-                    // The guard stays: the CPU process keeps GPU mode off.
-                    state.failed = true;
-                    return;
-                }
+            }
+            let started = Instant::now();
+            state = self
+                .wake
+                .wait_timeout(state, tick)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            let passed = counted(started.elapsed(), tick);
+            waited += passed;
+            if call.is_some() && state.watched == call && waited >= limit {
+                // The guard stays: the CPU process keeps GPU mode off.
+                state.failed = true;
+                return;
+            }
+            if state.builds > 0 {
+                state.build_waited += passed;
+                state.build_stuck = state.build_waited >= limit;
             }
         }
     }
+}
 
-    /// A failed start keeps its guard file, whatever comes after.
-    fn remove_guard(&self, state: &mut State) {
-        if state.failed || !std::mem::take(&mut state.unfinished) {
-            return;
+/// Without its file a start is still timed.
+fn put_guard(state: &mut State) {
+    if let Some(path) = &state.guard
+        && !state.guarded
+    {
+        if let Err(error) = write_guard(path) {
+            eprintln!("could not guard the GPU start: {error}");
         }
-        self.unfinished.store(false, Ordering::Relaxed);
-        if let Some(path) = &state.guard
-            && let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("could not remove the GPU start guard: {error}");
-        }
+        state.guarded = true;
+    }
+}
+
+/// The guard file goes once the start is over and nothing is being built. A
+/// failed start keeps it, whatever comes after.
+fn remove_guard(state: &mut State) {
+    if state.failed || state.unfinished || state.builds > 0 {
+        return;
+    }
+    if let Some(path) = &state.guard
+        && std::mem::take(&mut state.guarded)
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("could not remove the GPU start guard: {error}");
     }
 }
 
@@ -364,25 +462,25 @@ fn give_up() -> ! {
     if let Err(error) = crate::renderer_preferences::restart_cpu(&error) {
         eprintln!("could not restart in CPU / Low Memory mode: {error}");
     }
-    end_process()
+    end_process(1)
 }
 
 /// An orderly exit waits for the stuck thread and unloads the driver it is
 /// in, and could hang as well.
 #[cfg(target_os = "windows")]
-fn end_process() -> ! {
+fn end_process(code: u8) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     // SAFETY: ends this process; nothing of it runs afterwards.
-    unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    unsafe { TerminateProcess(GetCurrentProcess(), code.into()) };
     loop {
         std::thread::park();
     }
 }
 
 #[cfg(unix)]
-fn end_process() -> ! {
+fn end_process(code: u8) -> ! {
     // SAFETY: ends this process; nothing of it runs afterwards.
-    unsafe { libc::_exit(1) }
+    unsafe { libc::_exit(code.into()) }
 }
 
 /// Written through to the disk before the driver is called, as far as the
@@ -437,6 +535,87 @@ mod tests {
         assert!(path.exists());
         starts.finish();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_guard_file_stays_until_the_painter_for_messages_is_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = guard_path(dir.path());
+        let starts = starts(&path);
+        starts.begin();
+        starts.frame();
+        starts.building();
+        starts.finish();
+        assert!(path.exists(), "the driver can still end the process");
+        // The window works, so nothing times the build or waits for it.
+        assert_eq!(starts.state().watched, None);
+        assert!(!starts.frame());
+
+        // Hidden and shown again meanwhile: that start is guarded as well.
+        starts.begin();
+        starts.built();
+        assert!(path.exists());
+        starts.finish();
+        assert!(!path.exists());
+
+        // One that begins later writes the file again.
+        starts.building();
+        assert!(path.exists());
+        starts.built();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_app_that_ends_during_a_build_takes_its_guard_file_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = guard_path(dir.path());
+        for panicking in [false, true] {
+            let starts = starts(&path);
+            starts.begin();
+            starts.building();
+            starts.finish();
+            starts.end(panicking);
+            assert!(!path.exists());
+            assert_eq!(starts.state().builds, 1, "the process ends at once");
+            starts.built();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn a_build_that_never_returns_keeps_the_guard_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = guard_path(dir.path());
+        let starts = starts(&path);
+        let (limit, tick) = (Duration::from_millis(60), Duration::from_millis(10));
+        std::thread::scope(|scope| {
+            let watchdog = scope.spawn(|| starts.overdue(limit, tick));
+            let stuck = || {
+                while !starts.state().build_stuck {
+                    std::thread::sleep(tick);
+                }
+            };
+            starts.begin();
+            starts.building();
+            starts.finish();
+            stuck();
+            assert!(!starts.state().failed, "the window works, so the app stays");
+
+            // It was only slow.
+            starts.built();
+            assert!(!path.exists());
+
+            starts.building();
+            assert!(!starts.state().build_stuck);
+            stuck();
+            starts.end(false);
+            assert!(path.exists());
+
+            // Ends the watchdog of this test.
+            starts.guard(path.clone());
+            starts.begin();
+            watchdog.join().unwrap();
+        });
     }
 
     #[test]
