@@ -1466,7 +1466,8 @@ mod switch {
                 let switching: Vec<_> = repo::caldav::account_connections(conn, 1)?
                     .into_iter()
                     .filter(|connection| {
-                        calendars::syncs_the_same(connection, &offer.base_url, &logins)
+                        calendars::syncs_the_same(conn, connection, &offer.base_url, &logins)
+                            .unwrap()
                     })
                     .collect();
                 assert_eq!(switching.len(), 1, "{offer:?}");

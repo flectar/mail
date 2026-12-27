@@ -1285,7 +1285,9 @@ that row lists the account's calendars on the server. Choose which ones sync,
 which one new events go to and the color each shows in, or create, rename and
 delete them. A calendar's color and the default chosen on another device
 follow here. An account that already syncs its calendars over CalDAV from the
-same server, signed in as the same user, keeps doing so until you choose
+same server, signed in as the same user (by the account's login name or
+address, or with a user name of its own on a server that schedules for that
+address), keeps doing so until you choose
 **Switch to JMAP** on that server's row. That moves its events over as the
 same events, so their reminders don't come again, and keeps the colors, hidden
 calendars and default you chose. A CalDAV server signed in as someone else,
