@@ -2,7 +2,9 @@
 //! (#1807), through the toolbar, which is one stop with arrow keys inside, and
 //! back to where it was as the email templates or the addresses to send from
 //! close.
-use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::accessibility::{
+    AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
+};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
@@ -168,10 +170,19 @@ impl Writing {
         self.settle();
     }
 
-    /// Chooses an entry of the open menu.
+    /// Chooses an entry of the open menu or picker. Its text has the same name
+    /// and can't be pressed itself.
     fn choose(&self, name: &str) {
-        self.find(name)
-            .accessible_action(&AccessibilityAction::Default);
+        let mut entry = self.find(name);
+        while !entry
+            .supported_accessibility_actions()
+            .contains(SupportedAccessibilityAction::Default)
+        {
+            entry = entry
+                .parent_item(ParentItemTraversalMode::StopAtPopups)
+                .unwrap_or_else(|| panic!("{name:?} can't be chosen"));
+        }
+        entry.accessible_action(&AccessibilityAction::Default);
         self.settle();
     }
 }
