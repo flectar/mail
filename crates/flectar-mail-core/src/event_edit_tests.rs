@@ -3678,6 +3678,7 @@ fn calendar_of(kind: CalendarConnectionKind) -> Calendar {
         url: "https://calendar.example/cal/owner/work/".into(),
         display_name: None,
         color: None,
+        color_here: false,
         read_only: false,
         shared_in: false,
         plain_events_only: false,

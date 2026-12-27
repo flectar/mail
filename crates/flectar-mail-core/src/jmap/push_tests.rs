@@ -6,6 +6,7 @@ use crate::models::{
     AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings, MailProtocol, Provider,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -14,6 +15,8 @@ use tokio::sync::mpsc;
 enum Next {
     Send(String),
     End,
+    /// Ends the connection in the middle of a chunk.
+    Break,
 }
 
 /// A stand-in JMAP server. Each GET of its event source stays open and
@@ -26,6 +29,13 @@ struct Server {
     next: mpsc::UnboundedSender<Next>,
     /// Each time the client left an event source.
     left: mpsc::UnboundedReceiver<()>,
+    /// What it answers any GET with instead, if anything. Nothing at all in
+    /// it ends the connection.
+    instead: Arc<Mutex<Option<&'static str>>>,
+    /// How many GETs it answered that way.
+    turned_away: Arc<AtomicUsize>,
+    /// Whether an event source comes in chunks, whose end can be missing.
+    chunked: Arc<AtomicBool>,
 }
 
 /// A Session for me@example.test, whose own account is "a1", which also
@@ -94,6 +104,11 @@ async fn server() -> Server {
     // One event source sends at a time, as a hub holds one.
     let nexts = Arc::new(tokio::sync::Mutex::new(nexts));
     let session = session(&origin).to_string();
+    let instead = Arc::new(Mutex::new(None::<&'static str>));
+    let turned_away = Arc::new(AtomicUsize::new(0));
+    let chunked = Arc::new(AtomicBool::new(false));
+    let (away, times) = (instead.clone(), turned_away.clone());
+    let in_chunks = chunked.clone();
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
@@ -105,6 +120,8 @@ async fn server() -> Server {
                 Arc::clone(&nexts),
                 session.clone(),
             );
+            let (away, times) = (away.clone(), times.clone());
+            let chunks = in_chunks.clone();
             tokio::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut read = BufReader::new(read);
@@ -115,6 +132,13 @@ async fn server() -> Server {
                         break;
                     }
                     head.push_str(&line);
+                }
+                let instead = *away.lock().unwrap();
+                if let Some(instead) = instead {
+                    let _ = write.write_all(instead.as_bytes()).await;
+                    drop(write);
+                    times.fetch_add(1, Ordering::SeqCst);
+                    return;
                 }
                 if !head.starts_with("GET /events") {
                     let response = format!(
@@ -128,8 +152,16 @@ async fn server() -> Server {
                 let _ = write
                     .write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+                          Cache-Control: no-store\r\nConnection: close\r\n",
                     )
+                    .await;
+                let chunked = chunks.load(Ordering::SeqCst);
+                let _ = write
+                    .write_all(if chunked {
+                        b"Transfer-Encoding: chunked\r\n\r\n"
+                    } else {
+                        b"\r\n"
+                    })
                     .await;
                 let mut nexts = nexts.lock().await;
                 let _ = opened.send(head.to_lowercase());
@@ -147,6 +179,10 @@ async fn server() -> Server {
                                     return;
                                 }
                             }
+                            Some(Next::Break) => {
+                                let _ = write.write_all(b"5\r\n").await;
+                                return;
+                            }
                             Some(Next::End) | None => return,
                         },
                     }
@@ -159,6 +195,9 @@ async fn server() -> Server {
         opened,
         next,
         left,
+        instead,
+        turned_away,
+        chunked,
     }
 }
 
@@ -480,4 +519,172 @@ async fn once_the_network_is_back_the_next_ping_is_waited_for() {
     settle().await;
     tokio::time::advance(Duration::from_secs(36)).await;
     until(|| !server.left.is_empty()).await;
+}
+
+impl Server {
+    fn answers_instead(&self, answer: Option<&'static str>) {
+        *self.instead.lock().unwrap() = answer;
+    }
+
+    fn turned_away(&self) -> usize {
+        self.turned_away.load(Ordering::SeqCst)
+    }
+}
+
+/// Ends the connection without an answer, as a server does that restarts.
+const NOTHING: &str = "";
+const BAD_GATEWAY: &str =
+    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const UNAVAILABLE: &str =
+    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const RETRY_LATER: &str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 600\r\n\
+                           Content-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// A hub whose server answers with `answer` until it waits for a while, with
+/// the clock paused.
+async fn waiting_after(
+    directory: &tempfile::TempDir,
+    answer: &'static str,
+) -> (Core, SyncCtx, i64, Server, Listener) {
+    use crate::sync::outage::settle_with;
+    let server = server().await;
+    let (core, owner) = owner(directory, &server.origin).await;
+    let ctx = core.sync_ctx();
+    server.answers_instead(Some(answer));
+    tokio::time::pause();
+    let listener = ctx.push_hubs.listen(&ctx, owner);
+    crate::sync::outage::until(|| server.turned_away() > 0).await;
+    settle_with(&ctx.db).await;
+    // Each time past a wait, the last of which is over a minute.
+    for _ in 0..8 {
+        tokio::time::advance(Duration::from_secs(70)).await;
+        settle_with(&ctx.db).await;
+    }
+    (core, ctx, owner, server, listener)
+}
+
+/// A check that reached the server ends the wait after one that couldn't be
+/// reached, and the listeners hear that the connection opened.
+#[tokio::test]
+async fn a_check_that_reaches_the_server_ends_the_wait() {
+    use crate::sync::outage::{at_this_moment, until};
+    for answer in [NOTHING, BAD_GATEWAY, UNAVAILABLE] {
+        let directory = tempfile::tempdir().unwrap();
+        let (_core, ctx, owner, server, mut listener) = waiting_after(&directory, answer).await;
+        server.answers_instead(None);
+        assert!(server.opened.is_empty(), "it didn't wait");
+
+        ctx.push_hubs.reached(owner);
+        until(|| !server.opened.is_empty()).await;
+        assert!(matches!(
+            at_this_moment(listener.next()).await,
+            Some(Heard::Opened { .. })
+        ));
+        tokio::time::resume();
+    }
+}
+
+/// When push alone fails, though the checks go through, they bring one
+/// attempt forward and leave the next to its time.
+#[tokio::test]
+async fn checks_bring_only_one_attempt_forward() {
+    use crate::sync::outage::{settle_with, until};
+    let directory = tempfile::tempdir().unwrap();
+    let (_core, ctx, owner, server, _listener) = waiting_after(&directory, BAD_GATEWAY).await;
+    let before = server.turned_away();
+    ctx.push_hubs.reached(owner);
+    until(|| server.turned_away() > before).await;
+    settle_with(&ctx.db).await;
+
+    let after = server.turned_away();
+    for _ in 0..3 {
+        ctx.push_hubs.reached(owner);
+        settle_with(&ctx.db).await;
+    }
+    assert_eq!(server.turned_away(), after);
+
+    // It still comes in its time.
+    server.answers_instead(None);
+    tokio::time::advance(Duration::from_secs(6 * 60)).await;
+    until(|| !server.opened.is_empty()).await;
+}
+
+/// A server that turned push down, or named a wait, isn't asked again
+/// because a check went through.
+#[tokio::test]
+async fn a_check_leaves_the_wait_after_a_refusal() {
+    use crate::sync::outage::settle_with;
+    for answer in [FORBIDDEN, NOT_FOUND, RETRY_LATER] {
+        let directory = tempfile::tempdir().unwrap();
+        let (_core, ctx, owner, server, _listener) = waiting_after(&directory, answer).await;
+        let before = server.turned_away();
+        for _ in 0..3 {
+            ctx.push_hubs.reached(owner);
+            settle_with(&ctx.db).await;
+        }
+        assert_eq!(server.turned_away(), before, "{answer}");
+        tokio::time::resume();
+    }
+}
+
+/// Nor is one whose connections end soon after they open.
+#[tokio::test]
+async fn a_check_leaves_the_wait_after_a_connection_that_ended_soon() {
+    use crate::sync::outage::{settle_with, until};
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = server().await;
+    let (core, owner) = owner(&directory, &server.origin).await;
+    let ctx = core.sync_ctx();
+    tokio::time::pause();
+    let _listener = ctx.push_hubs.listen(&ctx, owner);
+    let ping = "event: ping\ndata: {\"interval\": 30}\n\n";
+    // The end alone, and after a ping.
+    for said in ["", ping] {
+        until(|| !server.opened.is_empty()).await;
+        server.opened.try_recv().unwrap();
+        server.next.send(Next::Send(said.into())).unwrap();
+        server.next.send(Next::End).unwrap();
+        settle_with(&ctx.db).await;
+        for _ in 0..3 {
+            ctx.push_hubs.reached(owner);
+            settle_with(&ctx.db).await;
+        }
+        assert!(server.opened.is_empty(), "after {said:?}");
+        tokio::time::advance(Duration::from_secs(10)).await;
+    }
+}
+
+/// Nor is one whose connections break after a while with nothing sent, as at
+/// a proxy's time limit. Each that opens brings a check, which must not open
+/// the next at once.
+#[tokio::test]
+async fn a_check_leaves_the_wait_after_a_connection_that_broke() {
+    use crate::sync::outage::{settle_with, until};
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = server().await;
+    server.chunked.store(true, Ordering::SeqCst);
+    let (core, owner) = owner(&directory, &server.origin).await;
+    let ctx = core.sync_ctx();
+    tokio::time::pause();
+    let mut listener = ctx.push_hubs.listen(&ctx, owner);
+    until(|| !server.opened.is_empty()).await;
+    server.opened.try_recv().unwrap();
+    settle_with(&ctx.db).await;
+    assert!(matches!(
+        crate::sync::outage::at_this_moment(listener.next()).await,
+        Some(Heard::Opened { .. })
+    ));
+    ctx.push_hubs.reached(owner);
+    tokio::time::advance(Duration::from_secs(40)).await;
+    settle_with(&ctx.db).await;
+    assert!(server.opened.is_empty() && server.left.is_empty());
+
+    server.next.send(Next::Break).unwrap();
+    settle_with(&ctx.db).await;
+    assert!(server.opened.is_empty(), "opened again at once");
+    // It opens again in its time.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    until(|| !server.opened.is_empty()).await;
 }

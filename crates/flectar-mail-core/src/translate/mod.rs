@@ -152,7 +152,7 @@ pub struct TranslationOffer {
 
 /// A message's translation, of its HTML body or, when it has none, its text
 /// body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageTranslation {
     pub html: Option<String>,
     pub text: Option<String>,
@@ -566,11 +566,17 @@ type Body = (String, Option<String>, Option<String>);
 fn body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     Ok(conn
         .query_row(
-            "SELECT m.subject, b.text_body, b.html_body FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.id = ?1",
+            &format!(
+                "SELECT b.text_body, b.html_body, {}, m.subject FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.id = ?1",
+                repo::messages::READ_WHOLE
+            ),
             params![message_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                let (text, html) = repo::messages::kept_body(row)?;
+                Ok((row.get(3)?, text, html))
+            },
         )
         .optional()?)
 }

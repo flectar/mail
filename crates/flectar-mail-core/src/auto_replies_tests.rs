@@ -637,3 +637,46 @@ async fn jmap_servers_name_their_sieve_extensions_where_they_can() {
     let scripts = crate::jmap::sieve::scripts(&connected).expect("Sieve for rules");
     assert!(crate::sieve::Scripts::has_extension(&scripts, "fileinto"));
 }
+
+/// What the strip over the mail list reads again after: replies read back
+/// from the server when they differ, as those of an account just added, an
+/// account's address, and an account that goes.
+#[tokio::test]
+async fn what_shows_on_the_strip_is_told_of() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = gmail_core(&directory).await;
+    let (origin, _stored) = jmap_server(false).await;
+    let connected = jmap_connect(&origin).await;
+    crate::jmap::vacation::save(&connected, &away())
+        .await
+        .unwrap();
+    let mut events = core.bus.subscribe();
+    let mut told = || {
+        let mut told = 0;
+        while let Ok(event) = events.try_recv() {
+            told += usize::from(matches!(
+                event,
+                CoreEvent::AutoReplyChanged { account_id: 1 }
+            ));
+        }
+        told
+    };
+    let ctx = core.sync_ctx();
+    for expected in [1, 0] {
+        crate::jmap::sync::sync_auto_reply(&ctx, 1, &connected)
+            .await
+            .unwrap();
+        assert_eq!(told(), expected);
+    }
+    assert!(core.auto_replies().await.unwrap()[0].1.enabled);
+
+    core.take_signed_in_address(1, "Me@test.dev".into())
+        .await
+        .unwrap();
+    assert_eq!(told(), 1);
+    assert_eq!(core.list_accounts().await.unwrap()[0].email, "Me@test.dev");
+
+    core.remove_account(1).await.unwrap();
+    assert_eq!(told(), 1);
+    assert!(core.auto_replies().await.unwrap().is_empty());
+}

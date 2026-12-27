@@ -3,6 +3,7 @@ import { AccountMailPreferences, AccountMailSection } from "../components/accoun
 import { Tabs } from "../components/tabs.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
+import { CalendarSubscriptionSettings } from "../calendar-subscriptions.slint";
 import { TranslationPage } from "../translation.slint";
 import { Ai, AiPage } from "../ai.slint";
 import { NetworkPage } from "../network.slint";
@@ -1280,6 +1281,7 @@ export component SettingsDialog inherits Rectangle {
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
+                + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
@@ -2654,6 +2656,15 @@ export component SettingsDialog inherits Rectangle {
                                                 InvitationSettings.choose(index == 0 ? "everyone" : index == 2 ? "answered" : "known");
                                             }
                                         }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        CalendarSubscriptionSettings {
+                                            compact: root.compact;
+                                            remove(subscription) => {
+                                                root.remove-calendar-id = subscription.id;
+                                                root.remove-calendar-name = subscription.name != "" ? subscription.name : @tr("Calendar");
+                                                root.remove-calendar-confirmation = true;
+                                            }
+                                        }
                                     }
                                 }
 
@@ -3487,7 +3498,6 @@ export component SettingsDialog inherits Rectangle {
                             SettingsPageTitle { label: @tr("Translation"); title-color: root.title-color; }
                             TranslationPage {
                                 compact: root.compact;
-                                shown: root.settings_tab == "Translation";
                                 surface: root.surface;
                                 border-subtle: root.border-subtle;
                                 heading: root.heading;
@@ -6838,8 +6848,9 @@ export component SettingsDialog inherits Rectangle {
                 confirmed => { CalendarsUi.submit-step(root.calendars-id, ""); }
             }
             if CalendarsUi.step == "color" : CalendarColorDialog {
+                compact: root.compact;
                 name: CalendarsUi.step-name;
-                color-index <=> CalendarsUi.step-color;
+                chosen-color <=> CalendarsUi.step-color;
                 error: CalendarsUi.step-error;
                 busy: CalendarsUi.busy;
                 cancel => { CalendarsUi.step = ""; }

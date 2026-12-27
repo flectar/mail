@@ -10,10 +10,11 @@ use flectar_mail::{
     AccountDiscovery, AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
     CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
-    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow,
-    FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow, MenuCommands,
-    MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi, SidebarRow,
-    SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
+    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
+    EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
+    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
+    SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe,
+    WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -1626,6 +1627,73 @@ fn return_connects_gmail() {
         app.app.set_account_form_open(false);
         app.settle();
     }
+    app.app.hide().unwrap();
+}
+
+/// A new contact has the cursor in its first name, also after the question
+/// about the one before it (#1809). A phone's keyboard waits for a tap.
+#[test]
+fn a_new_contact_starts_with_its_name() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app
+        .on_new_contact(move || weak.unwrap().set_contact_has_selection(true));
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    app.press("New contact").unwrap();
+    assert_eq!(app.focused_label(), "FIRST NAME");
+    let unsaved = Rc::new(Cell::new(true));
+    let editor = app.app.global::<ContactEditor>();
+    editor.on_unsaved({
+        let unsaved = unsaved.clone();
+        move || unsaved.get()
+    });
+    editor.on_discard(move || unsaved.set(false));
+    app.click(&app.button("New contact").unwrap());
+    app.press("Discard changes").unwrap();
+    assert_eq!(app.focused_label(), "FIRST NAME");
+    app.app.global::<FormFocus>().set_on_screen_keyboard(true);
+    app.click(&app.button("New contact").unwrap());
+    assert!(!app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
+/// On a phone too a new contact shows the top of its form, where the one
+/// before it was scrolled down.
+#[test]
+fn a_new_contact_shows_its_top_without_a_keyboard() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app
+        .on_new_contact(move || weak.unwrap().set_contact_has_selection(true));
+    app.app.global::<FormFocus>().set_on_screen_keyboard(true);
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(1320, 500));
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    app.press("New contact").unwrap();
+    let top = || {
+        let name = app.find(|item| label(item).as_deref() == Some("FIRST NAME"));
+        let name = name.unwrap();
+        name.map_to_window(name.geometry().origin).y
+    };
+    let first = top();
+    app.app
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1000.0, 300.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    app.settle();
+    // The wheel's glide ends first.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.settle();
+    assert_ne!(top(), first, "it is scrolled");
+    app.press("New contact").unwrap();
+    assert_eq!(top(), first, "the top shows");
+    assert!(!app.keyboard_up());
     app.app.hide().unwrap();
 }
 

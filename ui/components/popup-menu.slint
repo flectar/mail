@@ -312,7 +312,7 @@ component PopupMenuList inherits FocusScope {
             checkable: entry.checkable,
             checked: entry.checked,
             submenu: entry.submenu,
-            parent: root.model-page,
+            parent: entry.parent == "" ? root.model-page : entry.parent,
         };
     }
 
@@ -661,7 +661,7 @@ export component PopupMenu inherits SystemMenu {
     // Disables the `model` entries.
     in property <bool> model-disabled;
     // The pages `model` and `model-titles` are on, as `parent` is for an
-    // entry.
+    // entry. An entry of `model` with a `parent` of its own is there.
     in property <string> model-page;
     in property <string> model-titles-page;
     // Entries after the ones from a model.

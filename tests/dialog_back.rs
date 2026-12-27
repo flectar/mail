@@ -6,10 +6,10 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender,
-    CalendarEditorForm, CalendarEventRow, CalendarFiles, ComposerUi, ContactImport, EmailReader,
-    EmailRow, ExchangeSetup, FilesUi, LinkWarning, MailListEntry, MailRules, MotionSettings,
-    MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi, SyncUi, TabsUi,
-    TemplateForm, Unsubscribe, WhenUi, WindowChrome,
+    CalendarEditorForm, CalendarEventRow, CalendarFiles, CalendarSubscriptions, ComposerUi,
+    ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi, LinkWarning, MailListEntry,
+    MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi,
+    SyncUi, TabsUi, TemplateForm, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -101,6 +101,11 @@ fn close_from_rust(app: &AppWindow) {
         app.global::<CalendarFiles>().set_stage("".into());
     });
     let weak = app.as_weak();
+    app.global::<CalendarSubscriptions>().on_close(move || {
+        let app = weak.unwrap();
+        app.global::<CalendarSubscriptions>().set_open(false);
+    });
+    let weak = app.as_weak();
     app.global::<SavedSearchUi>().on_close(move || {
         let app = weak.unwrap();
         app.global::<SavedSearchUi>().set_stage("".into());
@@ -110,7 +115,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 13] = [
+const DIALOGS: [Dialog; 14] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -135,6 +140,11 @@ const DIALOGS: [Dialog; 13] = [
         "calendar export",
         |app| app.global::<CalendarFiles>().set_stage("export".into()),
         |app| !app.global::<CalendarFiles>().get_stage().is_empty(),
+    ),
+    (
+        "calendar subscription",
+        |app| app.global::<CalendarSubscriptions>().set_open(true),
+        |app| app.global::<CalendarSubscriptions>().get_open(),
     ),
     (
         "saved search form",

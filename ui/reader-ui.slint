@@ -21,6 +21,9 @@ export global ReaderUi {
     in property <bool> selected_is_draft: false;
     // The draft is in another folder than Drafts, and can move back.
     in property <bool> selected_draft_moves: false;
+    // The conversation has a draft that can be edited, beside the message
+    // shown.
+    in property <bool> draft_beside: false;
     in property <string> selected_initials: "?";
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
@@ -100,6 +103,7 @@ export component BoundReadingPane inherits MailReadingPane {
     selected_unread: ReaderUi.selected_unread;
     selected_is_draft: ReaderUi.selected_is_draft;
     selected_draft_moves: ReaderUi.selected_draft_moves;
+    draft_beside: ReaderUi.draft_beside;
     selected_sender_verification: ReaderUi.selected_sender_verification;
     remote-images-blocked: ReaderUi.remote-images-blocked;
     text_mode <=> ReaderUi.text_mode;

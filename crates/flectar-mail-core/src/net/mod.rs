@@ -9,6 +9,7 @@ mod connect;
 pub(crate) mod dns;
 pub mod metered;
 pub mod proxy;
+pub(crate) mod public_https;
 pub mod retry_after;
 mod sleep;
 pub mod timeouts;

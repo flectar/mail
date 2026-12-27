@@ -10,7 +10,7 @@
 //! version went out, so a draft that was changed since gets another one.
 
 use super::actions;
-use crate::error::Result;
+use crate::error::{CoreError, Result, SENT_ALREADY};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -218,6 +218,72 @@ pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result
     }))
 }
 
+/// The send of a draft written here that waits, if the mail server can't have
+/// its message from it yet.
+fn waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let send: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT id FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'send' AND state = 'pending'
+                   AND NOT {} AND json_extract(payload, '$.asIs') IS NOT 1
+                   AND json_extract(payload, '$.jmapPreparedEmailId') IS NULL
+                 ORDER BY id DESC LIMIT 1",
+                actions::SEND_TAKEN
+            ),
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(send), Some(id)) = (send, message_id(conn, draft_id)?) else {
+        return Ok(None);
+    };
+    Ok((!was_handed(conn, send, &id)?).then_some(send))
+}
+
+/// An older text of a draft went out from elsewhere, as the server had it,
+/// while a send of the text here waits. That send would take the other message
+/// for its own, so it ends as one that may have gone out. The draft becomes one
+/// of its own and is saved again, over the version that a save made anew. Returns
+/// the send that ended.
+pub fn end_waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let send = waiting(conn, draft_id)?;
+    if send.is_some() {
+        let made_anew = actions::made_anew(conn, draft_id)?;
+        actions::end_sends(
+            conn,
+            draft_id,
+            &CoreError::SendUncertain(SENT_ALREADY.into()),
+        )?;
+        super::gmail::read_again(conn, draft_id)?;
+        if made_anew {
+            actions::save_with_new_id(conn, draft_id)?;
+        } else {
+            super::messages::set_apart(conn, draft_id)?;
+            actions::save_again(conn, draft_id)?;
+        }
+        super::draft_versions::forget_import(conn, draft_id)?;
+    }
+    Ok(send)
+}
+
+/// [`end_waiting`] when the message that went out is here already.
+pub fn end_if_sent(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let sent: bool = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM messages d
+           JOIN messages o ON o.account_id = d.account_id AND o.message_id = d.message_id
+           WHERE d.id = ?1 AND d.message_id <> '' AND o.is_draft = 0)",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    if sent {
+        end_waiting(conn, draft_id)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Note that a copy of the message arrived from the server while the draft is
 /// being sent, which proves that it went out. On Exchange the draft then takes
 /// the copy's id, so the server's own draft is noted with it, once for all
@@ -387,6 +453,81 @@ pub fn renew_if_changed(conn: &Connection, draft_id: i64) -> Result<()> {
     super::draft_versions::forget_import(conn, draft_id)
 }
 
+/// SQL over a draft as `m`: its IMAP server has a version of it.
+const ON_IMAP: &str = "(m.is_draft = 1 AND (m.uid IS NOT NULL OR m.size IS NOT NULL)
+    AND (SELECT mail_protocol FROM accounts a WHERE a.id = m.account_id) = 'imap')";
+
+/// Whether the draft is as its IMAP server has it: nothing was saved here yet.
+pub fn is_the_servers(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?1 AND {ON_IMAP}
+               AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = m.id))"
+        ),
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Before a send of an IMAP draft is queued: when its text isn't the one that the
+/// server has, take the Message-ID from it. That one is the server's version's,
+/// which another app can still send, and each version has its own (RFC 5322 section
+/// 3.6.4). A copy of that one in Sent then isn't taken for the text here, which goes
+/// out beside it. `as_opened` says that nothing was changed here.
+///
+/// Returns what the send has to note as `imapVersion`: the `id` of the server's
+/// version, by which the server finds it later, and the `draft` as it was if that
+/// is the same text. The next send of the draft goes by that.
+pub fn leave_imap_version(
+    conn: &Connection,
+    draft_id: i64,
+    as_opened: bool,
+) -> Result<Option<serde_json::Value>> {
+    let id = message_id(conn, draft_id)?;
+    let version = version(conn, draft_id)?;
+    let before: Option<Option<String>> = conn
+        .query_row(
+            "SELECT json_extract(payload, '$.imapVersion') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let left = match before {
+        Some(None) => return Ok(None),
+        Some(Some(noted)) => serde_json::from_str(&noted)?,
+        None => {
+            let on_server: bool = conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?1 AND {ON_IMAP})"),
+                params![draft_id],
+                |row| row.get(0),
+            )?;
+            let Some(id) = id.as_deref().filter(|_| on_server) else {
+                return Ok(None);
+            };
+            let same = as_opened || is_the_servers(conn, draft_id)?;
+            serde_json::json!({ "id": id, "draft": version.as_deref().filter(|_| same) })
+        }
+    };
+    let same = version.is_some() && left["draft"].as_str() == version.as_deref();
+    if !same && id.is_some() && left["id"].as_str() == id.as_deref() {
+        conn.execute(
+            "UPDATE messages SET message_id = NULL WHERE id = ?1",
+            params![draft_id],
+        )?;
+    }
+    Ok(Some(left))
+}
+
+/// The Message-ID of the draft's version on its IMAP server, if the send notes it.
+pub fn imap_version_id(conn: &Connection, action_id: i64) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT json_extract(payload, '$.imapVersion.id') FROM pending_actions WHERE id = ?1",
+        params![action_id],
+        |row| row.get(0),
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +553,109 @@ mod tests {
         note_missing(conn, draft).unwrap();
         conn.execute(sql, [draft]).unwrap();
         renew_if_changed(conn, draft).unwrap();
+    }
+
+    /// A message with the Message-ID of the draft went out. Only a send of the
+    /// text here that waits and wasn't handed over ends for that.
+    #[test]
+    fn a_waiting_send_ends_when_the_message_went_out_from_elsewhere() {
+        for (sql, ends) in [
+            ("SELECT 1", true),
+            ("UPDATE pending_actions SET state = 'inflight'", false),
+            (
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.asIs', json('true'))",
+                false,
+            ),
+            (
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.jmapPreparedEmailId', 'E1')",
+                false,
+            ),
+            (
+                "UPDATE pending_actions SET payload = json_set(
+                   payload, '$.sent', json('{\"id\": \"plans@test.dev\", \"handed\": true}'))",
+                false,
+            ),
+        ] {
+            let (conn, draft, send) = sending();
+            actions::set_state(&conn, send, "pending", None).unwrap();
+            conn.execute_batch(sql).unwrap();
+            assert_eq!(end_if_sent(&conn, draft).unwrap(), None, "{sql}");
+            let (_, sent) = testutil::seed_message(&conn, "me@test.dev", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@test.dev' WHERE id = ?1",
+                [sent],
+            )
+            .unwrap();
+            let ended = end_if_sent(&conn, draft).unwrap();
+            assert_eq!(ended, ends.then_some(send), "{sql}");
+            let id = message_id(&conn, draft).unwrap().unwrap();
+            assert_eq!(id != "plans@test.dev", ends, "{sql}");
+        }
+    }
+
+    /// The server still has the version from before the change here, with the
+    /// Message-ID of that one.
+    #[test]
+    fn an_imap_draft_changed_here_leaves_the_message_id_to_the_servers_version() {
+        for (sql, as_opened, leaves) in [
+            ("SELECT 1", false, true),
+            ("UPDATE messages SET uid = NULL, size = 9", false, true),
+            ("SELECT 1", true, false),
+            ("DELETE FROM drafts_meta", false, false),
+            ("UPDATE messages SET uid = NULL", false, false),
+            ("UPDATE accounts SET mail_protocol = 'jmap'", false, false),
+        ] {
+            let (conn, draft, _) = sending();
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])
+                .unwrap();
+            conn.execute("DELETE FROM pending_actions", []).unwrap();
+            conn.execute_batch(sql).unwrap();
+            leave_imap_version(&conn, draft, as_opened).unwrap();
+            let left = message_id(&conn, draft).unwrap().is_none();
+            assert_eq!(left, leaves, "{sql}, {as_opened}");
+        }
+    }
+
+    /// The first send noted the server's version, so later ones know whether the
+    /// draft still is that one. A draft that has its own Message-ID keeps it.
+    #[test]
+    fn a_later_send_of_an_imap_draft_knows_the_servers_version() {
+        for as_opened in [true, false] {
+            let (conn, draft, _) = sending();
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])
+                .unwrap();
+            conn.execute("DELETE FROM pending_actions", []).unwrap();
+            let left = leave_imap_version(&conn, draft, as_opened).unwrap();
+            assert_eq!(left.as_ref().unwrap()["id"], "plans@test.dev");
+            let name = |id: &str| {
+                let sql = "UPDATE messages SET message_id = ?2 WHERE id = ?1
+                           AND message_id IS NULL";
+                conn.execute(sql, params![draft, id]).unwrap();
+                message_id(&conn, draft).unwrap().unwrap()
+            };
+            let first = name("own@test.dev");
+            assert_eq!(first == "plans@test.dev", as_opened);
+            let payload = serde_json::json!({ "draftId": draft, "imapVersion": left });
+            let send =
+                actions::enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+            actions::set_state(&conn, send, "cancelled", None).unwrap();
+
+            let again = leave_imap_version(&conn, draft, false).unwrap();
+            assert_eq!(again, left);
+            assert_eq!(name("again@test.dev"), first, "the same text");
+            conn.execute(SUBJECT, [draft]).unwrap();
+            assert_eq!(leave_imap_version(&conn, draft, false).unwrap(), left);
+            let own = if as_opened {
+                "new@test.dev"
+            } else {
+                "own@test.dev"
+            };
+            assert_eq!(name("new@test.dev"), own);
+            let noted = imap_version_id(&conn, send).unwrap();
+            assert_eq!(noted.as_deref(), Some("plans@test.dev"));
+        }
     }
 
     /// A copy in the Inbox ends a send whose original is here to file in Sent.

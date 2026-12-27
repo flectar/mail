@@ -536,6 +536,7 @@ impl Core {
             return Err(error);
         }
         self.note_removals(vec![account_id]).await?;
+        self.queue_scheduled_changes(vec![account_id]).await?;
         self.remove_from_stores(account_id).await?;
         self.bus
             .emit(crate::events::CoreEvent::SendPermissionsChanged);
@@ -595,6 +596,8 @@ impl Core {
             receives_only,
             "what a shared mailbox may send changed"
         );
+        self.bus
+            .emit(crate::events::CoreEvent::AutoReplyChanged { account_id: id });
         self.restart_actor(id).await;
         self.device_sync_now();
         Ok(true)
@@ -2989,12 +2992,20 @@ mod tests {
             (true, mailbox("desk@example.test", true))
         );
         // Renamed on the server, it takes the new address, but not one that
-        // another account here has.
+        // another account here has. What shows its address hears of it.
         let renamed = mailbox("help@example.test", true);
+        let mut events = core.bus.subscribe();
         assert_eq!(
             follow(sends(&["help@example.test"])).await,
             (true, renamed.clone())
         );
+        let told = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                crate::events::CoreEvent::AutoReplyChanged { account_id } if account_id == id
+            )
+        });
+        assert!(told);
         assert_eq!(follow(sends(&["me@example.test"])).await, (false, renamed));
 
         assert_eq!(follow(Access::Nothing).await, (true, None));
