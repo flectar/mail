@@ -410,6 +410,47 @@ fn files_are_asked_for_again_when_the_network_is_back() {
     assert_eq!(asked(&session), [false; 3]);
 }
 
+/// A download that left before the network came back is asked for once more when it fails,
+/// and only once (#1608).
+#[test]
+fn a_download_that_failed_as_the_network_came_back_is_tried_once_more() {
+    let (setup, core, events) = setup_that_downloads();
+    // Its file isn't here, and its account has no worker to ask.
+    a_sent_message(&setup, &core);
+    let (session, _) = forward_without(&setup, &core, &[]);
+    let file = MissingFile {
+        filename: Some("report.pdf".into()),
+        ..missing_file(70)
+    };
+    session.attach_originals(&core, vec![file]);
+    setup.composers.network_back();
+    assert!(session.network_came_back.get());
+    let answers_until = |done: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            while let Ok(event) = events.try_recv() {
+                event();
+                if done() {
+                    return;
+                }
+            }
+            setup._runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        panic!("no answer came");
+    };
+    let asked_again = || session.originals.borrow()[0].is_asked_again();
+    answers_until(&|| !session.network_came_back.get());
+    assert!(asked_again());
+    assert_eq!(session.attaching.get(), 1);
+    answers_until(&|| session.attaching.get() == 0);
+    assert!(!asked_again());
+    assert_eq!(
+        session.failed_originals(),
+        [("report.pdf".to_string(), WhyMissing::Failed)]
+    );
+}
+
 /// While sending asks something, the network's return waits for the answer: the message goes
 /// at its time, or the files are asked for once it stays (#1608).
 #[test]
