@@ -2545,8 +2545,8 @@ impl RichComposeDocument {
     }
 
     /// Reopens HTML that another app wrote, for a message edited as new or the description
-    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the document untouched,
-    /// when it holds no text.
+    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the
+    /// document untouched, when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
         let (text, styles) = crate::compose_paste::message_text(html, &self.base)
             .filter(|(text, _)| !text.trim().is_empty())?;
