@@ -96,9 +96,17 @@ const STATISTICS_LOOK_ROWS: u64 = 100;
 /// How many pages the log holds before SQLite copies it into the store's file,
 /// 4 MB. This is SQLite's own default.
 const LOG_PAGES: i64 = 1_000;
-/// The same while mail is downloaded in bulk, 32 MB. Each copy waits for the
-/// disk twice, and such a download fills 4 MB several times a second.
+/// How many it holds before it is copied while mail is downloaded in bulk,
+/// 32 MB. Each copy waits for the disk twice, and such a download fills 4 MB
+/// several times a second. A connection of its own copies then, as the window
+/// waits for much of what is written.
 const BULK_LOG_PAGES: i64 = 8_000;
+/// How many the log holds before the downloads wait for its copy however much
+/// is left. On a slow disk more than [`LOG_PAGES`] come during each copy.
+const BULK_LOG_HELD: i64 = 12_000;
+/// How long the log gets meanwhile before the writer copies it itself after
+/// all, 64 MB.
+const BULK_LOG_AT_MOST: i64 = 16_000;
 /// How long a bulk download on a slow line can take to fill the longer log
 /// before it is copied all the same. What the user did meanwhile is safe from
 /// a power cut only then.
@@ -257,19 +265,36 @@ pub struct Db {
     /// Counts the writes, each once it is done, and the opening of a store
     /// that opens later.
     written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
-    /// How many downloads write in bulk right now.
-    bulk: std::sync::Arc<AtomicUsize>,
+    bulk: std::sync::Arc<Bulk>,
     /// How many jobs its threads were given.
     #[cfg(test)]
     jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
+/// The downloads that write to a store in bulk.
+#[derive(Default)]
+struct Bulk {
+    /// How many there are right now.
+    downloads: AtomicUsize,
+    /// Whether they wait, so that the rest of a long log can be copied.
+    wait: tokio::sync::watch::Sender<bool>,
+}
+
+/// Ends the wait of [`Bulk`]'s downloads when dropped.
+struct EndsWait(std::sync::Arc<Bulk>);
+
+impl Drop for EndsWait {
+    fn drop(&mut self) {
+        self.0.wait.send_replace(false);
+    }
+}
+
 /// A download writes to the store in bulk while this is held.
-pub(crate) struct BulkWrites(std::sync::Arc<AtomicUsize>);
+pub(crate) struct BulkWrites(std::sync::Arc<Bulk>);
 
 impl Drop for BulkWrites {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.downloads.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -282,46 +307,57 @@ enum Role {
     Writer(StatisticsKeeper, LogKeeper),
 }
 
-/// Lets a store's log grow longer while a download writes in bulk, and cuts it
-/// off once the store comes to rest.
+/// Lets a store's log grow longer while a download writes in bulk, has it
+/// copied beside the writer, and cuts it off once the store comes to rest.
 struct LogKeeper {
-    /// How many downloads write in bulk right now.
-    bulk: std::sync::Arc<AtomicUsize>,
+    /// The store's file.
+    path: PathBuf,
+    bulk: std::sync::Arc<Bulk>,
     /// Whether the open connection lets the log grow longer.
     longer: bool,
     /// Whether a bulk download left a log that wasn't cut off since.
     left: bool,
-    /// When the log was last copied by [`BULK_LOG_COPIED_WITHIN`], or a bulk
-    /// download began.
+    /// When the log was last copied, or a bulk download began.
     copied: std::time::Instant,
+    /// The connection that copies the log right now, which says whether it
+    /// could.
+    copying: Option<std::thread::JoinHandle<bool>>,
 }
 
 impl LogKeeper {
-    fn new(bulk: std::sync::Arc<AtomicUsize>) -> Self {
+    fn new(path: &Path, bulk: std::sync::Arc<Bulk>) -> Self {
         Self {
+            path: path.to_owned(),
             bulk,
             longer: false,
             left: false,
             copied: std::time::Instant::now(),
+            copying: None,
         }
     }
 
     fn in_bulk(&self) -> bool {
-        self.bulk.load(Ordering::Relaxed) > 0
+        self.bulk.downloads.load(Ordering::Relaxed) > 0
     }
 
     /// Called when the connection closes. The next one starts with
-    /// [`LOG_PAGES`].
+    /// [`LOG_PAGES`]. Nothing has the store open for this once it returns.
     fn closing(&mut self) {
         self.longer = false;
+        if let Some(copying) = self.copying.take() {
+            let _ = copying.join();
+        }
     }
 
     fn before_job(&mut self, conn: &Connection) {
-        let longer = self.in_bulk();
+        // While some of a long log is still to copy, SQLite would copy it in
+        // this job.
+        let longer = self.in_bulk()
+            || self.longer && (self.copying.is_some() || log_pages(conn).to_copy > 0);
         if longer == self.longer {
             return;
         }
-        let pages = if longer { BULK_LOG_PAGES } else { LOG_PAGES };
+        let pages = if longer { BULK_LOG_AT_MOST } else { LOG_PAGES };
         if let Err(error) = conn.pragma_update(None, "wal_autocheckpoint", pages) {
             tracing::debug!(%error, "could not change how long the log gets");
             return;
@@ -334,11 +370,59 @@ impl LogKeeper {
     }
 
     fn after_job(&mut self, conn: &Connection) {
-        if self.longer && self.copied.elapsed() >= BULK_LOG_COPIED_WITHIN {
+        if !self.longer {
+            return;
+        }
+        let failed = match self.copying.take_if(|copying| copying.is_finished()) {
+            Some(copying) => !copying.join().unwrap_or(false),
+            None if self.copying.is_some() => return,
+            None => false,
+        };
+        let log = log_pages(conn);
+        if log.to_copy == 0 {
+            return;
+        }
+        if failed {
             self.copied = std::time::Instant::now();
-            if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+            if let Err(error) = conn.execute_batch(COPY_LOG) {
                 tracing::debug!(%error, "could not copy the log into the store");
             }
+        } else if log.is_long()
+            || !self.in_bulk()
+            || self.copied.elapsed() >= BULK_LOG_COPIED_WITHIN
+        {
+            // The log starts again only once all of it is copied, which it
+            // never is while the downloads go on. So they wait for the rest,
+            // and what the user does goes on.
+            self.copy_beside(log.holds_downloads());
+        }
+    }
+
+    /// Has a connection of its own copy the log, while this one goes on
+    /// writing. The downloads wait meanwhile if they are `held`.
+    fn copy_beside(&mut self, held: bool) {
+        self.copied = std::time::Instant::now();
+        let path = self.path.clone();
+        let held = held.then(|| {
+            self.bulk.wait.send_replace(true);
+            EndsWait(std::sync::Arc::clone(&self.bulk))
+        });
+        let copying = std::thread::Builder::new()
+            .name("flectar-mail-db-log".to_owned())
+            .spawn(move || {
+                let _held = held;
+                match copy_log(&path) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::debug!(%error, "could not copy the log beside the writer");
+                        false
+                    }
+                }
+            });
+        match copying {
+            Ok(copying) => self.copying = Some(copying),
+            // The writer does it once the log holds `BULK_LOG_AT_MOST`.
+            Err(error) => tracing::debug!(%error, "no thread to copy the log"),
         }
     }
 
@@ -346,6 +430,18 @@ impl LogKeeper {
     /// once had until it is cut off.
     fn at_rest(&mut self, conn: &Connection) {
         if !self.left || self.in_bulk() {
+            return;
+        }
+        // Cut off at the next rest instead, as a long copy would hold up what
+        // the user does by then.
+        if let Some(copying) = self.copying.take_if(|copying| copying.is_finished()) {
+            let _ = copying.join();
+        }
+        if self.copying.is_some() {
+            return;
+        }
+        if log_pages(conn).to_copy > LOG_PAGES {
+            self.copy_beside(false);
             return;
         }
         // While something still reads from the log, it is copied but stays,
@@ -363,6 +459,62 @@ impl LogKeeper {
             Err(error) => tracing::debug!(%error, "could not cut off the log"),
         }
     }
+}
+
+impl Drop for LogKeeper {
+    fn drop(&mut self) {
+        self.closing();
+    }
+}
+
+/// Copies what it can of the log without waiting for anyone or holding anyone
+/// up, except for the time the disk takes.
+const COPY_LOG: &str = "PRAGMA wal_checkpoint(PASSIVE);";
+
+fn copy_log(path: &Path) -> rusqlite::Result<()> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.execute_batch(COPY_LOG)
+}
+
+/// The pages of a store's log.
+struct LogPages {
+    /// Since it last started again.
+    pages: i64,
+    /// Those that aren't in the store's file yet.
+    to_copy: i64,
+}
+
+impl LogPages {
+    /// Whether the log is to start again, for which all of it has to be copied.
+    fn is_long(&self) -> bool {
+        self.pages >= BULK_LOG_PAGES
+    }
+
+    /// Whether the downloads wait for the next copy: it is short, or the log
+    /// would reach [`BULK_LOG_AT_MOST`] without that.
+    fn holds_downloads(&self) -> bool {
+        self.is_long() && (self.to_copy <= LOG_PAGES || self.pages >= BULK_LOG_HELD)
+    }
+}
+
+/// SQLite copies nothing for this from 3.51 on, as the bundled one is. An
+/// older one, such as a system's, doesn't know NOOP and copies the log here.
+fn log_pages(conn: &Connection) -> LogPages {
+    conn.query_row("PRAGMA wal_checkpoint(NOOP)", [], |row| {
+        let pages = row.get(1)?;
+        Ok(LogPages {
+            pages,
+            to_copy: pages - row.get::<_, i64>(2)?,
+        })
+    })
+    .unwrap_or(LogPages {
+        pages: 0,
+        to_copy: 0,
+    })
 }
 
 /// Keeps the planner's statistics current while a store's writer works. A
@@ -1150,7 +1302,7 @@ impl Db {
             StoreKind::Mail,
             Role::Writer(
                 StatisticsKeeper::new(Some(read_tx.clone()), look_every, damage.clone()),
-                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+                LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
             ),
         )?;
         Ok(Db {
@@ -1183,7 +1335,7 @@ impl Db {
             StoreKind::Calendar,
             Role::Writer(
                 StatisticsKeeper::new(None, STATISTICS_LOOK_INTERVAL, damage.clone()),
-                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+                LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
             ),
         )?;
         Ok(Db {
@@ -1221,7 +1373,7 @@ impl Db {
                     STATISTICS_LOOK_INTERVAL,
                     damage.clone(),
                 ),
-                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+                LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
             ),
         )?;
         Ok(Self {
@@ -1402,8 +1554,15 @@ impl Db {
     /// A download starts to write to the mail store in bulk, until what this returns is dropped.
     /// The log may get longer meanwhile.
     pub(crate) fn bulk_writes(&self) -> BulkWrites {
-        self.bulk.fetch_add(1, Ordering::Relaxed);
+        self.bulk.downloads.fetch_add(1, Ordering::Relaxed);
         BulkWrites(self.bulk.clone())
+    }
+
+    /// A download waits here before each of its writes in bulk, for as long
+    /// as the end of a long log takes to copy.
+    pub(crate) async fn bulk_turn(&self) {
+        // The other end is this store's own, so it can't be gone.
+        let _ = self.bulk.wait.subscribe().wait_for(|wait| !wait).await;
     }
 
     /// Follows the writes to the store from now on: their number, which
@@ -1664,8 +1823,10 @@ mod slow_statement_tests {
 #[cfg(test)]
 mod connection_profile_tests {
     use super::{
-        Command, Damage, Db, LONGEST_LOG_LEFT, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
-        StatisticsKeeper, StoreKind, refresh_statistics, repair, sqlite_cache_usage, statistics,
+        BULK_LOG_AT_MOST, BULK_LOG_HELD, BULK_LOG_PAGES, BUSY_TIMEOUT, Command, Damage, Db,
+        LOG_PAGES, LONGEST_LOG_LEFT, LogPages, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
+        StatisticsKeeper, StoreKind, log_pages, pinned_reader, refresh_statistics, repair,
+        sqlite_cache_usage, statistics,
     };
     use rusqlite::config::DbConfig;
     use rusqlite::{Connection, StatementStatus};
@@ -1900,13 +2061,22 @@ mod connection_profile_tests {
         mail.release_idle_connections().await.unwrap();
         assert_eq!(
             mail.write(pages).await.unwrap(),
-            BULK_LOG_PAGES,
+            BULK_LOG_AT_MOST,
             "a connection opened meanwhile lets it grow too"
         );
         mail.write(fill).await.unwrap();
         drop(texts);
-        assert_eq!(mail.write(pages).await.unwrap(), LOG_PAGES);
+        // The long rest is copied beside the writer first.
+        let asked = std::time::Instant::now();
+        while mail.write(pages).await.unwrap() != LOG_PAGES {
+            assert!(asked.elapsed() < BUSY_TIMEOUT, "the log stays long");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
 
+        // A reader holds the log only while it has something not yet copied.
+        mail.write(|conn| Ok(conn.execute("INSERT INTO log_probe VALUES (x'00')", [])?))
+            .await
+            .unwrap();
         let reading = pinned_reader(&path).unwrap();
         let asked = std::time::Instant::now();
         mail.release_cache_memory().await.unwrap();
@@ -1923,7 +2093,97 @@ mod connection_profile_tests {
             })
             .await
             .unwrap();
-        assert_eq!(rows, 7 * 1_500);
+        assert_eq!(rows, 7 * 1_500 + 1);
+    }
+
+    /// The downloads go on during a long copy, and wait for a short one or once
+    /// the log gets too long because more keeps coming than is copied.
+    #[test]
+    fn downloads_wait_for_the_end_of_a_long_log() {
+        for (pages, to_copy, held) in [
+            (500, 500, false),
+            (7_999, 10, false),
+            (8_000, 8_000, false),
+            (9_000, 1_001, false),
+            (9_000, 1_000, true),
+            (11_999, 4_000, false),
+            (12_000, 4_000, true),
+            (15_000, 15_000, true),
+        ] {
+            let log = LogPages { pages, to_copy };
+            assert_eq!(log.holds_downloads(), held, "{to_copy} of {pages}");
+        }
+        const { assert!(BULK_LOG_PAGES < BULK_LOG_HELD && BULK_LOG_HELD < BULK_LOG_AT_MOST) };
+    }
+
+    /// A connection of its own copies a long log while the writer goes on, and
+    /// the log starts again after that.
+    #[tokio::test]
+    async fn a_long_log_is_copied_beside_the_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let fill = |rows: i64| {
+            move |conn: &mut rusqlite::Connection| {
+                conn.execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO log_probe SELECT randomblob(4000) FROM n",
+                    [rows],
+                )?;
+                Ok(log_pages(conn).to_copy)
+            }
+        };
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        let texts = mail.bulk_writes();
+        let mut rows = 0;
+        for _ in 0..3 {
+            assert!(mail.write(fill(2_500)).await.unwrap() >= 2_500);
+            rows += 2_500;
+        }
+        // Long enough now, so it's copied while the next ones come.
+        for more in [1_000, 1] {
+            mail.write(fill(more)).await.unwrap();
+            rows += more;
+        }
+        let asked = std::time::Instant::now();
+        while mail
+            .write(|conn| Ok(log_pages(conn).to_copy))
+            .await
+            .unwrap()
+            > 0
+        {
+            assert!(asked.elapsed() < BUSY_TIMEOUT, "the log is never copied");
+            mail.bulk_turn().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        let long = log();
+        assert!(long > 8_000 * 4_096);
+        mail.write(fill(2_500)).await.unwrap();
+        rows += 2_500;
+        assert_eq!(log(), long, "the log starts again");
+
+        drop(texts);
+        let asked = std::time::Instant::now();
+        while log() > 0 {
+            assert!(asked.elapsed() < BUSY_TIMEOUT, "the log is never cut off");
+            mail.release_cache_memory().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let kept = mail
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM log_probe), integrity_check
+                     FROM pragma_integrity_check",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept, (rows, "ok".to_owned()));
     }
 
     /// Neither a launch nor a view that gives its store back waits for the
