@@ -319,6 +319,28 @@ fn an_agents_rule_opens_filled_in_with_a_note_and_waits_for_the_user() {
     assert_eq!(opened.stored(), [changed]);
 }
 
+/// Which accounts keep old mail can change without a word, so the page asks
+/// each time it opens.
+#[test]
+fn the_rules_page_reads_its_state_each_time_it_opens() {
+    let opened = Opened::start();
+    let shown = Rc::new(std::cell::Cell::new(0));
+    let count = shown.clone();
+    opened
+        .ui()
+        .on_page_shown(move || count.set(count.get() + 1));
+    let goes_to = |view: &str, tab: &str| {
+        opened.app.set_active_view(view.into());
+        opened.app.set_settings_tab(tab.into());
+        opened.draw();
+        shown.get()
+    };
+    assert_eq!(goes_to("mail", "Rules"), 0);
+    assert_eq!(goes_to("settings", "Rules"), 1);
+    assert_eq!(goes_to("settings", "General"), 1);
+    assert_eq!(goes_to("settings", "Rules"), 2);
+}
+
 #[test]
 fn a_rule_the_user_is_editing_stays_as_it_is() {
     let opened = Opened::start();
