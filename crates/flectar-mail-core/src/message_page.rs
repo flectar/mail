@@ -78,10 +78,15 @@ pub struct MessagePage {
 
 impl MessagePage {
     pub fn new(short: Arc<str>, files: PictureFiles) -> Self {
-        let longer = places(&short, &files)
-            .map(|(place, file)| file.whole_len().saturating_sub(place.len()))
-            .fold(0, usize::saturating_add);
-        let whole_len = short.len().saturating_add(longer);
+        let (names, pictures) =
+            places(&short, &files).fold((0, 0_usize), |(names, pictures), (place, file)| {
+                (
+                    names + place.len(),
+                    pictures.saturating_add(file.whole_len()),
+                )
+            });
+        // A tiny picture's own address can be shorter than its short one.
+        let whole_len = (short.len() - names).saturating_add(pictures);
         Self {
             short,
             files,
