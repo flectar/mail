@@ -906,7 +906,7 @@ fn a_reply_waits_for_its_originals_pictures_only_when_it_leaves() {
     assert_eq!(reading.field().get_written(), "Nice picture.");
 
     fetched
-        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
+        .send(Ok(reading.whole("<p>Quarterly plan, whole</p>")))
         .unwrap();
     session.take_original();
     session.take_reply_step();
@@ -933,7 +933,7 @@ fn a_reply_that_waits_in_send_goes_out_when_the_app_ends() {
     reading.field().invoke_send();
     assert!(reading.sent().is_empty());
     fetched
-        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
+        .send(Ok(reading.whole("<p>Quarterly plan, whole</p>")))
         .unwrap();
     save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(reading.sessions().is_empty());
@@ -988,11 +988,13 @@ fn answer_a_message_whose_text_comes_later(below: bool, format: MessageFormat) {
     let session = reading.session();
     let host = session.host().unwrap();
     let quoted = || format!("{}\n{}", host.ui().get_body(), host.ui().get_quote_text());
-    assert_eq!(session.own_text_at.get() > 0, below);
+    assert_eq!(session.own_text_at.get(), 0);
+    assert!(session.lacks_text());
     assert!(session.plain_text.get());
     *session.signatures.borrow_mut() = vec![signature("<div><strong>Alex</strong></div>")];
     host.preferences().invoke_composer_signature(1);
-    assert!(quoted().contains("The start"));
+    // Its preview isn't its text.
+    assert!(!quoted().contains("The start"), "{}", quoted());
     assert_eq!(host.ui().get_to(), "sender@example.test");
 
     let whole = ComposeSource {
@@ -1004,10 +1006,12 @@ fn answer_a_message_whose_text_comes_later(below: bool, format: MessageFormat) {
         ..reading.whole("<p>All of the plan</p>")
     };
     let (fetched, original) = tokio::sync::oneshot::channel();
-    fetched.send(Some(whole)).unwrap();
+    fetched.send(Ok(whole)).unwrap();
     *session.original_coming.borrow_mut() = Some(original);
     session.take_original();
     assert!(quoted().contains("All of the plan"), "{}", quoted());
+    assert!(!session.lacks_text());
+    assert_eq!(session.own_text_at.get() > 0, below);
     assert!(!quoted().contains("The start"), "{}", quoted());
     assert_eq!(host.ui().get_to(), "sales@example.test");
     crate::quick_reply::show_replies();
@@ -1069,7 +1073,7 @@ fn wait_for_another_address(reading: &Reading) -> Rc<ComposeSession> {
     *session.original_coming.borrow_mut() = Some(original);
     reading.field().invoke_send();
     assert!(reading.field().get_sending());
-    fetched.send(Some(whole)).unwrap();
+    fetched.send(Ok(whole)).unwrap();
     session
 }
 
@@ -1168,7 +1172,7 @@ fn a_reply_whose_message_is_back_can_wait_again() {
     reading.field().invoke_send();
     assert!(reading.sent().is_empty() && reading.field().get_sending());
     fetched
-        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
+        .send(Ok(reading.whole("<p>Quarterly plan, whole</p>")))
         .unwrap();
     session.take_original();
     session.take_reply_step();
