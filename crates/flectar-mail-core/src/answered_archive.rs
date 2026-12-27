@@ -89,11 +89,19 @@ enum Step {
     Wait,
 }
 
+/// SQL for what `path` in `archive` says, or NULL in a payload that can't be
+/// read, over which a whole statement would fail otherwise.
+fn archive_sql(path: &str) -> String {
+    format!("CASE WHEN json_valid(payload) THEN json_extract(payload, '$.archive{path}') END")
+}
+
 fn carried(conn: &Connection, send: i64) -> Result<Option<Carried>> {
     let carried: Option<String> = conn
         .query_row(
-            "SELECT json_extract(payload, '$.archive') FROM pending_actions
-             WHERE id = ?1 AND kind = 'send'",
+            &format!(
+                "SELECT {} FROM pending_actions WHERE id = ?1 AND kind = 'send'",
+                archive_sql("")
+            ),
             [send],
             |row| row.get(0),
         )
@@ -315,11 +323,11 @@ pub(crate) fn hurry(tx: &Connection, send: i64) -> Result<()> {
 /// before the draft is queued again.
 pub(crate) fn drop_for_draft(tx: &Transaction, draft: i64) -> Result<Vec<i64>> {
     let sends = tx
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT id FROM pending_actions
-             WHERE message_id = ?1 AND kind = 'send' AND state <> 'done'
-               AND json_extract(payload, '$.archive') IS NOT NULL",
-        )?
+             WHERE message_id = ?1 AND kind = 'send' AND state <> 'done' AND {} IS NOT NULL",
+            archive_sql("")
+        ))?
         .query_map([draft], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
     let mut threads = Vec::new();
@@ -356,10 +364,10 @@ fn end(tx: &Transaction, send: i64, mut carried: Carried, step: Step) -> Result<
 /// The sends that carry an archive and haven't ended.
 fn unfinished(conn: &Connection) -> Result<BTreeSet<i64>> {
     Ok(conn
-        .prepare(
-            "SELECT id FROM pending_actions
-             WHERE kind = 'send' AND json_extract(payload, '$.archive.ended') IS 0",
-        )?
+        .prepare(&format!(
+            "SELECT id FROM pending_actions WHERE kind = 'send' AND {} IS 0",
+            archive_sql(".ended")
+        ))?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
@@ -444,10 +452,13 @@ impl Core {
     }
 
     /// Finds the sends an earlier run of the app left.
-    pub(crate) async fn find_answered_archives(&self) -> Result<()> {
-        let found = self.db.read(|conn| unfinished(conn)).await?;
-        self.answered_archives.open.lock().await.extend(found);
-        Ok(())
+    async fn find_answered_archives(&self) {
+        match self.db.read(|conn| unfinished(conn)).await {
+            Ok(found) => self.answered_archives.open.lock().await.extend(found),
+            Err(error) => {
+                tracing::warn!(%error, "the conversations to archive can't be looked up");
+            }
+        }
     }
 
     /// Tells of the conversations that changed when `send` began to carry an
@@ -517,6 +528,7 @@ impl Core {
     pub(crate) async fn answered_archive_loop(&self) {
         use tokio::sync::broadcast::error::RecvError;
         let mut events = self.bus.subscribe();
+        self.find_answered_archives().await;
         loop {
             let next = self.settle_answered_archives().await;
             let late = async {

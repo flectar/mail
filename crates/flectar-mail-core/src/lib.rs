@@ -2123,7 +2123,6 @@ impl Core {
         core.load_proxy_settings().await?;
 
         recover_inflight(&core.db).await;
-        core.find_answered_archives().await?;
         if core.calendar_db.is_open() {
             recover_inflight(&core.calendar_db).await;
             core.calendar_db.release_idle_connections().await?;

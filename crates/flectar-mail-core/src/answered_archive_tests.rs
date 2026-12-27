@@ -207,6 +207,17 @@ impl Answer {
             .unwrap()
     }
 
+    /// Waits until no send has anything left to do for its conversation.
+    async fn all_end(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !self.write(unfinished).await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the sends end");
+    }
+
     /// Waits until the app has done by itself what the sends' ends ask for.
     async fn moves_to(&self, folder: i64) {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -940,8 +951,8 @@ async fn an_app_closed_in_between_sees_to_the_conversation_when_it_starts() {
         answer.state(send, state).await;
         let answer = answer.restart().await;
         answer.moves_to(folder).await;
-        let open = answer.core.answered_archives.open.lock().await.clone();
-        assert!(open.is_empty(), "{state} {undo}");
+        answer.all_end().await;
+        assert_eq!(answer.folder().await, folder, "{state} {undo}");
     }
 }
 
@@ -952,7 +963,39 @@ async fn an_app_closed_before_the_answer_went_out_follows_it_after_the_start() {
     let answer = answer.restart().await;
     assert_eq!(answer.folder().await, ARCHIVE);
     assert!(answer.core.cancel_send(send).await.unwrap());
-    assert_eq!(answer.folder().await, INBOX);
+    answer.moves_to(INBOX).await;
+}
+
+/// The app starts with a send it can't read, and sees to the others.
+#[tokio::test]
+async fn a_send_that_cannot_be_read_holds_up_no_other() {
+    let answer = Answer::begin().await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    answer.core.answered_archives.open.lock().await.clear();
+    answer.state(send, "failed").await;
+    let broken = answer
+        .write(|conn| {
+            let (_, other) = testutil::seed_message(conn, "me@test.dev", "Other", false);
+            let empty = serde_json::json!({});
+            let broken = repo::actions::enqueue(conn, 1, "send", Some(other), None, &empty, None)?;
+            repo::actions::set_state(conn, broken, "failed", None)?;
+            conn.execute(
+                "UPDATE pending_actions SET payload = '{' WHERE id = ?1",
+                [broken],
+            )?;
+            Ok(broken)
+        })
+        .await;
+    let answer = answer.restart().await;
+    answer.moves_to(INBOX).await;
+    let found = answer.core.archived_with(broken).await.unwrap();
+    assert_eq!(found, None);
+    answer
+        .write(move |conn| {
+            let payload = serde_json::json!({ "draftId": 1 });
+            repo::actions::set_payload(conn, broken, &payload)
+        })
+        .await;
 }
 
 /// A send of an earlier version says nothing of an archive, and one of a later
