@@ -23,6 +23,8 @@ fn name(uid: u32) -> String {
 struct World {
     _temp: tempfile::TempDir,
     core: Core,
+    /// One for all turns, as the account's worker has.
+    ctx: SyncCtx,
     config: AccountConfig,
     server: Server,
     session: Session,
@@ -80,6 +82,7 @@ impl World {
         let session = server.connect().await;
         Self {
             _temp: temp,
+            ctx: core.sync_ctx(),
             core,
             config,
             server,
@@ -109,7 +112,7 @@ impl World {
     }
 
     async fn turn(&mut self) -> Result<ActionSliceResult> {
-        execute(&self.core.sync_ctx(), &self.config, &mut self.session).await
+        execute(&self.ctx, &self.config, &mut self.session).await
     }
 
     /// Takes turns until nothing is due.
@@ -1491,7 +1494,7 @@ async fn mail_that_is_there_already_has_its_uid_in_an_unread_folder() {
 
 /// Mail is found again on a server that neither says where it moved mail to
 /// nor looks at Message-IDs when it searches. The newest mail of the folder is
-/// read for that, once for all that is looked for.
+/// read for that, once for all that is looked for until new mail comes there.
 #[tokio::test]
 async fn mail_is_found_where_the_search_skips_message_ids() {
     let ways = Ways {
@@ -1515,11 +1518,25 @@ async fn mail_is_found_where_the_search_skips_message_ids() {
     inbox.sort_unstable();
     assert_eq!(inbox, [1, 2, 3]);
     assert_eq!(world.server.mailbox("Archive").len(), 1200);
-    let commands = world.server.commands().into_iter();
-    let read = commands.filter(|command| command.contains("(UID FLAGS RFC822.SIZE BODY"));
+    let read = |world: &World| {
+        let commands = world.server.commands().into_iter();
+        let read = commands.filter_map(|command| {
+            let rest = command.strip_prefix("UID FETCH ")?;
+            let (set, _) = rest.split_once(" (UID FLAGS RFC822.SIZE BODY")?;
+            Some(set.to_owned())
+        });
+        read.collect::<Vec<_>>()
+    };
     // The newest thousand of 1,203 messages.
-    assert_eq!(
-        read.collect::<Vec<_>>(),
-        ["UID FETCH 2204:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"]
-    );
+    assert_eq!(read(&world), ["2204:*"]);
+
+    let archived = world.perform(ActionKind::Archive, [1]).await;
+    world.run().await;
+    assert_eq!(read(&world), ["1:*"], "the Inbox");
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3], "after new mail came to the archive");
+    assert_eq!(read(&world), ["2202:*"]);
 }
