@@ -54,9 +54,10 @@ export component MailView inherits FocusScope {
     out property <bool> at-rest: reading-pane.at-rest && root.search_query == "" && root.folder_filter_query == ""
         && root.selection-count == 0 && !list-pane.bars-hidden && root.keys-place != "reply";
     // Where the keys went last: "list", "message", "search" or "reply", which
-    // is the field under the message and keeps this view. They stay there
+    // is the field under the message and keeps this view. The keys stay there
     // while the window has no focus. A view that takes the place of this one
-    // goes on from there.
+    // goes on from there, also when they went to something else in it since,
+    // such as a button.
     in-out property <string> keys-place: "list";
     in-out property <bool> cursor-ring: false;
     in-out property <int> cursor-id: -1;
