@@ -5,6 +5,8 @@
 //! device's network comes back.
 
 use super::*;
+use crate::email_document::take_pictures;
+use flectar_mail_core::mime::referenced_cids;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
 use flectar_mail_core::models::MissingFile;
 
@@ -30,7 +32,10 @@ fn may_come(why: WhyMissing) -> bool {
 }
 
 /// The files `attachments` of message `message_id`, as a forward of it starts out without them.
-pub(super) fn files_of(message_id: i64, attachments: Vec<AttachmentMeta>) -> Vec<MissingFile> {
+pub(super) fn files_of(
+    message_id: i64,
+    attachments: impl IntoIterator<Item = AttachmentMeta>,
+) -> Vec<MissingFile> {
     attachments
         .into_iter()
         .map(|attachment| MissingFile {
@@ -51,6 +56,40 @@ pub(super) fn why_word(why: WhyMissing) -> &'static str {
         WhyMissing::Failed => "failed",
         WhyMissing::Gone => "gone",
     }
+}
+
+/// Those of `pictures`, which the original's `html` shows, that neither `document`, a copy of
+/// it to edit, nor the `quote` below that could take: of a type or size the composer can't
+/// show, or in HTML that it couldn't read. The local copy of a sent message holds its pictures
+/// in its HTML, and their files may not be here to compare. There, their number tells.
+pub(super) async fn pictures_left_out(
+    core: &CoreMailSource,
+    pictures: &[AttachmentMeta],
+    html: &str,
+    document: &RichComposeDocument,
+    quote: Option<&ComposeQuote>,
+) -> Vec<AttachmentMeta> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    // A layout block and the quote hold theirs in their HTML.
+    let kept_html = || {
+        let blocks = document.layouts().map(|block| &*block.html);
+        blocks.chain(quote.map(|quote| quote.html.as_str()))
+    };
+    let drawn_in = |html: &str| take_pictures(html).1.addresses().count();
+    let shown = document.images().count() + kept_html().map(drawn_in).sum::<usize>();
+    if referenced_cids(html).is_empty() && shown == drawn_in(html) {
+        return Vec::new();
+    }
+    let held = document
+        .images()
+        .map(|image| Arc::clone(&image.data))
+        .chain(kept_html().flat_map(crate::compose_paste::picture_files))
+        .collect();
+    core.file_core()
+        .pictures_left_out(pictures.to_vec(), held)
+        .await
 }
 
 impl Composers {
