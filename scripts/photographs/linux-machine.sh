@@ -9,6 +9,11 @@
 # Omarchy, OMARCHY_PATH is a copy of its repository at its newest release.
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+  echo "This changes the packages, the users and the settings of the computer. It runs only on GitHub's machines (.github/workflows/photographs.yml)." >&2
+  exit 1
+fi
+
 system=$1 package=$(realpath "$2") pictures=$3
 here=$(dirname "$(realpath "$0")")
 
