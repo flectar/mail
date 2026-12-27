@@ -1,0 +1,23 @@
+name: What makes the system's own language one from right to left
+
+# Temporary, on a throwaway branch: only reads AppKit's code.
+on:
+  push:
+    branches: [tmp/probe-mac-buttons-2]
+permissions:
+  contents: read
+jobs:
+  code:
+    name: Code on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - run: bash .probe/titlebar3.sh
