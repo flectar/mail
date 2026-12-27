@@ -166,6 +166,12 @@ its windows have been left alone for three seconds. A gradient's empty rounded
 rectangle isn't drawn over it any more. The pixels are the same, which the
 renderer's own tests check with random shapes.
 
+`0046-icons-in-one-color-as-coverage.patch` is ours. Of an SVG that is drawn in
+one color only the alpha of each pixel is used, so `svg_cache` keeps one byte per
+pixel of it instead of four. An icon in its own size that no corner cuts is drawn
+the way a letter is. The pixels are the same, which the renderer's own tests
+check with random pictures, stretched, turned and tiled ones among them.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
