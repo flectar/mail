@@ -2,7 +2,8 @@
 //! PDFium bug can't reach the network, the user's files or other processes.
 //! A job object also caps its memory, CPU time and process count, keeps it
 //! away from the clipboard and other programs' windows, and ends it when the
-//! job is closed. The worker inherits no handles but its two pipes.
+//! job is closed. The worker inherits no handles but the document, opened for
+//! reading, and the pipe it answers on.
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -60,32 +61,32 @@ const READ_AND_EXECUTE: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 pub(super) struct Worker {
     process: Arc<OwnedHandle>,
     job: OwnedHandle,
-    pub(super) stdin: Option<tokio::fs::File>,
     pub(super) stdout: Option<tokio::fs::File>,
 }
 
 impl Worker {
-    /// Starts `executable` with `argument` in the AppContainer, after letting
+    /// Starts `executable` with `arguments` in the AppContainer, after letting
     /// the AppContainer read and run `files`, the executable and the
-    /// libraries it loads. It fails rather than start the worker unconfined.
+    /// libraries it loads. Its standard input is `document`. It fails rather
+    /// than start the worker unconfined.
     pub(super) fn spawn(
         executable: &Path,
         files: &[&Path],
-        argument: &str,
+        arguments: &[&str],
+        document: std::fs::File,
     ) -> Result<Self, String> {
         let container = Sid::container()?;
         for file in files {
             allow(file, &container)?;
         }
         let job = job()?;
-        let (child_input, input) = pipe()?;
         let (output, child_output) = pipe()?;
         let application = wide(executable.as_os_str());
         let mut command_line: Vec<u16> = "\""
             .encode_utf16()
             .chain(executable.as_os_str().encode_wide())
             .chain("\" ".encode_utf16())
-            .chain(argument.encode_utf16())
+            .chain(arguments.join(" ").encode_utf16())
             .chain([0])
             .collect();
         // Windows needs SystemRoot to load system libraries, and it won't
@@ -108,7 +109,7 @@ impl Worker {
             AppContainerSid: container.0,
             ..Default::default()
         };
-        let inherited: [HANDLE; 2] = [child_input.as_raw_handle(), child_output.as_raw_handle()];
+        let inherited: [HANDLE; 2] = [document.as_raw_handle(), child_output.as_raw_handle()];
         let mut attributes = Attributes::new(2)?;
         attributes.set(
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
@@ -123,12 +124,12 @@ impl Worker {
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = child_input.as_raw_handle();
+        startup.StartupInfo.hStdInput = document.as_raw_handle();
         startup.StartupInfo.hStdOutput = child_output.as_raw_handle();
         startup.lpAttributeList = attributes.list();
         let mut information = PROCESS_INFORMATION::default();
         // SAFETY: every pointer refers to a live local that outlives the call.
-        // The pipe ends become inheritable only for this call, and the handle
+        // The two handles become inheritable only for this call, and the handle
         // list keeps the worker from inheriting any other handle.
         let created = unsafe {
             for handle in inherited {
@@ -155,8 +156,8 @@ impl Worker {
         if created == 0 {
             return Err(last_error());
         }
-        // The worker holds its own copies of its pipe ends now.
-        drop((child_input, child_output, attributes));
+        // The worker holds its own copies of the two handles now.
+        drop((document, child_output, attributes));
         // SAFETY: CreateProcessW returned these handles for this caller to own.
         let (process, thread) = unsafe {
             (
@@ -168,7 +169,6 @@ impl Worker {
         let worker = Self {
             process,
             job,
-            stdin: Some(tokio::fs::File::from_std(input.into())),
             stdout: Some(tokio::fs::File::from_std(output.into())),
         };
         // The worker hasn't run yet. It starts only in the job and only

@@ -14,6 +14,8 @@ mod app_icon;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
+#[cfg(all(test, desktop))]
+mod attachment_preview_tests;
 mod attachment_reminder;
 mod auto_replies;
 #[cfg(desktop)]

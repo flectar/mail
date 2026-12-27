@@ -1091,7 +1091,7 @@ pub(crate) fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
 }
 
 /// The same in conversation window 1.
-fn show_in_window(inbox: &Inbox, id: i64) {
+pub(crate) fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
     let index = reader_window::with_messages(1, |messages| {
         messages

@@ -18,7 +18,7 @@ use flectar_mail_core::tasks::SpawnTask as _;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use tokio::sync::Mutex;
 
 struct SyncWorker(tokio::task::JoinHandle<()>);
@@ -67,7 +67,8 @@ pub(crate) fn register(
             ..Default::default()
         },
     )));
-    let pdf_document = Arc::new(std::sync::Mutex::new(None::<Arc<Vec<u8>>>));
+    // Where the PDF in the preview is on this computer.
+    let pdf_document = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
     let weak = app.as_weak();
     let inbox = Rc::clone(state);
     let handle = runtime.clone();
@@ -372,9 +373,8 @@ pub(crate) fn register(
                 Ok(None) if matches!(action.as_str(), "upload" | "replace") => {
                     Ok(Output::Status(UiMessage::plain("File selection cancelled.")))
                 }
-                Ok(_) if action == "pdf-page" => match (pdf_source, a.parse::<u32>(), b.parse::<u32>()) {
-                    (Some(data), Ok(index), Ok(zoom)) => crate::pdf_preview::render(data.clone(), index, zoom).await
-                        .map(|page| Output::Preview(Preview::Pdf(data, page))),
+                Ok(_) if action == "pdf-page" => match (pdf_source, a.parse::<u32>()) {
+                    (Some(path), Ok(index)) => pdf_page(dir, &core, path, selected.as_ref(), index).await,
                     _ => Err("Select a PDF to preview.".into()),
                 },
                 Ok(document) => {
@@ -411,8 +411,8 @@ pub(crate) fn register(
                             Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
                                 Ok(Output::Described(description))
                             }
-                            Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
-                                preview(data, &media, &name).await.map(Output::Preview)
+                            Ok(ServiceOutput::Preview(ServicePreview::File { path, media, name })) => {
+                                preview_file(path, &media, &name).await
                             }
                             Err(e) => Err(e),
                         }
@@ -472,7 +472,7 @@ pub(crate) fn register(
                 if result.is_ok() && !matches!(action.as_str(), "preview" | "pdf-page" | "details" | "download" | "notifications" | "clear-notifications" | "transfers") {
                     ui.set_content_revision(ui.get_content_revision().wrapping_add(1));
                 }
-                let show_preview = |preview: Preview| {
+                let show_preview = |preview: Preview, file: Option<PathBuf>| {
                     ui.set_activity_open(matches!(
                         action.as_str(),
                         "notifications" | "clear-notifications"
@@ -486,12 +486,11 @@ pub(crate) fn register(
                             ui.set_preview_text(translated(&app, &message));
                             ui.set_preview_is_image(false);
                         }
-                        Preview::Pdf(data, page) => {
-                            *pdf_document.lock().unwrap() = Some(data);
+                        Preview::Pdf(page) => {
+                            *pdf_document.lock().unwrap() = file;
                             ui.set_pdf_page(page.index as i32);
                             ui.set_pdf_pages(page.count as i32);
-                            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&page.pixels, page.width, page.height);
-                            ui.set_preview_image(slint::Image::from_rgba8(buffer));
+                            ui.set_preview_image(page.image());
                             ui.set_preview_is_image(true);
                         }
                         Preview::Image(data, w, h) => {
@@ -518,11 +517,11 @@ pub(crate) fn register(
                         ui.set_waiting(changes.try_into().unwrap_or(i32::MAX));
                         ui.set_dialog("disconnect".into());
                     }
-                    Ok(Output::Preview(preview)) => show_preview(preview),
+                    Ok(Output::Preview(preview, file)) => show_preview(preview, Some(file)),
                     // What the storage described is written out here, where
                     // the UI language is known.
                     Ok(Output::Described(description)) => {
-                        show_preview(Preview::Text(described(&app, description)))
+                        show_preview(Preview::Text(described(&app, description)), None)
                     }
                     Ok(Output::Status(message)) => ui.set_status(translated(&app, &message)),
                     Ok(Output::Link(link)) => {
@@ -545,9 +544,9 @@ pub(crate) fn register(
                     *pdf_document.lock().unwrap() = None;
                     ui.set_pdf_pages(0);
                     match fresh {
-                        Ok(Output::Preview(preview)) => show_preview(preview),
+                        Ok(Output::Preview(preview, file)) => show_preview(preview, Some(file)),
                         Ok(Output::Described(description)) => {
-                            show_preview(Preview::Text(described(&app, description)))
+                            show_preview(Preview::Text(described(&app, description)), None)
                         }
                         // What it shows is out of date.
                         _ => close_preview(&ui),
@@ -630,8 +629,8 @@ async fn list_and_preview(
                 Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
                     Ok(Output::Described(description))
                 }
-                Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
-                    preview(data, &media, &name).await.map(Output::Preview)
+                Ok(ServiceOutput::Preview(ServicePreview::File { path, media, name })) => {
+                    preview_file(path, &media, &name).await
                 }
                 Ok(_) => Err(String::new()),
                 Err(error) => Err(error),
@@ -640,6 +639,51 @@ async fn list_and_preview(
     }
     dir.moved = moved;
     (Snapshot::new(dir), fresh)
+}
+
+async fn preview_file(path: PathBuf, media: &str, name: &str) -> Result<Output, String> {
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let shown = preview(file, media, name).await?;
+    Ok(Output::Preview(shown, path))
+}
+
+/// Page `index` of the PDF at `path`, which the preview shows for the file
+/// `chosen`.
+async fn pdf_page(
+    dir: &mut Directory,
+    core: &flectar_mail_core::Core,
+    path: PathBuf,
+    chosen: Option<&Selection>,
+    index: u32,
+) -> Result<Output, String> {
+    let path = still_there(dir, core, path, chosen).await?;
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let page = crate::pdf_preview::render(file, index).await?;
+    Ok(Output::Preview(Preview::Pdf(page), path))
+}
+
+/// `path`, or where the file `chosen` is once it has been fetched again, if
+/// it has gone from there since the preview opened.
+async fn still_there(
+    dir: &mut Directory,
+    core: &flectar_mail_core::Core,
+    path: PathBuf,
+    chosen: Option<&Selection>,
+) -> Result<PathBuf, String> {
+    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Ok(path);
+    }
+    match dir
+        .execute(core, "preview", "", "", chosen, None, None)
+        .await?
+    {
+        ServiceOutput::Preview(ServicePreview::File { path, .. }) => Ok(path),
+        _ => Err("Select a PDF to preview.".into()),
+    }
 }
 
 /// Closes the preview and lets go of what it showed.
@@ -657,7 +701,8 @@ enum Output {
     Status(UiMessage),
     /// A new link to a file, for the clipboard.
     Link(String),
-    Preview(Preview),
+    /// What to show of a file, and where it is on this computer.
+    Preview(Preview, PathBuf),
     /// A preview the UI thread writes out in the UI language.
     Described(Description),
 }
