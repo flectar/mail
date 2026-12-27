@@ -74,4 +74,7 @@ vello = { path = "../../crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "../../crates/jmap-client" }
+# Windows keeps more than 2 MB for good after it checked the first server's
+# certificate; see patches/rustls-platform-verifier/README.md.
+rustls-platform-verifier = { path = "../../crates/rustls-platform-verifier" }
 web_atoms = { path = "../../crates/web_atoms" }
