@@ -1,0 +1,26 @@
+name: Which side a window's buttons are on
+
+# Temporary, on a throwaway branch: only asks AppKit. Intel Macs are free sooner.
+on:
+  push:
+    branches: [tmp/probe-mac-appkit]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  titlebar:
+    name: Buttons on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - run: bash .probe/titlebar.sh
