@@ -14,6 +14,7 @@ pub mod calendar;
 pub mod calendar_colors;
 pub mod calendar_files;
 mod calendar_mail;
+pub mod calendar_subscriptions;
 pub mod carddav;
 mod cleanup;
 pub mod config;
@@ -1716,8 +1717,10 @@ pub struct Core {
     /// two do it for one number. Adding and removing a server for large files
     /// wait for it too: a new server may get the number of one that is gone,
     /// whose password may be on its way out, and a removed one leaves a
-    /// password to delete. It may be held while the keyring asks the user, so
-    /// nothing the window's thread waits for may wait for it.
+    /// password to delete. So does whatever adds a calendar subscription,
+    /// keeps its address or removes it, as an address could stay behind. It
+    /// may be held while the keyring asks the user, so nothing the window's
+    /// thread waits for may wait for it.
     removal_cleanup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
@@ -2482,10 +2485,14 @@ impl Core {
     /// holds `worker_swap_lock`. A removal marks the account before it stops
     /// the worker under that lock, and the calendar and contacts tasks after
     /// it, so either the start sees the mark or the removal stops what it
-    /// started.
+    /// started. The calendar subscriptions of this device have a task under a
+    /// number that no account has.
     async fn may_run_worker(&self, account_id: i64) -> bool {
         if *lock_removing(&self.removing_account) == Some(account_id) {
             return false;
+        }
+        if account_id == calendar_subscriptions::THIS_DEVICE {
+            return true;
         }
         match self
             .db
@@ -2754,16 +2761,24 @@ impl Core {
     }
 
     /// Delete a CalDAV connection's password, including one still waiting
-    /// under its account from before connections had their own.
+    /// under its account from before connections had their own, or a
+    /// subscription's address.
     async fn delete_connection_password(
         &self,
         connection: &repo::caldav::ConnectionConfig,
     ) -> Result<()> {
+        let connection_id = connection.id;
+        let account_id = connection.account_id;
+        if connection.kind == CalendarConnectionKind::Subscription {
+            let slot = self
+                .calendar_db
+                .read(move |conn| calendar_subscriptions::slot(conn, connection_id))
+                .await?;
+            return credentials::delete_async(self.credentials.clone(), account_id, slot).await;
+        }
         if connection.kind != CalendarConnectionKind::Generic {
             return Ok(());
         }
-        let connection_id = connection.id;
-        let account_id = connection.account_id;
         credentials::delete_async(
             self.credentials.clone(),
             account_id,
@@ -6268,15 +6283,26 @@ impl Core {
         for account_id in account_ids {
             self.remove_from_stores(account_id).await?;
         }
+        // Calendar subscriptions belong to no account.
+        self.cal_tasks
+            .stop(calendar_subscriptions::THIS_DEVICE)
+            .await;
+        let cleanup = self.removal_cleanup_lock.lock().await;
+        let subscriptions = self
+            .calendar_db
+            .read(|conn| removal_notes::calendar_subscriptions(conn))
+            .await?;
 
         // Account cascades remove mail/folders/actions. These tables also hold
         // profile-level data, so clear them explicitly for a genuine reset,
         // blocked senders, large-file servers not tied to an account (their
-        // passwords are noted, and go below) and what agents did among them.
+        // passwords are noted, and go below, as the addresses of calendar
+        // subscriptions do) and what agents did among them.
         self.db
-            .write(|conn| {
+            .write(move |conn| {
                 let tx = conn.transaction()?;
                 removal_notes::note_link_services(&tx, None)?;
+                removal_notes::note_calendar_subscriptions(&tx, subscriptions)?;
                 emptied_tables::empty(&tx, emptied_tables::MAIL)?;
                 // An account that a start over could not read, and that
                 // nothing named, may still have sign-ins under its number:
@@ -6291,6 +6317,7 @@ impl Core {
         self.calendar_db
             .write(|conn| emptied_tables::empty(conn, emptied_tables::CALENDAR))
             .await?;
+        drop(cleanup);
 
         self.files_db
             .write(|conn| emptied_tables::empty(conn, emptied_tables::FILES))
@@ -15616,6 +15643,7 @@ impl Core {
             ));
         }
         let account_id = connection.account_id;
+        let cleanup = self.removal_cleanup_lock.lock().await;
         self.delete_connection_password(&connection).await?;
         self.calendar_db
             .write(move |conn| {
@@ -15626,6 +15654,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        drop(cleanup);
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         // A JMAP account's server syncs its calendars again once no CalDAV
@@ -15831,8 +15860,11 @@ impl Core {
                 .await?
             }
             // Graph takes only the names of nine colors and doesn't say how
-            // they look, and Exchange Web Services has no calendar colors.
-            CalendarConnectionKind::Microsoft | CalendarConnectionKind::Exchange => false,
+            // they look, Exchange Web Services has no calendar colors, and a
+            // subscription is only a file.
+            CalendarConnectionKind::Microsoft
+            | CalendarConnectionKind::Exchange
+            | CalendarConnectionKind::Subscription => false,
         };
         let calendar = self
             .calendar_db
@@ -20348,9 +20380,12 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // Exchange calendars only read for now, so the organizer hears
-            // by mail, and the copy stays in the calendar that holds it.
-            Some(CalendarConnectionKind::Exchange) => Self::Mail { store: false },
+            // Exchange calendars only read for now, as subscriptions always
+            // do, so the organizer hears by mail, and the copy stays in the
+            // calendar that holds it.
+            Some(CalendarConnectionKind::Exchange | CalendarConnectionKind::Subscription) => {
+                Self::Mail { store: false }
+            }
             // A JMAP server tells the organizer when asked to, which it is
             // when it schedules for the invited address
             // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
@@ -30154,6 +30189,14 @@ mod invitation_tests {
         )
         .await;
         assert_eq!(clashes().await, ["", "Mine"]);
+        // One that takes no time of theirs doesn't count.
+        run("UPDATE calendar_events SET ical_raw =
+                 'BEGIN:VCALENDAR' || char(10) || 'BEGIN:VEVENT' || char(10) ||
+                 'UID:Mine@flectar-mail' || char(10) || 'DTSTART:20261120T093000Z' || char(10) ||
+                 'TRANSP:TRANSPARENT' || char(10) || 'END:VEVENT' || char(10) || 'END:VCALENDAR'
+             WHERE calendar_id = 60;")
+        .await;
+        assert_eq!(clashes().await, [""]);
         // With its calendars turned off, nothing here tells whether its owner
         // is free, and what the user has on says nothing of it.
         run("UPDATE calendars SET enabled = 0 WHERE account_id = 1").await;

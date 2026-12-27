@@ -428,6 +428,7 @@ msgstr ""
 
 #: ui/ai.slint
 #: ui/app.slint
+#: ui/calendar-subscriptions.slint
 #: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -443,6 +444,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/calendar-subscriptions.slint
 #: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
 #: ui/older-encryption.slint
@@ -2721,6 +2723,7 @@ msgid "Could not export the calendar: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/calendar-subscriptions.slint
 #: ui/components/calendar.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
@@ -5352,10 +5355,6 @@ msgid ""
 msgstr ""
 
 #: ui/calendars.slint
-msgid "Reading the calendars…"
-msgstr ""
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr ""
 
@@ -5398,6 +5397,7 @@ msgstr ""
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
@@ -5591,22 +5591,9 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 #: ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "The server did not accept the username or app password."
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -6983,6 +6970,14 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "MY CALENDARS"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "SUBSCRIPTIONS"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Subscriptions"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -10085,10 +10080,12 @@ msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr ""
 
 #: ui/device-sync.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr ""
 
 #: ui/device-sync.slint
+#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr ""
@@ -11059,6 +11056,42 @@ msgstr ""
 msgid ""
 "The events of this calendar are saved to an ICS file, with their guests and "
 "notes."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Subscribe to a calendar"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays in…"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Public holidays come from Google."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Name (optional)"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Username"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Couldn't reach the calendar's server. Try again later."
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -12847,6 +12880,10 @@ msgid "Add invitations to my calendar"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr ""
 
@@ -14501,10 +14538,6 @@ msgid "It asks GitHub, without any account or mail details."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Check now"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Credits"
 msgstr ""
 
@@ -14605,10 +14638,6 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Username"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Usually your email address"
 msgstr ""
 
@@ -14670,12 +14699,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

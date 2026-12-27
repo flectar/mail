@@ -15,6 +15,7 @@ pub mod alarms;
 pub(crate) mod collection;
 pub(crate) mod edit;
 pub mod editor;
+pub(crate) mod file;
 pub(crate) mod lone_occurrence;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};
@@ -95,6 +96,8 @@ pub struct IcsEvent {
     pub ends_at_ms: Option<i64>,
     pub all_day: bool,
     pub status: Option<String>,
+    /// It takes no time of whoever has it (TRANSP, RFC 5545 section 3.8.2.7).
+    pub transparent: bool,
     /// The one reminder Microsoft Graph gives an event, in minutes before
     /// it starts; `None` when it has none. iCalendar text keeps its
     /// reminders in VALARMs instead (see [`alarms`]).
@@ -1035,6 +1038,9 @@ fn parse_lines(
                     }
                     "X-ALT-DESC" | "STYLED-DESCRIPTION" => alternative = true,
                     "STATUS" => ev.status = Some(value.trim().to_ascii_uppercase()),
+                    "TRANSP" => {
+                        ev.transparent = value.trim().eq_ignore_ascii_case("TRANSPARENT");
+                    }
                     "SEQUENCE" => ev.sequence = value.trim().parse().unwrap_or(0),
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
                     "RECURRENCE-ID" => {
