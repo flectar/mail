@@ -2426,14 +2426,16 @@ pub(crate) async fn caught_up(ctx: &SyncCtx, account_id: i64, started: i64) {
         })
         .await;
     match noted {
-        Ok(()) => ctx.bus.emit(CoreEvent::AccountCaughtUp {
-            account_id,
-            at: started,
-        }),
+        Ok(()) => tell_caught_up(ctx, account_id, started),
         Err(error) => {
             tracing::warn!(account_id, %error, "could not note how far a sync caught up");
         }
     }
+}
+
+/// Tells that a sync of the account that started at `at` is complete.
+fn tell_caught_up(ctx: &SyncCtx, account_id: i64, at: i64) {
+    ctx.bus.emit(CoreEvent::AccountCaughtUp { account_id, at });
 }
 
 async fn set_state_inner(
@@ -3268,10 +3270,7 @@ async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>
             .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
     }
     if let Some(CaughtUp { started, .. }) = caught_up {
-        ctx.bus.emit(CoreEvent::AccountCaughtUp {
-            account_id,
-            at: started,
-        });
+        tell_caught_up(ctx, account_id, started);
     }
     if settled.rests_now {
         tell_state(ctx, account_id, "idle", None, None);
