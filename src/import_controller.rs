@@ -33,6 +33,8 @@ const SIGNATURE_PREVIEW_CHARS: usize = 10_000;
 #[derive(Default)]
 struct ImportSession {
     backup: Option<Box<AccountBackup>>,
+    /// The exact drafts shown for outgoing mail, in display order.
+    outgoing: Option<Vec<migration::AccountDraft>>,
     plans: Vec<AccountPlan>,
     selected: Vec<bool>,
     source: Option<migration::SourceKind>,
@@ -71,6 +73,7 @@ impl ImportSession {
     /// Forget the chosen source, as when going back to choose another.
     fn clear_source(&mut self) {
         self.backup = None;
+        self.outgoing = None;
         self.plans.clear();
         self.selected.clear();
         self.source = None;
@@ -81,13 +84,18 @@ impl ImportSession {
         self.documents.clear();
     }
 
-    fn selected_drafts(&self) -> Vec<migration::AccountDraft> {
+    fn selected_drafts(&self) -> impl Iterator<Item = &migration::AccountDraft> {
         self.plans
             .iter()
             .zip(&self.selected)
             .filter(|(_, selected)| **selected)
-            .filter_map(|(plan, _)| plan.draft.clone())
-            .collect()
+            .filter_map(|(plan, _)| plan.draft.as_ref())
+    }
+
+    fn has_outgoing_choices(&self) -> bool {
+        self.selected_drafts().any(|draft| {
+            !draft.aliases.is_empty() || draft.signatures.iter().any(|signature| signature.default)
+        })
     }
 }
 
@@ -345,6 +353,38 @@ fn show_storage_unavailable(app: &AppWindow) {
     show_error(app, "failed", message.to_string());
 }
 
+fn signature_row(
+    index: usize,
+    email: &str,
+    name: &str,
+    html: &str,
+    for_new_mail: bool,
+    for_replies: bool,
+) -> ImportSignatureRow {
+    // Include the destinations of labeled links. A very long signature
+    // can be reviewed and made a default in Settings after import.
+    let mut document = crate::rich_compose::RichComposeDocument::default();
+    document.load_signature_html(html);
+    let mut preview = document.plain_text();
+    let truncated = if let Some((end, _)) = preview.char_indices().nth(SIGNATURE_PREVIEW_CHARS) {
+        preview.truncate(end);
+        preview.push('…');
+        true
+    } else {
+        false
+    };
+    ImportSignatureRow {
+        choice: index as i32,
+        email: email.into(),
+        name: name.into(),
+        text: preview.into(),
+        truncated,
+        for_new_mail,
+        for_replies,
+        selected: false,
+    }
+}
+
 /// Existing accounts always keep their choices, including no signature.
 /// Keep each row's original index when filtering them out.
 fn signature_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<ImportSignatureRow> {
@@ -354,31 +394,76 @@ fn signature_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<Imp
         .enumerate()
         .filter(|(_, (email, _))| !existing.contains(&mailbox_key(email)))
         .map(|(index, (email, signature))| {
-            // Include the destinations of labeled links. A very long signature
-            // can be reviewed and made a default in Settings after restore.
-            let mut document = crate::rich_compose::RichComposeDocument::default();
-            document.load_signature_html(&signature.html);
-            let mut preview = document.plain_text();
-            let truncated =
-                if let Some((end, _)) = preview.char_indices().nth(SIGNATURE_PREVIEW_CHARS) {
-                    preview.truncate(end);
-                    preview.push('…');
-                    true
-                } else {
-                    false
-                };
-            ImportSignatureRow {
-                choice: index as i32,
-                email: email.into(),
-                name: signature.name.as_str().into(),
-                text: preview.into(),
-                truncated,
-                for_new_mail: signature.for_new_mail,
-                for_replies: signature.for_replies,
-                selected: false,
-            }
+            signature_row(
+                index,
+                email,
+                &signature.name,
+                &signature.html,
+                signature.for_new_mail,
+                signature.for_replies,
+            )
         })
         .collect()
+}
+
+fn outgoing_rows(
+    drafts: &[migration::AccountDraft],
+) -> (Vec<ImportSenderRow>, Vec<ImportSignatureRow>) {
+    let mut senders = Vec::new();
+    let mut signatures = Vec::new();
+    for draft in drafts {
+        let account = &draft.config.email;
+        let default = draft.config.settings.default_sender_email.as_deref();
+        for alias in &draft.aliases {
+            let is_default =
+                default.is_some_and(|sender| sender.eq_ignore_ascii_case(&alias.email));
+            // A change to the default sender or a different destination for
+            // replies always needs a separate choice.
+            let selected = !is_default
+                && alias.reply_to.as_deref().is_none_or(|address| {
+                    address.eq_ignore_ascii_case(&alias.email)
+                        || address.eq_ignore_ascii_case(account)
+                });
+            senders.push(ImportSenderRow {
+                account: account.as_str().into(),
+                email: alias.email.as_str().into(),
+                name: alias.display_name.as_deref().unwrap_or_default().into(),
+                reply_to: alias.reply_to.as_deref().unwrap_or_default().into(),
+                is_default,
+                selected,
+            });
+        }
+        for signature in draft.signatures.iter().filter(|s| s.default) {
+            let html = flectar_mail_core::signatures::sanitize_html(&signature.html);
+            signatures.push(signature_row(
+                signatures.len(),
+                account,
+                &signature.name,
+                &html,
+                true,
+                true,
+            ));
+        }
+    }
+    (senders, signatures)
+}
+
+fn apply_outgoing_choices(
+    drafts: &mut [migration::AccountDraft],
+    senders: impl Iterator<Item = ImportSenderRow>,
+    signatures: impl Iterator<Item = ImportSignatureRow>,
+) {
+    for (alias, row) in drafts.iter_mut().flat_map(|d| &mut d.aliases).zip(senders) {
+        alias.approved = row.selected;
+    }
+    for (signature, row) in drafts
+        .iter_mut()
+        .flat_map(|d| &mut d.signatures)
+        .filter(|s| s.default)
+        .zip(signatures)
+    {
+        signature.approved = row.selected && !row.truncated;
+    }
 }
 
 fn copy_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<ImportCopiesRow> {
@@ -500,6 +585,12 @@ fn account_row(plan: &AccountPlan, selected: bool) -> ImportAccountRow {
         .collect::<Vec<_>>();
     ImportAccountRow {
         email: plan.email.as_str().into(),
+        display_name: plan
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.config.display_name.as_deref())
+            .unwrap_or_default()
+            .into(),
         label: plan.label.as_deref().unwrap_or_default().into(),
         server: plan
             .draft
@@ -547,6 +638,7 @@ fn show_review(app: &AppWindow, session: &ImportSession) {
             .filter(|selected| **selected)
             .count() as i32,
     );
+    ui.set_has_outgoing_choices(session.has_outgoing_choices());
     ui.set_has_mail(!session.mail.is_empty());
     ui.set_stage("review".into());
 }
@@ -1153,7 +1245,7 @@ pub(super) fn register_import_callbacks(
                                 );
                             } else {
                                 session.borrow_mut().backup = Some(backup);
-                                ui.set_backup_signatures(ModelRc::new(VecModel::from(rows)));
+                                ui.set_signature_choices(ModelRc::new(VecModel::from(rows)));
                                 ui.set_backup_copies(ModelRc::new(VecModel::from(copies)));
                                 ui.set_stage("backup".into());
                             }
@@ -1236,6 +1328,7 @@ pub(super) fn register_import_callbacks(
         ui.set_accounts(ModelRc::default());
         ui.set_profiles(ModelRc::default());
         ui.set_has_mail(false);
+        ui.set_has_outgoing_choices(false);
         ui.set_mail_rows(ModelRc::default());
         clear_results(&app);
         ui.set_open(true);
@@ -1428,9 +1521,13 @@ pub(super) fn register_import_callbacks(
             else {
                 return;
             };
+            if app.global::<AccountImport>().get_stage() != "review" {
+                return;
+            }
             let checked = checked && session.plans[index].status == PlanStatus::Ready;
             session.selected[index] = checked;
             let ui = app.global::<AccountImport>();
+            ui.set_has_outgoing_choices(session.has_outgoing_choices());
             let rows = ui.get_accounts();
             if let Some(mut row) = rows.row_data(index) {
                 row.selected = checked;
@@ -1524,7 +1621,7 @@ pub(super) fn register_import_callbacks(
                 return;
             };
             let selected = ui
-                .get_backup_signatures()
+                .get_signature_choices()
                 .iter()
                 .filter(|row| row.selected && !row.truncated)
                 .map(|row| row.choice as usize)
@@ -1537,7 +1634,7 @@ pub(super) fn register_import_callbacks(
                 .map(|row| row.choice as usize)
                 .collect();
             backup.restore.approve_copies(copies);
-            ui.set_backup_signatures(ModelRc::default());
+            ui.set_signature_choices(ModelRc::default());
             ui.set_backup_copies(ModelRc::default());
             return restore_backup(
                 &app,
@@ -1547,7 +1644,7 @@ pub(super) fn register_import_callbacks(
                 &confirm_session,
             );
         }
-        if stage != "review" && stage != "mail" {
+        if stage != "review" && stage != "mail" && stage != "outgoing" {
             return;
         }
         let Some(core) = confirm_state.borrow().core.clone() else {
@@ -1555,9 +1652,32 @@ pub(super) fn register_import_callbacks(
         };
         let (drafts, jobs, own_addresses, stop, generation) = {
             let mut session = confirm_session.borrow_mut();
-            let drafts = session.selected_drafts();
-            // Mail is chosen on its own step, after the accounts.
-            let jobs = if stage == "mail" {
+            let drafts = if stage == "outgoing" {
+                let Some(mut reviewed) = session.outgoing.take() else {
+                    return;
+                };
+                apply_outgoing_choices(
+                    &mut reviewed,
+                    ui.get_sender_choices().iter(),
+                    ui.get_signature_choices().iter(),
+                );
+                ui.set_sender_choices(ModelRc::default());
+                ui.set_signature_choices(ModelRc::default());
+                reviewed
+            } else {
+                let drafts = session.selected_drafts().cloned().collect::<Vec<_>>();
+                if session.has_outgoing_choices() {
+                    let (senders, signatures) = outgoing_rows(&drafts);
+                    session.outgoing = Some(drafts);
+                    ui.set_sender_choices(ModelRc::new(VecModel::from(senders)));
+                    ui.set_signature_choices(ModelRc::new(VecModel::from(signatures)));
+                    ui.set_stage("outgoing".into());
+                    return;
+                }
+                drafts
+            };
+            // Outgoing choices follow mail selection when the source includes mail.
+            let jobs = if stage == "mail" || (stage == "outgoing" && !session.mail.is_empty()) {
                 mail_jobs(&session)
             } else {
                 Vec::new()
@@ -1741,15 +1861,30 @@ pub(super) fn register_import_callbacks(
         let mut session = back_session.borrow_mut();
         session.advance();
         let ui = app.global::<AccountImport>();
+        if ui.get_stage() == "outgoing" {
+            session.outgoing = None;
+            ui.set_sender_choices(ModelRc::default());
+            ui.set_signature_choices(ModelRc::default());
+            ui.set_stage(
+                if session.mail.is_empty() {
+                    "review"
+                } else {
+                    "mail"
+                }
+                .into(),
+            );
+            return;
+        }
         // From the mail step, back to the accounts it follows.
         if ui.get_stage() == "mail" && !session.plans.is_empty() {
             show_review(&app, &session);
             return;
         }
         session.clear_source();
-        ui.set_backup_signatures(ModelRc::default());
+        ui.set_signature_choices(ModelRc::default());
         ui.set_backup_copies(ModelRc::default());
         ui.set_has_mail(false);
+        ui.set_has_outgoing_choices(false);
         ui.set_mail_rows(ModelRc::default());
         ui.set_stage("choose".into());
     });
@@ -1771,7 +1906,9 @@ pub(super) fn register_import_callbacks(
         ui.set_open(false);
         ui.set_in_background(false);
         ui.set_accounts(ModelRc::default());
-        ui.set_backup_signatures(ModelRc::default());
+        ui.set_has_outgoing_choices(false);
+        ui.set_sender_choices(ModelRc::default());
+        ui.set_signature_choices(ModelRc::default());
         ui.set_backup_copies(ModelRc::default());
         ui.set_mail_rows(ModelRc::default());
         ui.set_destinations(ModelRc::default());
@@ -1786,7 +1923,7 @@ mod tests {
     use flectar_mail_core::models::{AuthKind, Provider};
 
     #[cfg(desktop)]
-    fn install_backup_picker(inbox: &crate::reader_window_tests::Inbox) -> tempfile::TempDir {
+    fn install_import_picker(inbox: &crate::reader_window_tests::Inbox, file: PathBuf) {
         use crate::documents::{DocumentFuture, DocumentProvider, ImportedDocument};
 
         struct Picker(PathBuf);
@@ -1800,6 +1937,15 @@ mod tests {
             }
         }
 
+        let picker: Arc<dyn DocumentProvider> = Arc::new(Picker(file));
+        register_import_callbacks(&inbox.app, &picker, &inbox.state, inbox.runtime.handle());
+        let ui = inbox.app.global::<AccountImport>();
+        ui.set_stage("choose".into());
+        ui.set_open(true);
+    }
+
+    #[cfg(desktop)]
+    fn install_backup_picker(inbox: &crate::reader_window_tests::Inbox) -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("backup.json");
         let backup = serde_json::json!({
@@ -1817,11 +1963,7 @@ mod tests {
             "preferences":{"mailProfiles":[{"name":"Travel","color":"#123456"}]}
         });
         std::fs::write(&file, backup.to_string()).unwrap();
-        let picker: Arc<dyn DocumentProvider> = Arc::new(Picker(file));
-        register_import_callbacks(&inbox.app, &picker, &inbox.state, inbox.runtime.handle());
-        let ui = inbox.app.global::<AccountImport>();
-        ui.set_stage("choose".into());
-        ui.set_open(true);
+        install_import_picker(inbox, file);
         directory
     }
 
@@ -1838,7 +1980,7 @@ mod tests {
         for pass in 0..3 {
             ui.invoke_choose_file();
             until(&inbox, &events, || ui.get_stage() == "backup");
-            let choices = ui.get_backup_signatures();
+            let choices = ui.get_signature_choices();
             assert_eq!(choices.row_count(), 2);
             assert!(choices.iter().all(|row| !row.selected));
             let index = usize::from(pass == 2);
@@ -1954,6 +2096,202 @@ mod tests {
                 .bcc
                 .is_empty()
         );
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn import_reviews_only_selected_accounts_and_discards_choices_on_back() {
+        use crate::reader_window_tests::{inbox_with_events, until};
+
+        let (inbox, events) = inbox_with_events();
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s");
+        install_import_picker(&inbox, file);
+        let ui = inbox.app.global::<AccountImport>();
+        ui.invoke_choose_file();
+        until(&inbox, &events, || ui.get_stage() == "review");
+        for index in 1..ui.get_accounts().row_count() {
+            ui.invoke_toggle(index as i32, false);
+        }
+        assert_eq!(ui.get_selected_count(), 1);
+        assert!(ui.get_has_outgoing_choices());
+        ui.invoke_confirm();
+        assert_eq!(ui.get_stage(), "outgoing");
+        let choices = ui.get_sender_choices();
+        assert_eq!(choices.row_count(), 1);
+        let mut row = choices.row_data(0).unwrap();
+        assert_eq!(row.email, "support@example.com");
+        assert_eq!(row.reply_to, "help@example.com");
+        assert!(!row.selected);
+        row.selected = true;
+        choices.set_row_data(0, row);
+        ui.invoke_back();
+        assert_eq!(ui.get_stage(), "review");
+        ui.invoke_confirm();
+        assert!(!ui.get_sender_choices().row_data(0).unwrap().selected);
+        let signatures = ui.get_signature_choices();
+        let mut signature = signatures.row_data(0).unwrap();
+        assert!(!signature.selected);
+        signature.selected = true;
+        signatures.set_row_data(0, signature);
+        ui.invoke_confirm();
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_imported(), 1);
+        let core = inbox.core.file_core();
+        inbox.runtime.block_on(async {
+            let accounts = core.list_accounts().await.unwrap();
+            let account = accounts
+                .iter()
+                .find(|a| a.email == "jane@example.com")
+                .unwrap();
+            let senders = core.list_sender_identities(account.id).await.unwrap();
+            assert_eq!(senders.len(), 1);
+            assert_eq!(senders[0].email, account.email);
+            let settings = core.get_settings().await.unwrap();
+            let defaults = &settings.signature_defaults[&account.id.to_string()];
+            assert!(defaults.new_id.is_some());
+            assert_eq!(defaults.new_id, defaults.reply_id);
+        });
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_profile_keeps_the_chosen_mail_through_sender_review() {
+        use crate::reader_window_tests::{inbox_with_events, until};
+
+        let profile = tempfile::tempdir().unwrap();
+        let prefs = include_str!("../crates/flectar-mail-core/tests/fixtures/migration/prefs.js")
+            .replace(
+                r#""mail.identity.id1.reply_to", """#,
+                r#""mail.identity.id1.reply_to", "desk@example.org""#,
+            );
+        std::fs::write(profile.path().join("prefs.js"), prefs).unwrap();
+        let local = profile.path().join("Mail/Local Folders");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("Archives"), MESSAGE).unwrap();
+
+        let (inbox, events) = inbox_with_events();
+        install_import_picker(&inbox, profile.path().to_owned());
+        let ui = inbox.app.global::<AccountImport>();
+        ui.invoke_choose_file();
+        until(&inbox, &events, || ui.get_stage() == "review");
+        let account = ui.get_accounts().row_data(0).unwrap();
+        assert_eq!(account.email, "ana@example.org");
+        assert_eq!(account.display_name, "Ana Ruiz");
+        assert!(account.findings.iter().any(|finding| {
+            finding.code == "reply-to-not-imported"
+                && finding.detail == "desk@example.org"
+                && !finding.blocking
+        }));
+        ui.invoke_toggle(1, false);
+        assert_eq!(ui.get_selected_count(), 1);
+        ui.invoke_next();
+        assert_eq!(ui.get_stage(), "mail");
+        assert_eq!(ui.get_mail_selected_count(), 1);
+        ui.invoke_confirm();
+        assert_eq!(ui.get_stage(), "outgoing");
+        let sender = ui.get_sender_choices().row_data(0).unwrap();
+        assert_eq!(sender.email, "lists@example.org");
+        assert!(sender.selected);
+        assert!(!ui.get_signature_choices().row_data(0).unwrap().selected);
+        ui.invoke_confirm();
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_imported(), 1);
+        assert_eq!(ui.get_mail_imported(), 1);
+        let core = inbox.core.file_core();
+        inbox.runtime.block_on(async {
+            let accounts = core.list_accounts().await.unwrap();
+            let account = accounts
+                .iter()
+                .find(|a| a.email == "ana@example.org")
+                .unwrap();
+            let identities = core.list_sender_identities(account.id).await.unwrap();
+            assert!(identities.iter().any(|a| a.email == "lists@example.org"));
+        });
+    }
+
+    #[test]
+    fn sender_review_uses_the_mailbox_inside_a_named_reply_to() {
+        let mut inventory = migration::k9::parse(include_bytes!(
+            "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
+        ))
+        .unwrap();
+        for (field, mailbox, selected) in [
+            ("Support Team <help@example.com>", "help@example.com", false),
+            ("<help@example.com>", "help@example.com", false),
+            (
+                r#""Doe, Jane" <jane@example.com>"#,
+                "jane@example.com",
+                true,
+            ),
+            ("Team <support@example.com>", "support@example.com", true),
+        ] {
+            inventory.accounts[0].identities[1].reply_to = Some(field.into());
+            let draft = migration::plan(&inventory, &[]).remove(0).draft.unwrap();
+            let (senders, _) = outgoing_rows(&[draft]);
+            assert_eq!(senders[0].reply_to, mailbox);
+            assert_eq!(senders[0].selected, selected);
+        }
+    }
+
+    #[test]
+    fn only_secondary_addresses_with_no_redirection_start_checked() {
+        let inventory = migration::k9::parse(include_bytes!(
+            "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
+        ))
+        .unwrap();
+        let mut draft = migration::plan(&inventory, &[]).remove(0).draft.unwrap();
+        for (reply_to, checked) in [
+            (None, true),
+            (Some("SUPPORT@example.com"), true),
+            (Some("JANE@example.com"), true),
+            (Some("help@example.com"), false),
+        ] {
+            draft.aliases[0].reply_to = reply_to.map(str::to_owned);
+            for is_default in [false, true] {
+                draft.config.settings.default_sender_email =
+                    is_default.then(|| draft.aliases[0].email.clone());
+                let (senders, signatures) = outgoing_rows(std::slice::from_ref(&draft));
+                assert_eq!(senders[0].selected, checked && !is_default);
+                assert!(!signatures[0].selected);
+            }
+        }
+    }
+
+    #[test]
+    fn outgoing_choices_only_apply_to_the_reviewed_sender_and_signature() {
+        let inventory = migration::k9::parse(include_bytes!(
+            "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
+        ))
+        .unwrap();
+        let plans = migration::plan(&inventory, &[]);
+        let mut session = ImportSession {
+            selected: vec![false; plans.len()],
+            plans,
+            ..ImportSession::default()
+        };
+        assert!(!session.has_outgoing_choices());
+        session.selected[0] = true;
+        assert!(session.has_outgoing_choices());
+        let mut drafts = session.selected_drafts().cloned().collect::<Vec<_>>();
+        let draft = &mut drafts[0];
+        draft.config.settings.default_sender_email = Some("support@example.com".into());
+        let mut second = draft.clone();
+        second.config.email = "second@example.com".into();
+        second.signatures[0].html = "x".repeat(SIGNATURE_PREVIEW_CHARS + 1);
+        drafts.push(second);
+        let (mut senders, mut signatures) = outgoing_rows(&drafts);
+        assert_eq!(senders[0].email, "support@example.com");
+        assert_eq!(senders[0].reply_to, "help@example.com");
+        assert!(senders[0].is_default && !senders[0].selected);
+        assert_eq!(senders[1].account, "second@example.com");
+        assert!(!signatures[0].selected && signatures[1].truncated);
+        senders[1].selected = true;
+        signatures[0].selected = true;
+        signatures[1].selected = true;
+        apply_outgoing_choices(&mut drafts, senders.into_iter(), signatures.into_iter());
+        assert!(!drafts[0].aliases[0].approved && drafts[1].aliases[0].approved);
+        assert!(drafts[0].signatures[0].approved && !drafts[1].signatures[0].approved);
     }
 
     #[test]

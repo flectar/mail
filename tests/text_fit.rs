@@ -997,6 +997,7 @@ fn open_import(app: &AppWindow, stage: &str) {
     import.set_accounts(model(vec![
         ImportAccountRow {
             email: "jamie.rivera@example.com".into(),
+            display_name: "Jamie Rivera".into(),
             label: "Work".into(),
             server: "imap.example.com".into(),
             status: "ready".into(),

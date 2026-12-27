@@ -75,6 +75,7 @@ fn rows() -> Vec<ImportAccountRow> {
     vec![
         ImportAccountRow {
             email: "jane@example.com".into(),
+            display_name: "Jane Doe".into(),
             label: "Work".into(),
             server: "imap.example.com".into(),
             status: "ready".into(),
@@ -88,6 +89,7 @@ fn rows() -> Vec<ImportAccountRow> {
         },
         ImportAccountRow {
             email: "jane.doe@gmail.com".into(),
+            display_name: "Jane Doe".into(),
             label: "Gmail".into(),
             server: "imap.gmail.com".into(),
             status: "ready".into(),
