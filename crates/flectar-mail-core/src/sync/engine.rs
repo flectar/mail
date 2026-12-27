@@ -666,6 +666,9 @@ pub struct SyncCtx {
     /// The sends that ended while a JMAP account's worker runs. Each worker
     /// starts with its own.
     pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
+    /// The newest mail of folders that a worker looked through for a message.
+    /// Each worker starts with its own.
+    pub(crate) newest_mail: Arc<crate::queue::NewestMail>,
 }
 
 impl SyncCtx {
@@ -719,6 +722,7 @@ impl SyncCtx {
             workers: Default::default(),
             open_drafts: Default::default(),
             jmap_sends: Default::default(),
+            newest_mail: Default::default(),
         }
     }
 }

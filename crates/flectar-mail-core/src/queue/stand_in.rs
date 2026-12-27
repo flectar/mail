@@ -313,6 +313,13 @@ fn respond(
             Some(("HEADER", _)) if !ways.searches_headers => return Ok("* SEARCH\r\n".into()),
             Some(("HEADER", _)) => "1:*",
             _ if criteria == "ALL" => "1:*",
+            // The messages from this one on, by their numbers.
+            _ if criteria.ends_with(":*") => {
+                let first: usize = criteria.trim_end_matches(":*").parse().unwrap();
+                let from = mailboxes[selected.as_str()].1[first - 1..].iter();
+                let uids = from.map(|message| format!(" {}", message.uid));
+                return Ok(format!("* SEARCH{}\r\n", uids.collect::<String>()));
+            }
             _ => panic!("unexpected search: {criteria}"),
         };
         let uids = named(set, &mailboxes[selected.as_str()].1).into_iter();

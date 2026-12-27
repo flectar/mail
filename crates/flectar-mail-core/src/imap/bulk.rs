@@ -215,6 +215,30 @@ pub async fn uid_fetch_message_ids(session: &mut Session, first: u32) -> Result<
     .await
 }
 
+/// As [`uid_fetch_message_ids`], for the newest `most` of the `exists`
+/// messages in the selected mailbox.
+pub async fn uid_fetch_newest_message_ids(
+    session: &mut Session,
+    exists: u32,
+    most: u32,
+) -> Result<Vec<Named>> {
+    let first = match exists.checked_sub(most) {
+        None | Some(0) => Some(1),
+        // By their numbers, which have no gaps.
+        Some(before) => {
+            with_deadline("UID SEARCH newest", METADATA_TIMEOUT, async {
+                let uids = uid_search_checked(session, &format!("{}:*", before + 1)).await?;
+                Ok(uids.first().copied())
+            })
+            .await?
+        }
+    };
+    match first {
+        Some(first) => uid_fetch_message_ids(session, first).await,
+        None => Ok(Vec::new()),
+    }
+}
+
 /// How a command that moved or copied messages went.
 #[derive(Debug, Default)]
 pub struct Moved {

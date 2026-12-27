@@ -1488,3 +1488,38 @@ async fn mail_that_is_there_already_has_its_uid_in_an_unread_folder() {
     let archive = world.core.db.read(|conn| repo::folders::get(conn, ARCHIVE));
     assert_eq!(archive.await.unwrap().unwrap().uidvalidity, Some(7));
 }
+
+/// Mail is found again on a server that neither says where it moved mail to
+/// nor looks at Message-IDs when it searches. The newest mail of the folder is
+/// read for that, once for all that is looked for.
+#[tokio::test]
+async fn mail_is_found_where_the_search_skips_message_ids() {
+    let ways = Ways {
+        searches_headers: false,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    world.server.change(|mailboxes| {
+        let older = (2001..=3200).map(|uid| stored(uid, &format!("older-{uid}@test.dev"), &[]));
+        *mailboxes.get_mut("Archive").unwrap() = (3201, older.collect());
+    });
+    let archived = world.perform(ActionKind::Archive, 1..=3).await;
+    world.run().await;
+    assert!(world.mail_in("INBOX").is_empty());
+    assert_eq!(world.here().await[&1], (ARCHIVE, None));
+
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.server.commands();
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3]);
+    assert_eq!(world.server.mailbox("Archive").len(), 1200);
+    let commands = world.server.commands().into_iter();
+    let read = commands.filter(|command| command.contains("(UID FLAGS RFC822.SIZE BODY"));
+    // The newest thousand of 1,203 messages.
+    assert_eq!(
+        read.collect::<Vec<_>>(),
+        ["UID FETCH 2204:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"]
+    );
+}
