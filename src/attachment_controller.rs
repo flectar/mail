@@ -1,6 +1,6 @@
 //! Mail attachment metadata and an independent dialog session. Files and Mail
 //! share bounded decoders/PDF workers; opening Mail never changes Files state.
-use crate::document_preview::{Preview, image_thumbnail, preview};
+use crate::document_preview::{Preview, PreviewKind, image_thumbnail, preview, preview_kind};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
 use crate::reader_host::{ReaderKey, ReaderRef};
 use crate::ui_message::translated;
@@ -115,19 +115,8 @@ fn thumbnail_ids(
 }
 
 fn thumbnail_candidate(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
-    let media = attachment
-        .mime_type
-        .as_deref()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim();
     attachment.size.is_none_or(|size| size <= 4 * 1024 * 1024)
-        && media
-            .get(..6)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
-        && !media.eq_ignore_ascii_case("image/svg+xml")
+        && kind_of_preview(attachment) == Some(PreviewKind::Image)
 }
 
 async fn read_preview_bytes(file: tokio::fs::File, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -166,7 +155,7 @@ fn attachment_rows(
             MailAttachment {
                 id: a.id.to_string().into(),
                 name: name.as_ref().into(),
-                previewable: previewable(&name, &media),
+                previewable: kind_of_preview(a).is_some(),
                 kind: file_kind(&name, &media).into(),
                 detail: media.into(),
                 thumbnail: Default::default(),
@@ -189,7 +178,7 @@ pub(crate) fn list_attachment(
         stem: stem.into(),
         extension: extension.into(),
         kind: file_kind(&name, &media).into(),
-        previewable: previewable(&name, &media),
+        previewable: kind_of_preview(attachment).is_some(),
     }
 }
 
@@ -207,11 +196,13 @@ fn media_type(attachment: &flectar_mail_core::models::AttachmentMeta) -> String 
     media_essence(attachment.mime_type.as_deref().unwrap_or(""))
 }
 
-fn previewable(name: &str, media: &str) -> bool {
-    crate::document_preview::declared_pdf(media, name)
-        || media.starts_with("image/")
-        || media.starts_with("text/")
-        || matches!(media, "application/json" | "application/xml")
+/// How a file previews, if it does: the card, the chip, the thumbnail and the
+/// preview itself all go by this.
+fn kind_of_preview(attachment: &flectar_mail_core::models::AttachmentMeta) -> Option<PreviewKind> {
+    preview_kind(
+        attachment.mime_type.as_deref().unwrap_or(""),
+        attachment.filename.as_deref().unwrap_or(""),
+    )
 }
 
 /// How often an open session is checked against the message and profile shown.
@@ -662,10 +653,7 @@ pub(crate) fn register(
                     }
                     preview(
                         bytes,
-                        selected
-                            .mime_type
-                            .as_deref()
-                            .unwrap_or("application/octet-stream"),
+                        selected.mime_type.as_deref().unwrap_or(""),
                         selected.filename.as_deref().unwrap_or(""),
                     )
                     .await
@@ -814,6 +802,39 @@ mod tests {
         assert!(!thumbnail_candidate(&files[0]));
         assert!(thumbnail_candidate(&files[1]));
         assert!(!rows[1].has_thumbnail);
+    }
+
+    /// Some mail systems send every file as application/octet-stream (#1860).
+    #[test]
+    fn a_photo_without_its_type_is_offered_as_a_photo() {
+        use flectar_mail_core::models::AttachmentMeta;
+        let file = |filename: &str, mime_type: Option<&str>| AttachmentMeta {
+            id: 1,
+            filename: Some(filename.into()),
+            mime_type: mime_type.map(str::to_owned),
+            size: Some(42),
+            is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
+        };
+        let generic = Some("application/octet-stream");
+        for (file, previews, thumbnail) in [
+            (file("photo.jpg", generic), true, true),
+            (file("photo.jpg", Some("application/x-jpg")), true, true),
+            (file("PHOTO.PNG", None), true, true),
+            (file("notes.txt", generic), true, false),
+            (file("report.pdf", generic), true, false),
+            (file("site.zip", generic), false, false),
+            (file("photo.jpg", Some("application/zip")), false, false),
+            (file("drawing.svg", Some("image/svg+xml")), false, false),
+        ] {
+            let shown = (&file.filename, &file.mime_type);
+            assert_eq!(list_attachment(&file).previewable, previews, "{shown:?}");
+            assert_eq!(thumbnail_candidate(&file), thumbnail, "{shown:?}");
+            let rows = attachment_rows(std::slice::from_ref(&file), true);
+            assert_eq!(rows[0].previewable, previews, "{shown:?}");
+        }
     }
 
     /// A message forwarded inside another shows in the body and is a file
