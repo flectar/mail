@@ -1,11 +1,15 @@
 //! Map between document bytes and the editor's shaped paragraphs. A hard
 //! break belongs to neither adjacent line. A soft wrap stays in one line.
-use super::paragraph::{self, Alignment, ParagraphDirection, ParagraphStyle, valid_offset};
+use super::paragraph::{
+    self, Alignment, ParagraphDirection, ParagraphStyle, snap_grapheme, valid_offset,
+};
 use cosmic_text::{
     Action, Affinity, Align, Attrs, AttrsList, Buffer, BufferLine, Cursor, Direction, Edit, Editor,
-    FontSystem, LayoutGlyph, LayoutRun, LineEnding, Motion, Selection, Shaping,
+    FontSystem, LayoutRun, LineEnding, Motion, Selection, Shaping,
 };
 use std::ops::Range;
+use unicode_bidi::Level;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const UI_FONT_FAMILY: &str = "Google Sans Flex";
 
@@ -160,7 +164,7 @@ impl Paragraphs {
             return cursor;
         };
         let line = &self.text[range.clone()];
-        let index = paragraph::snap_grapheme(
+        let index = snap_grapheme(
             line,
             line.floor_char_boundary(cursor.index.min(line.len())),
             cursor.affinity == Affinity::Before,
@@ -176,7 +180,34 @@ impl Paragraphs {
     ) {
         self.column = None;
         editor.action(fonts, action);
-        editor.set_cursor(self.snap(editor.cursor()));
+        let cursor = match action {
+            Action::Click { x, y } | Action::Drag { x, y } => {
+                editor.with_buffer(|buffer| self.hit(buffer, x as f32, y as f32))
+            }
+            _ => None,
+        };
+        editor.set_cursor(cursor.unwrap_or_else(|| self.snap(editor.cursor())));
+    }
+
+    /// The cursor closest to a point. Around the rows that is where a row or the text starts or
+    /// ends, and not a side of the letter there.
+    pub(super) fn hit(&self, buffer: &Buffer, x: f32, y: f32) -> Option<Cursor> {
+        let mut last = None;
+        for run in buffer.layout_runs() {
+            let (top, bottom) = (run.line_top, run.line_top + run.line_height);
+            if y < bottom {
+                let row = Row::new(buffer, run);
+                return if y < top {
+                    Some(row.end(buffer, false))
+                } else if let Some(gap) = row.gap_beyond(x) {
+                    Some(row.cursor(buffer, gap))
+                } else {
+                    buffer.hit(x, y).map(|cursor| self.snap(cursor))
+                };
+            }
+            last = Some(run);
+        }
+        last.map(|run| Row::new(buffer, run).end(buffer, true))
     }
 
     pub(super) fn navigate(
@@ -200,32 +231,41 @@ impl Paragraphs {
                 } else {
                     y + height + 0.5
                 };
-                Some((self.snap(buffer.hit(x, target)?), x))
+                Some((self.hit(buffer, x, target)?, x))
             })
         {
             editor.set_cursor(next);
             self.column = Some((next, x));
             return;
         }
-        if matches!(motion, Motion::Home | Motion::End)
-            && let Some(edge) = editor.with_buffer(|buffer| {
-                let (_, y, _) = caret(buffer, cursor)?;
-                let run = buffer
-                    .layout_runs()
-                    .find(|r| r.line_i == cursor.line && r.line_top == y)?;
-                let (index, affinity) = if motion == Motion::Home {
-                    (run.glyphs.iter().map(|g| g.start).min()?, Affinity::After)
-                } else {
-                    (run.glyphs.iter().map(|g| g.end).max()?, Affinity::Before)
+        // With Shift the library goes on in the order of the text, and each press selects a
+        // letter more or a letter less. By sight the selected letters would jump about.
+        let extends = editor.selection() != Selection::None;
+        let next = match motion {
+            Motion::Left | Motion::Right | Motion::LeftWord | Motion::RightWord if !extends => {
+                let left = matches!(motion, Motion::Left | Motion::LeftWord);
+                let by_word = matches!(motion, Motion::LeftWord | Motion::RightWord);
+                editor.with_buffer(|buffer| beside(buffer, cursor, left, by_word))
+            }
+            _ => {
+                // These two stay in the row, and the library goes to the ends of the paragraph.
+                if !matches!(motion, Motion::Home | Motion::End) {
+                    editor.action(fonts, Action::Motion(motion));
+                }
+                let at_the_end = match motion {
+                    Motion::Home | Motion::ParagraphStart | Motion::BufferStart => Some(false),
+                    Motion::End | Motion::ParagraphEnd | Motion::BufferEnd => Some(true),
+                    _ => None,
                 };
-                Some(Cursor::new_with_affinity(cursor.line, index, affinity))
-            })
-        {
-            editor.set_cursor(self.snap(edge));
-            return;
-        }
-        move_cursor(editor, fonts, motion);
-        editor.set_cursor(self.snap(editor.cursor()));
+                at_the_end.and_then(|at_the_end| {
+                    editor.with_buffer(|buffer| {
+                        let (_, run) = caret_row(buffer, editor.cursor())?;
+                        Some(Row::new(buffer, run).end(buffer, at_the_end))
+                    })
+                })
+            }
+        };
+        editor.set_cursor(self.snap(next.unwrap_or_else(|| editor.cursor())));
     }
 
     /// One logical word can occupy several disjoint intervals on a row.
@@ -301,6 +341,7 @@ fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> {
 /// The row the caret is on, and how far along it.
 pub(super) fn caret_row(buffer: &Buffer, cursor: Cursor) -> Option<(f32, LayoutRun<'_>)> {
     let mut fallback = None;
+    let mut beside = None;
     for run in buffer
         .layout_runs()
         .skip_while(|r| r.line_i < cursor.line)
@@ -339,101 +380,264 @@ pub(super) fn caret_row(buffer: &Buffer, cursor: Cursor) -> Option<(f32, LayoutR
         if let Some((_, x)) = edge {
             return Some((x, run));
         }
-        if fallback.is_none() {
-            fallback = run.cursor_position(&cursor).map(|x| (x, run));
+        if fallback.is_some() {
+            continue;
+        }
+        // Without a letter on its side the cursor is where the row starts or ends.
+        let range = glyph_range(&run);
+        if cursor.index == if before { range.start } else { range.end } {
+            fallback = Some((row_edge(&run, !before), run));
+        } else if let Some(x) = run.cursor_position(&cursor) {
+            fallback = Some((x, run));
+        } else if range.end < cursor.index || beside.is_none() {
+            // Blanks are left out where a row ends and where the text starts.
+            beside = Some((row_edge(&run, range.end < cursor.index), run));
         }
     }
-    fallback
+    fallback.or(beside)
 }
 
-/// Left and Right in cosmic-text 0.19 use the paragraph direction even
-/// inside an opposite-direction run. Find the glyph beside the caret and
-/// ask the editor to traverse one grapheme in *that* glyph's direction.
-/// The editor retains responsibility for grapheme and word segmentation.
-fn move_cursor(editor: &mut Editor<'_>, fonts: &mut FontSystem, motion: Motion) {
-    let left = match motion {
-        Motion::Left | Motion::LeftWord => true,
-        Motion::Right | Motion::RightWord => false,
-        _ => return editor.action(fonts, Action::Motion(motion)),
-    };
-    let cursor = editor.cursor();
-    let step = editor.with_buffer(|buffer| {
-        let shape = buffer.lines.get(cursor.line)?.shape_opt()?;
-        if !shape
-            .spans
-            .iter()
-            .any(|span| span.level.is_rtl() != shape.rtl)
-        {
-            return None;
-        }
-        let (x, y, _) = caret(buffer, cursor)?;
-        let run = buffer
-            .layout_runs()
-            .find(|r| r.line_i == cursor.line && r.line_top == y)?;
-        // Glyphs are stored in the paragraph's visual progression. For
-        // a glyph at a direction boundary its logical offset may differ
-        // from the caret's, even though their edges coincide.
-        // A right edge reconstructed from x + advance can be a fraction
-        // of a physical pixel away from the adjacent glyph's origin.
-        const EPSILON: f32 = 0.01;
-        let adjacent = run
-            .glyphs
-            .iter()
-            .filter(|g| {
-                g.w > 0.0
-                    && if left {
-                        g.x < x - EPSILON
-                    } else {
-                        g.x + g.w > x + EPSILON
-                    }
-            })
-            .min_by(|a, b| {
-                let distance = |g: &LayoutGlyph| if left { x - g.x } else { g.x + g.w - x };
-                distance(a).total_cmp(&distance(b))
-            });
-        let (at, forward) = if let Some(g) = adjacent {
-            let forward = g.level.is_rtl() == left;
-            let inside = g.x + EPSILON < x && x < g.x + g.w - EPSILON;
-            let at = if inside {
-                cursor.index
-            } else if forward {
-                g.start
-            } else {
-                g.end
-            };
-            (at, forward)
-        } else if left == run.rtl {
-            (run.glyphs.iter().map(|g| g.end).max()?, true)
-        } else {
-            (run.glyphs.iter().map(|g| g.start).min()?, false)
-        };
-        let at = paragraph::snap_grapheme(run.text, at, !forward);
-        let word = matches!(motion, Motion::LeftWord | Motion::RightWord);
-        let step = match (forward, word) {
-            (true, false) => Motion::Next,
-            (false, false) => Motion::Previous,
-            (true, true) => Motion::NextWord,
-            (false, true) => Motion::PreviousWord,
-        };
-        Some((Cursor::new(cursor.line, at), step))
-    });
-    if let Some((from, step)) = step {
-        editor.set_cursor(from);
-        editor.action(fonts, Action::Motion(step));
-        let next = editor.cursor();
-        if (next.line, next.index) == (from.line, from.index) {
-            // At the outer edge of the document there is no next row.
-            // The logical start used to attempt the move can be on the
-            // opposite side of the line from the user's caret.
-            editor.set_cursor(cursor);
-        } else if matches!(step, Motion::PreviousWord | Motion::NextWord) {
-            editor.set_cursor(Cursor {
-                affinity: Affinity::from_before(step == Motion::NextWord),
-                ..next
-            });
-        }
+/// How far along it a row starts or ends.
+fn row_edge(run: &LayoutRun<'_>, at_the_end: bool) -> f32 {
+    let glyphs = run.glyphs.iter();
+    let edge = if at_the_end == run.rtl {
+        glyphs.map(|g| g.x).reduce(f32::min)
     } else {
-        editor.action(fonts, Action::Motion(motion));
+        glyphs.map(|g| g.x + g.w).reduce(f32::max)
+    };
+    edge.unwrap_or_default()
+}
+
+/// What of its line is drawn on a row.
+fn glyph_range(run: &LayoutRun<'_>) -> Range<usize> {
+    let start = run.glyphs.iter().map(|g| g.start).min();
+    let end = run.glyphs.iter().map(|g| g.end).max();
+    start.unwrap_or(0)..end.unwrap_or(0)
+}
+
+/// A letter with all the glyphs it's drawn with.
+struct Letter {
+    range: Range<usize>,
+    left: f32,
+    right: f32,
+    level: Level,
+}
+
+/// A row and its letters from the left, which has a gap before each of them and one after the
+/// last. An arrow key leads to the next gap on its side. Where two directions meet, the gap is
+/// beside two places in the text, and each of these is beside a second gap, so the caret could go
+/// back and forth between them. As in the text fields each gap has one place here and each place
+/// one gap (`bidi_cursor.rs` in our copy of Slint's core).
+struct Row<'a> {
+    run: LayoutRun<'a>,
+    letters: Vec<Letter>,
+    /// What of its line is on the row, with the blanks that aren't drawn at both ends of the line.
+    range: Range<usize>,
+}
+
+impl<'a> Row<'a> {
+    fn new(buffer: &Buffer, run: LayoutRun<'a>) -> Self {
+        let mut range = glyph_range(&run);
+        let mut rows = buffer
+            .layout_runs()
+            .filter(|row| row.line_i == run.line_i)
+            .map(|row| row.line_top);
+        let first = rows.next();
+        if first == Some(run.line_top) {
+            range.start = 0;
+        }
+        if rows.last().or(first) == Some(run.line_top) {
+            range.end = run.text.len();
+        }
+        let mut letters = Vec::<Letter>::new();
+        for glyph in run.glyphs.iter().filter(|g| g.w > 0.0) {
+            let start = snap_grapheme(run.text, glyph.start, false);
+            let text = &run.text[start..snap_grapheme(run.text, glyph.end, true)];
+            // A ligature draws several letters, and shares its width out among them.
+            let width = glyph.w / text.graphemes(true).count() as f32;
+            for (index, (at, letter)) in text.grapheme_indices(true).enumerate() {
+                let range = start + at..start + at + letter.len();
+                let left = if glyph.level.is_rtl() {
+                    glyph.x + glyph.w - (index + 1) as f32 * width
+                } else {
+                    glyph.x + index as f32 * width
+                };
+                match letters.iter_mut().rfind(|letter| letter.range == range) {
+                    Some(letter) => {
+                        letter.left = letter.left.min(left);
+                        letter.right = letter.right.max(left + width);
+                    }
+                    None => letters.push(Letter {
+                        range,
+                        left,
+                        right: left + width,
+                        level: glyph.level,
+                    }),
+                }
+            }
+        }
+        letters.sort_by(|a, b| a.left.total_cmp(&b.left));
+        Self {
+            run,
+            letters,
+            range,
+        }
+    }
+
+    /// The letters on both sides of a gap.
+    fn around(&self, gap: usize) -> [Option<&Letter>; 2] {
+        [gap.checked_sub(1), Some(gap)].map(|index| self.letters.get(index?))
+    }
+
+    /// The gap a caret shows in.
+    fn gap(&self, x: f32) -> usize {
+        self.letters
+            .partition_point(|letter| (letter.left + letter.right) / 2.0 < x)
+    }
+
+    /// The gap at the end of the row that `x` is beyond, if it is.
+    fn gap_beyond(&self, x: f32) -> Option<usize> {
+        if self.letters.first().is_some_and(|letter| x < letter.left) {
+            return Some(0);
+        }
+        self.letters
+            .last()
+            .is_some_and(|letter| x > letter.right)
+            .then_some(self.letters.len())
+    }
+
+    /// The next gap on that side.
+    fn next_gap(&self, gap: usize, left: bool) -> Option<usize> {
+        if left {
+            gap.checked_sub(1)
+        } else {
+            (gap < self.letters.len()).then_some(gap + 1)
+        }
+    }
+
+    /// The cursor at the place in the text that a gap has.
+    fn cursor(&self, buffer: &Buffer, gap: usize) -> Cursor {
+        let beside = |letter: &Letter, on_its_left: bool| {
+            let at_its_start = on_its_left != letter.level.is_rtl();
+            let index = if at_its_start {
+                letter.range.start
+            } else {
+                letter.range.end
+            };
+            Cursor::new_with_affinity(self.run.line_i, index, Affinity::from_after(at_its_start))
+        };
+        let letter = match self.around(gap) {
+            // One text is set into the other. The gap has the place in the outer one.
+            [Some(before), Some(after)] => {
+                return if before.level <= after.level {
+                    beside(before, false)
+                } else {
+                    beside(after, true)
+                };
+            }
+            [Some(before), None] => beside(before, false),
+            [None, Some(after)] => beside(after, true),
+            [None, None] => return Cursor::new(self.run.line_i, self.range.start),
+        };
+        // At both ends of the row this is where the row starts or ends in the text. A row that
+        // breaks inside a word has the word's letter there.
+        let at_the_end = (gap == 0) == self.run.rtl;
+        let index = if at_the_end {
+            self.range.end
+        } else {
+            self.range.start
+        };
+        [at_the_end, !at_the_end]
+            .map(|before| {
+                let affinity = Affinity::from_before(before);
+                Cursor::new_with_affinity(self.run.line_i, index, affinity)
+            })
+            .into_iter()
+            .find(|cursor| self.shows(buffer, *cursor, gap))
+            .unwrap_or(letter)
+    }
+
+    /// Whether a cursor's caret is in this gap.
+    fn shows(&self, buffer: &Buffer, cursor: Cursor, gap: usize) -> bool {
+        caret_row(buffer, cursor)
+            .is_some_and(|(x, run)| run.line_top == self.run.line_top && self.gap(x) == gap)
+    }
+
+    fn outer_gap(&self, at_the_end: bool) -> usize {
+        if at_the_end == self.run.rtl {
+            0
+        } else {
+            self.letters.len()
+        }
+    }
+
+    /// The cursor where the row starts or ends.
+    fn end(&self, buffer: &Buffer, at_the_end: bool) -> Cursor {
+        self.cursor(buffer, self.outer_gap(at_the_end))
+    }
+
+    /// Whether a caret that goes on to that side has come past a word in this gap.
+    fn is_past_a_word(&self, gap: usize, left: bool) -> bool {
+        let word = |letter: &Letter| {
+            let mut words = self.run.text.unicode_word_indices();
+            words
+                .find(|(start, word)| (*start..start + word.len()).contains(&letter.range.start))
+                .map(|(start, word)| start..start + word.len())
+        };
+        let mut around = self.around(gap);
+        if left {
+            around.reverse();
+        }
+        let [passed, next] = around;
+        let Some(passed) = passed.and_then(word) else {
+            return false;
+        };
+        match next {
+            Some(next) => word(next) != Some(passed),
+            // A long word goes on on the next row.
+            None if left == self.run.rtl => passed.end <= self.range.end,
+            None => passed.start >= self.range.start,
+        }
+    }
+}
+
+/// The cursor in the next gap on that side, or in the next one after a word. `None` at the end of
+/// the text.
+fn beside(buffer: &Buffer, cursor: Cursor, left: bool, by_word: bool) -> Option<Cursor> {
+    let (x, run) = caret_row(buffer, cursor)?;
+    let mut row = Row::new(buffer, run);
+    let mut gap = row.gap(x);
+    let mut last = row.cursor(buffer, gap);
+    let mut beside = None;
+    loop {
+        if let Some(next) = row.next_gap(gap, left) {
+            gap = next;
+        } else {
+            let (top, forward) = (row.run.line_top, left == row.run.rtl);
+            let mut runs = buffer.layout_runs();
+            let next = if forward {
+                runs.find(|run| run.line_top > top)
+            } else {
+                runs.take_while(|run| run.line_top < top).last()
+            };
+            let Some(next) = next else {
+                return beside;
+            };
+            row = Row::new(buffer, next);
+            gap = row.outer_gap(!forward);
+        }
+        let next = row.cursor(buffer, gap);
+        // Inside a word one row ends where the next one starts, and a letter drawn with several
+        // glyphs can be on both.
+        if (next.line, next.index) == (last.line, last.index) || !row.shows(buffer, next, gap) {
+            continue;
+        }
+        last = next;
+        beside = Some(next);
+        let is_at_an_end = next.index == 0 || next.index == row.run.text.len();
+        if !by_word || is_at_an_end || row.is_past_a_word(gap, left) {
+            return beside;
+        }
     }
 }
 
@@ -455,7 +659,11 @@ pub(super) fn selection_edge(
             .and_then(BufferLine::shape_opt)
             .is_some_and(|s| s.rtl),
     };
-    if start_on_left == left { start } else { end }
+    let edge = if start_on_left == left { start } else { end };
+    caret_row(buffer, edge).map_or(edge, |(x, run)| {
+        let row = Row::new(buffer, run);
+        row.cursor(buffer, row.gap(x))
+    })
 }
 
 /// Keeps the shaped lines an edit left alone. Only the changed middle is
@@ -883,9 +1091,20 @@ mod tests {
                     let x = |byte| run.glyphs.iter().find(|g| g.start == byte).unwrap().x;
                     assert!(x(from) < x(to - 1));
                     assert_eq!(x(0) > x(from), direction != Ltr);
-                    assert_eq!(run.highlight(start, end).count(), 1);
-                    assert_eq!(selection_edge(buffer, start, end, true).index, from);
-                    assert_eq!(selection_edge(buffer, start, end, false).index, to);
+                    let spans: Vec<_> = run.highlight(start, end).collect();
+                    assert_eq!(spans.len(), 1);
+                    let (left, width) = spans[0];
+                    // The Arabic around the address goes on from the end of it at its left.
+                    let places = if direction == Ltr {
+                        [from, to]
+                    } else {
+                        [to, from]
+                    };
+                    for (side, x) in [(true, left), (false, left + width)] {
+                        let edge = selection_edge(buffer, start, end, side);
+                        assert_eq!(edge.index, places[usize::from(!side)]);
+                        assert!((caret(buffer, edge).unwrap().0 - x).abs() < 0.01);
+                    }
                     let arabic = (Cursor::new(0, 0), Cursor::new(0, "اكتب".len()));
                     assert_eq!(
                         selection_edge(buffer, arabic.0, arabic.1, true).index,
@@ -897,31 +1116,222 @@ mod tests {
     }
 
     #[test]
-    fn arrows_and_shift_arrows_follow_an_english_address_inside_arabic() {
+    fn arrows_follow_an_english_address_inside_arabic() {
         let text = "اكتب إلى ada@example.org غداً";
         let start = text.find("ada@").unwrap();
-        let (mut fonts, mut editor, map) = layout(text, 450., |_| ParagraphStyle {
+        let end = start + "ada@example.org".len();
+        let (mut fonts, mut editor, mut map) = layout(text, 450., |_| ParagraphStyle {
             direction: Rtl,
             ..Default::default()
         });
-        let anchor = Cursor::new_with_affinity(0, start, Affinity::After);
-        editor.set_cursor(anchor);
-        editor.set_selection(Selection::Normal(anchor));
-        for i in 1..="ada@example.org".len() {
-            move_cursor(&mut editor, &mut fonts, Motion::Right);
-            assert_eq!(editor.cursor().index, start + i);
-            map.restore(&mut editor, start as i32, (start + i) as i32);
-            assert_eq!(
-                editor.copy_selection().as_deref(),
-                Some(&text[start..start + i])
-            );
+        // The Arabic goes on from the end of the address at its left, and from its start at its
+        // right.
+        editor.set_cursor(Cursor::new_with_affinity(0, start, Affinity::After));
+        for index in (start + 1..end).chain([start]) {
+            map.navigate(&mut editor, &mut fonts, Motion::Right);
+            assert_eq!(editor.cursor().index, index);
         }
-        editor.set_selection(Selection::None);
-        for i in (0.."ada@example.org".len()).rev() {
-            move_cursor(&mut editor, &mut fonts, Motion::Left);
-            assert_eq!(editor.cursor().index, start + i);
+        for index in (start + 1..end).rev().chain([end]) {
+            map.navigate(&mut editor, &mut fonts, Motion::Left);
+            assert_eq!(editor.cursor().index, index);
         }
-        assert_eq!(editor.cursor(), anchor);
+    }
+
+    #[test]
+    fn shift_with_an_arrow_selects_letter_by_letter_in_the_order_of_the_text() {
+        let text = "אב ada גד";
+        let (mut fonts, mut editor, mut map) = layout(text, 450., |_| ParagraphStyle::default());
+        let mut stops: Vec<_> = text.char_indices().map(|(at, _)| at).collect();
+        stops.push(text.len());
+        for (motion, stops) in [
+            (Motion::Left, stops.clone()),
+            (Motion::Right, stops.iter().rev().copied().collect()),
+            (Motion::LeftWord, vec![0, 4, 8, text.len()]),
+            (Motion::RightWord, vec![text.len(), 9, 5, 0]),
+        ] {
+            let anchor = Cursor::new(0, stops[0]);
+            editor.set_cursor(anchor);
+            editor.set_selection(Selection::Normal(anchor));
+            for stop in &stops[1..] {
+                map.navigate(&mut editor, &mut fonts, motion);
+                assert_eq!(editor.cursor().index, *stop, "{motion:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_arrow_comes_by_every_place_of_a_mixed_text_once() {
+        let mut texts = vec![String::new()];
+        let mut longest = 0..1;
+        for _ in 0..4 {
+            for index in longest.clone() {
+                let text = texts[index].clone();
+                texts.extend(['a', '1', ' ', 'א'].map(|letter| format!("{text}{letter}")));
+            }
+            longest = longest.end..texts.len();
+        }
+        for (direction, forward, back) in [
+            (Ltr, Motion::Right, Motion::Left),
+            (Rtl, Motion::Left, Motion::Right),
+        ] {
+            let (mut fonts, mut editor, mut map) =
+                layout(&texts.join("\n"), 320., |_| ParagraphStyle {
+                    direction,
+                    ..Default::default()
+                });
+            for (line, text) in texts.iter().enumerate() {
+                let mut all: Vec<_> = text.char_indices().map(|(at, _)| (line, at)).collect();
+                all.push((line, text.len()));
+                let mut way = |edge, motion| -> Vec<_> {
+                    editor.set_cursor(Cursor::new(line, 0));
+                    map.navigate(&mut editor, &mut fonts, edge);
+                    let step = |_| {
+                        let cursor = editor.cursor();
+                        let x = editor.with_buffer(|buffer| caret(buffer, cursor).unwrap().0);
+                        map.navigate(&mut editor, &mut fonts, motion);
+                        (x, cursor)
+                    };
+                    all.iter().map(step).collect()
+                };
+                let there = way(Motion::Home, forward);
+                let mut back = way(Motion::End, back);
+                back.reverse();
+                assert_eq!(there, back, "{text:?}");
+                let goes_on = |from: &(f32, _), to: &(f32, _)| {
+                    if direction == Rtl {
+                        to.0 < from.0
+                    } else {
+                        from.0 < to.0
+                    }
+                };
+                assert!(there.is_sorted_by(goes_on), "{text:?} {there:?}");
+                let mut places: Vec<_> = there.iter().map(|(_, at)| (at.line, at.index)).collect();
+                places.sort_unstable();
+                assert_eq!(places, all, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_arrow_goes_on_from_row_to_row() {
+        // In a narrow column rows also end inside words that run against the paragraph.
+        for text in [
+            "שלום abcdefghijkl 123456 שלום",
+            "abאב cd אבגדהוזחטיכל  123456 abאב",
+        ] {
+            for (direction, forward, back) in [
+                (Ltr, Motion::Right, Motion::Left),
+                (Rtl, Motion::Left, Motion::Right),
+                (Ltr, Motion::RightWord, Motion::LeftWord),
+                (Rtl, Motion::LeftWord, Motion::RightWord),
+            ] {
+                let (mut fonts, mut editor, mut map) = layout(text, 40., |_| ParagraphStyle {
+                    direction,
+                    ..Default::default()
+                });
+                for (start, motion, end) in [
+                    (Motion::BufferStart, forward, text.len()),
+                    (Motion::BufferEnd, back, 0),
+                ] {
+                    map.navigate(&mut editor, &mut fonts, start);
+                    let mut carets = Vec::new();
+                    loop {
+                        let cursor = editor.cursor();
+                        let caret = editor.with_buffer(|buffer| caret(buffer, cursor)).unwrap();
+                        if carets.last() == Some(&caret) {
+                            break;
+                        }
+                        assert!(!carets.contains(&caret), "{text:?} {motion:?} {carets:?}");
+                        carets.push(caret);
+                        map.navigate(&mut editor, &mut fonts, motion);
+                    }
+                    assert_eq!(editor.cursor().index, end, "{text:?} {motion:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_caret_stays_in_sight_beside_blanks_that_are_not_drawn() {
+        let (_, word, _) = layout("word", 320., |_| ParagraphStyle::default());
+        let width = word.with_buffer(|buffer| buffer.layout_runs().next().unwrap().line_w);
+        // Next to a word that fills its row there is no room for a blank.
+        let text = " word  word  ";
+        let (mut fonts, mut editor, mut map) =
+            layout(text, width + 1., |_| ParagraphStyle::default());
+        editor.with_buffer(|buffer| {
+            let drawn: Vec<_> = buffer.layout_runs().map(|run| glyph_range(&run)).collect();
+            assert_eq!(drawn, [1..5, 7..11]);
+            for at in 0..=text.len() {
+                for affinity in [Affinity::Before, Affinity::After] {
+                    let cursor = Cursor::new_with_affinity(0, at, affinity);
+                    assert!(caret(buffer, cursor).is_some(), "{at} {affinity:?}");
+                }
+            }
+        });
+        for (motion, place) in [
+            (Motion::BufferStart, 0),
+            (Motion::End, 5),
+            (Motion::Right, 7),
+            (Motion::Left, 5),
+            (Motion::BufferEnd, text.len()),
+            (Motion::Home, 7),
+        ] {
+            map.navigate(&mut editor, &mut fonts, motion);
+            assert_eq!(editor.cursor().index, place, "{motion:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_has_its_ends_where_another_direction_begins() {
+        // Hebrew at the end of an English line, and digits at the start of a Hebrew one.
+        for text in ["Hi משה", "12 אב"] {
+            let (mut fonts, mut editor, mut map) =
+                layout(text, 320., |_| ParagraphStyle::default());
+            let (left, right, rtl) = editor.with_buffer(|buffer| {
+                let run = buffer.layout_runs().next().unwrap();
+                let left = run.glyphs.iter().map(|g| g.x).reduce(f32::min);
+                let right = run.glyphs.iter().map(|g| g.x + g.w).reduce(f32::max);
+                (left.unwrap(), right.unwrap(), run.rtl)
+            });
+            let ends = if rtl { [right, left] } else { [left, right] };
+            for (place, x, keys) in [
+                (0, ends[0], [Motion::Home, Motion::BufferStart]),
+                (text.len(), ends[1], [Motion::End, Motion::BufferEnd]),
+            ] {
+                let is_there = |editor: &Editor<'_>| {
+                    let (caret, ..) =
+                        editor.with_buffer(|buffer| caret(buffer, editor.cursor()).unwrap());
+                    assert_eq!(editor.cursor().index, place, "{text:?}");
+                    assert!((caret - x).abs() < 0.01, "{text:?} at {place}");
+                };
+                for key in keys {
+                    editor.set_cursor(Cursor::new(0, "12".len()));
+                    map.navigate(&mut editor, &mut fonts, key);
+                    is_there(&editor);
+                }
+                // The width of the text is less than half of the room.
+                let beside = if x == left { left - 9. } else { right + 9. };
+                let press = Action::Click {
+                    x: beside as i32,
+                    y: 8,
+                };
+                map.pointer(&mut editor, &mut fonts, press);
+                is_there(&editor);
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_typed_at_the_end_of_a_mixed_line_has_the_caret_beside_it() {
+        let text = "Hi משה";
+        let (_, mut editor, map) = layout(text, 320., |_| ParagraphStyle::default());
+        map.restore(&mut editor, text.len() as i32, text.len() as i32);
+        editor.with_buffer(|buffer| {
+            let run = buffer.layout_runs().next().unwrap();
+            let last = run.glyphs.iter().find(|g| g.end == text.len()).unwrap();
+            assert_eq!(caret(buffer, editor.cursor()).unwrap().0, last.x);
+        });
     }
 
     #[test]
@@ -956,7 +1366,8 @@ mod tests {
             let lam = "ل".len();
             let (right, middle, left, y) = editor.with_buffer(|buffer| {
                 let run = buffer.layout_runs().next().unwrap();
-                let at = |i| Cursor::new(0, i);
+                // Beside the letters, and not at the start of the row.
+                let at = |i| Cursor::new_with_affinity(0, i, Affinity::from_after(i == 0));
                 let x = |i| caret(buffer, at(i)).unwrap().0;
                 let (right, middle, left) = (x(0), x(lam), x(text.len()));
                 assert!(left < middle && middle < right);
@@ -979,7 +1390,7 @@ mod tests {
                 &mut editor,
                 &mut fonts,
                 Action::Click {
-                    x: right.round() as i32,
+                    x: right.floor() as i32,
                     y,
                 },
             );
@@ -996,7 +1407,7 @@ mod tests {
                 &mut editor,
                 &mut fonts,
                 Action::Drag {
-                    x: left.round() as i32,
+                    x: left.ceil() as i32,
                     y,
                 },
             );
@@ -1069,10 +1480,14 @@ mod tests {
         let (mut fonts, mut editor, mut map) = layout(text, 360., |_| ParagraphStyle::default());
         let start = text.find("English").unwrap();
         editor.set_cursor(Cursor::new_with_affinity(0, start, Affinity::After));
+        let caret_x = |editor: &Editor<'_>| {
+            editor.with_buffer(|buffer| caret(buffer, editor.cursor()).unwrap().0)
+        };
+        let left = caret_x(&editor);
         map.navigate(&mut editor, &mut fonts, Motion::RightWord);
         assert_eq!(editor.cursor().index, start + "English".len());
         map.navigate(&mut editor, &mut fonts, Motion::LeftWord);
-        assert_eq!(editor.cursor().index, start);
+        assert_eq!(caret_x(&editor), left);
         let (mut fonts, mut editor, mut map) = layout(
             "مرحبا بكم في عالم البريد الإلكتروني",
             64.,
