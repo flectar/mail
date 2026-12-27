@@ -23,8 +23,9 @@ struct WindowReader {
     window: ReaderWindow,
     /// The list row it was opened from, which names its thread or message.
     row: RefCell<MailMessage>,
-    /// The mailbox the list showed the conversation in.
-    scope: Scope,
+    /// The mailbox the list showed the conversation in, if it was no search of
+    /// every folder.
+    listed_in: Option<Scope>,
     /// The conversation's messages, once loaded, and the one shown.
     messages: RefCell<Vec<MailMessage>>,
     selected: Cell<usize>,
@@ -190,8 +191,10 @@ pub(crate) fn shown_conversation_message(id: u64) -> Option<i64> {
         .map(|message| i64::from(message.id))
 }
 
-pub(crate) fn scope(id: u64) -> Option<Scope> {
-    Some(find(id)?.scope)
+/// The mailbox the window's conversation was opened from, which is `None` for a
+/// search that looks in every folder.
+pub(crate) fn listed_in(id: u64) -> Option<Option<Scope>> {
+    Some(find(id)?.listed_in)
 }
 
 /// Show the window's message again, as after it was translated.
@@ -248,14 +251,14 @@ fn open(row_id: i32) {
     if windows.state.borrow().core.is_none() {
         return;
     }
-    let (row, scope) = {
+    let (row, listed_in) = {
         let state = windows.state.borrow();
         let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
             return;
         };
-        (row, state.scope)
+        (row, state.listed_in())
     };
-    open_row(&windows, row, scope, None, None);
+    open_row(&windows, row, listed_in, None, None);
 }
 
 /// A notification can name mail outside the list. Use its account's Inbox
@@ -272,7 +275,13 @@ pub(crate) fn open_notified(
         account_id: row.account_id,
         mailbox: StandardMailbox::Inbox,
     };
-    open_row(&windows, row, scope, Some(message_id), activation_token)
+    open_row(
+        &windows,
+        row,
+        Some(scope),
+        Some(message_id),
+        activation_token,
+    )
 }
 
 /// A second click in the list preserves the reader's selection. A notification
@@ -280,7 +289,7 @@ pub(crate) fn open_notified(
 fn open_row(
     windows: &Rc<Windows>,
     row: MailMessage,
-    scope: Scope,
+    listed_in: Option<Scope>,
     message_id: Option<i64>,
     activation_token: Option<String>,
 ) -> bool {
@@ -356,7 +365,7 @@ fn open_row(
         id,
         window,
         row: RefCell::new(row),
-        scope,
+        listed_in,
         messages: RefCell::default(),
         selected: Cell::new(0),
         renderer,
