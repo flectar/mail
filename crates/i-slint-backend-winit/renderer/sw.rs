@@ -466,6 +466,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         {
             return presenter.release_spare_surfaces();
         }
+        #[cfg(target_os = "windows")]
+        if let Ok(mut swap_chain) = self.swap_chain.try_borrow_mut()
+            && let Some(presenter) = swap_chain.as_mut()
+        {
+            presenter.release_staging();
+            return true;
+        }
         self.surface
             .try_borrow_mut()
             .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
@@ -902,8 +909,11 @@ mod dxgi {
         device: Rc<Device>,
         swap_chain: IDXGISwapChain1,
         size: (u32, u32),
-        /// Holds the last frame, so that only the damage is drawn and copied.
+        /// Frames are drawn into it, and the damage is copied from it. None while the window
+        /// rests.
         staging: Option<ID3D11Texture2D>,
+        /// It holds the whole last frame, not only what was drawn since it was made.
+        staging_is_whole: bool,
         /// The swap chain's buffers are new, so the next present covers the whole frame.
         present_whole_frame: bool,
         presented: bool,
@@ -966,6 +976,7 @@ mod dxgi {
                 swap_chain,
                 size: (desc.Width, desc.Height),
                 staging: None,
+                staging_is_whole: false,
                 present_whole_frame: true,
                 presented: false,
                 #[cfg(feature = "renderer-software-transparency")]
@@ -1028,6 +1039,7 @@ mod dxgi {
                 swap_chain,
                 size: (desc.Width, desc.Height),
                 staging: None,
+                staging_is_whole: false,
                 present_whole_frame: true,
                 presented: false,
                 composition: Some(Composition {
@@ -1078,6 +1090,16 @@ mod dxgi {
             &self.window
         }
 
+        /// Frees the staging texture, which only frames that are drawn need: the swap chain holds
+        /// what is shown.
+        pub fn release_staging(&mut self) {
+            if self.staging.take().is_some() {
+                self.staging_is_whole = false;
+                // Direct3D frees it with the context's next work, which is far away now.
+                unsafe { self.device.context.Flush() };
+            }
+        }
+
         /// Whether a frame was presented, after which GDI no longer draws into the window.
         pub fn presented(&self) -> bool {
             self.presented
@@ -1092,6 +1114,7 @@ mod dxgi {
             let size = (width.get(), height.get());
             if size != self.size {
                 self.staging = None;
+                self.staging_is_whole = false;
                 unsafe {
                     self.swap_chain.ResizeBuffers(
                         0,
@@ -1105,17 +1128,21 @@ mod dxgi {
                 self.present_whole_frame = true;
             }
             let staging = match &self.staging {
-                Some(staging) => {
-                    renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
-                    staging.clone()
-                }
+                Some(staging) => staging.clone(),
                 None => {
                     let staging = self.create_staging()?;
-                    renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
                     self.staging = Some(staging.clone());
                     staging
                 }
             };
+            // Slint covers what it draws over, so the damage of a frame can be drawn into a
+            // staging texture that holds nothing else. Presenting the whole frame takes all of it.
+            let draw_whole_frame = self.present_whole_frame && !self.staging_is_whole;
+            renderer.set_repaint_buffer_type(if draw_whole_frame {
+                RepaintBufferType::NewBuffer
+            } else {
+                RepaintBufferType::ReusedBuffer
+            });
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
@@ -1137,6 +1164,7 @@ mod dxgi {
             };
             let region = renderer.render(pixels, stride);
             unsafe { self.device.context.Unmap(&staging, 0) };
+            self.staging_is_whole |= draw_whole_frame;
 
             let mut dirty = damage(region.iter(), size);
             if dirty.is_empty() && !self.present_whole_frame {
