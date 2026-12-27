@@ -36,8 +36,8 @@ pub enum WhyMissing {
     /// The server was reached and didn't send it, or this device couldn't
     /// read or keep it. It may come later.
     Failed,
-    /// The original is gone from here, or its server said that it doesn't have
-    /// the file.
+    /// The original is gone from here, its server said that it doesn't have
+    /// the file, or it was imported and its file is lost.
     Gone,
 }
 
@@ -175,24 +175,53 @@ fn is_draft(conn: &Connection, message_id: i64) -> Result<bool> {
         .unwrap_or(false))
 }
 
-/// Whether the account of what was found waits for a sign-in.
-fn signed_out(conn: &Connection, place: &Found) -> Result<bool> {
-    let sql = match place {
-        Found::Message(_) => {
-            "SELECT a.sync_state IS 'needs_reauth' FROM messages m
-             JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
-        }
-        Found::Attachment(_) => {
-            "SELECT a.sync_state IS 'needs_reauth' FROM attachments f
-             JOIN messages m ON m.id = f.message_id
-             JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
-        }
-    };
-    let (Found::Message(id) | Found::Attachment(id)) = place;
-    Ok(conn
-        .query_row(sql, [id], |row| row.get(0))
-        .optional()?
-        .unwrap_or(false))
+/// Where what was found comes from.
+#[derive(Default)]
+struct Origin {
+    /// Its account waits for a sign-in.
+    signed_out: bool,
+    /// Its account has no server, so the file here is the only one.
+    local: bool,
+    /// The file here of its whole message.
+    original: Option<String>,
+}
+
+impl Origin {
+    fn of(conn: &Connection, place: &Found) -> Result<Self> {
+        let sql = match place {
+            Found::Message(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
+            }
+            Found::Attachment(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM attachments f
+                 JOIN messages m ON m.id = f.message_id
+                 JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
+            }
+        };
+        let (Found::Message(id) | Found::Attachment(id)) = place;
+        Ok(conn
+            .query_row(sql, [id], |row| {
+                Ok(Self {
+                    signed_out: row.get(0)?,
+                    local: row.get(1)?,
+                    original: row.get(2)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Whether nothing can bring the message any more.
+    async fn is_lost(&self) -> bool {
+        self.local
+            && match &self.original {
+                Some(path) => !tokio::fs::try_exists(path).await.unwrap_or(true),
+                None => true,
+            }
+    }
 }
 
 impl Core {
@@ -258,11 +287,15 @@ impl Core {
     }
 
     async fn why_missing(&self, error: &CoreError, place: Option<Found>) -> WhyMissing {
-        let signed_out = match place {
-            Some(place) => self.db.read(move |conn| signed_out(conn, &place)).await,
-            None => Ok(false),
-        };
-        WhyMissing::of(error, signed_out.unwrap_or_default())
+        let origin = match place {
+            Some(place) => self.db.read(move |conn| Origin::of(conn, &place)).await,
+            None => Ok(Origin::default()),
+        }
+        .unwrap_or_default();
+        if origin.is_lost().await {
+            return WhyMissing::Gone;
+        }
+        WhyMissing::of(error, origin.signed_out)
     }
 
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
@@ -544,6 +577,38 @@ mod tests {
         assert_eq!(place.unwrap(), None, "the draft is no original");
         let fetched = core.fetch_missing_files(vec![lost]).await;
         assert_eq!(fetched[0].1.as_ref().err(), Some(&WhyMissing::Gone));
+    }
+
+    /// Imported mail has no server, so nothing brings it once its file here is
+    /// gone.
+    #[tokio::test]
+    async fn imported_mail_whose_file_is_lost_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &temp.path().join("not-here.pdf")).await;
+        let kept = temp.path().join("original.eml");
+        std::fs::write(&kept, "Subject: Report\r\n\r\nNo files.\r\n").unwrap();
+        let raw_path = kept.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE accounts SET mail_protocol = 'local'", [])?;
+                conn.execute("UPDATE messages SET raw_path = ?1", [raw_path])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let file = second_file(&core, 50).await;
+        let whole = MissingFile {
+            attachment_id: None,
+            ..file.clone()
+        };
+        let unread = core.fetch_missing_files(vec![file.clone()]).await;
+        assert_eq!(unread[0].1.as_ref().err(), Some(&WhyMissing::Failed));
+
+        std::fs::remove_file(&kept).unwrap();
+        for (file, answer) in core.fetch_missing_files(vec![file, whole]).await {
+            assert_eq!(answer.err(), Some(WhyMissing::Gone), "{file:?}");
+        }
     }
 
     /// Mail stored again has other ids. The file is still found, by its
