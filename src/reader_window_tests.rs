@@ -2571,26 +2571,54 @@ fn every_reader_tells_how_a_send_went() {
     show_in_main(&inbox, other, 2);
     assert_eq!(changed(true), (Some(2), false));
 
-    // A reply sent at once has no mark while it goes out. When it can't, it is
-    // a draft to go on with again.
+    // A reply sent at once has no mark while it goes out. When a try fails, the
+    // app takes it back, and it is a draft to go on with again.
     write(&inbox, "DELETE FROM pending_actions");
     let send = flectar_mail_core::models::QueueSendArgs {
         draft_id: 4,
         send_at: None,
         remind_at: None,
     };
-    inbox
-        .runtime
-        .block_on(inbox.core.file_core().queue_send(send))
-        .unwrap();
+    let queued = inbox.core.file_core().queue_send(send);
+    let send = inbox.runtime.block_on(queued).unwrap().action_id;
+    let marked = || {
+        let drafts = |messages: &mut Vec<MailMessage>| {
+            let drafts = messages.iter().filter(|message| message.is_unsent_draft());
+            drafts.map(|message| message.id).collect::<Vec<_>>()
+        };
+        reader_window::with_messages(1, drafts).unwrap()
+    };
     show_in_window(&inbox, 1);
     show_in_main(&inbox, &row, 1);
-    assert_eq!(reader_window::draft_beside(1), Some(3));
+    assert_eq!(marked(), [3]);
     write(
         &inbox,
-        "UPDATE pending_actions SET state='failed', last_error='refused' WHERE message_id=4",
+        "UPDATE pending_actions SET last_error='refused', attempts=1 WHERE message_id=4",
     );
     assert_eq!(changed(true), (Some(1), true));
+    until(&inbox, &events, || marked() == [3, 4]);
+    assert_eq!(reader_window::draft_beside(1), Some(3));
+    // It is read again when the next try has ended.
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(changed(true), (Some(1), true));
+
+    let mut told = inbox.core.subscribe_events();
+    let taken_back = inbox.core.cancel_send(send);
+    assert!(inbox.runtime.block_on(taken_back).unwrap());
+    let mut threads = HashSet::new();
+    while let Ok(event) = told.try_recv() {
+        if let flectar_mail_core::events::CoreEvent::MailUpdated { thread_ids } = event {
+            threads.extend(thread_ids);
+        }
+    }
+    assert_eq!(threads, HashSet::from([1]));
+    let changed = ChangedMail {
+        threads: &threads,
+        all: false,
+        send_tried: false,
+    };
+    let reached = reader_host::mail_changed(&inbox.state, &changed);
+    assert_eq!(reached, (Some(1), true));
     until(&inbox, &events, || {
         reader_window::draft_beside(1) == Some(4)
     });

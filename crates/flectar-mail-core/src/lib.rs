@@ -9654,6 +9654,21 @@ impl Core {
                 pace.want_send_back(action_id);
             }
         }
+        // Its conversation shows it as a draft again.
+        if cancelled && let Some((_, Some(draft_id))) = action {
+            let thread = self
+                .db
+                .read(move |conn| {
+                    let draft = repo::messages::get_row(conn, draft_id)?;
+                    Ok(draft.and_then(|draft| draft.thread_id))
+                })
+                .await;
+            if let Ok(Some(thread)) = thread {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: vec![thread],
+                });
+            }
+        }
         if cancelled {
             self.bus.emit(CoreEvent::SendPermissionsChanged);
         }
