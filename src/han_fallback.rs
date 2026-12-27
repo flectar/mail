@@ -175,13 +175,18 @@ impl HanFonts {
     /// installed alongside and draws the Traditional forms.
     #[cfg(target_vendor = "apple")]
     fn use_traditional_heiti(&mut self, collection: &mut Collection) {
+        let languages = [HanLanguage::HongKong, HanLanguage::Traditional];
+        // An iPhone has no Heiti, and the answer would wait for all its fonts to be read.
+        if languages.iter().all(|&language| self.family(language).is_none()) {
+            return;
+        }
         let Some(heiti_sc) = collection.family_id("Heiti SC") else {
             return;
         };
         let Some(heiti_tc) = collection.family_id("Heiti TC") else {
             return;
         };
-        for language in [HanLanguage::HongKong, HanLanguage::Traditional] {
+        for language in languages {
             let family = &mut self.families[language.index()];
             if *family == Some(heiti_sc) {
                 *family = Some(heiti_tc);
