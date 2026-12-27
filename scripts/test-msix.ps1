@@ -197,7 +197,6 @@ $installed = $null
 $processId = $null
 $marker = "FlectarTest-$([guid]::NewGuid())"
 $written = $false
-$upgradeError = $null
 try {
     $certificateFile = Join-Path $work 'package-test.cer'
     Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
@@ -241,30 +240,30 @@ try {
     if ($Earlier) {
         if ([version] $identity.Version -le [version] $installed.Version) { throw 'Expected an upgrade' }
         $appId = "$($installed.PackageFamilyName)!FlectarMail"
-        Install-ManagedPackage $signed
-        if ($process.HasExited) { throw 'The update closed a running application' }
-        Write-Host "The app stayed open during the update to $($identity.Version)"
-        Stop-TestApp $processId
-        $process.Dispose()
-        $processId = $null
-        # Registration is asynchronous. Let Windows finish after the last
-        # process exits, or complete the request on the next activation.
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            Start-Sleep -Seconds 1
-            $registered = Get-AppxPackage -Name $identity.Name
-        } while ([version] $registered.Version -ne [version] $identity.Version -and $watch.Elapsed.TotalSeconds -lt 45)
-        Write-Host "Before activation after $($watch.Elapsed): registered $($registered.Version)"
+        $script = Join-Path $PSScriptRoot 'install-managed-msix.ps1'
+        $update = Start-Job -FilePath $script -ArgumentList $signed, $identity.Publisher, $identity.Version
+        try {
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not (Receive-Job $update -Keep | Select-String -SimpleMatch 'Waiting for Flectar Mail')) {
+                if ($update.State -ne 'Running' -or (Get-Date) -gt $deadline) {
+                    throw 'The installer did not defer the update'
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($process.HasExited) { throw 'The update closed a running application' }
+            Write-Host "The app stayed open during the update to $($identity.Version)"
+            Stop-TestApp $processId
+            $processId = $null
+            if (-not (Wait-Job $update -Timeout 90)) { throw 'The update timed out after app exit' }
+            Receive-Job $update
+            if ($update.State -ne 'Completed') { throw 'The update failed' }
+        } finally {
+            Remove-Job $update -Force
+        }
         $processId = [PackagedApp]::Start($appId)
         Start-Sleep -Seconds 5
         $installed = Get-AppxPackage -Name $identity.Name
-        try {
-            Assert-AppVersion $installed $processId $identity.Version
-        } catch {
-            # Still test the independent migration scenario on this machine.
-            $upgradeError = $_
-            Write-Warning $_
-        }
+        Assert-AppVersion $installed $processId $identity.Version
         if (-not (Test-Path $database)) { throw 'The update lost the private database' }
         Stop-TestApp $processId
         $processId = $null
@@ -290,7 +289,8 @@ try {
     try {
         if ($processId) { Stop-TestApp $processId }
         if ($installed) { Get-AppxPackage -Name $identity.Name | Remove-AppxPackage }
-        if ($written -and (Test-Marker)) {
+        if ($written) {
+            if (-not (Test-Marker)) { throw 'Uninstall removed the Credential Manager test entry' }
             Write-Host 'The Credential Manager test entry survived package removal'
         }
     } finally {
@@ -301,7 +301,6 @@ try {
     }
 }
 
-if ($upgradeError) { throw $upgradeError }
 if (Get-AppxPackage -Name $identity.Name) { throw "$($identity.Name) is still installed" }
 if (Test-Path $packageData) { throw "Removing the package left $packageData behind" }
 Write-Host "Installed, started and removed $(Split-Path $Package -Leaf)"
