@@ -2650,6 +2650,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "Local calendar"
 msgstr ""
 
