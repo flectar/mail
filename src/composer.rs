@@ -2807,6 +2807,10 @@ impl ComposeSession {
         // Opening last focuses the first field and lays the editor out.
         open_composer(&ui);
         self.apply_document(&host);
+        // A message that opens in place of another has its text field, with the cursor of that
+        // one, which the field would report as the user's.
+        ui.set_view_stays(false);
+        self.place_field_cursor();
         crate::quick_reply::replies_changed();
     }
 
