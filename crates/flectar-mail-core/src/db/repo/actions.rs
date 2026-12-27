@@ -2484,6 +2484,19 @@ pub fn marks_mail(kind: &str) -> bool {
     )
 }
 
+/// When the last of the moves and copies of `message_id` that wait for a time
+/// is due.
+pub fn moves_due(conn: &Connection, message_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT MAX(not_before) FROM pending_actions
+             WHERE message_id = ?1 AND state = 'pending' AND {FILES_MAIL}"
+        ),
+        [message_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Put `deletion` off while a move or copy queued before it is yet to go
 /// out: until then the server may not have the mail in Trash, or not where
 /// else it goes. It comes due with that one's next try, and takes no other
