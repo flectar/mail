@@ -531,10 +531,7 @@ pub async fn set_color(
 /// calendar as it is then, has `color`. It doesn't when Google refused the
 /// change. A limit or a fault, which may pass, is an error.
 fn has_color(status: u16, body: &str, color: &str) -> Result<bool> {
-    let limited = status == 429
-        || carddav::google::reasons(body)
-            .iter()
-            .any(|reason| reason == "rateLimitExceeded" || reason == "userRateLimitExceeded");
+    let limited = status == 429 || carddav::google::over_calendar_limit(body);
     if status == 401 {
         return Err(CoreError::NeedsReauth);
     }
@@ -945,7 +942,14 @@ mod tests {
         assert!(!has_color(403, &refused("forbidden"), "#d50000").unwrap());
         assert!(!has_color(404, "", "#d50000").unwrap());
         // These may pass, so the user is told to try again.
-        assert!(has_color(403, &refused("rateLimitExceeded"), "#d50000").is_err());
+        for reason in [
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+            "quotaExceeded",
+            "RATE_LIMIT_EXCEEDED",
+        ] {
+            assert!(has_color(403, &refused(reason), "#d50000").is_err());
+        }
         assert!(has_color(429, "", "#d50000").is_err());
         assert!(has_color(503, "", "#d50000").is_err());
         assert!(matches!(

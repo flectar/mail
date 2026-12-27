@@ -517,27 +517,29 @@ pub async fn put_reminders(
 
 /// Give the calendar at `url` the color `color` on its CalDAV server
 /// (PROPPATCH, RFC 4918 §9.2). Whether the server took it: one may keep no
-/// colors, or keep the user from changing a calendar shared with them.
+/// colors, or keep the user from changing a calendar shared with them. Any
+/// other failure may pass, and is an error.
 pub(crate) async fn put_color(t: &dyn Transport, url: &str, color: &str) -> Result<bool> {
     let body = super::xml::proppatch_color(color);
     let answer = t.request("PROPPATCH", url, None, &[], Some(body)).await?;
-    if matches!(answer.status, 429 | 502..=504) {
-        return Err(super::err(format!("PROPPATCH: HTTP {}", answer.status)));
-    }
     // 207 says how it went for the property.
-    let took = if answer.status == 207 {
+    let status = if answer.status == 207 {
         let items = super::xml::parse_multistatus(&answer.body)?.items;
-        !items.is_empty() && items.iter().all(|item| (200..300).contains(&item.status))
+        let failed = items.iter().find(|item| !(200..300).contains(&item.status));
+        failed.or(items.first()).map_or(207, |item| item.status)
     } else {
-        answer.ok()
+        answer.status
     };
-    if !took {
-        tracing::warn!(
-            status = answer.status,
-            "the CalDAV server refused the color of a calendar"
-        );
+    match status {
+        // One without an answer for the property doesn't say that it has it.
+        207 => Err(super::err("PROPPATCH: no answer for the color")),
+        200..300 => Ok(true),
+        403 | 405 | 501 => {
+            tracing::warn!(status, "the CalDAV server refused the color of a calendar");
+            Ok(false)
+        }
+        _ => Err(super::err(format!("PROPPATCH: HTTP {status}"))),
     }
-    Ok(took)
 }
 
 /// Give the user's copy of a repeating event on a CalDAV server an
@@ -1295,8 +1297,8 @@ mod tests {
             of_property("200 OK"),
             answer(200, ""),
             of_property("403 Forbidden"),
-            answer(207, "<d:multistatus xmlns:d=\"DAV:\"/>"),
             answer(403, ""),
+            answer(405, ""),
             answer(501, ""),
         ]);
         for took in [true, true, false, false, false, false] {
@@ -1308,9 +1310,21 @@ mod tests {
             body.unwrap()
                 .contains("<a:calendar-color>#3b87e0</a:calendar-color>")
         );
-        // A server that is busy may take it later.
-        let t = MockTransport::new(vec![answer(503, "")]);
-        assert!(put_color(&t, url, "#3b87e0").await.is_err());
+        // These may pass, so the user is told to try again.
+        for failed in [
+            answer(404, ""),
+            answer(423, ""),
+            answer(500, ""),
+            answer(503, ""),
+            answer(507, ""),
+            of_property("423 Locked"),
+            of_property("507 Insufficient Storage"),
+            answer(207, "<d:multistatus xmlns:d=\"DAV:\"/>"),
+        ] {
+            let status = failed.status;
+            let t = MockTransport::new(vec![failed]);
+            assert!(put_color(&t, url, "#3b87e0").await.is_err(), "{status}");
+        }
     }
 
     /// Route and push the seeded account's pending changes.

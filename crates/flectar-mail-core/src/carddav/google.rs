@@ -168,7 +168,7 @@ pub(crate) fn over_calendar_limit(body: &str) -> bool {
 
 /// The reasons of a Google JSON error, in its older `errors` list or its
 /// newer `details`.
-pub(crate) fn reasons(body: &str) -> Vec<String> {
+fn reasons(body: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
