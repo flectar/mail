@@ -1,7 +1,7 @@
 //! What a message being written keeps when it's saved half done.
 
 use super::kept::Upload;
-use super::tests::{Event, Setup, plain_draft, setup, setup_on, setup_that_waits};
+use super::tests::{Event, Setup, pick_time, plain_draft, setup, setup_on, setup_that_waits};
 use super::*;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
@@ -24,7 +24,7 @@ fn setup_that_loads_drafts() -> (Setup, CoreMailSource) {
 }
 
 /// [`setup_with_core`] where a download never ends, so that a test answers it.
-fn setup_that_downloads() -> (Setup, CoreMailSource, std::sync::mpsc::Receiver<Event>) {
+pub(super) fn setup_that_downloads() -> (Setup, CoreMailSource, std::sync::mpsc::Receiver<Event>) {
     let (setup, events) = setup_that_waits();
     let (setup, core) = with_core(setup);
     (setup, core, events)
@@ -477,6 +477,7 @@ fn a_forward_waits_for_files_that_could_not_be_fetched() {
         attachment_id: Some(7),
         filename: Some("report.pdf".into()),
         size: Some(9),
+        text_beside: None,
     };
     // Each try ends at once here, without the file.
     session.attach_originals(&core, vec![missing.clone()]);
@@ -526,6 +527,7 @@ fn missing_file(number: i64) -> MissingFile {
         attachment_id: Some(number),
         filename: Some(format!("{number}.pdf")),
         size: Some(10),
+        text_beside: None,
     }
 }
 
@@ -713,7 +715,7 @@ fn the_network_comes_back_while_sending_asks() {
     let (session, files) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
     let at = chrono::Local::now() + chrono::Duration::days(2);
     let asks_as_the_network_returns = || {
-        session.time_picked(TimeFor::Send, Some(at));
+        pick_time(&session, TimeFor::Send, Some(at));
         assert!(ui.get_send_check_open());
         setup.composers.network_back();
         assert_eq!(session.attaching.get(), 0);
@@ -798,7 +800,7 @@ fn nothing_goes_out_without_a_file_unless_the_user_says_so() {
             .len()
     };
     let at = chrono::Local::now() + chrono::Duration::days(2);
-    session.time_picked(TimeFor::Send, Some(at));
+    pick_time(&session, TimeFor::Send, Some(at));
     assert_eq!(ui.get_send_check(), "files");
     let asked = ui.get_send_check_files();
     assert_eq!((asked.count, asked.more, asked.retry), (5, 2, true));
@@ -810,7 +812,7 @@ fn nothing_goes_out_without_a_file_unless_the_user_says_so() {
     session.answer_send_check("cancel");
     assert_eq!(session.missing_files().len(), 5);
     session.remove_link(0);
-    session.time_picked(TimeFor::Send, Some(at));
+    pick_time(&session, TimeFor::Send, Some(at));
     assert!(ui.get_send_check_open());
     assert_eq!(ui.get_send_check_files().count, 4);
     assert_eq!(sends(), 0);
@@ -818,7 +820,7 @@ fn nothing_goes_out_without_a_file_unless_the_user_says_so() {
     // What the user said counts for these files, not for others.
     ui.set_send_check_open(false);
     *session.sent_without.borrow_mut() = vec!["other.pdf".into()];
-    session.time_picked(TimeFor::Send, Some(at));
+    pick_time(&session, TimeFor::Send, Some(at));
     assert!(ui.get_send_check_open());
 
     ui.set_send_check_open(false);
