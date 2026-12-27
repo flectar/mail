@@ -13,6 +13,7 @@ use crate::error::{CoreError, Result};
 use crate::jmap::sync::DOWNLOAD_REFUSED;
 use crate::models::MissingFile;
 use crate::sync::body_failures::BodyFailure;
+use crate::sync::pop3::MISSING_ORIGINAL;
 
 /// A file of a forwarded message, here now.
 pub struct FetchedFile {
@@ -35,7 +36,8 @@ pub enum WhyMissing {
     /// The server was reached and didn't send it, or this device couldn't
     /// read or keep it. It may come later.
     Failed,
-    /// The original is gone, or its server doesn't have the file.
+    /// The original is gone from here, its server said that it doesn't have
+    /// the file, or it was imported and its file is lost.
     Gone,
 }
 
@@ -54,9 +56,11 @@ impl WhyMissing {
     }
 }
 
-/// Whether an error says there is no such file: a worker's error comes as its
-/// words, and a JMAP server answers 404 for a blob it doesn't have (RFC 8620
-/// section 6.2).
+/// Whether an error says that the server doesn't have the file: a POP3 server
+/// no longer lists the message, and a JMAP server answers 404 for a blob it
+/// doesn't have (RFC 8620 section 6.2). A worker's error comes as its words.
+/// Any other "not found" may only be for now, as for mail just moved, whose
+/// new place on the server isn't known yet.
 fn is_gone(error: &CoreError) -> bool {
     let no_blob = |reason: &str| {
         reason
@@ -64,10 +68,10 @@ fn is_gone(error: &CoreError) -> bool {
             .is_some_and(|status| status.starts_with("404"))
     };
     match error {
-        CoreError::NotFound(_) => true,
+        CoreError::NotFound(what) => what == MISSING_ORIGINAL,
         CoreError::Jmap(reason) => no_blob(reason),
         CoreError::Other(words) => match words.split_once(": ") {
-            Some(("not found", _)) => true,
+            Some(("not found", what)) => what == MISSING_ORIGINAL,
             Some(("jmap error", reason)) => no_blob(reason),
             _ => false,
         },
@@ -171,24 +175,53 @@ fn is_draft(conn: &Connection, message_id: i64) -> Result<bool> {
         .unwrap_or(false))
 }
 
-/// Whether the account of what was found waits for a sign-in.
-fn signed_out(conn: &Connection, place: &Found) -> Result<bool> {
-    let sql = match place {
-        Found::Message(_) => {
-            "SELECT a.sync_state IS 'needs_reauth' FROM messages m
-             JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
-        }
-        Found::Attachment(_) => {
-            "SELECT a.sync_state IS 'needs_reauth' FROM attachments f
-             JOIN messages m ON m.id = f.message_id
-             JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
-        }
-    };
-    let (Found::Message(id) | Found::Attachment(id)) = place;
-    Ok(conn
-        .query_row(sql, [id], |row| row.get(0))
-        .optional()?
-        .unwrap_or(false))
+/// Where what was found comes from.
+#[derive(Default)]
+struct Origin {
+    /// Its account waits for a sign-in.
+    signed_out: bool,
+    /// Its account has no server, so the file here is the only one.
+    local: bool,
+    /// The file here of its whole message.
+    original: Option<String>,
+}
+
+impl Origin {
+    fn of(conn: &Connection, place: &Found) -> Result<Self> {
+        let sql = match place {
+            Found::Message(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
+            }
+            Found::Attachment(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM attachments f
+                 JOIN messages m ON m.id = f.message_id
+                 JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
+            }
+        };
+        let (Found::Message(id) | Found::Attachment(id)) = place;
+        Ok(conn
+            .query_row(sql, [id], |row| {
+                Ok(Self {
+                    signed_out: row.get(0)?,
+                    local: row.get(1)?,
+                    original: row.get(2)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Whether nothing can bring the message any more.
+    async fn is_lost(&self) -> bool {
+        self.local
+            && match &self.original {
+                Some(path) => !tokio::fs::try_exists(path).await.unwrap_or(true),
+                None => true,
+            }
+    }
 }
 
 impl Core {
@@ -205,20 +238,14 @@ impl Core {
         let mut found = Vec::with_capacity(files.len());
         for file in files {
             let looked_for = file.clone();
-            let place = self
-                .db
-                .read(move |conn| find(conn, &looked_for))
-                .await
-                .and_then(|place| {
-                    place.ok_or_else(|| CoreError::NotFound("the original message".into()))
-                });
+            let place = self.db.read(move |conn| find(conn, &looked_for)).await;
             found.push((file, place));
         }
         // Whole messages come together, over one connection.
         let messages: Vec<i64> = found
             .iter()
             .filter_map(|(_, place)| match place {
-                Ok(Found::Message(id)) => Some(*id),
+                Ok(Some(Found::Message(id))) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -232,14 +259,19 @@ impl Core {
         };
         let mut fetched = Vec::with_capacity(found.len());
         for (file, place) in found {
-            let account = place.as_ref().ok().copied();
+            let account = place.as_ref().ok().copied().flatten();
             let result = match place {
-                Ok(Found::Message(id)) => match originals.remove(&id) {
+                Ok(None) => {
+                    tracing::warn!("the original of a file of a forwarded message is gone");
+                    fetched.push((file, Err(WhyMissing::Gone)));
+                    continue;
+                }
+                Ok(Some(Found::Message(id))) => match originals.remove(&id) {
                     Some(Ok(path)) => whole_message(&file, path).await,
                     Some(Err(error)) => Err(error),
                     None => Err(CoreError::NotFound("the original message".into())),
                 },
-                Ok(Found::Attachment(id)) => self.original_attachment(id, &file).await,
+                Ok(Some(Found::Attachment(id))) => self.original_attachment(id, &file).await,
                 Err(error) => Err(error),
             };
             let result = match result {
@@ -255,11 +287,15 @@ impl Core {
     }
 
     async fn why_missing(&self, error: &CoreError, place: Option<Found>) -> WhyMissing {
-        let signed_out = match place {
-            Some(place) => self.db.read(move |conn| signed_out(conn, &place)).await,
-            None => Ok(false),
-        };
-        WhyMissing::of(error, signed_out.unwrap_or_default())
+        let origin = match place {
+            Some(place) => self.db.read(move |conn| Origin::of(conn, &place)).await,
+            None => Ok(Origin::default()),
+        }
+        .unwrap_or_default();
+        if origin.is_lost().await {
+            return WhyMissing::Gone;
+        }
+        WhyMissing::of(error, origin.signed_out)
     }
 
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
@@ -475,7 +511,17 @@ mod tests {
     #[test]
     fn a_missing_file_says_what_the_user_can_do() {
         for (error, why) in [
-            (CoreError::NotFound("the message".into()), WhyMissing::Gone),
+            (
+                CoreError::NotFound(MISSING_ORIGINAL.into()),
+                WhyMissing::Gone,
+            ),
+            // The message was moved and has no UID yet.
+            (
+                CoreError::NotFound("remote attachment location".into()),
+                WhyMissing::Failed,
+            ),
+            // The account's worker is being replaced.
+            (CoreError::NotFound("account 1".into()), WhyMissing::Failed),
             (
                 CoreError::Jmap(format!("{DOWNLOAD_REFUSED}404 Not Found")),
                 WhyMissing::Gone,
@@ -504,7 +550,7 @@ mod tests {
             WhyMissing::SignIn
         );
         assert_eq!(
-            WhyMissing::of(&CoreError::NotFound("the message".into()), true),
+            WhyMissing::of(&CoreError::NotFound(MISSING_ORIGINAL.into()), true),
             WhyMissing::Gone
         );
     }
@@ -533,9 +579,41 @@ mod tests {
         assert_eq!(fetched[0].1.as_ref().err(), Some(&WhyMissing::Gone));
     }
 
+    /// Imported mail has no server, so nothing brings it once its file here is
+    /// gone.
+    #[tokio::test]
+    async fn imported_mail_whose_file_is_lost_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &temp.path().join("not-here.pdf")).await;
+        let kept = temp.path().join("original.eml");
+        std::fs::write(&kept, "Subject: Report\r\n\r\nNo files.\r\n").unwrap();
+        let raw_path = kept.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE accounts SET mail_protocol = 'local'", [])?;
+                conn.execute("UPDATE messages SET raw_path = ?1", [raw_path])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let file = second_file(&core, 50).await;
+        let whole = MissingFile {
+            attachment_id: None,
+            ..file.clone()
+        };
+        let unread = core.fetch_missing_files(vec![file.clone()]).await;
+        assert_eq!(unread[0].1.as_ref().err(), Some(&WhyMissing::Failed));
+
+        std::fs::remove_file(&kept).unwrap();
+        for (file, answer) in core.fetch_missing_files(vec![file, whole]).await {
+            assert_eq!(answer.err(), Some(WhyMissing::Gone), "{file:?}");
+        }
+    }
+
     /// Mail stored again has other ids. The file is still found, by its
-    /// message's Message-ID, its name and its size, and one that is gone
-    /// says so.
+    /// message's Message-ID, its name and its size. It is gone only once
+    /// its message is.
     #[tokio::test]
     async fn a_missing_file_is_found_in_mail_stored_again() {
         let temp = tempfile::tempdir().unwrap();
@@ -561,6 +639,11 @@ mod tests {
             ..missing.clone()
         };
         assert_eq!(found(whole.clone()).await, Some(Found::Message(50)));
+
+        // The copy here is lost, and the account has no worker to ask for it.
+        std::fs::remove_file(&path).unwrap();
+        let later = core.fetch_missing_files(vec![missing.clone()]).await;
+        assert_eq!(later[0].1.as_ref().err(), Some(&WhyMissing::Failed));
 
         core.db
             .write(|conn| {

@@ -665,6 +665,108 @@ fn files_are_asked_for_again_when_the_network_is_back() {
     assert_eq!(asked(&session), [false; 3]);
 }
 
+/// A download that left before the network came back is asked for once more when it fails,
+/// and only once (#1608).
+#[test]
+fn a_download_that_failed_as_the_network_came_back_is_tried_once_more() {
+    let (setup, core, events) = setup_that_downloads();
+    // Its file isn't here, and its account has no worker to ask.
+    a_sent_message(&setup, &core);
+    let (session, _) = forward_without(&setup, &core, &[]);
+    let file = MissingFile {
+        filename: Some("report.pdf".into()),
+        ..missing_file(70)
+    };
+    session.attach_originals(&core, vec![file]);
+    setup.composers.network_back();
+    assert!(session.network_came_back.get());
+    let answers_until = |done: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            while let Ok(event) = events.try_recv() {
+                event();
+                if done() {
+                    return;
+                }
+            }
+            setup._runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        panic!("no answer came");
+    };
+    let asked_again = || session.originals.borrow()[0].is_asked_again();
+    answers_until(&|| !session.network_came_back.get());
+    assert!(asked_again());
+    assert_eq!(session.attaching.get(), 1);
+    answers_until(&|| session.attaching.get() == 0);
+    assert!(!asked_again());
+    assert_eq!(
+        session.failed_originals(),
+        [("report.pdf".to_string(), WhyMissing::Failed)]
+    );
+}
+
+/// While sending asks something, the network's return waits for the answer: the message goes
+/// at its time, or the files are asked for once it stays (#1608).
+#[test]
+fn the_network_comes_back_while_sending_asks() {
+    let (setup, core, _events) = setup_that_downloads();
+    let ui = setup.app.global::<ComposerUi>();
+    let (session, files) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
+    let at = chrono::Local::now() + chrono::Duration::days(2);
+    let asks_as_the_network_returns = || {
+        session.time_picked(TimeFor::Send, Some(at));
+        assert!(ui.get_send_check_open());
+        setup.composers.network_back();
+        assert_eq!(session.attaching.get(), 0);
+        ui.set_send_check_open(false);
+    };
+    asks_as_the_network_returns();
+    session.answer_send_check("cancel");
+    assert_eq!(session.attaching.get(), 1, "the files are asked for now");
+
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(WhyMissing::Unreachable))], true);
+    asks_as_the_network_returns();
+    session.answer_send_check("send");
+    let sends = setup._runtime.block_on(core.file_core().scheduled_sends());
+    let times: Vec<_> = sends.unwrap().iter().map(|send| send.send_at).collect();
+    assert_eq!(times, [at.timestamp_millis()]);
+}
+
+/// The picker of Schedule send holds the files back as a question does, until it has a time or
+/// closes without one (#1608).
+#[test]
+fn the_network_comes_back_while_a_time_is_picked() {
+    let (setup, core, _events) = setup_that_downloads();
+    when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
+    let ui = setup.app.global::<ComposerUi>();
+    let picker = setup.app.global::<WhenUi>();
+    let (session, files) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
+    let picks_as_the_network_returns = || {
+        ui.invoke_schedule_send();
+        assert!(picker.get_open());
+        setup.composers.network_back();
+        assert_eq!(session.attaching.get(), 0);
+        picker.set_open(false);
+    };
+    picks_as_the_network_returns();
+    picker.invoke_dismissed();
+    assert_eq!(session.attaching.get(), 1, "the files are asked for now");
+
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(WhyMissing::Unreachable))], true);
+    picks_as_the_network_returns();
+    picker.invoke_choose(0);
+    assert_eq!(ui.get_send_check(), "files");
+    assert!(ui.get_send_check_open());
+    assert_eq!(session.attaching.get(), 0, "it asks something else");
+    ui.set_send_check_open(false);
+    session.answer_send_check("send");
+    let sends = setup._runtime.block_on(core.file_core().scheduled_sends());
+    assert_eq!(sends.unwrap().len(), 1);
+}
+
 /// Send names the files that aren't here, and only the user's word lets the message go
 /// without them, at the time picked for it. Other files ask again (#1608).
 #[test]
@@ -707,6 +809,31 @@ fn nothing_goes_out_without_a_file_unless_the_user_says_so() {
     ui.set_send_check_open(false);
     session.answer_send_check("send");
     assert_eq!(sends(), 1);
+}
+
+/// Asking for a file again, or taking one out, takes back that the message may go without
+/// (#1608).
+#[test]
+fn trying_again_takes_back_that_a_message_may_go_without_a_file() {
+    use WhyMissing::*;
+    let (setup, core, _events) = setup_that_downloads();
+    let ui = setup.app.global::<ComposerUi>();
+    let (session, files) = forward_without(&setup, &core, &[Failed, Gone]);
+    let may_go = || *session.sent_without.borrow_mut() = session.absent_files();
+    may_go();
+    ui.invoke_retry_files();
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(Failed))], true);
+    session.save(1, "ben@example.test", "", "", "Fwd: Report", "Here", true);
+    assert!(ui.get_send_check_open());
+    ui.set_send_check_open(false);
+    session.answer_send_check("cancel");
+
+    may_go();
+    session.remove_link(0);
+    session.remove_link(0);
+    assert!(session.missing_files().is_empty());
+    assert!(session.sent_without.borrow().is_empty());
 }
 
 /// "Try again" in the question asks for the files, and nothing is sent.

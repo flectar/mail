@@ -159,8 +159,10 @@ impl ComposeSession {
         }
     }
 
-    /// Tries again to get the files that couldn't be fetched, unless they're gone.
+    /// Tries again to get the files that couldn't be fetched, unless they're gone. Sending asks
+    /// again about those that still don't come.
     pub(super) fn retry_originals(self: &Rc<Self>) {
+        self.sent_without.borrow_mut().clear();
         if let Some(core) = self.composers().and_then(|composers| composers.core()) {
             core.file_core().ask_for_credentials_again();
         }
@@ -169,8 +171,13 @@ impl ComposeSession {
 
     /// The network came back: asks once more for the files that didn't come. One on its way
     /// now may fail for having left before, and is asked for again then. A keyring the user
-    /// left locked stays so, as nobody asked for anything.
+    /// left locked stays so, as nobody asked for anything. While sending asks something,
+    /// or when, the files wait: the answer would find them on their way and send nothing.
     pub(super) fn network_back(self: &Rc<Self>) {
+        if self.asks_to_send() {
+            self.network_came_back.set(true);
+            return;
+        }
         let on_the_way = self
             .originals
             .borrow()
@@ -178,6 +185,16 @@ impl ComposeSession {
             .any(|original| original.why.is_none() || original.again);
         self.network_came_back.set(on_the_way);
         self.fetch_again(may_come);
+    }
+
+    /// What sending asked was answered or left: asks for the files if the network came back
+    /// meanwhile, unless the message is out or something else is asked.
+    pub(super) fn heed_network_back(self: &Rc<Self>) {
+        let waits =
+            self.asks_to_send() || self.send_action.get().is_some() || self.attaching.get() > 0;
+        if !waits && self.network_came_back.take() {
+            self.fetch_again(may_come);
+        }
     }
 
     fn fetch_again(self: &Rc<Self>, wanted: impl Fn(WhyMissing) -> bool) {
