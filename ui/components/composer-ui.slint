@@ -206,6 +206,12 @@ export global ComposerUi {
     callback link(string, string, int, int);
     // Translating the message (#240): see EmailComposer.
     in property <bool> translate-shown: false;
+    // Google Translate is the service.
+    in property <bool> translate-with-google: false;
+    // How many texts Google translated for this message, and whether one of
+    // them still stands in it as it came.
+    in property <int> google-translations: 0;
+    pure callback google-translation-stands(string) -> bool;
     in property <[string]> translate-choices: [];
     in-out property <int> translate-index: 0;
     in-out property <bool> translate-open: false;
@@ -283,6 +289,8 @@ export component BoundComposer inherits EmailComposer {
     shrinking-photos: ComposerUi.shrinking-photos;
     request-receipt <=> ComposerUi.request-receipt;
     translate-shown: ComposerUi.translate-shown;
+    translate-with-google: ComposerUi.translate-with-google;
+    translated-by-google: ComposerUi.google-translations > 0 && ComposerUi.google-translation-stands(self.body);
     translate-choices: ComposerUi.translate-choices;
     translate-index <=> ComposerUi.translate-index;
     translate-open <=> ComposerUi.translate-open;

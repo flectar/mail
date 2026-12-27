@@ -107,6 +107,7 @@ fn the_target_is_the_chosen_language_else_the_app_s() {
 fn each_service_gets_its_own_code_for_a_language() {
     let deepl = Service::deepl("k".into());
     let microsoft = Service::microsoft("k".into(), String::new());
+    let google = Service::google("k".into());
     let libre = Service::LibreTranslate {
         url: "https://lt.example".into(),
         key: String::new(),
@@ -116,25 +117,30 @@ fn each_service_gets_its_own_code_for_a_language() {
         model: "m".into(),
         key: String::new(),
     };
-    for (wanted, deepl_code, microsoft_code, libre_code) in [
-        ("ar-EG", "ar", "ar", "ar"),
-        ("ar_MA", "ar", "ar", "ar"),
-        ("en", "en-US", "en", "en"),
-        ("en-GB", "en-GB", "en", "en"),
-        ("en_AU", "en-GB", "en", "en"),
-        ("pt", "pt-BR", "pt", "pt"),
-        ("pt-PT", "pt-PT", "pt-PT", "pt"),
-        ("pt-BR", "pt-BR", "pt", "pt-BR"),
-        ("zh-CN", "zh-Hans", "zh-Hans", "zh-Hans"),
-        ("zh_Hant", "zh-Hant", "zh-Hant", "zh-Hant"),
-        ("zh-TW", "zh-Hant", "zh-Hant", "zh-Hant"),
-        ("de-AT", "de", "de", "de"),
-        ("nn", "nb", "nb", "nb"),
+    for (wanted, deepl_code, microsoft_code, google_code, libre_code) in [
+        ("ar-EG", "ar", "ar", "ar", "ar"),
+        ("ar_MA", "ar", "ar", "ar", "ar"),
+        ("en", "en-US", "en", "en", "en"),
+        ("en-GB", "en-GB", "en", "en", "en"),
+        ("en_AU", "en-GB", "en", "en", "en"),
+        ("pt", "pt-BR", "pt", "pt", "pt"),
+        ("pt-PT", "pt-PT", "pt-PT", "pt-PT", "pt"),
+        ("pt-BR", "pt-BR", "pt", "pt", "pt-BR"),
+        ("zh-CN", "zh-Hans", "zh-Hans", "zh-CN", "zh-Hans"),
+        ("zh_Hant", "zh-Hant", "zh-Hant", "zh-TW", "zh-Hant"),
+        ("zh-TW", "zh-Hant", "zh-Hant", "zh-TW", "zh-Hant"),
+        ("de-AT", "de", "de", "de", "de"),
+        ("nn", "nb", "nb", "no", "nb"),
     ] {
         assert_eq!(service_target(&deepl, wanted, &[]), deepl_code, "{wanted}");
         assert_eq!(
             service_target(&microsoft, wanted, &[]),
             microsoft_code,
+            "{wanted}"
+        );
+        assert_eq!(
+            service_target(&google, wanted, &[]),
+            google_code,
             "{wanted}"
         );
         assert_eq!(service_target(&libre, wanted, &[]), libre_code, "{wanted}");
@@ -191,6 +197,40 @@ fn each_service_gets_its_own_code_for_a_language() {
             code,
             "{wanted}"
         );
+    }
+}
+
+#[test]
+fn google_s_variants_follow_the_script_and_the_region() {
+    let google = Service::google("k".into());
+    let codes = [
+        "ckb", "fil", "he", "ku", "ms", "ms-Arab", "no", "pa", "pa-Arab", "pt", "pt-BR", "pt-PT",
+        "zh-CN", "zh-TW",
+    ];
+    let targets = codes.map(|code| Target {
+        code: code.into(),
+        name: String::new(),
+    });
+    for (wanted, code) in [
+        ("zh-Hans", "zh-CN"),
+        ("zh_CN", "zh-CN"),
+        ("zh-Hant-HK", "zh-TW"),
+        ("zh_Hant", "zh-TW"),
+        ("pt-BR", "pt-BR"),
+        ("pt-AO", "pt-PT"),
+        ("pt", "pt"),
+        ("nb-NO", "no"),
+        ("nn", "no"),
+        ("iw-IL", "he"),
+        ("ku-TR", "ku"),
+        ("ku-IQ", "ckb"),
+        ("ku-Arab", "ckb"),
+        ("ckb-IQ", "ckb"),
+        ("kmr", "ku"),
+        ("pa-Arab-PK", "pa-Arab"),
+        ("pa-IN", "pa"),
+    ] {
+        assert_eq!(service_target(&google, wanted, &targets), code, "{wanted}");
     }
 }
 
@@ -387,6 +427,8 @@ async fn a_message_is_translated_once_and_then_kept() {
         .await
         .unwrap();
     assert_eq!(again.html.as_deref(), Some(out.as_str()));
+    assert_eq!(again.service, translation.service);
+    assert_eq!(again.service, MODEL);
     assert_eq!(requests.lock().unwrap().len(), asked);
 
     // It goes with its message.
@@ -749,6 +791,7 @@ async fn without_a_service_nothing_is_offered_or_sent() {
         set_up(""),
         set_up(DEEPL),
         set_up(MICROSOFT),
+        set_up(GOOGLE),
         set_up(LIBRETRANSLATE),
         set_up(MODEL),
     ] {
@@ -796,16 +839,21 @@ async fn languages_go_on_one_list_at_most_and_keys_are_kept_per_service() {
     core.set_translation_key(MICROSOFT.into(), "m-key".into())
         .await
         .unwrap();
+    core.set_translation_key(GOOGLE.into(), "g-key".into())
+        .await
+        .unwrap();
     core.set_translation_key(MODEL.into(), "token".into())
         .await
         .unwrap();
     assert!(core.translation_key_saved(DEEPL.into()).await.unwrap());
     assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
+    assert!(core.translation_key_saved(GOOGLE.into()).await.unwrap());
     core.set_translation_key(DEEPL.into(), String::new())
         .await
         .unwrap();
     assert!(!core.translation_key_saved(DEEPL.into()).await.unwrap());
     assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
+    assert!(core.translation_key_saved(GOOGLE.into()).await.unwrap());
     assert!(core.translation_key_saved(MODEL.into()).await.unwrap());
     assert!(
         core.set_translation_key("other".into(), "x".into())

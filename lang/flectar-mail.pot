@@ -2729,6 +2729,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
@@ -5348,6 +5349,104 @@ msgctxt "calendar color"
 msgid "Graphite"
 msgstr ""
 
+#: ui/calendar-subscriptions.slint
+msgid "Published on the web"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "The server did not accept the username or app password."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This address doesn't lead to a calendar."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "This calendar can't be reached over a secure connection (https)."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "You already subscribe to this calendar."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"The address of this calendar isn't on this device any more. Remove the "
+"calendar and subscribe again."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/views/files-view.slint
+msgid "Sign in again"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in this calendar"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Calendar subscriptions"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/calendar.slint
+msgid "Subscribe to a calendar…"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/calendars.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgid "Reading the calendars…"
+msgstr ""
+
 #: ui/calendars.slint
 msgid "Calendars of {}"
 msgstr ""
@@ -6207,12 +6306,6 @@ msgstr ""
 #: ui/components/account-status.slint
 #: ui/components/sidebar-controls.slint
 msgid "Account settings"
-msgstr ""
-
-#: ui/components/account-status.slint
-#: ui/components/composer-actions.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
 msgstr ""
 
 #: ui/components/account-status.slint
@@ -7756,6 +7849,12 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/translation.slint
 msgid "Translating…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Translate with Google"
 msgstr ""
 
 #: ui/components/composer-contact-menu.slint
@@ -10096,12 +10195,10 @@ msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr ""
@@ -10849,6 +10946,11 @@ msgid "Local"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr ""
 
@@ -11108,6 +11210,16 @@ msgstr ""
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Couldn't reach the calendar's server. Try again later."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/link-services.slint
+msgid "Sign in"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscribe"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -13092,8 +13204,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl microsoft azure libretranslate "
-"ai model ollama lm studio always never"
+"translation translate languages foreign deepl google microsoft azure "
+"libretranslate ai model ollama lm studio always never"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16004,10 +16116,6 @@ msgid "Name you sign in with"
 msgstr ""
 
 #: ui/link-services.slint
-msgid "Sign in"
-msgstr ""
-
-#: ui/link-services.slint
 msgid "Sign in in the browser"
 msgstr ""
 
@@ -16954,6 +17062,13 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16966,6 +17081,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Messages aren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid "Google Translate"
 msgstr ""
 
 #: ui/translation.slint
