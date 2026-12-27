@@ -1431,6 +1431,16 @@ impl TextSection<'_> {
             || self
                 .declared_encoding
                 .is_some_and(|value| value.eq_ignore_ascii_case("base64"));
+        #[cfg(test)]
+        if !base64_declared {
+            let before = decode_base64_transfer(self.encoded_body)
+                .filter(|decoded| decoded_matches_kind(self.kind, decoded));
+            let now = (self.kind != TextSectionKind::Plain && may_be_base64(self.encoded_body))
+                .then(|| decode_base64_transfer(self.encoded_body))
+                .flatten()
+                .filter(|decoded| decoded_matches_kind(self.kind, decoded));
+            assert_eq!(now, before);
+        }
         let decoded_base64 =
             if base64_declared {
                 Some(decode_base64_transfer(self.encoded_body).ok_or_else(|| {
@@ -1490,8 +1500,14 @@ impl TextSection<'_> {
                 .into_owned()
         })
         .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
+        let encoding = read.section.map(|section| section.of(&read.value));
+        #[cfg(test)]
+        assert_eq!(
+            encoding,
+            text_encoding::section_encoding_before(&raw, &read.value, reading, self.country)
+        );
         Ok(SectionText {
-            encoding: read.section.map(|section| section.of(&read.value)),
+            encoding,
             content: read.value,
             repair_differs: read.repair_differs,
         })

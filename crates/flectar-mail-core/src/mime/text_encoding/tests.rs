@@ -669,7 +669,12 @@ fn section_read_in(fields: &str, text: &[u8], country: Option<&str>) -> [String;
             message.body_text(0).unwrap_or_default().into_owned()
         })
         .unwrap();
-        match read.section.map(|section| section.of(&read.value)) {
+        let section = read.section.map(|section| section.of(&read.value));
+        assert_eq!(
+            section,
+            section_encoding_before(&raw, &read.value, reading, country)
+        );
+        match section {
             Some(encoding) => format!(
                 "{} for {}{}",
                 encoding.read,

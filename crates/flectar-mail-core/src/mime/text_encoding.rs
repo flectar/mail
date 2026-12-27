@@ -521,6 +521,39 @@ fn section_encoding(
     })
 }
 
+#[cfg(test)]
+/// The encoding text section `section`, a part's header fields and its text,
+/// is read in. None when neither its name nor its letters say. `text` is what
+/// it reads as.
+pub(super) fn section_encoding_before(
+    section: &[u8],
+    text: &str,
+    reading: Reading,
+    country: Option<&str>,
+) -> Option<TextEncoding> {
+    let message = mail_parser::MessageParser::default().parse(section)?;
+    let part = message.parts.first()?;
+    let html = match &part.body {
+        PartType::Html(_) => true,
+        PartType::Text(_) => false,
+        _ => return None,
+    };
+    let named = part
+        .content_type()
+        .and_then(|content_type| content_type.attribute("charset"));
+    let known = named.and_then(known);
+    let (found, shows) = part_encoding(section, part, named, html, reading, country);
+    if !shows && (reading == Reading::Repaired || known.is_none()) {
+        return None;
+    }
+    let read = found.or_else(|| known.clone());
+    Some(TextEncoding {
+        named: known,
+        read: read.unwrap_or_else(|| "UTF-8".to_owned()),
+        shown: !text.is_ascii(),
+    })
+}
+
 /// The encoding `bytes` are in, when it's another one than `named`, which
 /// they are read in otherwise.
 ///
