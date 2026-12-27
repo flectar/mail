@@ -139,6 +139,7 @@ pub(super) struct AccountRemovalUpdate {
     pub metadata: Option<mail::MailMetadata>,
     pub page: Option<mail::MailPage>,
     pub calendar_month: NaiveDate,
+    pub calendar_date: NaiveDate,
     pub calendar_events: Option<Vec<calendar::LocalCalendarEvent>>,
     pub calendar_sources: Option<Vec<calendar::LocalCalendarSource>>,
 }
@@ -246,6 +247,7 @@ pub(super) async fn read_account_removal(
         metadata,
         page,
         calendar_month: view.calendar_month,
+        calendar_date: view.calendar_date,
         calendar_events,
         calendar_sources,
     }

@@ -268,6 +268,19 @@ impl LocalCalendarState {
         event.calendar_id.is_some() && self.is_someone_elses(event.account_id)
     }
 
+    /// Take the events read in the background for `month` and `date`, unless
+    /// the calendar has moved on since and read its own.
+    pub(crate) fn take_events(
+        &mut self,
+        month: NaiveDate,
+        date: NaiveDate,
+        events: Vec<LocalCalendarEvent>,
+    ) {
+        if self.visible_month == month && self.selected_date == date {
+            self.events = events;
+        }
+    }
+
     pub(crate) fn navigate(&mut self, scope: &str, direction: i32) {
         if scope == "month" || matches!(self.view_mode.as_str(), "month" | "agenda") {
             self.visible_month = shift_month(self.visible_month, direction);
@@ -2709,6 +2722,24 @@ mod tests {
         };
         assert_eq!(shown(0), ["Exhibition", "Review"]);
         assert_eq!(shown(7), ["Exhibition", "Later", "Review"]);
+    }
+
+    /// Events read in the background for another day don't replace those of the
+    /// day on screen, also when the small month is back where it was.
+    #[test]
+    fn events_read_for_another_day_are_not_taken() {
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let mut state = LocalCalendarState::new(day(3, 10));
+        state.selected_date = day(9, 10);
+        state.events = vec![event(1, 10, 600, 60, false)];
+        let ids = |state: &LocalCalendarState| -> Vec<i32> {
+            state.events.iter().map(|event| event.id).collect()
+        };
+        let read = vec![event(2, 10, 600, 60, false)];
+        state.take_events(day(3, 1), day(3, 10), read.clone());
+        assert_eq!(ids(&state), [1]);
+        state.take_events(day(3, 1), day(9, 10), read);
+        assert_eq!(ids(&state), [2]);
     }
 
     /// Switched on in the sidebar, a calendar shows, also if the filter hid
