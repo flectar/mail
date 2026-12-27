@@ -262,11 +262,19 @@ or in folders it doesn't download. Each account's server brings up to 25 such
 messages, newest first, with any of its matches here that it passed on the
 way, and **Search further** brings the next. The messages come as their
 headers, and a message's text when it's opened. The list then shows them with
-the results here, in date order, until Flectar Mail quits. IMAP, JMAP and
-Gmail accounts can be searched this way, but not POP3 accounts or mail kept
-only on this device. IMAP servers can't look for attachments or file names,
-so with `has:attachment` or `filename:` their results also have mail without
-them.
+the results here, in date order, until Flectar Mail quits. IMAP, JMAP, Gmail
+and Microsoft Graph accounts can be searched this way, Graph's shared
+mailboxes too, but not Exchange Server or POP3 accounts, or mail kept only on
+this device. IMAP servers can't look for attachments or file names, so with
+`has:attachment` or `filename:` their results also have mail without them.
+
+Microsoft Graph finds words, names, addresses and file names by whole words or
+the start of one, so `from:` with letters from the middle of an address finds
+nothing more there. It can't look for words and for unread mail, starred mail or
+a Message-ID at once, so Flectar Mail checks those in what it finds, and a
+search with them can take more than one **Search further**. When `OR` joins one
+of them, or a folder, to a word, as in `invoice OR is:unread`, the results also
+have mail that matches neither.
 
 **Save search…** in the menu beside the search field keeps the search in the
 sidebar, under **Saved searches**, with a name. Its row counts the unread mail
@@ -627,7 +635,8 @@ and forwards go from the address the message reached either way.
 
 New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
 Flectar checks each folder for changes. It searches on this device, so
-results depend on the mail history and bodies you've downloaded. Graph
+results depend on the mail history and bodies you've downloaded, and **Search
+on server** at the end of the results [finds the rest](#search). Graph
 downloads each message with all its attachments. With **Messages** selected,
 messages with attachments wait until you open them. Choose **Messages and
 attachments** to download whole messages up to 25 MiB ahead of time. Drafts

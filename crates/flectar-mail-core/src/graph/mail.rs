@@ -23,10 +23,12 @@ use url::Url;
 mod batch;
 mod changes;
 mod delta;
+mod search;
 mod upload;
 
 pub(crate) use batch::BATCH_MOST;
 pub(crate) use changes::Marked;
+pub(crate) use search::Query;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.

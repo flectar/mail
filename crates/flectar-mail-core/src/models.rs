@@ -3137,15 +3137,25 @@ pub struct SearchPage {
     pub next_cursor: Option<SearchCursor>,
 }
 
-/// Where a server search of one account goes on from: Gmail's page token, how
-/// many results JMAP gave already, or for IMAP each folder with the UID its
-/// next results are below.
+/// Where a server search of one account goes on from: Gmail's page token or
+/// the link to Microsoft Graph's next page, how many results JMAP or this run
+/// of Graph's gave already, or for IMAP each folder with the UID its next
+/// results are below.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSearchCursor {
     pub page_token: Option<String>,
     pub position: u64,
     pub below: Vec<(i64, u32)>,
+    /// The last day, as `2026-01-31`, of the mail this run of Graph's
+    /// results is from. One run ends after 1,000 messages, and the next goes
+    /// on with the mail before.
+    #[serde(default)]
+    pub sent_until: Option<String>,
+    /// When the oldest message of this run was sent, in milliseconds since
+    /// the epoch.
+    #[serde(default)]
+    pub oldest_sent: Option<i64>,
 }
 
 /// A page of what accounts' servers found for a search, past what this
@@ -3160,8 +3170,8 @@ pub struct ServerSearchPage {
     /// Where each account's search goes on from. An account that found all
     /// its server has isn't here.
     pub cursors: Vec<(i64, ServerSearchCursor)>,
-    /// Accounts whose servers can't be searched: POP3, and mail kept only on
-    /// this device.
+    /// Accounts whose servers can't be searched: POP3, Exchange Server, and
+    /// mail kept only on this device.
     pub unsearchable: Vec<i64>,
     /// Accounts whose search failed, with why.
     pub failed: Vec<(i64, String)>,

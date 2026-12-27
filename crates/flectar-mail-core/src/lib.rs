@@ -16219,7 +16219,7 @@ impl Core {
     /// its bodies fetched when opened, and comes back as the conversations it
     /// is in and as messages. The same search of the mail list shows it from
     /// then on, with its own matches. POP3 accounts and mail on this device
-    /// have no server to search.
+    /// have no server to search, and Exchange Server isn't searched yet.
     pub async fn search_server(
         &self,
         query: String,
@@ -16242,10 +16242,7 @@ impl Core {
                     account.id == account_id
                         && !matches!(
                             account.mail_protocol,
-                            MailProtocol::Pop3
-                                | MailProtocol::Local
-                                | MailProtocol::Exchange
-                                | MailProtocol::Graph
+                            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange
                         )
                 });
                 if !searchable {
@@ -16273,6 +16270,13 @@ impl Core {
             match result {
                 Ok(hits) => {
                     message_ids.extend(hits.message_ids);
+                    // Rules may have filed new mail that a search of
+                    // Microsoft Graph met before the sync.
+                    if accounts.iter().any(|account| {
+                        account.id == account_id && account.mail_protocol == MailProtocol::Graph
+                    }) {
+                        self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+                    }
                     if let Some(next) = hits.next {
                         page.cursors.push((account_id, next));
                     }

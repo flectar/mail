@@ -107,8 +107,8 @@ fn searchable_list(state: &InboxState) -> Option<(Scope, String)> {
     .then(|| (state.scope, query.to_owned()))
 }
 
-/// The accounts in view whose servers can be searched: not POP3, and not the
-/// mail kept only on this device.
+/// The accounts in view whose servers can be searched: not POP3 or Exchange
+/// Server, and not the mail kept only on this device.
 fn searchable_accounts(state: &InboxState) -> Vec<i64> {
     let in_view = state.accounts_in_view();
     state
@@ -117,7 +117,7 @@ fn searchable_accounts(state: &InboxState) -> Vec<i64> {
         .filter(|account| {
             matches!(
                 account.mail_protocol,
-                MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
+                MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail | MailProtocol::Graph
             )
         })
         .filter(|account| in_view.as_ref().is_none_or(|ids| ids.contains(&account.id)))
