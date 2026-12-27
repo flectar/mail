@@ -2314,10 +2314,13 @@ pub(crate) async fn caught_up(ctx: &SyncCtx, account_id: i64, started: i64) {
         .write(move |conn| repo::accounts::set_caught_up(conn, account_id, started))
         .await;
     match noted {
-        Ok(()) => ctx.bus.emit(CoreEvent::AccountCaughtUp {
-            account_id,
-            at: started,
-        }),
+        Ok(()) => {
+            ctx.sync_baseline.completed(account_id, started);
+            ctx.bus.emit(CoreEvent::AccountCaughtUp {
+                account_id,
+                at: started,
+            });
+        }
         Err(error) => {
             tracing::warn!(account_id, %error, "could not note how far a sync caught up");
         }
