@@ -107,11 +107,10 @@ fn mixed_message_actions_stay_in_their_reader_window() {
         host.ui()
             .invoke_email_key_event("c".into(), true, false, true, false, false, false);
         assert_eq!(host.ui().get_clipboard_request(), "Ada");
-        assert!(
-            renderer
-                .borrow()
-                .selected_html()
-                .starts_with(r#"<p dir="ltr""#)
+        // Unlike the first one, it is no link in an Arabic paragraph.
+        assert_eq!(
+            renderer.borrow().selected_html(),
+            r#"<span style="white-space:pre-wrap">Ada</span>"#
         );
         assert_eq!(other.ui().get_selected_text(), untouched);
         assert_eq!(other.email().get_zoom(), other_zoom);

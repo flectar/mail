@@ -999,8 +999,9 @@ together, and right-to-left lists put bullets and numbers on the right.
 
 When a selection crosses from Arabic into English, the highlight can split
 into two areas on the same line. Copy keeps the letters in reading order.
-On the desktop, **Copy formatted selection** also keeps the direction of
-each paragraph and isolated phrase in the HTML it puts on the clipboard.
+On the desktop, **Copy formatted selection** also keeps bold and the other
+marks, links, lists, tables, headings and quotes, and the direction of each
+paragraph and isolated phrase, in the HTML it puts on the clipboard.
 
 Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
 one, wrapping with the window rather than at the sender's line length. Mail
