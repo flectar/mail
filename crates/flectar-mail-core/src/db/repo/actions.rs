@@ -2713,7 +2713,9 @@ pub const KEEP_FINISHED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const GC_AT_ONCE: usize = 2000;
 
 /// Forget actions done or cancelled before `older_than_ms`, up to
-/// [`GC_AT_ONCE`] of them, and tell whether more may be left. A calendar's
+/// [`GC_AT_ONCE`] of them, and tell whether more may be left. So go deletions
+/// for good that failed: the clean-up of Trash and Junk asks a server that
+/// turned them down again then (`cleanup::keeps_old_mail`). A calendar's
 /// change that gave way to a newer one notes no time, so it counts from when
 /// it was queued. The save that a send stopped stays with the send, which can
 /// still be taken back ([`save_again`]).
@@ -2721,7 +2723,8 @@ pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<bool> {
     let forgotten = conn.execute(
         "DELETE FROM pending_actions
          WHERE id IN (SELECT id FROM pending_actions a
-                      WHERE state IN ('done','cancelled')
+                      WHERE (state IN ('done','cancelled')
+                             OR (state = 'failed' AND kind = 'delete_permanently'))
                         AND COALESCE(finished_at, created_at) < ?1
                         AND NOT (kind = 'save_draft' AND state = 'cancelled'
                                  AND EXISTS (SELECT 1 FROM pending_actions s

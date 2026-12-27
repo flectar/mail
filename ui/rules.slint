@@ -68,6 +68,11 @@ export global MailRules {
     in-out property <int> trash-days;
     in-out property <int> junk-days;
     callback choose-cleanup(int, int);
+    // Settings shows the page.
+    callback page-shown();
+    // The accounts whose old mail stays, as their server can't delete single
+    // messages: their addresses, or nothing.
+    in property <string> keeps-old-mail;
 
     // The editor, open for the rule `editing-id`, or 0 for a new one.
     in-out property <bool> editing;

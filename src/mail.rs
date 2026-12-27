@@ -4667,6 +4667,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The accounts whose old mail stays in Trash and Junk, as their server
+    /// can't delete single messages.
+    pub async fn keeps_old_mail(&self) -> Result<Vec<i64>, String> {
+        self.core
+            .keeps_old_mail()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Where each account's rules run, as last checked.
     pub async fn server_rules(&self) -> Result<Vec<ServerRules>, String> {
         self.core

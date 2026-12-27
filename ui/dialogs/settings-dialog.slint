@@ -3827,6 +3827,13 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
+                            if MailRules.keeps-old-mail != "" && (MailRules.trash-days > 0 || MailRules.junk-days > 0) : Text {
+                                height: self.preferred-height;
+                                text: @tr("Old mail stays in Trash and Junk of {}: the mail server can't delete single messages.", MailRules.keeps-old-mail);
+                                color: root.body-text;
+                                font-size: TypeScale.secondary;
+                                wrap: word-wrap;
+                            }
                         }
                     }
 

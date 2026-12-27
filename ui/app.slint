@@ -2087,6 +2087,10 @@ export component AppWindow inherits Window {
     // they are when it's shown.
     private property <bool> agents-page-open: root.settings-pages-shown && root.settings_tab == "Agents";
     changed agents-page-open => { AgentAccess.page-shown(root.agents-page-open); }
+    // Settings → Rules says which accounts keep old mail as it is when it's
+    // shown.
+    private property <bool> rules-page-open: root.settings-pages-shown && root.settings_tab == "Rules";
+    changed rules-page-open => { if root.rules-page-open { MailRules.page-shown(); } }
     private property <bool> storage-page-open: root.settings-pages-shown && root.settings_tab == "Data";
     changed storage-page-open => {
         if root.storage-page-open { root.load_storage_usage(); }
