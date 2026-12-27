@@ -2725,6 +2725,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
@@ -5232,6 +5233,25 @@ msgid "This address doesn't lead to a calendar."
 msgstr ""
 
 #: ui/calendar-subscriptions.slint
+msgid ""
+"This calendar is too large for Flectar Mail. Look for one with fewer events."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "The file of this calendar isn't complete. Try again later."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "The calendar's server didn't send the calendar. Try again later."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"This address leads into a local network. Subscribe in Settings with the "
+"server's own address."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
 msgid "This calendar can't be reached over a secure connection (https)."
 msgstr ""
 
@@ -5254,6 +5274,13 @@ msgstr ""
 #: ui/calendar-subscriptions.slint
 #: ui/components/account-calendars.slint
 msgid "Calendar sync error: {}"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-status.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/views/files-view.slint
+msgid "Sign in again"
 msgstr ""
 
 #: ui/calendar-subscriptions.slint
@@ -6147,11 +6174,6 @@ msgstr ""
 #: ui/components/account-status.slint
 #: ui/components/sidebar-controls.slint
 msgid "Account settings"
-msgstr ""
-
-#: ui/components/account-status.slint
-#: ui/views/files-view.slint
-msgid "Sign in again"
 msgstr ""
 
 #: ui/components/account-status.slint
@@ -10945,6 +10967,11 @@ msgstr ""
 
 #: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Couldn't reach the calendar's server. Try again later."
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/link-services.slint
+msgid "Sign in"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -15838,10 +15865,6 @@ msgstr ""
 
 #: ui/link-services.slint
 msgid "Name you sign in with"
-msgstr ""
-
-#: ui/link-services.slint
-msgid "Sign in"
 msgstr ""
 
 #: ui/link-services.slint
