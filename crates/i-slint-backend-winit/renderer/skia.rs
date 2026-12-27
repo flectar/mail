@@ -199,11 +199,11 @@ impl super::WinitCompatibleRenderer for WinitSkiaRenderer {
     }
 
     // GPU work that iOS rejected while the app was in the background leaves stale atlas entries.
+    // As the cache starts anew for that, and nothing is drawn until then, its memory already goes
+    // when the app leaves. Every frame submits its work, so that this has none left to submit.
     #[cfg(target_os = "ios")]
-    fn occluded(&self, occluded: bool) {
-        if !occluded {
-            self.renderer.free_gpu_resources();
-        }
+    fn occluded(&self, _occluded: bool) {
+        self.renderer.free_gpu_resources();
     }
 
     #[cfg(target_os = "windows")]

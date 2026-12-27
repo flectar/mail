@@ -570,6 +570,11 @@ the buffer lost the picture, with another size or with the pages that patch 0041
 gives back at rest, everything is drawn as before. So it is with a swap chain on
 Windows and with IOSurfaces on macOS.
 
+`0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
+the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
+it when the app comes back, as work that iOS rejected in the background leaves
+stale entries, and draws nothing in between.
+
 ## Verification and removal
 
 ```sh
@@ -650,5 +655,6 @@ Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
 patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
 time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
-core's 0048.
+core's 0048. Patch 0054 stays until a Slint release empties the cache when the
+app leaves.
 Remove the vendored crate when none is left.
