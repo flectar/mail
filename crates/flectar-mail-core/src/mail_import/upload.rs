@@ -10,7 +10,7 @@
 //! that stopped part way can be run again.
 
 use super::state::Recorded;
-use super::write::{Incoming, Item, READ_AHEAD, folder_name, read_folders};
+use super::write::{Incoming, Item, folder_name, read_ahead, read_folders};
 use super::{MailImportProgress, MailImportReport, MailSource, SourceFolder};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 /// Retries of a message whose upload failed for want of a connection.
 const RETRIES: u32 = 4;
@@ -203,7 +203,7 @@ impl crate::Core {
             ..MailImportReport::default()
         };
 
-        let (sender, mut receiver) = mpsc::channel(READ_AHEAD);
+        let (sender, mut receiver) = read_ahead();
         let reader = {
             let stop = stop.clone();
             crate::tasks::spawn_blocking(move || read_folders(&source, &chosen, &sender, &stop))

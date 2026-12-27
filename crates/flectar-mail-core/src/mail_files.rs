@@ -14,6 +14,7 @@
 
 use crate::config::Paths;
 use crate::error::Result;
+use futures::StreamExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,6 +25,8 @@ const SCRATCH: &str = "tmp";
 const SWEPT: &str = "swept";
 /// How the names of the notes of originals being written end.
 const NOTE_SUFFIX: &str = ".originals";
+/// Originals written at the same time where a group is not written in one go.
+const PARALLEL_WRITES: usize = 8;
 
 /// The scratch folder of the account's mail folder at `directory`.
 pub(crate) fn scratch_of(directory: &Path) -> PathBuf {
@@ -85,6 +88,45 @@ impl Originals {
             return Err(error);
         }
         Ok(path)
+    }
+
+    /// [`Self::write`] for the originals of one transaction, by name, and
+    /// their paths in the same order. Either all of them are on stable storage
+    /// or none stays. The bytes are taken, so they are gone from memory by the
+    /// time the transaction runs. See [`crate::file_io::write_durable_together`]
+    /// for how large a group may be.
+    pub(crate) async fn write_all(
+        &self,
+        files: Vec<(String, Vec<u8>)>,
+        context: &'static str,
+    ) -> Result<Vec<PathBuf>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let paths = files
+            .iter()
+            .map(|(name, _)| self.directory.join(name))
+            .collect::<Vec<_>>();
+        let written = if crate::file_io::WRITES_TOGETHER {
+            let scratch = self.directory.join(SCRATCH);
+            self.note.get_or_try_init(|| leave_note(&scratch)).await?;
+            crate::file_io::write_durable_together(&scratch, &self.directory, files, context).await
+        } else {
+            // All of them are waited for, also after one failed, so that none
+            // comes into place once they were removed.
+            futures::stream::iter(files)
+                .map(|(name, bytes)| async move { self.write(&name, &bytes, context).await })
+                .buffer_unordered(PARALLEL_WRITES)
+                .fold(Ok(()), |all, one| async move { all.and(one.map(drop)) })
+                .await
+        };
+        if let Err(error) = written {
+            for path in &paths {
+                self.discard(path).await;
+            }
+            return Err(error);
+        }
+        Ok(paths)
     }
 
     /// Remove an original no message refers to: its transaction did not
@@ -331,5 +373,71 @@ mod tests {
         originals.discard(&stuck).await;
         originals.settle().await;
         assert_eq!(names(&scratch).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_group_of_originals_is_written_whole_or_not_at_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let mail = paths.mail_dir(1);
+        let scratch = mail.join(SCRATCH);
+        let group = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| ((*name).to_owned(), name.as_bytes().to_vec()))
+                .collect::<Vec<_>>()
+        };
+
+        let originals = Originals::of(&paths, 1);
+        assert!(
+            originals
+                .write_all(vec![], "test")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!mail.exists());
+        let written = originals
+            .write_all(group(&["b.pop3.eml", "a.pop3.eml"]), "test")
+            .await
+            .unwrap();
+        assert_eq!(written, [mail.join("b.pop3.eml"), mail.join("a.pop3.eml")]);
+        assert_eq!(std::fs::read(&written[0]).unwrap(), b"b.pop3.eml");
+        assert_eq!(names(&scratch).len(), 1);
+
+        // One can't be written: its name is in a folder that doesn't exist.
+        assert!(
+            originals
+                .write_all(
+                    group(&["c.pop3.eml", "none/d.pop3.eml", "e.pop3.eml"]),
+                    "test"
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(names(&mail), ["a.pop3.eml", "b.pop3.eml", "tmp"]);
+        assert_eq!(names(&scratch).len(), 1);
+        originals.settle().await;
+        assert!(names(&scratch).is_empty());
+
+        // One can't be put in place, after another was: a folder has its
+        // name. That is no original to remove, so launch looks again.
+        std::fs::create_dir(mail.join("g.pop3.eml")).unwrap();
+        std::fs::write(mail.join("g.pop3.eml").join("kept"), b"x").unwrap();
+        let originals = Originals::of(&paths, 1);
+        assert!(
+            originals
+                .write_all(group(&["f.pop3.eml", "g.pop3.eml", "h.pop3.eml"]), "test")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            names(&mail),
+            ["a.pop3.eml", "b.pop3.eml", "g.pop3.eml", "tmp"]
+        );
+        originals.settle().await;
+        let left = names(&scratch);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].ends_with(NOTE_SUFFIX));
     }
 }

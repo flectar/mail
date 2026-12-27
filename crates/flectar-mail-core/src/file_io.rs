@@ -3,7 +3,7 @@
 use crate::error::{CoreError, Result};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
 /// What a read takes from a file at a time.
@@ -267,6 +267,102 @@ pub(crate) async fn publish(
             .map_err(|error| failed(context)(error.error))
     })
     .await
+}
+
+/// Whether [`write_durable_together`] is the way to write a group of files
+/// here. Elsewhere its order has not been measured against several
+/// [`write_durable_via`] at the same time.
+pub(crate) const WRITES_TOGETHER: bool = cfg!(any(write_back_hint, target_vendor = "apple"));
+
+/// [`write_durable_via`] for a group of new files in one `directory`, by name.
+/// All of them and their names are on stable storage when this returns. After
+/// an error some may be in place, for the caller to remove.
+///
+/// Every file is open until all are synced, so a group has to stay well below
+/// the 256 files that macOS lets a process open.
+pub(crate) async fn write_durable_together(
+    scratch: &Path,
+    directory: &Path,
+    files: Vec<(String, Vec<u8>)>,
+    context: &'static str,
+) -> Result<()> {
+    let (scratch, directory) = (scratch.to_owned(), directory.to_owned());
+    in_one_go(context, move || {
+        let mut temporaries = Vec::with_capacity(files.len());
+        let written = put_together(&scratch, &directory, files, &mut temporaries);
+        if written.is_err() {
+            for temporary in temporaries {
+                let _ = std::fs::remove_file(temporary);
+            }
+        }
+        written.map_err(failed(context))
+    })
+    .await
+}
+
+fn put_together(
+    scratch: &Path,
+    directory: &Path,
+    files: Vec<(String, Vec<u8>)>,
+    temporaries: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    for needed in [directory, scratch] {
+        std::fs::create_dir_all(needed)?;
+    }
+    let mut open = Vec::with_capacity(files.len());
+    for (name, bytes) in files {
+        let temporary = scratch.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        temporaries.push(temporary);
+        file.write_all(&bytes)?;
+        open.push((file, directory.join(name)));
+    }
+    // The disk gets all of the group at once, instead of one file for each
+    // sync that waits for it.
+    #[cfg(write_back_hint)]
+    for (file, _) in &open {
+        start_writing_back(file);
+    }
+    for (file, _) in &open {
+        sync_before_the_directory(file)?;
+    }
+    for ((file, path), temporary) in open.into_iter().zip(temporaries.iter()) {
+        drop(file);
+        std::fs::rename(temporary, path)?;
+    }
+    // As in `write_replacing`.
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+/// Asks the kernel to start writing what `file` holds to the disk, without
+/// waiting for it. It is only a hint, and the sync that follows reports what
+/// goes wrong.
+#[cfg(write_back_hint)]
+fn start_writing_back(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is borrowed, and
+    // the call takes no pointers.
+    unsafe {
+        libc::sync_file_range(file.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE);
+    }
+}
+
+/// Syncs a file of a group whose directory is synced after it.
+///
+/// On Apple's systems `sync_all` also has the drive empty its own memory,
+/// each time for everything in it. `fsync` hands the file to the drive, and
+/// the directory's `sync_all` then empties that memory once for the group.
+fn sync_before_the_directory(file: &File) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    return Ok(rustix::fs::fsync(file)?);
+    #[cfg(not(target_vendor = "apple"))]
+    file.sync_all()
 }
 
 /// Temporary files of interrupted [`write_atomic`] and [`write_durable`]
