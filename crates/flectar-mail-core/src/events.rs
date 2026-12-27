@@ -247,7 +247,8 @@ pub enum CoreEvent {
 /// Events the bus keeps for subscribers that fall behind. The channel
 /// allocates a slot for each of them up front, so large payloads go in a `Box`.
 /// Who falls further behind is told and reads the state again. The window then
-/// loses only the notices about a refused change and a finished transfer.
+/// loses only the notices about a refused change and a finished transfer, and a
+/// step while a device is being added to Flectar Mail Sync.
 pub(crate) const EVENT_BUS_CAPACITY: usize = 256;
 const _: () = assert!(
     std::mem::size_of::<CoreEvent>() <= 80,
