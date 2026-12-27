@@ -1604,15 +1604,18 @@ async fn moved_with_an_invitation(
 /// A message that is older than the mail history goes into a folder that was
 /// never read. It opens there after the folder's first sync, which brings the
 /// folder's recent mail as ever, and nothing twice. If the folder was made anew
-/// meanwhile, its mail waits to be matched instead.
+/// meanwhile, its mail waits to be matched instead. Both also hold when the
+/// check read its list of folders before the move.
 #[tokio::test]
 async fn an_old_message_opens_in_the_new_folder_it_moved_to() {
     for made_anew in [false, true] {
-        old_message_in_a_new_folder(made_anew).await;
+        for listed_before in [false, true] {
+            old_message_in_a_new_folder(made_anew, listed_before).await;
+        }
     }
 }
 
-async fn old_message_in_a_new_folder(made_anew: bool) {
+async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
     // The UIDVALIDITY of the new folder, and its mail by UID.
     type NewFolder = (u32, Vec<(u32, &'static str)>);
     let new_folder = Arc::new(Mutex::new((9, Vec::new()) as NewFolder));
@@ -1719,6 +1722,7 @@ async fn old_message_in_a_new_folder(made_anew: bool) {
         ctx.db
             .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap()))
     };
+    let before = folder().await.unwrap();
 
     core.perform_action(crate::models::PerformActionArgs {
         kind: crate::models::ActionKind::Move,
@@ -1742,12 +1746,15 @@ async fn old_message_in_a_new_folder(made_anew: bool) {
         true => (10, vec![(1, "recent"), (2, "old")]),
     };
     let (hist_tx, _hist_rx) = mpsc::channel(1);
-    let first = folder().await.unwrap();
+    let listed = match listed_before {
+        true => before,
+        false => folder().await.unwrap(),
+    };
     sync_folder(
         &ctx,
         &config,
         &mut session,
-        &first,
+        &listed,
         NO_CHECK,
         &hist_tx,
         &mut None,
@@ -1782,7 +1789,7 @@ async fn old_message_in_a_new_folder(made_anew: bool) {
     let (uid, body, all, waiting) = kept.await.unwrap();
     assert_eq!(all, 2);
     if made_anew {
-        assert_eq!((uid, waiting), (None, 1));
+        assert_eq!((uid, waiting), (None, 1), "{listed_before}");
         assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
     } else {
         assert_eq!((uid, waiting), (Some(1), 0));
