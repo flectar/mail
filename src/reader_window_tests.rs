@@ -1689,12 +1689,12 @@ fn a_draft_that_goes_out_is_no_longer_marked() {
         .block_on(inbox.core.file_core().queue_send(send))
         .unwrap();
     assert_eq!(marked(), [3]);
-    // One that is tried again by itself is still on its way.
+    // One that is tried again by itself is a draft until it is out.
     write(
         &inbox,
         "UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=4",
     );
-    assert_eq!(marked(), [3]);
+    assert_eq!(marked(), [3, 4]);
     write(
         &inbox,
         "UPDATE pending_actions SET state='failed' WHERE message_id=4",
@@ -1702,7 +1702,7 @@ fn a_draft_that_goes_out_is_no_longer_marked() {
     assert_eq!(marked(), [3, 4]);
     write(
         &inbox,
-        "UPDATE pending_actions SET state='pending' WHERE message_id=4",
+        "UPDATE pending_actions SET state='pending', last_error=NULL WHERE message_id=4",
     );
     schedule(&inbox, 3, 2);
     assert_eq!(marked(), [0; 0]);

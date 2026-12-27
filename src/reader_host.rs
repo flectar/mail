@@ -52,7 +52,10 @@ impl ChangedMail<'_> {
     /// loaded `messages`.
     pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
         let waits = |message: &MailMessage| {
-            message.send_at.is_some() || message.send_uncertain || message.being_sent
+            message.send_at.is_some()
+                || message.send_uncertain
+                || message.send_waiting
+                || message.being_sent
         };
         self.all
             || row

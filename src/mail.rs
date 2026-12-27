@@ -105,9 +105,10 @@ pub struct MailMessage {
     /// it isn't sent again by itself.
     pub send_uncertain: bool,
     /// Its send was tried and is tried again by itself, as after a sign-in
-    /// the server refused: `send_error` says why it hasn't gone out yet.
+    /// the server refused. Of a scheduled one, `send_error` says why it hasn't
+    /// gone out yet.
     pub send_waiting: bool,
-    /// It is a draft on its way out, also while its send is tried again.
+    /// It is a draft on its way out, whose send hasn't failed so far.
     pub being_sent: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
@@ -325,17 +326,18 @@ impl MailMessage {
         self.label == "DRAFT"
     }
 
-    /// Whether it is a draft that nothing sends yet, and that can't have gone
-    /// out already.
+    /// Whether it is a draft that is neither scheduled nor being sent, and that
+    /// can't have gone out already. One whose send failed stays a draft while
+    /// it waits to be tried again.
     pub(crate) fn is_unsent_draft(&self) -> bool {
         self.is_draft() && self.send_at.is_none() && !self.being_sent && !self.send_uncertain
     }
 
     /// Whether Continue editing opens it from another message of its
     /// conversation. One in Trash, or kept in a folder of the user's own, is
-    /// opened from its card.
+    /// opened from its card, as is one whose send is tried again by itself.
     pub(crate) fn goes_on_from_beside(&self) -> bool {
-        self.is_unsent_draft() && self.in_drafts && self.opens_as_draft()
+        self.is_unsent_draft() && !self.send_waiting && self.in_drafts && self.opens_as_draft()
     }
 
     /// Makes it a row of Drafts, which lists a conversation for its drafts.
@@ -6675,10 +6677,11 @@ fn detail_to_message(
         detached: false,
     };
     let mut shown = with_send(shown, send);
-    shown.being_sent =
-        message.is_draft && matches!(message.send_state.as_deref(), Some("queued" | "retrying"));
+    let send_is = |state| message.is_draft && message.send_state.as_deref() == Some(state);
+    shown.being_sent = send_is("queued");
     // Also of one sent at once, which isn't among the scheduled ones.
-    shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
+    shown.send_waiting |= send_is("retrying");
+    shown.send_uncertain |= send_is("uncertain");
     shown
 }
 
