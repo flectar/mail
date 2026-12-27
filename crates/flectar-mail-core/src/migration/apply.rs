@@ -121,7 +121,7 @@ impl Core {
     }
 }
 
-fn check(draft: AccountDraft) -> std::result::Result<Checked, (String, CoreError)> {
+fn check(mut draft: AccountDraft) -> std::result::Result<Checked, (String, CoreError)> {
     let email = draft.config.email.trim().to_owned();
     let fail = |error: CoreError| (email.clone(), error);
     crate::validate_portable_account(&draft.config).map_err(fail)?;
@@ -142,35 +142,38 @@ fn check(draft: AccountDraft) -> std::result::Result<Checked, (String, CoreError
             "the account has too many sender identities".into(),
         )));
     }
+    let mut seen = std::collections::HashSet::from([email.to_ascii_lowercase()]);
     let mut aliases = Vec::with_capacity(draft.aliases.len());
-    for alias in &draft.aliases {
+    for alias in std::mem::take(&mut draft.aliases) {
         let fields = sender_identities::manual_identity_fields(
-            alias.email.clone(),
-            alias.display_name.clone(),
-            alias.reply_to.clone(),
+            alias.email,
+            alias.display_name,
+            alias.reply_to,
         )
         .map_err(fail)?;
-        if fields.0.eq_ignore_ascii_case(&email)
-            || aliases
-                .iter()
-                .any(|(existing, _, _): &(String, _, _)| existing.eq_ignore_ascii_case(&fields.0))
-        {
+        if !seen.insert(fields.0.to_ascii_lowercase()) {
             return Err(fail(CoreError::Other(format!(
                 "{} is listed more than once",
                 fields.0
             ))));
         }
-        aliases.push(fields);
+        if alias.approved {
+            aliases.push(fields);
+        }
     }
-    if let Some(sender) = draft.config.settings.default_sender_email.as_deref()
-        && !sender.eq_ignore_ascii_case(&email)
-        && !aliases
+    if let Some(sender) = draft.config.settings.default_sender_email.as_deref() {
+        if !seen.contains(&sender.to_ascii_lowercase()) {
+            return Err(fail(CoreError::Other(format!(
+                "the default sender {sender} is not one of the account's addresses"
+            ))));
+        }
+        // An omitted address must not become the default if added later.
+        if !aliases
             .iter()
             .any(|(alias, _, _)| alias.eq_ignore_ascii_case(sender))
-    {
-        return Err(fail(CoreError::Other(format!(
-            "the default sender {sender} is not one of the account's addresses"
-        ))));
+        {
+            draft.config.settings.default_sender_email = None;
+        }
     }
     // The marker color is cosmetic: an unusable one is dropped, not fatal.
     let color = draft
@@ -192,7 +195,7 @@ fn check(draft: AccountDraft) -> std::result::Result<Checked, (String, CoreError
                     (
                         name.to_owned(),
                         signatures::sanitize_html(&signature.html),
-                        signature.default,
+                        signature.default && signature.approved,
                     )
                 })
         })
