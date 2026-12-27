@@ -185,7 +185,12 @@ fn a_time_that_passed_is_asked_for_again() {
         send_at: Some(passed.timestamp_millis()),
         ..question
     }));
+    asked.setup.composers.network_back();
     asked.answer("Send without subject");
+    assert!(
+        asked.session.network_came_back.get(),
+        "the files of the message wait until it has its time"
+    );
     let picker = asked.setup.app.global::<WhenUi>();
     assert!(picker.get_open());
     assert_eq!(picker.get_purpose(), "send");

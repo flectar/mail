@@ -410,6 +410,34 @@ fn files_are_asked_for_again_when_the_network_is_back() {
     assert_eq!(asked(&session), [false; 3]);
 }
 
+/// While sending asks something, the network's return waits for the answer: the message goes
+/// at its time, or the files are asked for once it stays (#1608).
+#[test]
+fn the_network_comes_back_while_sending_asks() {
+    let (setup, core, _events) = setup_that_downloads();
+    let ui = setup.app.global::<ComposerUi>();
+    let (session, files) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
+    let at = chrono::Local::now() + chrono::Duration::days(2);
+    let asks_as_the_network_returns = || {
+        session.time_picked(TimeFor::Send, Some(at));
+        assert!(ui.get_send_check_open());
+        setup.composers.network_back();
+        assert_eq!(session.attaching.get(), 0);
+        ui.set_send_check_open(false);
+    };
+    asks_as_the_network_returns();
+    session.answer_send_check("cancel");
+    assert_eq!(session.attaching.get(), 1, "the files are asked for now");
+
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(WhyMissing::Unreachable))], true);
+    asks_as_the_network_returns();
+    session.answer_send_check("send");
+    let sends = setup._runtime.block_on(core.file_core().scheduled_sends());
+    let times: Vec<_> = sends.unwrap().iter().map(|send| send.send_at).collect();
+    assert_eq!(times, [at.timestamp_millis()]);
+}
+
 /// Send names the files that aren't here, and only the user's word lets the message go
 /// without them, at the time picked for it. Other files ask again (#1608).
 #[test]

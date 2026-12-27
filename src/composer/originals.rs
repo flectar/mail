@@ -130,8 +130,13 @@ impl ComposeSession {
 
     /// The network came back: asks once more for the files that didn't come. One on its way
     /// now may fail for having left before, and is asked for again then. A keyring the user
-    /// left locked stays so, as nobody asked for anything.
+    /// left locked stays so, as nobody asked for anything. While sending asks something, the
+    /// files wait for the answer, which would find them on their way and send nothing.
     pub(super) fn network_back(self: &Rc<Self>) {
+        if self.send_question.get().is_some() {
+            self.network_came_back.set(true);
+            return;
+        }
         let on_the_way = self
             .originals
             .borrow()
@@ -139,6 +144,17 @@ impl ComposeSession {
             .any(|original| original.why.is_none() || original.again);
         self.network_came_back.set(on_the_way);
         self.fetch_again(may_come);
+    }
+
+    /// What sending asked was answered: asks for the files if the network came back meanwhile,
+    /// unless the message is out or another question follows.
+    pub(super) fn send_question_over(self: &Rc<Self>) {
+        let waits = self.send_question.get().is_some()
+            || self.send_action.get().is_some()
+            || self.attaching.get() > 0;
+        if !waits && self.network_came_back.take() {
+            self.fetch_again(may_come);
+        }
     }
 
     fn fetch_again(self: &Rc<Self>, wanted: impl Fn(WhyMissing) -> bool) {

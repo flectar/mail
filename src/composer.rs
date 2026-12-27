@@ -134,7 +134,7 @@ pub(super) struct ComposeSession {
     next_link: Cell<u64>,
     /// Files of the forwarded message that aren't here yet, which sending waits for.
     originals: RefCell<Vec<originals::Original>>,
-    /// The network came back while some of them were on their way.
+    /// The network came back while some of them were on their way, or sending asked something.
     network_came_back: Cell<bool>,
     link_timer: Timer,
     /// Bumped when the message is cleared, so a file picker or a download of
@@ -3021,6 +3021,7 @@ impl ComposeSession {
                     return;
                 }
                 self.send_shown(&ui, Some(at.timestamp_millis()));
+                self.send_question_over();
             }
             (TimeFor::Send, None) => {}
         }
@@ -4680,6 +4681,7 @@ impl ComposeSession {
                 // The clock may have passed the time while the question was open.
                 let now = chrono::Local::now().timestamp_millis();
                 if question.send_at.is_some_and(|at| at <= now) {
+                    // The next time would find files on their way, and send nothing.
                     self.ask_time_saying(TimeFor::Send, "past");
                     return;
                 }
@@ -4691,11 +4693,14 @@ impl ComposeSession {
             }
             "retry" => {
                 self.reset_send_checks();
+                // It asks for them all.
+                self.network_came_back.set(false);
                 self.retry_originals();
                 self.retry_links();
             }
             _ => self.reset_send_checks(),
         }
+        self.send_question_over();
     }
 
     fn reset_send_checks(&self) {
