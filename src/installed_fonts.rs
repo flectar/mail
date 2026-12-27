@@ -8,9 +8,9 @@
 //! the system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
 //! `/system/fonts`.
 //!
-//! Listing them reads every font file's names, so it happens once. A compose editor loads the
-//! system's fonts anyway, and lists them from its own database when it's made. Without one,
-//! as when Settings asks first, a thread of its own loads them.
+//! Listing them reads every font file's names, so it happens once. A compose editor whose text
+//! takes other fonts than the app's loads them all, and lists them from its own database.
+//! Until one has, as when Settings asks first, a thread of its own loads them.
 
 use crate::InstalledFonts;
 use crate::han_fallback::HanLanguage;
