@@ -1,9 +1,11 @@
 //! The menu bar in AppKit.
 //!
 //! One bar serves the whole app, whichever window is in front, and stays the
-//! main menu from before the first window opens. AppKit adds its own items
+//! main menu from the first window's first picture on. AppKit adds its own items
 //! each time a menu becomes the main one, which grows a bar that is put back
 //! again and again (<https://bugzilla.mozilla.org/show_bug.cgi?id=1808223>).
+//! For those items it loads what checks spelling and writing, about 40 ms that
+//! the window would wait for if the bar came first.
 
 use super::*;
 use crate::input_method::finish_word;
@@ -29,8 +31,9 @@ fn bar() -> Option<Rc<Bar>> {
 }
 
 /// Make the app's menu bar, before it has a window, and the menu of its icon
-/// in the Dock.
-pub(crate) fn install(app: &AppWindow) {
+/// in the Dock. The bar shows once the window does, or at once if that stays
+/// hidden.
+pub(crate) fn install(app: &AppWindow, start_hidden: bool) {
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
@@ -38,7 +41,15 @@ pub(crate) fn install(app: &AppWindow) {
     NSWindow::setAllowsAutomaticWindowTabbing(false, main_thread);
     let menu = MainMenu::new(main_thread);
     BAR.set(Some(Rc::new(Bar::new(app, &menu, main_thread))));
-    NSApplication::sharedApplication(main_thread).setMainMenu(Some(&menu));
+    let show = move || NSApplication::sharedApplication(main_thread).setMainMenu(Some(&menu));
+    if start_hidden {
+        show();
+    } else {
+        // Without a main menu Slint would bring its own.
+        let empty = NSMenu::new(main_thread);
+        NSApplication::sharedApplication(main_thread).setMainMenu(Some(&empty));
+        crate::next_frame::after_first_frame(show);
+    }
     // SAFETY: AppKit takes a menu, or none, for its question.
     unsafe { app_delegate::answer(main_thread, sel!(applicationDockMenu:), dock_menu) };
 }

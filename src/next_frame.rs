@@ -7,6 +7,7 @@
 //! as in tests and on mobile, callers do their work at once.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,11 +15,18 @@ use std::time::Duration;
 /// hidden.
 const LONGEST_WAIT: Duration = Duration::from_millis(50);
 
+/// How long work waits for the first frame of a start, which a slow GPU driver
+/// can take this long for.
+const LONGEST_START: Duration = Duration::from_secs(5);
+
 type Work = Rc<Cell<Option<Box<dyn FnOnce()>>>>;
 
 thread_local! {
     static REPORTED: Cell<bool> = const { Cell::new(false) };
     static WAITING: RefCell<Vec<Work>> = const { RefCell::new(Vec::new()) };
+    /// What the first frame goes before, in order.
+    static PIECES: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
+    static PIECES_RUN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Called by the main window's event filter once it reports redraws.
@@ -37,13 +45,14 @@ pub(crate) fn is_reported() -> bool {
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) fn redraw() {
     let waiting = WAITING.take();
-    if waiting.is_empty() {
+    if waiting.is_empty() && PIECES.with_borrow(VecDeque::is_empty) {
         return;
     }
     slint::Timer::single_shot(Duration::ZERO, move || {
         for work in waiting {
             run(&work);
         }
+        run_pieces();
     });
 }
 
@@ -58,6 +67,29 @@ pub(crate) fn after_next_frame(f: impl FnOnce() + 'static) {
     let work: Work = Rc::new(Cell::new(Some(Box::new(f))));
     WAITING.with_borrow_mut(|waiting| waiting.push(Rc::clone(&work)));
     slint::Timer::single_shot(LONGEST_WAIT, move || run(&work));
+}
+
+/// Runs `f` once the main window's first frame is on the screen, so that what
+/// the window doesn't need is made after it. Call it before that frame, and
+/// only when the window shows. Each `f` has a turn of the event loop to itself,
+/// in the order they came, so a message that is ready shows in between.
+pub(crate) fn after_first_frame(f: impl FnOnce() + 'static) {
+    PIECES.with_borrow_mut(|pieces| pieces.push_back(Box::new(f)));
+    slint::Timer::single_shot(LONGEST_START, run_pieces);
+}
+
+fn run_pieces() {
+    if !PIECES.with_borrow(VecDeque::is_empty) && !PIECES_RUN.replace(true) {
+        slint::Timer::single_shot(Duration::ZERO, run_piece);
+    }
+}
+
+fn run_piece() {
+    if let Some(f) = PIECES.with_borrow_mut(VecDeque::pop_front) {
+        f();
+    }
+    PIECES_RUN.set(false);
+    run_pieces();
 }
 
 fn run(work: &Work) {
@@ -123,5 +155,26 @@ mod tests {
         redraw();
         advance(Duration::ZERO);
         assert_eq!(ran.get(), 3);
+
+        // What the window doesn't need comes one by one after all other work.
+        let order = Rc::new(RefCell::new(String::new()));
+        let note = |name: char| {
+            let order = order.clone();
+            move || order.borrow_mut().push(name)
+        };
+        after_first_frame(note('a'));
+        after_first_frame(note('b'));
+        after_next_frame(note('w'));
+        advance(LONGEST_WAIT - Duration::from_millis(1));
+        assert_eq!(*order.borrow(), "", "no frame drawn yet");
+        redraw();
+        for expected in ["w", "wa", "wab", "wab"] {
+            advance(Duration::ZERO);
+            assert_eq!(*order.borrow(), expected);
+        }
+        after_first_frame(note('c'));
+        advance(LONGEST_START);
+        advance(Duration::ZERO);
+        assert_eq!(*order.borrow(), "wabc", "without a frame as well");
     }
 }
