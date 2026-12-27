@@ -246,6 +246,9 @@ fn a_new_contact_starts_in_its_name() {
         delta_y: -300.0,
     });
     draw("");
+    // The wheel's glide ends first.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    draw("");
     assert_ne!(place(&ui, "FIRST NAME"), first, "it is scrolled");
     name.invoke_start();
     draw("new-contact");
