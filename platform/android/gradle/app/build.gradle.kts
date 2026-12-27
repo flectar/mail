@@ -71,6 +71,10 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("releaseFromEnvironment")
         }
+        // An app of its own, so it goes beside Flectar Mail on a phone.
+        getByName("debug") {
+            applicationIdSuffix = ".touchtest"
+        }
     }
 }
 

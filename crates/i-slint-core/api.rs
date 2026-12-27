@@ -770,13 +770,15 @@ impl Window {
                 WindowEventDispatchResult::Accepted
             }
             crate::platform::WindowEvent::Internal(event) => match event.into_inner() {
-                crate::platform::InternalEvent::Mouse(BackendMouseEvent::Exit) => {
+                crate::platform::InternalEvent::Mouse {
+                    event: BackendMouseEvent::Exit, ..
+                } => {
                     // Teardown event, always accepted like `WindowEvent::PointerExited`.
                     self.0.process_mouse_left();
                     WindowEventDispatchResult::Accepted
                 }
-                crate::platform::InternalEvent::Mouse(event) => {
-                    self.0.process_mouse_input(event.into()).into()
+                crate::platform::InternalEvent::Mouse { event, event_time } => {
+                    self.0.process_mouse_input(MouseEvent::from_backend(event, event_time)).into()
                 }
                 crate::platform::InternalEvent::Key(event) => {
                     self.0.process_key_input(event).into()

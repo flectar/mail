@@ -54,6 +54,7 @@ export component SavedSearchDialog inherits Rectangle {
                 }
                 name-field := LineEdit {
                     text <=> SavedSearchUi.name;
+                    text-kind: title;
                     input-label: @tr("Name");
                     accepted => { SavedSearchUi.submit(); }
                 }
@@ -68,6 +69,7 @@ export component SavedSearchDialog inherits Rectangle {
                 }
                 query-field := LineEdit {
                     text <=> SavedSearchUi.query;
+                    text-kind: verbatim;
                     input-label: @tr("Search for");
                     show-leading-icon: true;
                     leading-icon: Icons.search;

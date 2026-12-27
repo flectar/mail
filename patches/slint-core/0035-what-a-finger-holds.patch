@@ -1,0 +1,74 @@
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 815f7e59e..8ae9d5ea4 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -1401,6 +1401,13 @@ impl ClickState {
+         self.click_count_time_stamp.replace(None);
+     }
+ 
++    /// How long ago the last press was counted, unless that was cancelled.
++    pub(crate) fn time_since_press(&self, ctx: &crate::SlintContext) -> Duration {
++        self.click_count_time_stamp.get().map_or(Duration::ZERO, |time_stamp| {
++            crate::animations::Instant::now(ctx).duration_since(time_stamp)
++        })
++    }
++
+     /// Check if the click is repeated.
+     /// Takes the context rather than just the interval: the timestamps it compares have to
+     /// come from the same clock, which only the context can name.
+@@ -1515,7 +1522,7 @@ pub struct MouseInputState {
+ 
+ impl MouseInputState {
+     /// Return the item in the top of the stack
+-    fn top_item(&self) -> Option<ItemRc> {
++    pub(crate) fn top_item(&self) -> Option<ItemRc> {
+         self.item_stack.last().and_then(|x| x.0.upgrade())
+     }
+ 
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index a8eaa87e0..090c6626b 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1336,7 +1336,15 @@ impl Item for TextInput {
+                 );
+                 self.paste_clipboard(window_adapter, self_rc, Clipboard::SelectionClipboard);
+             }
+-            MouseEvent::Exit => self.as_ref().pressed.set(0),
++            MouseEvent::Exit => {
++                // The focus that the finger would have brought doesn't come, and what it held
++                // would stay selected.
++                #[cfg(target_os = "android")]
++                if self.pressed.get() > 1 && !self.has_focus() {
++                    self.anchor_position_byte_offset.set(self.cursor_position_byte_offset());
++                }
++                self.as_ref().pressed.set(0)
++            }
+             MouseEvent::Moved { position, .. } => {
+                 let pressed = self.as_ref().pressed.get();
+                 if pressed > 0 {
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 48682d81f..13343e309 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -1311,6 +1311,21 @@ impl WindowInner {
+         Some(MouseDispatchResult { drag_action, accepted })
+     }
+ 
++    /// How long ago the last press reached the window. An item in something that scrolls gets it
++    /// later than that, or not at all.
++    pub fn time_since_press(&self) -> core::time::Duration {
++        self.click_state.time_since_press(self.context())
++    }
++
++    /// The text input that a finger or a button is down on. On phones it doesn't need to have the
++    /// focus, which a finger only brings as it lifts.
++    pub fn pressed_text_input(&self) -> Option<ItemRc> {
++        let state = self.mouse_input_state.take();
++        let pressed = state.top_item();
++        self.mouse_input_state.set(state);
++        pressed.filter(|item| item.downcast::<crate::items::TextInput>().is_some())
++    }
++
+     /// Follows the mouse for [`Self::content_scrolled`].
+     fn track_scrolling_pointer(&self, event: &MouseEvent) {
+         match event {

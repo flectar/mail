@@ -1,13 +1,14 @@
 # The vendored winit
 
-The vendored winit differs from the published one in ten things. On macOS
+The vendored winit differs from the published one in eleven things. On macOS
 these are the accent menu of a held key, the text an input method gives without
 marking it first, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
-tables, and on X11 when it tells an input method where the cursor is, which
-preedits it passes on and how often it counts a step of the wheel.
+tables, on X11 when it tells an input method where the cursor is, which preedits
+it passes on and how often it counts a step of the wheel, and on iOS when a
+finger touched the screen.
 
 ## The accent menu of a held key
 
@@ -151,10 +152,18 @@ application never knew of it and couldn't keep it.
 [winit#4887](https://github.com/rust-windowing/winit/pull/4887) lets a preedit
 with text start the composition again, and an empty one end it.
 
+## When a finger touched the screen
+
+An application that is busy gets to a finger late, and winit doesn't tell when
+that touched the screen. In a simulator with iOS 27.2 Flectar Mail took two
+quick taps for two single ones as soon as it was held up for 0.3 s between them,
+and a quick tap for a held finger from 0.5 s on. The text fields of iOS go by
+the real times and select the word there.
+
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus sixteen patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus seventeen patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -259,6 +268,12 @@ tells the input method at every change of the text input as well
 (`QCocoaInputContext::setFocusObject`). Upstream has no change for this yet, and
 winit#4905 reports the click.
 
+`0019-ios-when-a-finger-touched.patch` gives each `Touch` the time of
+[`UITouch.timestamp`](https://developer.apple.com/documentation/uikit/uitouch/timestamp),
+as an `Instant`. [winit#4696](https://github.com/rust-windowing/winit/pull/4696)
+(main) has it for the input of every system, as the time since an unknown
+moment.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -309,6 +324,8 @@ type 하나. It has to read 하나한글.
 Patch 0014 stays until winit leaves out the keys AppKit keeps, patch 0015 until
 it sends a key whose command follows a commit, and patch 0016 until it ends a
 composition without marked text as well.
+
+Patch 0019 can go once such a release has winit#4696.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and

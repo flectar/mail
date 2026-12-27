@@ -17,13 +17,16 @@ use std::{cell::Cell, ops::ControlFlow, ops::Range, rc::Rc, time::Duration};
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    import { CalendarDay, CalendarEventRow } from "../ui/models.slint";
+    import { CalendarAgendaRow, CalendarDay, CalendarEventRow } from "../ui/models.slint";
+    export { PageTop } from "../ui/components/back-to-top.slint";
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";
     import { MotionSettings } from "../ui/design-system.slint";
 
     export component Month inherits Window {
         in property <[CalendarDay]> days;
         in property <[CalendarEventRow]> events;
+        in property <[CalendarAgendaRow]> agenda;
+        in property <float> agenda-start;
         in-out property <int> refreshes;
         in-out property <string> view-mode: "month";
         in property <int> hidden;
@@ -40,6 +43,9 @@ slint::slint! {
             height: parent.height;
             compact: true;
             view-mode <=> root.view-mode;
+            agenda-rows: root.agenda;
+            agenda-event-count: root.agenda.length;
+            agenda-anchor: root.agenda-start;
             agenda-filter-count: root.hidden;
             agenda-filters: [{ id: 7, name: "Work", checked: root.hidden == 0 }];
             toggle-agenda-filter(id, checked) => { root.asked = checked ? id : -id; }
@@ -135,6 +141,13 @@ impl Phone {
 
     /// A finger that comes down at `y`, moves up by `by`, rests and lifts.
     fn drag(&self, y: f32, by: f32) {
+        self.swipe(y, by, 600);
+        self.advance(1000);
+    }
+
+    /// One that rests that long before it lifts. The page glides on after a swipe
+    /// without a rest.
+    fn swipe(&self, y: f32, by: f32, rest: u64) {
         let touch = |moved: f32, phase| {
             self.window
                 .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
@@ -150,10 +163,21 @@ impl Phone {
             self.advance(16);
             touch(by * step as f32 / 10.0, TouchPhase::Moved);
         }
-        self.advance(600);
-        touch(by, TouchPhase::Moved);
+        if rest > 0 {
+            self.advance(rest);
+            touch(by, TouchPhase::Moved);
+        }
         touch(by, TouchPhase::Ended);
-        self.advance(1000);
+    }
+
+    /// Asks for the page's top, as a tap on the open tab does.
+    fn back_to_top(&self) {
+        let top = self.ui.global::<PageTop>();
+        top.set_page("calendar".into());
+        top.set_requests(top.get_requests() + 1);
+        for _ in 0..200 {
+            self.advance(16);
+        }
     }
 
     /// From where to where the item with this id or label is on the screen.
@@ -444,4 +468,51 @@ fn the_month_filters_calendars() {
     act("Work");
     assert_eq!(phone.ui.get_asked(), 7);
     phone.find("No events match your filters");
+}
+
+/// The page still glides as the finger that sent it on its way taps the open tab.
+#[test]
+fn a_gliding_page_stays_at_the_top_it_is_sent_to() {
+    let phone = Phone::new();
+    let after_a_glide = |name: &str, y: f32| {
+        let top = phone.place(name).start;
+        for by in [100.0, -60.0] {
+            phone.drag(y, 100.0);
+            phone.swipe(y, by, 0);
+            phone.advance(16);
+            let start = phone.place(name).start;
+            phone.advance(48);
+            let on_its_way = phone.place(name).start;
+            assert!((on_its_way - start).abs() > 5.0, "{name} glides after {by}");
+            phone.back_to_top();
+            assert_eq!(phone.place(name).start, top, "{name} after {by}");
+        }
+    };
+    phone.page(914, 387);
+    phone.ui.set_events(events(12));
+    after_a_glide(FIRST_DAY, 200.0);
+    phone.page(411, 836);
+    after_a_glide("View details for Event 1", 480.0);
+
+    // The agenda goes back to its day, which has others above it.
+    phone
+        .ui
+        .set_agenda(ModelRc::new(VecModel::from_iter((0..60).map(|id| {
+            CalendarAgendaRow {
+                key: slint::format!("{id}"),
+                kind: "event".into(),
+                offset: id as f32 * 68.0,
+                event: CalendarEventRow {
+                    id,
+                    title: slint::format!("Meeting {id}"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }))));
+    phone.ui.set_agenda_start(20.0 * 68.0);
+    phone.ui.set_view_mode("agenda".into());
+    phone.advance(16);
+    phone.back_to_top();
+    after_a_glide("Meeting 20", 480.0);
 }

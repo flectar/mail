@@ -35,6 +35,7 @@ slint::slint! {
     export { ComposeAttachment, ComposerUi, FindInText, LocalizedMessage, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
     export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+    export { TouchFeedback } from "../ui/touch-feedback.slint";
 
     export component ComposerHarness inherits Window {
         preferred-width: 900px;
@@ -190,6 +191,12 @@ impl Harness<PhoneHarness> {
     fn phone(width: u32, height: u32) -> Self {
         let phone = Self::show(PhoneHarness::new, width, height);
         recipient_chips::install(&phone.ui.global::<RecipientChips>());
+        let weak = phone.ui.as_weak();
+        phone.ui.global::<TouchFeedback>().on_press_time(move || {
+            let ui = weak.unwrap();
+            let time = WindowInner::from_pub(ui.window()).time_of_press();
+            time.map_or(0, |time| Duration::from(time).as_millis() as i64)
+        });
         phone
             .ui
             .window()

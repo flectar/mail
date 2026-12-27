@@ -276,6 +276,27 @@ impl HtmlParagraph {
         self
     }
 
+    /// These settings in a table's cell. Its sides aren't those of the message,
+    /// and `columns` only line up from the side where a line starts.
+    pub(crate) fn in_cell(mut self, columns: bool) -> Self {
+        let centered = HtmlAlignment::Physical(Alignment::Center);
+        self.alignment = self
+            .alignment
+            .filter(|align| !columns && *align == centered);
+        self
+    }
+
+    /// These settings of a table's row, which reads in the direction of the
+    /// `text` it begins with. A number doesn't turn around one that reads from
+    /// the right.
+    pub(crate) fn with_text(self, text: Self) -> Self {
+        let direction = match self.direction {
+            ParagraphDirection::Rtl => self.direction,
+            _ => text.direction,
+        };
+        Self { direction, ..self }
+    }
+
     /// Reopening a draft is stricter than pasting. Reject unsupported CSS
     /// and disagreeing copies of the alignment instead of losing formatting.
     pub(super) fn saved(

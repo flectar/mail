@@ -65,6 +65,25 @@ slint::slint! {
             }
         }
     }
+    // The calendar makes its agenda as someone opens it.
+    export component OpeningAgenda inherits Window {
+        in property <bool> open;
+        in property <[CalendarAgendaRow]> rows;
+        in property <float> anchor;
+        in property <int> scroll-request;
+        out property <length> scroll-y;
+        if root.open: CalendarAgenda {
+            rows: root.rows;
+            event-count: root.rows.length;
+            anchor: root.anchor;
+            scroll-request: root.scroll-request;
+            compact: true;
+            top-room: 160px;
+            bottom-room: 80px;
+            init => { root.scroll-y = self.scroll-offset; }
+            changed scroll-offset => { root.scroll-y = self.scroll-offset; }
+        }
+    }
 }
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -303,4 +322,36 @@ fn busy_agenda_scroll_keyboard_identity_filters_and_responsive_actions() {
     key(&ui, Key::Tab);
     key(&ui, Key::Return);
     assert!(created.get());
+}
+
+#[test]
+fn the_agenda_opens_at_the_selected_day() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = OpeningAgenda::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    let model = Rc::new(VecModel::from(rows(40)));
+    ui.set_rows(model.clone().into());
+    ui.show().unwrap();
+    render(&window, "agenda-closed");
+    let scroll_y = |name| {
+        render(&window, name);
+        slint::platform::update_timers_and_animations();
+        ui.get_scroll_y()
+    };
+
+    // Its day stands 48 px below the bars.
+    ui.set_anchor(20. * 68.);
+    ui.set_open(true);
+    assert_eq!(scroll_y("agenda-opened"), 48. - 20. * 68.);
+    // So does that of another month, with more events.
+    model.set_vec(rows(90));
+    ui.set_anchor(80. * 68.);
+    ui.set_scroll_request(1);
+    assert_eq!(scroll_y("agenda-next-month"), 48. - 80. * 68.);
+    // Below the last day the agenda ends. It has 92 rows, 3 empty ones above
+    // them, 44 px of which lie outside, and 2 below.
+    ui.set_anchor(91. * 68.);
+    ui.set_scroll_request(2);
+    assert_eq!(scroll_y("agenda-last-day"), 844. + 44. - 97. * 68.);
 }

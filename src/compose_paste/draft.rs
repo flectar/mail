@@ -87,8 +87,7 @@ fn reading(nodes: &[Node], pictures: &Pictures, blocks: bool) -> Reader {
     let spaced = has_empty_paragraph(nodes, blocks);
     let mut reader = Reader::new(true, if spaced { 1 } else { 2 });
     reader.draft = true;
-    read_nodes(&mut reader, nodes, pictures, blocks, "");
-    reader
+    reader.read(|reader| read_nodes(reader, nodes, pictures, blocks, ""))
 }
 
 /// Whether empty paragraphs are the lines between the others. Those in a table that is kept
@@ -112,7 +111,7 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
         } = node
         else {
             if let Node::Text(text) | Node::Lost(text) | Node::Faint(text) = node {
-                reader.part(Part::Text(pictures.put_back(text)));
+                reader.part(&Part::Text(pictures.put_back(text)));
             }
             continue;
         };
@@ -129,7 +128,7 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
             .map(|(attribute, value)| (attribute.clone(), pictures.put_back(value)))
             .collect::<Vec<_>>();
         let inside = format!("{look}{}", inherited_look(name, &attributes));
-        reader.part(Part::Start {
+        reader.part(&Part::Start {
             name: name.clone(),
             attributes,
             self_closing: false,
@@ -138,7 +137,7 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
             let blocks =
                 blocks && !matches!(name.as_str(), "blockquote" | "ul" | "ol" | "dl" | "pre");
             read_nodes(reader, children, pictures, blocks, &inside);
-            reader.part(Part::End(name.clone()));
+            reader.part(&Part::End(name.clone()));
         }
     }
 }
@@ -2072,6 +2071,20 @@ mod tests {
         assert_eq!(
             crate::rich_compose::with_plain_text_quotes(&document.plain_text()),
             "> A\n>> B\n>>> C\nYes"
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_quote_inside_the_text_keeps_its_columns() {
+        let read = draft(
+            "<blockquote>Sales<table><tr><td></td><td>Jan</td><td>Feb</td></tr>\
+             <tr><td>A</td><td>1<br></td><td>2</td></tr></table><br>Bye</blockquote>\
+             <div>Thanks</div>",
+        );
+        assert!(read.quote.is_none());
+        assert_eq!(
+            read.text,
+            "│ Sales\n│ \tJan\tFeb\n│ A\t1\t2\n│ \n│ Bye\nThanks"
         );
     }
 

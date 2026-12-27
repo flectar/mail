@@ -1,0 +1,131 @@
+diff --git a/crates/i-slint-backend-android-activity/ime.rs b/crates/i-slint-backend-android-activity/ime.rs
+index 437757a49..6827d0b33 100644
+--- a/crates/i-slint-backend-android-activity/ime.rs
++++ b/crates/i-slint-backend-android-activity/ime.rs
+@@ -5,7 +5,7 @@ use i_slint_common::unicode_utils::utf16_offset_to_byte_offset_clamped;
+ use i_slint_core::SharedString;
+ use i_slint_core::api::Window;
+ use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
+-use i_slint_core::items::TextInput;
++use i_slint_core::items::{InputType, TextInput};
+ use i_slint_core::platform::WindowEvent;
+ use i_slint_core::window::WindowInner;
+ 
+@@ -30,9 +30,8 @@ impl ImeEditState {
+     /// Android composes a range of the editable text, independently of the selection.
+     /// Keep that text in the field so a key sees the same cursor as the input method.
+     pub(crate) fn apply(&self, window: &Window, text_changed: bool) {
+-        let cursor = utf16_offset_to_byte_offset_clamped(&self.text, self.cursor as usize);
+-        let anchor = utf16_offset_to_byte_offset_clamped(&self.text, self.anchor as usize);
+-        let selection = Some((cursor, anchor));
++        let mut cursor = utf16_offset_to_byte_offset_clamped(&self.text, self.cursor as usize);
++        let mut anchor = utf16_offset_to_byte_offset_clamped(&self.text, self.anchor as usize);
+         let edit = |text: SharedString, replacement_range, selection: Option<(usize, usize)>| {
+             let mut key_event = KeyEvent::default();
+             key_event.text = text;
+@@ -56,7 +55,7 @@ impl ImeEditState {
+                 edit(
+                     self.text.as_str().into(),
+                     Some(i32::MIN..i32::MAX),
+-                    selection,
++                    Some((cursor, anchor)),
+                 );
+             }
+             return;
+@@ -87,14 +86,25 @@ impl ImeEditState {
+         let old_cursor = input.cursor_position(&current);
+         let relative = |pos: usize| (pos as i64 - old_cursor as i64) as i32;
+         let range = Some(relative(start)..relative(current_end));
+-        if start == new_end {
++        let mut inserted = self.text[start..new_end].to_string();
++        if input.input_type() == InputType::Number {
++            inserted.retain(|character| character.is_ascii_digit());
++        }
++        // Like Android's own fields for numbers, this leaves out what isn't a digit. The input
++        // method still has it, until the cursor is placed and the text goes back to it.
++        let refused = start + inserted.len() != new_end;
++        if refused {
++            cursor = start + inserted.len();
++            anchor = cursor;
++        }
++        if inserted.is_empty() {
+             // A deletion only reports `edited` when it places the cursor itself.
+             edit(SharedString::default(), range, None);
+-            if (cursor, anchor) != (start, start) {
+-                edit(SharedString::default(), None, selection);
++            if refused || (cursor, anchor) != (start, start) {
++                edit(SharedString::default(), None, Some((cursor, anchor)));
+             }
+         } else {
+-            edit(self.text[start..new_end].into(), range, selection);
++            edit(inserted.into(), range, Some((cursor, anchor)));
+         }
+     }
+ }
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index 6335cd5a1..b166cfdcb 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -241,6 +241,7 @@ class InputHandle extends ImageView {
+ 
+ class SlintInputView extends View {
+     private int mInputType = EditorInfo.TYPE_CLASS_TEXT;
++    private int mImeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
+     private SlintEditable mEditable;
+     private SlintInputConnection mInputConnection;
+     private EditState mLastKnownSlintState;
+@@ -649,7 +650,7 @@ class SlintInputView extends View {
+             return null;
+         }
+         outAttrs.inputType = mInputType;
+-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
++        outAttrs.imeOptions = mImeAction | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+         mInputConnection = new SlintInputConnection();
+         outAttrs.initialSelStart = mEditable.getSelectionStart();
+         outAttrs.initialSelEnd = mEditable.getSelectionEnd();
+@@ -709,6 +710,11 @@ class SlintInputView extends View {
+         mRestartInputPending = mHasClient;
+     }
+ 
++    // What the keyboard's Return key says. BaseInputConnection turns the action into that key.
++    void setImeAction(int imeAction) {
++        mImeAction = imeAction;
++    }
++
+     public void setTextInputEditingState(EditState state) {
+         if (mEditable.getComposingStart() >= 0 && !mEditable.toString().equals(state.text)) {
+             // Input methods don't expect the editor to change the composition, and only reset their
+@@ -1253,11 +1259,12 @@ public class SlintAndroidJavaHelper {
+             int keyboardTop, int keyboardLeft, int keyboardBottom, int keyboardRight);
+ 
+     public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
+-            int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
++            int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType, boolean search,
+             boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
+         mActivity.runOnUiThread(() -> {
+             if (newClient) {
+                 mInputView.setTextInputClient(inputType);
++                mInputView.setImeAction(search ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_UNSPECIFIED);
+             }
+             if (updateEditingState) {
+                 // Android's selection start is the anchor, and its end is the cursor.
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index f5aa2c6a5..5b571e692 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -117,6 +117,7 @@ bind_java_type! {
+                 anchor_y: jint,
+                 cursor_height: jint,
+                 input_type: jint,
++                search: jboolean,
+                 show_cursor_handles: jboolean,
+                 new_client: jboolean,
+                 update_editing_state: jboolean
+@@ -625,6 +626,7 @@ impl JavaHelper {
+                 anchor_y,
+                 cursor_height,
+                 input_type,
++                data.input_type == InputType::Search,
+                 show_cursor_handles,
+                 new_client,
+                 update_editing_state,

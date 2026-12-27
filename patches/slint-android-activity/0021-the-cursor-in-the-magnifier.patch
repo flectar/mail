@@ -1,0 +1,65 @@
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index 4a8d99409..f178e188b 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -902,6 +902,7 @@ class SlintInputView extends View {
+         if (!mMagnifies) {
+             mMagnifies = true;
+             Choreographer.getInstance().postFrameCallback(mMagnifierFrame);
++            SlintAndroidJavaHelper.holdTextCursor(true);
+         }
+     }
+ 
+@@ -917,6 +918,7 @@ class SlintInputView extends View {
+             mMagnifies = false;
+             Choreographer.getInstance().removeFrameCallback(mMagnifierFrame);
+             mMagnifier.dismiss();
++            SlintAndroidJavaHelper.holdTextCursor(false);
+         }
+     }
+ 
+@@ -1276,6 +1278,8 @@ public class SlintAndroidJavaHelper {
+ 
+     public static native void moveCursorHandle(int id, int posX, int posY);
+ 
++    public static native void holdTextCursor(boolean holds);
++
+     public static native void popupMenuAction(int id);
+ 
+     public static native void setInsets(int windowTop, int windowLeft, int windowBottom, int windowRight,
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index 1c22ef126..e082ae179 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -159,6 +159,10 @@ bind_java_type! {
+             sig = (id: jint, pos_x: jint, pos_y: jint) -> (),
+             fn = callback_move_cursor_handle,
+         },
++        pub static fn hold_text_cursor {
++            sig = (holds: jboolean) -> (),
++            fn = callback_hold_text_cursor,
++        },
+         pub static fn on_back_invoked {
+             sig = () -> (),
+             fn = callback_on_back_invoked,
+@@ -912,6 +916,20 @@ fn callback_move_cursor_handle<'local>(
+     Ok(())
+ }
+ 
++fn callback_hold_text_cursor<'local>(
++    _env: &mut Env<'local>,
++    _class: JClass<'local>,
++    holds: bool,
++) -> Result<(), jni::errors::Error> {
++    i_slint_core::api::invoke_from_event_loop(move || {
++        if let Some(w) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
++            i_slint_core::window::WindowInner::from_pub(&w.window).hold_text_cursor(holds);
++        }
++    })
++    .unwrap();
++    Ok(())
++}
++
+ fn callback_popup_menu_action<'local>(
+     _env: &mut Env<'local>,
+     _class: JClass<'local>,

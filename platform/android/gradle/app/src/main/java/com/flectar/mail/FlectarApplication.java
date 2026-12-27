@@ -59,7 +59,32 @@ public final class FlectarApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        sampleMailOnFirstStart();
         loadedAsItStarted = loadLook(this);
+    }
+
+    /** Made-up mail to try the app with, so that nobody has to sign in. */
+    private void sampleMailOnFirstStart() {
+        File data = new File(getFilesDir(), "data");
+        File mailbox = new File(data, "flectar-mail.db");
+        if (mailbox.exists()) {
+            return;
+        }
+        data.mkdirs();
+        File copy = new File(data, "flectar-mail.db.copy");
+        try (InputStream input = getAssets().open("sample-mail.db");
+                FileOutputStream output = new FileOutputStream(copy)) {
+            byte[] bytes = new byte[1 << 16];
+            for (int count = input.read(bytes); count > 0; count = input.read(bytes)) {
+                output.write(bytes, 0, count);
+            }
+        } catch (IOException error) {
+            Log.w(TAG, "the sample mail can't be copied", error);
+            copy.delete();
+            return;
+        }
+        copy.renameTo(mailbox);
+        Log.i(TAG, "the sample mail is in place");
     }
 
     /**
