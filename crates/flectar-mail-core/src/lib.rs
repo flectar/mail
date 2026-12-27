@@ -20659,15 +20659,20 @@ pub(crate) fn apply_thread_action_in(
     match kind {
         ActionKind::DeletePermanently => {
             for (id, f, u, _r, _s, _role) in &msgs {
-                // Only mail already thrown away, in Trash or Junk.
-                let thrown_away = repo::messages::filed_in(tx, *id)?
-                    .into_iter()
-                    .filter(|(_, role)| matches!(role.as_deref(), Some(roles::TRASH | roles::SPAM)))
-                    .map(|(folder, _)| folder)
-                    .collect::<Vec<_>>();
-                if thrown_away.is_empty() {
+                // Only mail already thrown away, in Trash or Junk. A whole
+                // conversation is deleted from Trash, so its mail in Junk
+                // stays (#1793).
+                let mut thrown_away = repo::messages::filed_in(tx, *id)?;
+                thrown_away.retain(|(_, role)| {
+                    matches!(role.as_deref(), Some(roles::TRASH | roles::SPAM))
+                });
+                let goes = |(_, role): &(i64, Option<String>)| {
+                    message_only || role.as_deref() == Some(roles::TRASH)
+                };
+                if !thrown_away.iter().any(goes) {
                     continue;
                 }
+                let thrown_away: Vec<_> = thrown_away.into_iter().map(|(id, _)| id).collect();
                 let already_queued: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM pending_actions
                      WHERE message_id = ?1 AND kind = 'delete_permanently'
@@ -22931,7 +22936,7 @@ mod move_action_validation_tests {
         db::testutil::seed_account(&conn);
         conn.execute(
             "INSERT INTO folders (id, account_id, path, role)
-                      VALUES (2, 1, 'Trash', 'trash')",
+                      VALUES (2, 1, 'Trash', 'trash'), (3, 1, 'Junk', 'spam')",
             [],
         )
         .unwrap();
@@ -22942,6 +22947,13 @@ mod move_action_validation_tests {
         conn.execute(
             "UPDATE messages SET thread_id = ?1, folder_id = 2, uid = 42 WHERE id = ?2",
             rusqlite::params![thread_id, trash_id],
+        )
+        .unwrap();
+        let (_, junk_id) =
+            db::testutil::seed_message(&conn, "sender@test.dev", "another reply", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, folder_id = 3, uid = 43 WHERE id = ?2",
+            rusqlite::params![thread_id, junk_id],
         )
         .unwrap();
 
