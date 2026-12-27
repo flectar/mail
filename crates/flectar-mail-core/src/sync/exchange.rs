@@ -66,6 +66,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Inbox waiting for no more than 2,048 of them.
 const PAGES_PER_PASS: usize = 4;
 
+/// How long after its start a pass goes on with the pages of folders that are
+/// still being listed with Graph. Large pages take many seconds on some
+/// accounts, and new mail and the changes made here wait for the next pass.
+/// Each folder reads one page at least.
+const LISTING_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The wait before a pass that only goes on with older mail. It leaves room for
 /// the texts of the newest mail, which download while the worker has nothing
 /// else to do. What wakes the worker ends it.
@@ -882,6 +888,7 @@ async fn sync_mail(
     let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
     let mut pass = Pass::default();
     let mut to_count = Vec::new();
+    let listing_until = tokio::time::Instant::now() + LISTING_TIME;
     for folder in folders {
         let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
             || !config.settings.unsynced_folders.contains(&folder.path);
@@ -900,6 +907,7 @@ async fn sync_mail(
             round,
             cutoff,
             live_since,
+            listing_until,
         )
         .await?;
         if read.more {
@@ -1346,7 +1354,8 @@ struct FolderRead {
 /// as does one whose state the server no longer takes, and one that runs
 /// while the history is shorter keeps that its later pages skip more.
 /// `places` has the account's folders by their ids on the server, and `round`
-/// is where the last pass ended.
+/// is where the last pass ended. With Graph, a listing ends its turn with the
+/// page that is there after `listing_until`.
 #[allow(clippy::too_many_arguments)]
 async fn sync_items(
     ctx: &SyncCtx,
@@ -1357,6 +1366,7 @@ async fn sync_items(
     round: &mut Round,
     cutoff: Option<i64>,
     live_since: i64,
+    listing_until: tokio::time::Instant,
 ) -> Result<FolderRead> {
     let mut read = FolderRead::default();
     let widened = match (folder.history_from, cutoff) {
@@ -1582,6 +1592,12 @@ async fn sync_items(
             }
             read.current = true;
             return Ok(read);
+        }
+        if matches!(client, Mailbox::Graph(_))
+            && folder.listing
+            && tokio::time::Instant::now() >= listing_until
+        {
+            break;
         }
     }
     round.open = true;
