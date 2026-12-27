@@ -629,6 +629,14 @@ impl CheckInterval {
 }
 
 /// Typed contents of `accounts.settings_json`.
+///
+/// Flectar Mail Sync takes them to the user's other devices, but for those in
+/// `PER_DEVICE_ACCOUNT_SETTINGS`. A new field that syncs is always written,
+/// also when it is empty: a device that updates takes on what the others have
+/// only for a field that is always there, and a field left out can't be
+/// emptied on the others. It goes here and not into a type inside, such as
+/// [`MailConnectionSettings`]: versions that don't know a field there drop it
+/// when they write the account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSettings {
