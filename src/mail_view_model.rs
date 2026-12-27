@@ -712,6 +712,13 @@ pub(super) fn render_current(
         // window shows.
         if app.get_view_released() && state.rendered_id != state.selected_id {
             state.rendered_id = None;
+            // What to reopen in it went with it.
+            if state
+                .restore_thread_message
+                .is_some_and(|(conversation, _)| Some(conversation) != state.selected_id)
+            {
+                state.restore_thread_message = None;
+            }
         }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();

@@ -3654,6 +3654,8 @@ fn a_hidden_window_brings_a_reply_back_as_it_showed() {
         app.set_active_view("mail".into());
         app.invoke_release_view();
         render_current(app, state, inbox.runtime.handle()).unwrap();
+        // As when more mail comes while the window is hidden.
+        render_current(app, state, inbox.runtime.handle()).unwrap();
         app.invoke_restore_view();
         state.borrow_mut().restore_thread_message.take()
     };

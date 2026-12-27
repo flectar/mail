@@ -83,6 +83,15 @@ impl Location {
         }
     }
 
+    /// The same place in mail with `open` as its conversation.
+    fn with_conversation(&self, open: Option<i32>) -> Self {
+        let mut location = self.clone();
+        if let Self::Mail { conversation, .. } = &mut location {
+            *conversation = open;
+        }
+        location
+    }
+
     fn workspace(&self) -> &'static str {
         match self {
             Self::Mail { .. } => "mail",
@@ -1538,7 +1547,20 @@ impl Tabs {
             return;
         }
         let (place, ..) = self.live_mail(&app, false);
-        if place.location != saved.location {
+        // The conversation that was open can be gone by now, and the next one
+        // is open. The list stays where it was then, and the reader starts at
+        // the top.
+        let gone = place.location != saved.location
+            && saved.conversation().is_some_and(|open| {
+                let state = self.context.state.borrow();
+                !state.messages.iter().any(|row| row.id == open)
+            });
+        let expected = if gone {
+            saved.location.with_conversation(place.conversation())
+        } else {
+            saved.location.clone()
+        };
+        if place.location != expected {
             return;
         }
         let view = {
@@ -1546,7 +1568,7 @@ impl Tabs {
             format!("{}\n{}\n{}", state.scope, state.query, state.search_filter)
         };
         request_list_restore(&app, saved.scroll.list, view);
-        if let Some(conversation) = saved.conversation() {
+        if !gone && let Some(conversation) = saved.conversation() {
             self.restore_reader(conversation, saved.thread_message, saved.scroll.reader);
         }
     }
@@ -2982,6 +3004,10 @@ mod tests {
         app.set_active_view("mail".into());
         {
             let mut state = state.borrow_mut();
+            state.messages = vec![MailMessage {
+                id: 7,
+                ..MailMessage::default()
+            }];
             state.selected_id = Some(7);
             state.preview_closed = false;
         }
@@ -3073,6 +3099,26 @@ mod tests {
         assert_eq!(ui.get_list_restore(), 640.0);
         let reader = tabs.reader_restore.get().expect("the reader scrolls back");
         assert_eq!((reader.conversation, reader.offset), (7, 300.0));
+
+        // The open message went while the window was hidden, and the next one
+        // is open: the list stays, and that message starts at its top.
+        ui.set_list_offset(640.0);
+        app.invoke_release_view();
+        tabs.mail_released();
+        assert_eq!(ui.get_list_restore(), -1.0);
+        ui.set_list_offset(0.0);
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![MailMessage {
+                id: 8,
+                ..MailMessage::default()
+            }];
+            state.selected_id = Some(8);
+        }
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 640.0);
+        assert!(tabs.reader_restore.get().is_none());
     }
 
     /// A tab shown with Settings open goes back to its own mail place when
