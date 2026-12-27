@@ -48,7 +48,7 @@
   <thead>
     <tr>
       <th width="50%">نمط Windows</th>
-      <th width="50%">نمط Material</th>
+      <th width="50%">نمط Material، على الجهاز اللوحي</th>
     </tr>
   </thead>
   <tbody>
@@ -64,7 +64,7 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail بنمط Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail على الجهاز اللوحي بنمط Material" width="100%">
         </picture>
       </td>
     </tr>
