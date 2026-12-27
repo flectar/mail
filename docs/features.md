@@ -2585,7 +2585,7 @@ It is in `flectar-mail.log`, with the part before that in
 - **macOS**: `~/Library/Logs/Flectar Mail`
 - **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
   `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
-  for a new install from the Microsoft Store
+  for a new install from the Microsoft Store or a managed package
 
 Each file holds up to 512 KB and about a week. Deleting all data in Settings →
 Storage deletes them as well. On Linux and macOS, the app shows warnings and
