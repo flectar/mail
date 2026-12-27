@@ -20,7 +20,7 @@ use crate::Core;
 use crate::db::repo;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
-use crate::models::now_ms;
+use crate::models::{CheckInterval, now_ms};
 use crate::net::slept;
 use crate::sync::engine::SyncCmd;
 use crate::sync::pacing;
@@ -356,6 +356,8 @@ struct Asleep {
     offline: bool,
     /// Its server refused its sign-in, which another network doesn't change.
     refused: bool,
+    /// It checks for new mail only when asked.
+    only_when_asked: bool,
 }
 
 impl Core {
@@ -428,6 +430,15 @@ impl Core {
                 return;
             }
         };
+        if returned {
+            // Agents hear that the accounts catch up before the first turn,
+            // as the device may have slept. Only of those that then check.
+            for account in &accounts {
+                if !account.refused && !account.only_when_asked {
+                    self.sync_baseline.returned(account.id);
+                }
+            }
+        }
         let started = Instant::now();
         let mut turn = 0;
         for account in accounts {
@@ -469,14 +480,18 @@ impl Core {
     async fn accounts_to_wake(&self) -> crate::error::Result<Vec<Asleep>> {
         self.db
             .read(|conn| {
-                let mut accounts = repo::accounts::sync_states(conn)?
-                    .into_iter()
-                    .map(|(id, state)| Asleep {
+                let mut accounts = Vec::new();
+                for (id, state) in repo::accounts::sync_states(conn)? {
+                    let config = repo::accounts::get_config(conn, id)?;
+                    accounts.push(Asleep {
                         id,
                         offline: state == "offline",
                         refused: state == "needs_reauth",
-                    })
-                    .collect::<Vec<_>>();
+                        only_when_asked: config.is_some_and(|config| {
+                            config.settings.check_interval == CheckInterval::Manual
+                        }),
+                    });
+                }
                 accounts.sort_by_key(|account| !account.offline);
                 Ok(accounts)
             })
