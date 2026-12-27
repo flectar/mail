@@ -1508,6 +1508,7 @@ pub(crate) fn spawn_core_event_listener(
                 }
                 Err(RecvError::Lagged(_)) => {
                     permissions().await;
+                    moved_drafts().await;
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
@@ -1523,6 +1524,10 @@ pub(crate) fn spawn_core_event_listener(
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
                     pending.contacts_changed = true;
+                    // The window asks the store which sends may be out, and
+                    // shows nothing without any.
+                    pending.send_uncertain = true;
+                    pending.send_tried = true;
                     if status.is_some() {
                         pending.device_sync.status = status;
                     }
