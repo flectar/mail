@@ -1,0 +1,171 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 3931824833..b13e1ac6dc 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -473,6 +473,10 @@ pub(crate) struct SharedBackendData {
+     allow_fallback: bool,
+     renderer_name: Option<String>,
+     requested_graphics_api: Option<RequestedGraphicsAPI>,
++    /// The instance every window of the WGPU renderer draws with, from the first look for a GPU
++    /// on. Each new one would load the graphics drivers again.
++    #[cfg(feature = "renderer-femtovg-wgpu")]
++    wgpu_instance: RefCell<Option<i_slint_core::graphics::wgpu_30::wgpu::Instance>>,
+     #[cfg(enable_skia_renderer)]
+     skia_context: i_slint_renderer_skia::SkiaSharedContext,
+     active_windows: Rc<RefCell<HashMap<winit::window::WindowId, Weak<WinitWindowAdapter>>>>,
+@@ -590,6 +594,8 @@ impl SharedBackendData {
+             allow_fallback,
+             renderer_name,
+             requested_graphics_api,
++            #[cfg(feature = "renderer-femtovg-wgpu")]
++            wgpu_instance: Default::default(),
+             #[cfg(enable_skia_renderer)]
+             skia_context: Default::default(),
+             active_windows,
+diff --git a/crates/i-slint-backend-winit/renderer/femtovg.rs b/crates/i-slint-backend-winit/renderer/femtovg.rs
+index bc1bf410bd..2bf6ebe89c 100644
+--- a/crates/i-slint-backend-winit/renderer/femtovg.rs
++++ b/crates/i-slint-backend-winit/renderer/femtovg.rs
+@@ -7,8 +7,6 @@ use std::rc::Rc;
+ use std::rc::Weak;
+ use std::sync::Arc;
+ 
+-#[cfg(feature = "renderer-femtovg-wgpu")]
+-use i_slint_core::graphics::RequestedGraphicsAPI;
+ #[cfg(supports_opengl)]
+ use i_slint_core::graphics::RequestedOpenGLVersion;
+ use i_slint_core::platform::PlatformError;
+@@ -214,7 +212,7 @@ fn wgpu_backends_to_avoid() -> i_slint_core::graphics::wgpu_30::wgpu::Backends {
+ #[cfg(feature = "renderer-femtovg-wgpu")]
+ pub struct WGPUFemtoVGRenderer {
+     renderer: FemtoVGRenderer<i_slint_renderer_femtovg::wgpu::WGPUBackend>,
+-    requested_graphics_api: Option<RequestedGraphicsAPI>,
++    shared_backend_data: Rc<crate::SharedBackendData>,
+ }
+ 
+ #[cfg(feature = "renderer-femtovg-wgpu")]
+@@ -222,18 +220,64 @@ impl WGPUFemtoVGRenderer {
+     pub fn new_suspended(
+         shared_backend_data: &Rc<crate::SharedBackendData>,
+     ) -> Result<Box<dyn WinitCompatibleRenderer>, PlatformError> {
+-        if !i_slint_core::graphics::wgpu_30::any_wgpu30_adapters_with_gpu(
+-            shared_backend_data.requested_graphics_api.clone(),
+-            wgpu_backends_to_avoid(),
+-        ) {
+-            return Err(PlatformError::from("WGPU: No GPU adapters found"));
++        // On WASM the instance is made asynchronously, once there is a window.
++        #[cfg(not(target_arch = "wasm32"))]
++        if shared_backend_data.wgpu_instance.borrow().is_none() {
++            let instance = i_slint_core::graphics::wgpu_30::instance_with_gpu(
++                shared_backend_data.requested_graphics_api.clone(),
++                wgpu_backends_to_avoid(),
++            )
++            .ok_or_else(|| PlatformError::from("WGPU: No GPU adapters found"))?;
++            *shared_backend_data.wgpu_instance.borrow_mut() = Some(instance);
+         }
+         Ok(Box::new(Self {
+             renderer: FemtoVGRenderer::<i_slint_renderer_femtovg::wgpu::WGPUBackend>::new_suspended(
+             ),
+-            requested_graphics_api: shared_backend_data.requested_graphics_api.clone(),
++            shared_backend_data: shared_backend_data.clone(),
+         }))
+     }
++
++    /// Set up the device for `winit_window` with `instance`, or with a new one that later windows
++    /// draw with too.
++    fn init_device(
++        &self,
++        context: &i_slint_core::SlintContext,
++        instance: Option<i_slint_core::graphics::wgpu_30::wgpu::Instance>,
++        winit_window: &Arc<winit::window::Window>,
++        window_adapter_weak: &std::rc::Weak<crate::winitwindowadapter::WinitWindowAdapter>,
++        transparent: bool,
++    ) -> Result<(), PlatformError> {
++        let window_handle = Box::new(winit_window.clone())
++            as Box<dyn i_slint_core::graphics::wgpu_30::wgpu::DisplayAndWindowHandle>;
++        let winit_window = winit_window.clone();
++        let window_adapter_weak = window_adapter_weak.clone();
++        let shared_backend_data = Rc::downgrade(&self.shared_backend_data);
++        i_slint_core::graphics::wgpu_30::init_instance_adapter_device_queue_surface_then(
++            context,
++            instance,
++            window_handle,
++            self.shared_backend_data.requested_graphics_api.clone(),
++            wgpu_backends_to_avoid(),
++            move |instance, adapter, device, queue, surface| {
++                if let Some(shared) = shared_backend_data.upgrade() {
++                    *shared.wgpu_instance.borrow_mut() = Some(instance.clone());
++                }
++                finalize_wgpu_init(
++                    &window_adapter_weak,
++                    &winit_window,
++                    instance,
++                    adapter,
++                    device,
++                    queue,
++                    surface,
++                    transparent,
++                )?;
++                #[cfg(target_arch = "wasm32")]
++                i_slint_core::debug_log!("Slint: Using FemtoVG WGPU renderer");
++                Ok(())
++            },
++        )
++    }
+ }
+ 
+ #[cfg(feature = "renderer-femtovg-wgpu")]
+@@ -287,11 +331,6 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
+             },
+         )?);
+ 
+-        let requested_graphics_api = self.requested_graphics_api.clone();
+-        let window_handle = Box::new(winit_window.clone())
+-            as Box<dyn i_slint_core::graphics::wgpu_30::wgpu::DisplayAndWindowHandle>;
+-        let winit_window_for_size = winit_window.clone();
+-
+         let context = {
+             let window_adapter = window_adapter_weak.upgrade().ok_or_else(|| {
+                 PlatformError::from("Cannot initialize wgpu: window adapter is destroyed")
+@@ -300,27 +339,20 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
+             i_slint_core::window::WindowInner::from_pub(window_adapter.window()).context().clone()
+         };
+ 
+-        i_slint_core::graphics::wgpu_30::init_instance_adapter_device_queue_surface_then(
+-            &context,
+-            window_handle,
+-            requested_graphics_api,
+-            wgpu_backends_to_avoid(),
+-            move |instance, adapter, device, queue, surface| {
+-                finalize_wgpu_init(
+-                    &window_adapter_weak,
+-                    &winit_window_for_size,
+-                    instance,
+-                    adapter,
+-                    device,
+-                    queue,
+-                    surface,
+-                    transparent,
+-                )?;
+-                #[cfg(target_arch = "wasm32")]
+-                i_slint_core::debug_log!("Slint: Using FemtoVG WGPU renderer");
+-                Ok(())
+-            },
+-        )?;
++        let instance = self.shared_backend_data.wgpu_instance.borrow().clone();
++        let kept = instance.is_some();
++        let init = |instance| {
++            self.init_device(&context, instance, &winit_window, &window_adapter_weak, transparent)
++        };
++        let result = init(instance);
++        // An instance that was kept can know adapters that are gone by now, as after a driver
++        // update. A new one looks again.
++        if kept && result.is_err() {
++            self.shared_backend_data.wgpu_instance.take();
++            init(None)?;
++        } else {
++            result?;
++        }
+ 
+         self.renderer.set_pre_present_callback(Some(Box::new({
+             let winit_window = winit_window.clone();

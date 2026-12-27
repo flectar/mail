@@ -473,6 +473,10 @@ pub(crate) struct SharedBackendData {
     allow_fallback: bool,
     renderer_name: Option<String>,
     requested_graphics_api: Option<RequestedGraphicsAPI>,
+    /// The instance every window of the WGPU renderer draws with, from the first look for a GPU
+    /// on. Each new one would load the graphics drivers again.
+    #[cfg(feature = "renderer-femtovg-wgpu")]
+    wgpu_instance: RefCell<Option<i_slint_core::graphics::wgpu_30::wgpu::Instance>>,
     #[cfg(enable_skia_renderer)]
     skia_context: i_slint_renderer_skia::SkiaSharedContext,
     active_windows: Rc<RefCell<HashMap<winit::window::WindowId, Weak<WinitWindowAdapter>>>>,
@@ -590,6 +594,8 @@ impl SharedBackendData {
             allow_fallback,
             renderer_name,
             requested_graphics_api,
+            #[cfg(feature = "renderer-femtovg-wgpu")]
+            wgpu_instance: Default::default(),
             #[cfg(enable_skia_renderer)]
             skia_context: Default::default(),
             active_windows,
