@@ -1133,11 +1133,12 @@ async fn read_along(
     Some(Box::new((row.clone(), conversation)))
 }
 
-/// Whether the message a conversation opens at has a [`LONG_BODY`].
+/// Whether the message a conversation opens at has a [`LONG_BODY`]. Pictures in
+/// files don't count, as they load once it is laid out.
 pub(super) fn opens_long(conversation: &MailConversation) -> bool {
     let opens_on = conversation.messages.get(conversation.opening_index());
     opens_on.is_some_and(|message| {
-        let html = message.html.as_ref().map(MessagePage::whole_len);
+        let html = message.html.as_ref().map(|page| page.short().len());
         let body = html.or(message.text.as_ref().map(String::len));
         body.is_some_and(|length| length > LONG_BODY)
     })
@@ -1635,6 +1636,39 @@ mod tests {
             refresh_limit(150, "invoice"),
             MAX_SEARCH_REFRESH_ROWS as i64
         );
+    }
+
+    /// A message with a photo shows together with its list, as its text does.
+    #[test]
+    fn a_photo_in_a_file_makes_no_body_long() {
+        use flectar_mail_core::message_page::{MessagePage, PictureFile};
+
+        let opens_long = |page: MessagePage| {
+            let mut message = crate::mail::fixture_messages().remove(0);
+            message.html = Some(page);
+            opens_long(&MailConversation {
+                opens_on: i64::from(message.id),
+                messages: vec![message],
+            })
+        };
+        let address = "data:image/jpeg;picture=1-2,";
+        let photo = |text: &str| {
+            let file = PictureFile {
+                attachment_id: 1,
+                content_id: "photo@x".into(),
+                mime_type: "image/jpeg".into(),
+                len: 3_000_000,
+                path: "photo".into(),
+            };
+            let page = format!("<p>{text}</p><img src=\"{address}\">");
+            let page = MessagePage::new(page.into(), Arc::new([(address.into(), file)].into()));
+            assert!(page.whole_len() > 4_000_000);
+            page
+        };
+        assert!(!opens_long(photo("Look")));
+        let text = "a".repeat(LONG_BODY + 1);
+        assert!(opens_long(photo(&text)));
+        assert!(opens_long(text.into()));
     }
 
     /// A row in Drafts stands for messages, of which it can have several, but

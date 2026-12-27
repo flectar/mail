@@ -789,6 +789,8 @@ struct Mailbox {
     runtime: tokio::runtime::Runtime,
     /// The messages the reader asked the mail store for.
     asked: Rc<RefCell<Vec<i32>>>,
+    /// What came back to the window's thread, until [`Mailbox::events_until`].
+    events: mpsc::Receiver<Event>,
     _dir: tempfile::TempDir,
 }
 
@@ -804,7 +806,7 @@ fn newest_first(rows: std::ops::RangeInclusive<i32>) -> Vec<i32> {
 
 impl Mailbox {
     fn new(runtime: tokio::runtime::Runtime, one_step: Duration) -> Self {
-        struct Timed(Headless, Rc<Cell<Duration>>);
+        struct Timed(WithEvents, Rc<Cell<Duration>>);
         impl Platform for Timed {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
                 self.0.create_window_adapter()
@@ -812,10 +814,15 @@ impl Mailbox {
             fn duration_since_start(&self) -> Duration {
                 self.1.get()
             }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                self.0.new_event_loop_proxy()
+            }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
-        let platform = Timed(Headless(window.clone()), Rc::clone(&clock));
+        let (sender, events) = mpsc::channel();
+        let platform = WithEvents(Headless(window.clone()), sender);
+        let platform = Timed(platform, Rc::clone(&clock));
         slint::platform::set_platform(Box::new(platform)).unwrap();
         // As in the app, a selected message waits for the frame its row is
         // highlighted in.
@@ -880,6 +887,7 @@ impl Mailbox {
             core,
             runtime,
             asked,
+            events,
             _dir: dir,
         };
         mailbox.write("UPDATE messages SET folder_id = 2 WHERE id <= 3");
@@ -942,6 +950,14 @@ impl Mailbox {
         settle(&self.app, &self.runtime, &self.state);
         crate::next_frame::redraw();
         self.later(1);
+    }
+
+    /// Handles what comes back to the window's thread until `done`.
+    fn events_until(&self, done: impl Fn() -> bool) {
+        while !done() {
+            let event = self.events.recv_timeout(Duration::from_secs(60));
+            event.expect("nothing comes back")();
+        }
     }
 
     fn shown(&self) -> Shown {
@@ -1155,6 +1171,62 @@ fn an_opened_message_is_read_once() {
         mail.settle();
         assert_eq!(mail.asked.take(), [id]);
     }
+    mail.app.hide().unwrap();
+}
+
+/// The reader leaves the pictures of a message in their files. Its source has
+/// them all the same, and names one that is gone as the message does.
+#[test]
+fn the_source_of_a_message_has_the_pictures_that_are_in_files() {
+    use crate::reader_host::{ReaderKey, html_source, with_html_source};
+
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let path = mail._dir.path().join("photo");
+    std::fs::write(&path, [7; 3000]).unwrap();
+    let stored = path.to_str().unwrap().to_owned();
+    let core = mail.core.file_core();
+    mail.runtime
+        .block_on(core.db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO message_bodies (message_id, html_body)
+                 VALUES (3, '<p>Look</p><img src=\"cid:photo@x\">')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO attachments (message_id, part_id, content_id, mime_type, size,
+                                          is_inline, file_path)
+                 VALUES (3, '2', 'photo@x', 'image/jpeg', 3000, 1, ?1)",
+                [stored],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    mail.choose(ARCHIVE);
+    assert_eq!(mail.shown().2, Some((3, false)));
+
+    let key = ReaderKey::Main;
+    let shown = crate::reader_host::shown_message(&mail.state, key).unwrap();
+    let page = shown.html.as_ref().unwrap();
+    assert!(page.short().len() < 200, "{}", page.short());
+    assert_eq!(html_source(&mail.state, key), None);
+
+    let source = || {
+        let found = Rc::new(RefCell::new(None));
+        let tells = Rc::clone(&found);
+        with_html_source(&mail.state, mail.runtime.handle(), key, move |source| {
+            tells.replace(Some(source));
+        });
+        mail.events_until(|| found.borrow().is_some());
+        found.take().unwrap()
+    };
+    let whole = mail.runtime.block_on(core.get_body(3)).unwrap();
+    let whole = whole.html_body.unwrap();
+    assert!(whole.contains("data:image/jpeg;base64,BwcH"), "{whole}");
+    assert_eq!(source(), whole);
+
+    // Nothing leads to its server here.
+    std::fs::remove_file(path).unwrap();
+    assert!(source().contains("src=\"cid:photo@x\""));
     mail.app.hide().unwrap();
 }
 

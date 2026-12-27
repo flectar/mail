@@ -113,6 +113,7 @@ use crate::db::repo;
 use crate::embed::Embedder;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
+use crate::message_page::{PictureFile, PictureFiles};
 use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
@@ -149,6 +150,8 @@ struct InlineImageLimits {
     message: usize,
     images: usize,
     mark: bool,
+    /// They stay in their files, and the HTML has short addresses for them.
+    in_files: bool,
 }
 
 impl InlineImageLimits {
@@ -158,6 +161,12 @@ impl InlineImageLimits {
         message: MAX_INLINE_CID_BYTES_PER_MESSAGE,
         images: MAX_INLINE_CID_IMAGES_PER_MESSAGE,
         mark: true,
+        in_files: false,
+    };
+    /// As well, without the images themselves.
+    const PAGE: Self = Self {
+        in_files: true,
+        ..Self::READER
     };
     /// For a reply or forward to carry, whose images name nothing of this
     /// device's, since what it carries goes out.
@@ -172,7 +181,17 @@ impl InlineImageLimits {
         message: MAX_DRAFT_ATTACHMENT_BYTES,
         images: MAX_INLINE_CID_IMAGES_PER_MESSAGE,
         mark: false,
+        in_files: false,
     };
+
+    /// These for `detail`. A draft's files can go while it is open, as when it
+    /// is saved or replaced, so its images are always in its HTML.
+    fn of(self, detail: &MessageDetail) -> Self {
+        Self {
+            in_files: self.in_files && !detail.is_draft,
+            ..self
+        }
+    }
 }
 
 /// A message to reply to, as this device has it stored.
@@ -204,6 +223,8 @@ struct StoredAttachment {
 struct DrawnBody {
     html: String,
     shown: HashSet<i64>,
+    /// The images that `html` has short addresses for.
+    files: PictureFiles,
 }
 
 impl DrawnBody {
@@ -211,6 +232,7 @@ impl DrawnBody {
         Self {
             html,
             shown: HashSet::new(),
+            files: PictureFiles::default(),
         }
     }
 }
@@ -7241,6 +7263,7 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound(format!("thread {thread_id}")))?;
         self.load_body(id, Some(thread_id), InlineImageLimits::READER, true)
             .await
+            .map(|(detail, _)| detail)
     }
 
     pub async fn get_thread(&self, thread_id: i64) -> Result<ThreadDetail> {
@@ -7443,6 +7466,15 @@ impl Core {
     pub async fn get_body(&self, message_id: i64) -> Result<MessageDetail> {
         self.load_body(message_id, None, InlineImageLimits::READER, true)
             .await
+            .map(|(detail, _)| detail)
+    }
+
+    /// As [`Self::get_body`], with the images left in their files: the HTML has
+    /// short addresses for them. Only a reader that reads those files takes
+    /// this. [`Self::whole_page`] makes the HTML of `get_body` from it.
+    pub async fn get_page(&self, message_id: i64) -> Result<(MessageDetail, PictureFiles)> {
+        self.load_body(message_id, None, InlineImageLimits::PAGE, true)
+            .await
     }
 
     /// A message to show before it is opened, read only from what this
@@ -7453,6 +7485,24 @@ impl Core {
     /// here; the reader loads those when the message shows (#1066). A message
     /// stored whole comes back as [`Self::get_body`] gives it.
     pub async fn get_stored_body(&self, message_id: i64) -> Result<Option<MessageDetail>> {
+        let stored = self.stored_body(message_id, InlineImageLimits::READER);
+        Ok(stored.await?.map(|(detail, _)| detail))
+    }
+
+    /// As [`Self::get_stored_body`], with the images left in their files, as
+    /// [`Self::get_page`] leaves them.
+    pub async fn get_stored_page(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<(MessageDetail, PictureFiles)>> {
+        self.stored_body(message_id, InlineImageLimits::PAGE).await
+    }
+
+    async fn stored_body(
+        &self,
+        message_id: i64,
+        limits: InlineImageLimits,
+    ) -> Result<Option<(MessageDetail, PictureFiles)>> {
         let (mut detail, cached_raw_path, to_read_again) = self
             .db
             .read(move |conn| {
@@ -7469,17 +7519,19 @@ impl Core {
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
         let mut shown = HashSet::new();
+        let mut files = PictureFiles::default();
         if let Some(html) = detail.html_body.take() {
             let drawn = self
-                .draw_cid_images(message_id, html, InlineImageLimits::READER, false)
+                .draw_cid_images(message_id, html, limits.of(&detail), false)
                 .await;
             detail.html_body = Some(drawn.html);
             shown = drawn.shown;
+            files = drawn.files;
         }
         mark_shown_attachments(&mut detail, shown, true);
         self.show_draft_files(std::slice::from_mut(&mut detail))
             .await?;
-        Ok(Some(detail))
+        Ok(Some((detail, files)))
     }
 
     /// A message to reply to, forward or edit as new: as [`Self::get_body`],
@@ -7489,7 +7541,7 @@ impl Core {
     /// as Thunderbird leaves attached messages out of what it quotes
     /// (`mail.reply_quote_inline`) (#257).
     pub async fn get_body_for_compose(&self, message_id: i64) -> Result<MessageDetail> {
-        let mut detail = self
+        let (mut detail, _) = self
             .load_body(message_id, None, InlineImageLimits::QUOTE, false)
             .await?;
         self.fill_reply_addresses(&mut detail).await?;
@@ -7768,7 +7820,7 @@ impl Core {
         preview_thread: Option<i64>,
         limits: InlineImageLimits,
         as_shown: bool,
-    ) -> Result<MessageDetail> {
+    ) -> Result<(MessageDetail, PictureFiles)> {
         self.read_body_again(message_id).await;
         let (mut detail, cached_raw_path) = self
             .db
@@ -7797,6 +7849,7 @@ impl Core {
                 .err();
         }
         let mut shown = HashSet::new();
+        let mut files = PictureFiles::default();
         if let Some(html) = detail.html_body.take() {
             let drawn = if let Some(thread_id) = preview_thread {
                 // Render cached content immediately; missing inline attachments
@@ -7805,11 +7858,15 @@ impl Core {
                     .await
                     .remove(&message_id)
             } else {
-                Some(self.inline_cid_images(message_id, html, limits).await)
+                Some(
+                    self.inline_cid_images(message_id, html, limits.of(&detail))
+                        .await,
+                )
             };
             if let Some(drawn) = drawn {
                 detail.html_body = Some(drawn.html);
                 shown = drawn.shown;
+                files = drawn.files;
             }
         }
         mark_shown_attachments(&mut detail, shown, limits.mark);
@@ -7818,7 +7875,7 @@ impl Core {
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds.
         self.unpack_on_open(detail.attachments.iter());
-        Ok(detail)
+        Ok((detail, files))
     }
 
     /// The stored message of `account_id` with this RFC Message-ID (with or
@@ -8576,6 +8633,7 @@ impl Core {
             _ => return DrawnBody::unchanged(html),
         };
         let mut fetched = Vec::new();
+        let mut files: Vec<PictureFile> = Vec::new();
         // The parts read, also those that turn out to be no image.
         let mut read = 0;
         let mut over_limits = HashMap::new();
@@ -8611,6 +8669,27 @@ impl Core {
                 over_limits.insert(normalized, attachment_id);
                 continue;
             }
+            if limits.in_files {
+                let Ok((len, mime_type)) = message_page::look(&path, mime).await else {
+                    continue;
+                };
+                if len > max_bytes {
+                    continue;
+                }
+                read += 1;
+                remaining -= len;
+                let Some(mime_type) = mime_type else {
+                    continue;
+                };
+                files.push(PictureFile {
+                    attachment_id,
+                    content_id: normalized,
+                    mime_type,
+                    len,
+                    path: path.into(),
+                });
+                continue;
+            }
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
                 continue;
             };
@@ -8629,7 +8708,8 @@ impl Core {
             ));
         }
         // Two files can share an ID, and the one that fits is drawn.
-        for (content_id, _) in &fetched {
+        let drawn = fetched.iter().map(|(content_id, _)| content_id);
+        for content_id in drawn.chain(files.iter().map(|file| &file.content_id)) {
             over_limits.remove(content_id);
         }
         let html = if limits.mark && !over_limits.is_empty() {
@@ -8637,6 +8717,10 @@ impl Core {
         } else {
             html
         };
+        if !files.is_empty() {
+            let (html, shown, files) = message_page::with_files(html, files, limits.mark).await;
+            return DrawnBody { html, shown, files };
+        }
         if fetched.is_empty() {
             return DrawnBody::unchanged(html);
         }
@@ -8649,7 +8733,11 @@ impl Core {
         })
         .await;
         match rewritten {
-            Ok((html, shown)) => DrawnBody { html, shown },
+            Ok((html, shown)) => DrawnBody {
+                html,
+                shown,
+                files: PictureFiles::default(),
+            },
             Err(_) => DrawnBody::unchanged(
                 Arc::try_unwrap(fallback).unwrap_or_else(|html| (*html).clone()),
             ),
@@ -8830,7 +8918,8 @@ impl Core {
                     Some(map) => {
                         let (html, shown) =
                             crate::mime::rewrite_cid_src_with_images(html, map, false);
-                        (*id, DrawnBody { html, shown })
+                        let files = PictureFiles::default();
+                        (*id, DrawnBody { html, shown, files })
                     }
                     None => (*id, DrawnBody::unchanged(html.clone())),
                 })
@@ -34793,6 +34882,213 @@ mod body_image_tests {
         }
     }
 
+    /// A message with `html`, whose parts are here as `parts`: their Content-ID,
+    /// type and bytes.
+    async fn message_with_parts(
+        core: &Core,
+        dir: &std::path::Path,
+        html: &str,
+        parts: &[(&str, Option<&str>, &[u8])],
+    ) -> (i64, Vec<i64>) {
+        let html = html.to_owned();
+        let parts = parts.iter().enumerate().map(|(index, (cid, mime, bytes))| {
+            let path = dir.join(format!("part-{index}"));
+            std::fs::write(&path, bytes).unwrap();
+            let path = path.to_string_lossy().into_owned();
+            (cid.to_string(), mime.map(str::to_owned), path, bytes.len())
+        });
+        let parts: Vec<_> = parts.collect();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) = db::testutil::seed_message(conn, "a@example.com", "Photos", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [id],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, html_body) VALUES (?1, ?2)",
+                    rusqlite::params![id, html],
+                )?;
+                let mut ids = Vec::new();
+                for (index, (cid, mime, path, size)) in parts.into_iter().enumerate() {
+                    conn.execute(
+                        "INSERT INTO attachments (message_id, part_id, content_id, mime_type, size,
+                                                  is_inline, file_path)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+                        rusqlite::params![id, index.to_string(), cid, mime, size as i64, path],
+                    )?;
+                    ids.push(conn.last_insert_rowid());
+                }
+                Ok((id, ids))
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The reader's page has no picture in it, and with its pictures it is what
+    /// everything else gets, byte for byte.
+    #[tokio::test]
+    async fn a_page_whose_pictures_are_in_files_is_whole_with_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let png = b"\x89PNG\r\n\x1a\n and more";
+        let html = "<style>p{background:url('cid:back@x')}</style>\
+            <p>Zoë</p><img alt=\"a\" src=\"cid:one@x\"><IMG SRC='cid:one@x'>\
+            <table background=\"cid:back@x\"><tr><td style=\"background:url(&quot;cid:one@x&quot;)\">\
+            </table><b style='background:url(cid:odd@x)'></b><img src=\"cid:untyped@x\">\
+            <img src=\"cid:text@x\"><img src=\"cid:twice@x\"><img src=\"cid:gone@x\">\
+            <img src=\"data:image/png;base64,AAAA\">";
+        let (id, _) = message_with_parts(
+            &core,
+            temp.path(),
+            html,
+            &[
+                ("<one@x>", Some("image/jpeg"), b"a photo"),
+                ("back@x", Some("Image/GIF; name=a"), b"a background"),
+                ("odd@x", Some("image/svg+xml"), b"<svg/>"),
+                ("untyped@x", Some("application/octet-stream"), png),
+                ("text@x", None, b"just text"),
+                ("twice@x", Some("image/png"), b"the first"),
+                ("twice@x", Some("image/png"), b"the second one"),
+                ("unnamed@x", Some("image/png"), b"nothing shows it"),
+            ],
+        )
+        .await;
+        let body = core.get_body(id).await.unwrap();
+        let whole = body.html_body.unwrap();
+        for stored in [false, true] {
+            let (detail, files) = match stored {
+                true => core.get_stored_page(id).await.unwrap().unwrap(),
+                false => core.get_page(id).await.unwrap(),
+            };
+            assert_eq!(files.len(), 5);
+            let short = detail.html_body.unwrap();
+            assert_eq!(short.matches(";base64,").count(), 1, "{short}");
+            for (address, file) in files.iter() {
+                assert!(short.contains(address.as_str()), "{short}");
+                assert_eq!(std::fs::read(&file.path).unwrap().len(), file.len);
+            }
+            let shown = |files: &[AttachmentMeta]| {
+                files.iter().map(|file| file.in_body).collect::<Vec<_>>()
+            };
+            assert_eq!(shown(&detail.attachments), shown(&body.attachments));
+            let page = message_page::MessagePage::new(short.into(), files);
+            assert_eq!(page.whole_len(), whole.len());
+            assert_eq!(*core.whole_page(&page).await.unwrap(), *whole);
+        }
+        // It loads as the same page again, by which the reader knows it.
+        let again = [
+            core.get_page(id).await.unwrap().0,
+            core.get_page(id).await.unwrap().0,
+        ];
+        assert_eq!(again[0].html_body, again[1].html_body);
+        // With a file that was fetched again it is another one.
+        let moved = temp.path().join("moved");
+        std::fs::copy(temp.path().join("part-0"), &moved).unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                let part = "UPDATE attachments SET file_path = ?1 WHERE part_id = '0'";
+                conn.execute(part, [moved])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (moved, files) = core.get_page(id).await.unwrap();
+        let moved = moved.html_body.unwrap();
+        assert_ne!(Some(&moved), again[0].html_body.as_ref());
+        let page = message_page::MessagePage::new(moved.into(), files);
+        assert_eq!(*core.whole_page(&page).await.unwrap(), *whole);
+        // A reply or a forward carries the pictures themselves.
+        let carried = core.get_body_for_compose(id).await.unwrap();
+        let carried = carried.html_body.unwrap();
+        assert!(!carried.contains(";picture="), "{carried}");
+        assert_eq!(
+            carried.matches(";base64,").count(),
+            whole.matches(";base64,").count()
+        );
+    }
+
+    /// A long conversation has the same logo many times. The reader holds it once.
+    #[tokio::test]
+    async fn equal_pictures_of_a_message_have_one_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let logo = [7; 20_000];
+        let mut other = logo;
+        other[19_999] = 8;
+        let html: String = (0..5).map(|n| format!("<img src=\"cid:{n}@x\">")).collect();
+        let png = Some("image/png");
+        let (id, ids) = message_with_parts(
+            &core,
+            temp.path(),
+            &html,
+            &[
+                ("0@x", png, &logo),
+                ("1@x", png, &other),
+                ("2@x", png, &logo),
+                ("3@x", png, &logo),
+                ("4@x", Some("image/gif"), &logo),
+            ],
+        )
+        .await;
+        let (detail, files) = core.get_page(id).await.unwrap();
+        let short = detail.html_body.unwrap();
+        let sources: Vec<_> = short
+            .split("src=\"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap())
+            .collect();
+        assert_eq!(sources.len(), 5);
+        assert_eq!(files.len(), 3);
+        for (index, (address, rest)) in sources.iter().enumerate() {
+            let first = matches!(index, 0 | 2 | 3);
+            assert_eq!(*address == sources[0].0, first, "{index}");
+            // Each opens its own file from its menu.
+            assert!(rest.contains(&format!("data-attachment=\"{}\"", ids[index])));
+        }
+        assert!(detail.attachments.iter().all(|file| file.in_body));
+        let whole = core.get_body(id).await.unwrap().html_body.unwrap();
+        let page = message_page::MessagePage::new(short.into(), files);
+        assert_eq!(*core.whole_page(&page).await.unwrap(), *whole);
+    }
+
+    /// A draft's files can go while it is open, and what is over the limits
+    /// names its file as it does with the pictures in the page.
+    #[tokio::test]
+    async fn a_draft_has_its_pictures_in_its_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, _) = seeded(&core, temp.path(), true).await;
+        let (page, files) = core.get_page(id).await.unwrap();
+        assert!(files.is_empty());
+        assert_eq!(page.html_body, core.get_body(id).await.unwrap().html_body);
+
+        let html = "<img src=\"cid:logo@x\"><img src=\"cid:chart@x\">";
+        for message in [7, 4, 3] {
+            let limits = InlineImageLimits {
+                message,
+                ..InlineImageLimits::READER
+            };
+            let page = InlineImageLimits {
+                in_files: true,
+                ..limits
+            };
+            let whole = core.draw_cid_images(id, html.into(), limits, false).await;
+            let page = core.draw_cid_images(id, html.into(), page, false).await;
+            assert_eq!(page.shown, whole.shown, "{message}");
+            let page = message_page::MessagePage::new(page.html.into(), page.files);
+            assert_eq!(*core.whole_page(&page).await.unwrap(), *whole.html);
+        }
+    }
+
     /// A message whose HTML names 40 parts of text without a type of their own,
     /// none of them on this device yet: its conversation and its id.
     async fn message_with_many_untyped_parts(core: &Core, dir: &std::path::Path) -> (i64, i64) {
@@ -34915,6 +35211,7 @@ mod body_image_tests {
             message,
             images,
             mark: true,
+            in_files: false,
         };
         // The files declare four bytes each, and hold three and one.
         for (limits, first, second) in [

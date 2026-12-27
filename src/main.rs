@@ -562,7 +562,7 @@ struct ContactLoadUpdate {
 }
 
 enum ContactUpdate {
-    Page(ContactLoadUpdate),
+    Page(Box<ContactLoadUpdate>),
     Photos(contacts::photos::PhotoUpdate),
 }
 
@@ -600,7 +600,7 @@ fn spawn_contact_page(
             _ => HashMap::new(),
         };
         let _ = updates
-            .send(ContactUpdate::Page(ContactLoadUpdate {
+            .send(ContactUpdate::Page(Box::new(ContactLoadUpdate {
                 scope,
                 query,
                 cursor,
@@ -608,7 +608,7 @@ fn spawn_contact_page(
                 result,
                 photo_side,
                 photos,
-            }))
+            })))
             .await;
     });
 }
@@ -3465,7 +3465,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.on_drain_contact_load_updates(move || {
         while let Ok(update) = contact_load_rx.borrow_mut().try_recv() {
             let update = match update {
-                ContactUpdate::Page(update) => update,
+                ContactUpdate::Page(update) => *update,
                 ContactUpdate::Photos(update) => {
                     if let Some(app) = contact_load_app.upgrade() {
                         contacts::photos::photos_arrived(&app, &contact_load_state, update);

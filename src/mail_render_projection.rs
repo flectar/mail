@@ -1,7 +1,7 @@
 //! Slint projection for mailbox fixtures and rendered message frames.
 
 use super::*;
-use crate::email_document::ScannedHtml;
+use crate::email_document::{ScannedHtml, pictures::PictureFile};
 use flectar_mail_core::tasks::SpawnTask as _;
 
 /// Account headings and standard mailboxes for fixture rows. Fixtures carry
@@ -352,6 +352,22 @@ pub(super) fn html_source(email: &MailMessage) -> MessagePage {
         .unwrap_or_else(|| preview_document(&email.preview).into())
 }
 
+/// `page` read to be laid out, with where its pictures are.
+pub(super) fn scanned(page: &MessagePage) -> ScannedHtml {
+    let file = |file: &flectar_mail_core::message_page::PictureFile| PictureFile {
+        path: file.path.clone(),
+        len: file.len,
+        address_len: file.whole_len(),
+    };
+    let files = page.files().iter();
+    let files = files.map(|(address, picture)| (address.clone(), file(picture)));
+    ScannedHtml::with_files(
+        Arc::clone(page.short()),
+        page.whole_len(),
+        Arc::new(files.collect()),
+    )
+}
+
 /// Whatever holds the text of the message shown asks for it again.
 fn text_changed(ui: &ReaderUi) {
     ui.set_plain_text_version(ui.get_plain_text_version().wrapping_add(1));
@@ -484,7 +500,7 @@ pub(super) fn apply_email(
         }
         return Ok(());
     }
-    let scanned = ScannedHtml::of(Arc::clone(page.short()));
+    let scanned = scanned(&page);
     let blocked =
         cfg!(feature = "remote-content") && !allow_remote_images && scanned.has_remote_images();
     if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {

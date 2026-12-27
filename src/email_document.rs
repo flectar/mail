@@ -4,8 +4,8 @@ use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
 // The path is from this folder where the renderer probe takes in this file too.
 #[path = "email_document/pictures.rs"]
-mod pictures;
-pub(crate) use pictures::EmbeddedPictures;
+pub(crate) mod pictures;
+pub(crate) use pictures::{EmbeddedPictures, PictureFiles};
 
 pub const MAX_HTML_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TAGS: usize = 20_000;
@@ -652,6 +652,8 @@ fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {
 /// it is laid out.
 pub struct ScannedHtml {
     html: Arc<str>,
+    /// How long it is with the pictures in it that are in files.
+    len: usize,
     /// It with short addresses for its pictures, if it has long ones.
     short: Option<String>,
     scan: Scan,
@@ -664,13 +666,26 @@ impl ScannedHtml {
 
     /// Reads a page that stays in memory for its pictures.
     pub fn of(html: Arc<str>) -> Self {
-        if let Some(shortened) = Self::shortened(&html, ["", ""]) {
+        let len = html.len();
+        Self::with_files(html, len, PictureFiles::default())
+    }
+
+    /// The same of one that has short addresses for the pictures in `files`, and
+    /// is `len` bytes long with them in it.
+    pub(crate) fn with_files(html: Arc<str>, len: usize, files: PictureFiles) -> Self {
+        if let Some(shortened) = Self::shortened(&html, len, ["", ""], &files) {
             return shortened;
         }
         let read = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
-        let scan = scan(read, false, true);
+        let scan = Scan {
+            collect_text: true,
+            shortened: EmbeddedPictures::in_files(&html, files).map(Arc::new),
+            ..Default::default()
+        };
+        let scan = scan_into(read, scan);
         Self {
             html,
+            len,
             short: None,
             scan,
         }
@@ -679,18 +694,24 @@ impl ScannedHtml {
     /// Reads the page that `html` makes between `before` and `after`. For its
     /// pictures only `html` stays in memory.
     pub fn between(before: &str, html: &Arc<str>, after: &str) -> Self {
-        Self::shortened(html, [before, after])
+        Self::shortened(html, html.len(), [before, after], &PictureFiles::default())
             .unwrap_or_else(|| Self::of(format!("{before}{html}{after}").into()))
     }
 
     /// `html` between the two parts of `around`, if it has pictures to give
     /// short addresses.
-    fn shortened(html: &Arc<str>, around: [&str; 2]) -> Option<Self> {
+    fn shortened(
+        html: &Arc<str>,
+        len: usize,
+        around: [&str; 2],
+        files: &PictureFiles,
+    ) -> Option<Self> {
         let [before, after] = around;
-        if before.len() + html.len() + after.len() > MAX_HTML_BYTES {
+        let len = before.len() + len + after.len();
+        if len > MAX_HTML_BYTES {
             return None;
         }
-        let (short, pictures) = EmbeddedPictures::shorten(html)?;
+        let (short, pictures) = EmbeddedPictures::shorten(html, files)?;
         let short = format!("{before}{short}{after}");
         let scan = Scan {
             collect_text: true,
@@ -700,6 +721,7 @@ impl ScannedHtml {
         let scan = scan_into(&short, scan);
         (!scan.misplaced).then(|| Self {
             html: Arc::clone(html),
+            len,
             short: Some(short),
             scan,
         })
@@ -731,7 +753,7 @@ impl ScannedHtml {
 
     /// What to lay out, and a notice if that isn't the message as it came.
     pub fn bounded(&self) -> (Cow<'_, str>, Option<String>) {
-        if self.html.len() > MAX_HTML_BYTES {
+        if self.len > MAX_HTML_BYTES {
             return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
         }
         if self.scan.excessive {
