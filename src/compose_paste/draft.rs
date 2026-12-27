@@ -149,15 +149,19 @@ pub(super) struct Pictures(Vec<String>);
 const PICTURE: &str = "cid:flectar-picture-";
 
 pub(super) fn take_pictures(html: &str) -> (String, Pictures) {
-    const START: &str = "data:image/";
     let mut without = String::with_capacity(html.len().min(MAX_HTML_BYTES));
     let mut pictures = Vec::new();
     let mut rest = html;
-    while let Some(start) = rest.find(START) {
+    while let Some(start) = picture_start(rest) {
         let (before, picture) = rest.split_at(start);
+        // In quotes, the address may be broken into lines.
+        let quote = before.chars().next_back();
+        let quote = quote.filter(|character| matches!(character, '"' | '\''));
         let end = picture
-            .find(|character: char| {
-                matches!(character, '"' | '\'' | ')' | '<' | '>') || character.is_ascii_whitespace()
+            .find(|character: char| match (character, quote) {
+                ('<' | '>', _) => true,
+                (_, Some(quote)) => character == quote,
+                _ => matches!(character, '"' | '\'' | ')') || character.is_ascii_whitespace(),
             })
             .unwrap_or(picture.len());
         without.push_str(before);
@@ -168,6 +172,19 @@ pub(super) fn take_pictures(html: &str) -> (String, Pictures) {
     }
     without.push_str(rest);
     (without, Pictures(pictures))
+}
+
+/// Where the first picture's address starts, whose scheme and type may be in capitals.
+fn picture_start(html: &str) -> Option<usize> {
+    const SCHEME: &str = "data";
+    let is = |range: std::ops::Range<usize>, wanted: &str| {
+        html.get(range)
+            .is_some_and(|found| found.eq_ignore_ascii_case(wanted))
+    };
+    html.match_indices(':').find_map(|(colon, _)| {
+        let start = colon.checked_sub(SCHEME.len())?;
+        (is(start..colon, SCHEME) && is(colon + 1..colon + 7, "image/")).then_some(start)
+    })
 }
 
 impl Pictures {

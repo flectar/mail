@@ -1253,6 +1253,21 @@ fn an_edited_copy_attaches_the_pictures_it_cannot_show() {
     assert_eq!(files, ["large.png", "phone.heic"]);
 }
 
+/// Its HTML can hold more than a message may send, which it says as it opens.
+#[test]
+fn an_edited_copy_over_the_limit_says_so() {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(photo(13 << 20));
+    let two = format!("<p><img src=\"data:image/png;base64,{encoded}\"></p>").repeat(2);
+    let (setup, _core, session) = edited_with_pictures(&two, &[]);
+    assert_eq!(session.document.borrow().images().count(), 2);
+    let notice = setup.app.global::<ComposerUi>().get_message();
+    assert_eq!(
+        notice.key,
+        "Images and attachments can take up to 25 MB in all."
+    );
+}
+
 /// All its pictures do when its text is too long to open with its formatting.
 #[test]
 fn an_edited_copy_with_too_much_text_attaches_all_pictures() {

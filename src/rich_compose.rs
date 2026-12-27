@@ -80,12 +80,22 @@ pub(crate) struct WebPicture {
     height: Option<u32>,
 }
 
-/// The file a `data:` URI holds.
+/// The file a `data:` URI holds in base64, which may be broken into lines, as browsers read it.
 pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
     use base64::Engine;
-    let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
+    let (start, encoded) = uri.split_once(',')?;
+    let start = start.to_ascii_lowercase();
+    if !start.starts_with("data:") || !start.ends_with(";base64") {
+        return None;
+    }
+    let mut encoded = std::borrow::Cow::from(encoded);
+    if encoded.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        encoded
+            .to_mut()
+            .retain(|character| !character.is_ascii_whitespace());
+    }
     base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
+        .decode(encoded.as_bytes())
         .ok()
 }
 
@@ -2534,8 +2544,8 @@ impl RichComposeDocument {
         &self.base
     }
 
-    /// Reopens HTML that another mail app wrote, for a message edited as new, with the
-    /// formatting and images pasting keeps. Returns `None`, leaving the document untouched,
+    /// Reopens HTML that another app wrote, for a message edited as new or the description
+    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the document untouched,
     /// when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
         let (text, styles) = crate::compose_paste::message_text(html, &self.base)
@@ -9040,6 +9050,16 @@ mod tests {
         let jamie = document.text().find("Jamie").unwrap();
         assert_eq!(document.style_at(jamie).unwrap().marks, BOLD);
         assert!(crate::compose_paste::styled_text(&html, &document.base).is_none());
+
+        // However its address is written.
+        let mut lines = encoded.clone();
+        lines.insert_str(encoded.len() / 2, "\r\n ");
+        let html = html
+            .replace("data:image/png", "Data:IMAGE/PNG")
+            .replace(&encoded, &lines);
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
 
         let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
         assert!(document.load_foreign_html(&long).is_none());
