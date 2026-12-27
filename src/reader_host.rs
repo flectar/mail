@@ -179,6 +179,40 @@ pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option
     Some(draft)
 }
 
+/// The newest draft among a conversation's `messages` that Continue editing
+/// opens beside the one shown. None while that is a draft itself.
+pub(crate) fn newest_draft_beside(messages: &[MailMessage], shown: usize) -> Option<i64> {
+    messages
+        .get(shown)
+        .filter(|shown| !shown.opens_as_draft())?;
+    messages
+        .iter()
+        .rfind(|message| message.goes_on_from_beside())
+        .map(|draft| i64::from(draft.id))
+}
+
+impl InboxState {
+    /// [`newest_draft_beside`] of the conversation the main window shows.
+    pub(super) fn draft_beside(&self) -> Option<i64> {
+        self.selected_id
+            .filter(|selected| self.conversation_owner_id == Some(*selected))?;
+        newest_draft_beside(
+            &self.conversation_messages,
+            self.conversation_selected_index,
+        )
+    }
+}
+
+/// [`newest_draft_beside`] of the conversation a reader shows, once that is
+/// here.
+pub(crate) fn draft_beside(state: &RefCell<InboxState>, key: ReaderKey) -> Option<i64> {
+    match key {
+        ReaderKey::Main => state.borrow().draft_beside(),
+        #[cfg(desktop)]
+        ReaderKey::Window(id) => crate::reader_window::draft_beside(id),
+    }
+}
+
 /// What an action on one message of a reader acts on: the message shown, or
 /// while its conversation loads, the whole row.
 pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailTarget> {

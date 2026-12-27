@@ -854,6 +854,7 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
+    app.global::<ReaderUi>().set_draft_beside(false);
     app.global::<ReaderUi>()
         .set_thread_messages(model(thread_messages().into()));
     let reply = app.global::<QuickReply>();
@@ -1200,6 +1201,7 @@ fn show_unsent_reply(app: &AppWindow) {
     draft.draft = true;
     app.global::<ReaderUi>()
         .set_thread_messages(model(vec![answered, draft]));
+    app.global::<ReaderUi>().set_draft_beside(true);
     slint::platform::update_timers_and_animations();
 }
 
@@ -1278,6 +1280,7 @@ fn states() -> Vec<State> {
             show_unsent_reply(app);
             let mut rows = thread_messages();
             rows[1].draft = true;
+            app.global::<ReaderUi>().set_draft_beside(false);
             app.global::<ReaderUi>()
                 .set_thread_messages(model(rows.into()));
         }),

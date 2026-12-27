@@ -1538,7 +1538,9 @@ impl Composers {
         }
 
         if action == "edit_draft" {
-            if let Some(draft) = crate::reader_host::shown_draft(&self.state, reader) {
+            if let Some(newest) = crate::reader_host::draft_beside(&self.state, reader) {
+                self.go_on_beside(&core, reader, newest);
+            } else if let Some(draft) = crate::reader_host::shown_draft(&self.state, reader) {
                 self.open_draft(app, &core, &draft, reader);
             }
             return None;

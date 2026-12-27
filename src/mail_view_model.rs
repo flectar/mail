@@ -1059,6 +1059,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_label("".into());
         app.global::<ReaderUi>().set_selected_is_draft(false);
         app.global::<ReaderUi>().set_selected_draft_moves(false);
+        app.global::<ReaderUi>().set_draft_beside(false);
         app.global::<ReaderUi>().set_selected_initials("?".into());
         app.global::<ReaderUi>().set_selected_starred(false);
         app.global::<ReaderUi>().set_selected_unread(false);
@@ -1223,6 +1224,8 @@ fn show_selected(
     }
     let (mut display_email, conversation_ready, conversation_selected_index, sent_here) = {
         let state = state.borrow();
+        app.global::<ReaderUi>()
+            .set_draft_beside(state.draft_beside().is_some());
         let conversation_ready = state.conversation_owner_id == Some(email_id)
             && !state.conversation_messages.is_empty();
         // A reply reminder waits on mail the user sent in the

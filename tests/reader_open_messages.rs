@@ -1,14 +1,20 @@
 //! Messages kept open beside the one being read are painted in parts, as
 //! they come into view (#1398). The mail view has one pane for wide and one
 //! for narrow windows, and only the one on screen may say which part that is.
+//! The toolbar over them has room for the actions it offers at every width.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    ops::ControlFlow,
     rc::Rc,
     time::Duration,
 };
@@ -22,6 +28,7 @@ slint::slint! {
 
     export component OpenMessagesHarness inherits Window {
         in property <bool> mail: true;
+        callback composed(string);
         preferred-width: 1200px;
         preferred-height: 600px;
 
@@ -35,6 +42,7 @@ slint::slint! {
             // The same width at which the app turns to one pane.
             compact: root.width < 980px;
             compact-page: "message";
+            compose_message_action(action) => { root.composed(action); }
         }
     }
 }
@@ -141,6 +149,59 @@ impl Harness {
         self.ui
             .window()
             .set_size(slint::PhysicalSize::new(width, height));
+        self.settle();
+    }
+
+    /// The buttons on screen with these names, the menu's too while it is
+    /// open, each with where it starts and ends, from left to right.
+    fn buttons(&self, names: &[&'static str]) -> Vec<(&'static str, f32, f32)> {
+        let mut found = Vec::new();
+        self.visit(|item, name| {
+            if let Some(name) = names.iter().find(|wanted| **wanted == name) {
+                let start = item.map_to_window(item.geometry().origin).x;
+                found.push((*name, start, start + item.geometry().width()));
+            }
+        });
+        found.sort_by(|one, other| one.1.total_cmp(&other.1));
+        found
+    }
+
+    fn visit(&self, mut see: impl FnMut(&ItemRc, &str)) {
+        let inner = WindowInner::from_pub(self.ui.window());
+        let popups = inner.active_popups();
+        let popups = popups.iter().map(|popup| popup.component.clone());
+        for tree in popups.chain([inner.component()]) {
+            ItemRc::new_root(tree).visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if let Some(name) = name
+                    && item.is_visible()
+                    && item.accessible_role() == AccessibleRole::Button
+                {
+                    see(item, &name);
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+    }
+
+    fn click(&self, name: &str) {
+        let mut middle = None;
+        self.visit(|item, label| {
+            if label == name && middle.is_none() {
+                let rect = item.geometry();
+                let at = item.map_to_native_window(rect.origin) + rect.size.to_vector() / 2.0;
+                middle = Some(LogicalPosition::new(at.x, at.y));
+            }
+        });
+        let position = middle.unwrap_or_else(|| panic!("no {name} button"));
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.ui.window().dispatch_event(event);
+        }
         self.settle();
     }
 
@@ -312,4 +373,93 @@ fn another_message_shows_at_once_with_its_scroll_bar() {
     let soon = h.draw(16);
     h.window.request_redraw();
     assert!(h.draw(500) == soon, "the reader still changed");
+}
+
+const CONTINUE: &str = "Continue editing";
+const MORE: &str = "More message actions";
+const TOOLBAR: [&str; 11] = [
+    CONTINUE,
+    "Reply",
+    "Reply all",
+    "Forward",
+    "Archive message",
+    "Star message",
+    "Mark as unread",
+    "Move to spam",
+    "Move to trash",
+    "Manage labels",
+    MORE,
+];
+
+/// On a phone Continue editing has Star's place, which is in More then, and
+/// every other button stays.
+#[test]
+fn continue_editing_takes_the_place_of_star_on_a_phone() {
+    let h = Harness::new((390, 844), 1.0, 0);
+    let names = || h.buttons(&TOOLBAR).into_iter().map(|(name, ..)| name);
+    let rest = ["Move to trash", "Manage labels", MORE];
+    let without = ["Reply", "Archive message", "Star message"];
+    assert!(names().eq(without.into_iter().chain(rest)));
+
+    let reader = h.ui.global::<ReaderUi>();
+    reader.set_draft_beside(true);
+    h.settle();
+    let with = [CONTINUE, "Reply", "Archive message"];
+    let shown = names().collect::<Vec<_>>();
+    assert!(
+        shown.iter().copied().eq(with.into_iter().chain(rest)),
+        "{shown:?}"
+    );
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    h.ui.on_composed(move |action| list.borrow_mut().push(action.to_string()));
+    h.click(CONTINUE);
+    assert_eq!(*asked.borrow(), ["edit_draft"]);
+
+    // A draft that is open has its own buttons.
+    reader.set_draft_beside(false);
+    reader.set_selected_is_draft(true);
+    h.settle();
+    assert!(!names().any(|name| name == CONTINUE || name == "Reply"));
+}
+
+/// The More menu has it beside Reply, whatever the toolbar has room for.
+#[test]
+fn the_menu_offers_continue_editing() {
+    let h = Harness::new((320, 700), 1.0, 0);
+    let reader = h.ui.global::<ReaderUi>();
+    let offered = || {
+        h.click(MORE);
+        let entries = h.buttons(&[CONTINUE, "Edit as new"]).len();
+        WindowInner::from_pub(h.ui.window()).close_all_popups();
+        h.settle();
+        entries
+    };
+    assert_eq!(offered(), 1);
+    reader.set_draft_beside(true);
+    h.settle();
+    // The toolbar's button and the menu's entry.
+    assert_eq!(offered(), 3);
+}
+
+/// At every width the toolbar's buttons are beside each other in the window,
+/// and Continue editing, Reply and More are among them.
+#[test]
+fn the_toolbar_has_room_for_continue_editing() {
+    let h = Harness::new((320, 600), 1.0, 0);
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    for width in (320..=1640).step_by(60) {
+        h.resize((width, 600));
+        let buttons = h.buttons(&TOOLBAR);
+        for name in [CONTINUE, "Reply", MORE] {
+            let found = buttons.iter().filter(|button| button.0 == name).count();
+            assert_eq!(found, 1, "{name} at {width}");
+        }
+        for pair in buttons.windows(2) {
+            assert!(pair[0].2 <= pair[1].1 + 0.5, "{pair:?} at {width}");
+        }
+        let end = buttons.last().unwrap().2;
+        assert!(end <= width as f32, "{end} at {width}");
+    }
 }

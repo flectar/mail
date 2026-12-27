@@ -1198,6 +1198,9 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> selected_unread: false;
     in property <bool> selected_is_draft: false;
     in property <bool> selected_draft_moves: false;
+    // The conversation has a draft that can be edited, beside the message
+    // shown.
+    in property <bool> draft_beside: false;
     // The open draft waits to go out at a time the user chose.
     private property <bool> scheduled: root.selected_is_draft && SendLaterUi.open-send-time != "";
     // The open draft may have been sent already.
@@ -1283,7 +1286,7 @@ export component MailReadingPane inherits FocusScope {
     changed message-left => { typed-on.focus(); }
     private property <bool> writing-reply;
     private property <[PopupMenuEntry]> message-menu-entries: [
-        { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
+        { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft && !root.draft_beside },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_list", title: root.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
@@ -1335,15 +1338,19 @@ export component MailReadingPane inherits FocusScope {
     private property <length> toolbar-gap: root.toolbar-slot - root.toolbar-button;
     // Integrated caption buttons can leave room for only Close, Reply and
     // More at the minimum window width. Keep all other actions in the menu.
-    private property <bool> show-label-action: root.toolbar-room >= 4 * root.toolbar-slot;
-    private property <bool> show-star-action: root.toolbar-room >= 5 * root.toolbar-slot;
+    // Continue editing comes beside Reply next, and has Star's place where
+    // there is no room for both.
+    private property <bool> continue-button: root.draft_beside && root.toolbar-room >= 4 * root.toolbar-slot;
+    private property <bool> show-label-action: root.toolbar-room >= (root.continue-button ? 5 : 4) * root.toolbar-slot;
+    private property <bool> show-star-action: root.toolbar-room
+        >= (root.continue-button ? 6 + root.compose-button-count : 5) * root.toolbar-slot;
     // Reply stays available even in compact panes. Reserve space for the
     // other compose actions before adding message management or navigation.
     // Each count includes one gap per button (there is also a stretch spacer).
     private property <bool> show-all-compose-actions: !root.compact
         && root.toolbar-room >= 7 * root.toolbar-slot;
     private property <int> compose-button-count: root.selected_is_draft ? 0
-        : root.show-all-compose-actions ? 3 : 1;
+        : (root.show-all-compose-actions ? 3 : 1) + (root.continue-button ? 1 : 0);
     private property <bool> show-navigation: root.list-navigation
         && root.toolbar-room >= (10 + root.compose-button-count) * root.toolbar-slot;
     // Compact pages never show navigation or spam, so read is the only
@@ -1351,7 +1358,8 @@ export component MailReadingPane inherits FocusScope {
     private property <int> secondary-button-count: (root.compact ? 7 : 8) + root.compose-button-count;
     private property <bool> show-secondary-actions: root.toolbar-room
         >= root.secondary-button-count * root.toolbar-slot;
-    private property <bool> show-primary-actions: root.toolbar-room >= (6 + root.compose-button-count) * root.toolbar-slot;
+    private property <bool> show-primary-actions: root.toolbar-room
+        >= ((root.continue-button ? 5 : 6) + root.compose-button-count) * root.toolbar-slot;
     // The toolbar's buttons that act on the conversation: those with room
     // that its folders allow. Next to each other, they join.
     private property <bool> archive-button: root.show-primary-actions && root.can-archive;
@@ -2271,11 +2279,25 @@ export component MailReadingPane inherits FocusScope {
                                 clicked => { root.select_email(root.next-email-id); }
                             }
                             Rectangle { horizontal-stretch: 1; }
+                            if root.continue-button : ToolbarIconButton {
+                                interactive: root.has_selected;
+                                compact: root.compact;
+                                icon: Icons.compose;
+                                grouped: !root.compact;
+                                joined-after: true;
+                                group-spacing: root.toolbar-gap;
+                                icon-color: root.secondary-text;
+                                hover-background: root.muted-control-bg;
+                                tooltip-text: @tr("Continue editing");
+                                accessible-id: "message-toolbar-continue-button";
+                                clicked => { root.compose_message_action("edit_draft"); }
+                            }
                             if !root.selected_is_draft : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
                                 compact: root.compact;
                                 icon: Icons.reply;
                                 grouped: !root.compact;
+                                joined-before: root.continue-button;
                                 joined-after: root.show-all-compose-actions;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;

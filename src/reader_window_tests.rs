@@ -1693,6 +1693,40 @@ fn a_draft_that_goes_out_is_no_longer_marked() {
     assert_eq!(marked(), [0; 0]);
 }
 
+/// Every reader offers Continue editing beside mail whose conversation has a
+/// draft in Drafts, but not on the draft itself, nor for one that is
+/// scheduled or was thrown away.
+#[test]
+fn continue_editing_is_offered_beside_a_draft_that_can_be_edited() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let offered = |id| {
+        show_in_main(&inbox, &row, id);
+        show_in_window(&inbox, id);
+        let main = ReaderRef::main(&inbox.app).ui().get_draft_beside();
+        let own = reader_window::host(1).unwrap().upgrade().unwrap();
+        assert_eq!(own.ui().get_draft_beside(), main);
+        main
+    };
+    assert!(offered(1));
+    assert!(!offered(3) && !offered(4));
+    assert!(offered(1));
+    let newest = || reader_host::draft_beside(&inbox.state, ReaderKey::Main);
+    assert_eq!(newest(), Some(4));
+
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=4");
+    assert!(offered(1));
+    assert_eq!(newest(), Some(3));
+    schedule(&inbox, 3, 2);
+    assert!(!offered(1));
+}
+
 /// Trash opens a conversation on the draft that was thrown away, as that is
 /// what it lists there. Elsewhere the mail opens.
 #[test]

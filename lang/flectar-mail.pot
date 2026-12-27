@@ -15973,6 +15973,12 @@ msgid "Message"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to list"
@@ -16271,11 +16277,6 @@ msgstr ""
 
 #: ui/quick-reply.slint
 msgid "Your reply"
-msgstr ""
-
-#: ui/quick-reply.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
 msgstr ""
 
 #: ui/quick-reply.slint

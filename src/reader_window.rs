@@ -190,6 +190,13 @@ pub(crate) fn shown_conversation_message(id: u64) -> Option<i64> {
         .map(|message| i64::from(message.id))
 }
 
+/// The draft that Continue editing opens beside the message the window shows.
+pub(crate) fn draft_beside(id: u64) -> Option<i64> {
+    let reader = find(id)?;
+    let messages = reader.messages.borrow();
+    crate::reader_host::newest_draft_beside(&messages, reader.selected.get())
+}
+
 pub(crate) fn scope(id: u64) -> Option<Scope> {
     Some(find(id)?.scope)
 }
@@ -663,6 +670,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
         };
         let ui = host.ui();
         ui.set_selected_thread_index(i32::try_from(index).unwrap_or(i32::MAX));
+        ui.set_draft_beside(crate::reader_host::newest_draft_beside(&messages, index).is_some());
         ui.set_selected_account_uses_labels(state.connected_accounts.iter().any(|account| {
             account.id == row.account_id && account.mail_protocol == MailProtocol::Gmail
         }));

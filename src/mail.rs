@@ -330,6 +330,13 @@ impl MailMessage {
         self.is_draft() && self.send_at.is_none() && !self.being_sent
     }
 
+    /// Whether Continue editing opens it from another message of its
+    /// conversation. One in Trash, or kept in a folder of the user's own, is
+    /// opened from its card.
+    pub(crate) fn goes_on_from_beside(&self) -> bool {
+        self.is_unsent_draft() && self.in_drafts && self.opens_as_draft()
+    }
+
     /// Makes it a row of Drafts, which lists a conversation for its drafts.
     /// Those can be deleted, but there is no archive or spam for what nobody
     /// sent yet, and in Gmail no label for it either.
@@ -2856,12 +2863,20 @@ impl CoreMailSource {
             .map_err(DraftRefused::from_core)
     }
 
-    /// The newest draft that answers message `message_id`, and how its text starts.
+    /// The newest draft that answers message `message_id`, and how its text
+    /// starts. None in a mailbox the user can't send from, where it doesn't
+    /// open.
     pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>, String> {
-        self.core
+        let draft = self
+            .core
             .draft_answering(message_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let Some((id, _)) = draft else {
+            return Ok(None);
+        };
+        let row = self.draft_row(id).await?;
+        Ok(draft.filter(|_| row.is_some_and(|row| row.opens_as_draft())))
     }
 
     /// The row of draft `draft_id` alone, to open it by.
