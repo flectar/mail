@@ -324,6 +324,44 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
     }
 }
 
+/// A selection from the Inboxes of two accounts at once. Each conversation
+/// leaves the Inbox of its own account.
+#[test]
+fn mail_of_two_accounts_leaves_the_inbox_of_its_own() {
+    let (_alive, mut state) = inbox();
+    let archive = account(StandardMailbox::Archive);
+    state.mailboxes.push(mailbox(archive, 14, "Archive"));
+    for (standard, id) in [(StandardMailbox::Inbox, 20), (StandardMailbox::Archive, 24)] {
+        let scope = Scope::Account {
+            account_id: 2,
+            mailbox: standard,
+        };
+        let mut theirs = mailbox(scope, id, standard.label());
+        theirs.account_id = 2;
+        state.mailboxes.push(theirs);
+    }
+    let mut other = state.messages[0].clone();
+    other.id += 1;
+    other.account_id = 2;
+    other.thread_id = Some(78);
+    state.messages.push(other);
+    state.scope = Scope::UNIFIED_INBOX;
+    state.checked_ids = state.messages.iter().map(|message| message.id).collect();
+    let payload = dragged_mail(&state, state.messages[0].id, 1);
+    let archives = Scope::Unified(StandardMailbox::Archive);
+    let operations = resolve_mail_drop(&state, &payload, archives, -1, -1).unwrap();
+    let mut moves = operations
+        .into_iter()
+        .map(|(_, target, operation)| (target.thread_id(), operation))
+        .collect::<Vec<_>>();
+    moves.sort_by_key(|(thread, _)| *thread);
+    let out_of = |from, id| {
+        let from = Some(from);
+        mail_work::Operation::Drop(MailDropDestination::Folder { id, from })
+    };
+    assert_eq!(moves, [(77, out_of(10, 14)), (78, out_of(20, 24))]);
+}
+
 /// Mail of a mailbox someone shares, whose Inbox (10) keeps its mail and whose
 /// folder 14 takes none: a drop copies it to where other mail would move.
 #[test]

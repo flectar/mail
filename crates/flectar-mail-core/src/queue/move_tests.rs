@@ -1996,6 +1996,41 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
 }
 
+/// Each account has an Archive with folders for years of its own.
+#[tokio::test]
+async fn a_conversation_leaves_the_archive_of_a_second_account() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[7], &[8], &[9], &[6]]]).await;
+    let (thread, ids) = &seeded[0];
+    // The folders from Sent to Receipts as the second account has them, whose
+    // ids are 20 more, with the conversation in them.
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                   SELECT 2, 'other@test.dev', provider, auth_kind, username, incoming_host,
+                          incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                          settings_json
+                   FROM accounts WHERE id = 1;
+                 INSERT INTO folders (id, account_id, path, role, parent_id)
+                   SELECT id + 20, 2, path, role, parent_id + 20
+                   FROM folders WHERE account_id = 1 AND id BETWEEN 6 AND 10 ORDER BY id;
+                 UPDATE threads SET account_id = 2;
+                 UPDATE messages SET account_id = 2, folder_id = folder_id + 20;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let whole = ActionTarget::Threads(vec![*thread]);
+    assert!(core.folder_lists(whole.clone(), 27).await.unwrap());
+    assert!(!core.folder_lists(whole, 7).await.unwrap());
+    move_out(&core, *thread, Some(27), 30).await;
+    assert_eq!(homes_of(&core, ids).await, [30, 30, 29, 26]);
+}
+
 /// The Archive can list a message for several folders. Out of its list the
 /// message leaves them all, and out of the folder for a year only that one.
 #[tokio::test]
