@@ -58,6 +58,7 @@ export component Tabs inherits TabTrackFace {
     callback chosen(index: int);
 
     touch: root.row-height >= LayoutMetrics.touch-target;
+    forward-focus: scope;
 
     function choose(index: int) {
         if index != root.current {
