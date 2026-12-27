@@ -46,6 +46,21 @@ pub(crate) fn keeps_old_mail(conn: &Connection) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+const REFUSED_BEFORE: &str = "SELECT EXISTS (
+       SELECT 1 FROM pending_actions
+       WHERE account_id = ?1 AND state = 'failed' AND kind = 'delete_permanently'
+         AND instr(last_error, ?2) > 0)";
+
+/// Whether [`keeps_old_mail`] names the account already. Each deletion that
+/// is refused asks this, so it looks at that account's failures alone.
+pub(crate) fn refused_before(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(REFUSED_BEFORE)?
+        .query_row(params![account_id, crate::imap::NO_SAFE_DELETION], |row| {
+            row.get(0)
+        })?)
+}
+
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
 /// their way out already, for good or to another account, with their thread. A

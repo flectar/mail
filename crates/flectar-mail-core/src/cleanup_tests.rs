@@ -87,6 +87,40 @@ fn time_in_a_folder_counts_from_when_mail_went_there() {
     );
 }
 
+/// Thousands of deletions can fail one after another, each in a write that
+/// others wait for.
+#[test]
+fn a_failed_deletion_looks_only_at_the_refusals_of_its_account() {
+    let conn = conn();
+    assert!(!refused_before(&conn, 1).unwrap());
+    let fail = |kind: &str, error: &str| {
+        conn.execute(
+            "INSERT INTO pending_actions
+               (account_id, kind, payload, state, last_error, created_at, finished_at)
+             VALUES (1, ?1, '{}', 'failed', ?2, 1, 1)",
+            params![kind, error],
+        )
+        .unwrap();
+    };
+    let refusal = format!("imap error: {}", crate::imap::NO_SAFE_DELETION);
+    fail("delete_permanently", "imap error: something else");
+    fail("remove_transferred", &refusal);
+    assert!(!refused_before(&conn, 1).unwrap());
+    fail("delete_permanently", &refusal);
+    assert!(refused_before(&conn, 1).unwrap());
+    assert!(!refused_before(&conn, 2).unwrap());
+    let mut plan = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {REFUSED_BEFORE}"))
+        .unwrap();
+    let plan = plan
+        .query_map(params![1, "x"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n");
+    assert!(plan.contains("(account_id=? AND state=?)"), "{plan}");
+}
+
 /// What a server refused says nothing of the one the account moves to.
 #[test]
 fn an_account_on_another_server_has_its_old_mail_deleted_again() {

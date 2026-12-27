@@ -592,13 +592,11 @@ pub(crate) async fn fail_action(
     let (changed_thread, newly_kept) = ctx
         .db
         .write(move |conn| {
-            let kept = |conn: &rusqlite::Connection| -> Result<bool> {
-                Ok(deletes(&failed.kind)
-                    && crate::cleanup::keeps_old_mail(conn)?.contains(&failed.account_id))
-            };
-            let before = kept(conn)?;
+            let newly_kept = failed.kind == "delete_permanently"
+                && saved_message.contains(imap::NO_SAFE_DELETION)
+                && !crate::cleanup::refused_before(conn, failed.account_id)?;
             let changed = mark_failed_and_rollback(conn, &failed, &saved_message)?;
-            Ok((changed, !before && kept(conn)?))
+            Ok((changed, newly_kept))
         })
         .await?;
 
