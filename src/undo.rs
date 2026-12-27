@@ -100,6 +100,8 @@ enum Shown {
     Loading,
     /// The server didn't make a change.
     Failed,
+    /// An event saved in a calendar that the calendar's filter hides.
+    SavedOutOfView(i64),
     /// News with nothing to take back.
     Note,
 }
@@ -334,6 +336,34 @@ pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
 /// a mailing list.
 pub(super) fn tell(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR)));
+}
+
+/// An event was saved in calendar `id`, which the calendar's filter hides:
+/// say so, with a button that shows the calendar again.
+pub(super) fn saved_out_of_view(app: &AppWindow, id: i64) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::SavedOutOfView(id),
+            UiMessage::plain("Event saved in a calendar you've hidden."),
+            "show-calendar",
+            Some(GESTURE_NOTICE_FOR),
+        );
+    });
+}
+
+/// Calendar `id` shows again, or all of them do with no `id`: the notice of
+/// an event saved out of view goes.
+pub(super) fn back_in_view(id: Option<i64>) {
+    with_undo(|undo| {
+        let told = match &*undo.shown.borrow() {
+            Some(Shown::SavedOutOfView(told)) => id.is_none_or(|id| id == *told),
+            _ => false,
+        };
+        if told {
+            undo.hide_notice();
+        }
+    });
 }
 
 /// Mail stays as it was, as the folders it is in don't let the user do what
@@ -616,7 +646,8 @@ fn labels_message(added: bool, names: &[String]) -> UiMessage {
 }
 
 /// The app is ending: messages still waiting out their delay leave now
-/// rather than at the next start, as far as `limit` allows.
+/// rather than at the next start, as far as `limit` allows. Without any time
+/// left none begins to, as it would be cut off.
 pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration) {
     with_undo(|undo| {
         let waiting = undo
@@ -629,7 +660,7 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
         let Some(core) = undo.state.borrow().core.clone() else {
             return;
         };
-        if waiting.is_empty() {
+        if waiting.is_empty() || limit.is_zero() {
             return;
         }
         // The time limit is set inside the runtime, whose timer it needs.
@@ -894,6 +925,10 @@ impl Undo {
                 if composer::reopen_draft(draft_id) {
                     self.told_of_uncertain(action_id);
                 }
+            }
+            ("show-calendar", Shown::SavedOutOfView(id)) => {
+                self.hide_notice();
+                app.invoke_calendar_toggle_agenda_filter(id as i32, true);
             }
             ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
             ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),

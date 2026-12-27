@@ -776,6 +776,7 @@ dependencies = [
  "objc2 0.6.5",
  "parley",
  "percent-encoding",
+ "png",
  "rayon",
  "selectors",
  "skrifa 0.44.0",
@@ -3417,6 +3418,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core-macros",
  "icu_normalizer",
+ "icu_properties",
  "image",
  "js-sys",
  "ksni",
@@ -6772,6 +6774,7 @@ dependencies = [
 name = "slint-ohos-backend"
 version = "0.1.0"
 dependencies = [
+ "fontique",
  "i-slint-core",
  "i-slint-renderer-femtovg",
  "raw-window-handle",

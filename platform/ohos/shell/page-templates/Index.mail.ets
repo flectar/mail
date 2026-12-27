@@ -16,6 +16,7 @@ import { scanQr as scanWithKit } from './ScanQr';
 import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { QR_PHOTO, ScanTexts } from '../common/QrScan';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
+import { systemLanguages } from '../common/SystemLanguages';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -110,6 +111,7 @@ interface DroppedFile {
 
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
+  setSystemLanguages?: (languages: string) => void;
   setBridge?: (bridge: FlectarBridge) => void;
   submitBridgeResult?: (requestId: number, path: string, name: string, error: string) => boolean;
   pickerClosed?: (requestId: number) => void;
@@ -527,10 +529,9 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 0 }) {
-            Image($r('app.media.app_icon'))
+            Image($r('app.media.start_icon'))
               .width(76)
               .height(76)
-              .borderRadius(18)
               .margin({ bottom: 18 })
 
             Text($r('app.string.privacy_consent_title'))
@@ -783,7 +784,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const manager = context.resourceManager;
       const label = manager.getStringSync($r('app.string.EntryAbility_label').id);
-      const icon = manager.getMediaContentSync($r('app.media.app_icon').id);
+      const icon = manager.getMediaContentSync($r('app.media.start_icon').id);
       hilog.info(0x0000, LOG_TAG, 'resource probe: app_name=%{public}s icon=%{public}d bytes',
         label, icon.byteLength);
     } catch (error) {
@@ -803,6 +804,8 @@ struct Index {
       return;
     }
     this.nativeModule = nativeModule;
+    // The app waits for these before it builds its window.
+    nativeModule.setSystemLanguages?.(systemLanguages());
     nativeModule.setBridge({
       openUrl: (url: string): void => {
         this.openUrl(url);
@@ -1381,7 +1384,8 @@ struct Index {
     try {
       const board = pasteboard.getSystemPasteboard();
       if (!board.hasDataType(pasteboard.MIMETYPE_TEXT_PLAIN) &&
-        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML)) {
+        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML) &&
+        !board.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) {
         return;
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;

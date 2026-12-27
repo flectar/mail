@@ -80,16 +80,33 @@ impl ComposeQuote {
         }
     }
 
+    /// The quote a draft of another app ends with. The line above it that says whose words
+    /// they are is the user's text.
+    pub(crate) fn of_draft(html: &str, plain: String) -> Self {
+        Self {
+            forward: false,
+            plain,
+            html: format!("<div class=\"{QUOTE_CLASS}\">{html}</div>"),
+        }
+    }
+
     /// The quote as the editor shows it once the user edits it. A reply's
     /// original becomes a quote block under its attribution line.
     pub(crate) fn editable_text(&self) -> String {
         if self.forward {
             return self.plain.clone();
         }
-        let mut lines = self.plain.lines();
-        let mut text = lines.next().unwrap_or_default().to_owned();
-        for line in lines {
-            text.push('\n');
+        let mut text = String::with_capacity(self.plain.len() + 64);
+        for (index, line) in self.plain.lines().enumerate() {
+            if index == 0 {
+                // The attribution, unless the quote has none.
+                if !line.starts_with('>') {
+                    text.push_str(line);
+                    continue;
+                }
+            } else {
+                text.push('\n');
+            }
             text.push_str(QUOTE_MARKER);
             text.push_str(
                 line.strip_prefix("> ")

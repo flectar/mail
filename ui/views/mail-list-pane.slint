@@ -2028,7 +2028,7 @@ export component MailListPane inherits FocusScope {
                                                 sender-indicators := HorizontalLayout {
                                                     property <int> shown: (mail-data.high_importance ? 1 : 0)
                                                         + (mail-data.has_attachments ? 1 : 0)
-                                                        + (mail-data.has_replied && mail-data.message_count <= 1 ? 1 : 0);
+                                                        + (mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent ? 1 : 0);
                                                     x: mail-data.message_count > 1
                                                         ? thread-count.x - self.width - (self.width > 0px ? 8px : 0px)
                                                         : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width - self.width
@@ -2063,7 +2063,7 @@ export component MailListPane inherits FocusScope {
                                                         image-fit: contain;
                                                         accessible-role: none;
                                                     }
-                                                    if mail-data.has_replied && mail-data.message_count <= 1 : Image {
+                                                    if mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent : Image {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
@@ -2084,7 +2084,9 @@ export component MailListPane inherits FocusScope {
                                                     background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                     accessible-role: text;
-                                                    accessible-label: @tr("{} messages in this conversation", mail-data.message_count);
+                                                    accessible-label: mail-data.counts_unsent
+                                                        ? @tr("{} messages", mail-data.message_count)
+                                                        : @tr("{} messages in this conversation", mail-data.message_count);
 
                                                     HorizontalBox {
                                                         padding-left: 7px;
@@ -2435,7 +2437,6 @@ export component MailListPane inherits FocusScope {
                                                                     ? max(self.least-width, mail-row.kept-label-room) : self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 name: MailboxWords.label-name(label);
-                                                                name-has-emoji: label.name_has_emoji;
                                                                 use-label-icon: mail-data.account_uses_labels;
                                                                 label-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-ink : label.color;

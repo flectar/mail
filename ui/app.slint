@@ -18,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
+export { QuickReply } from "quick-reply.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -136,6 +137,7 @@ import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
+export { FindInText } from "components/composer-find.slint";
 import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
@@ -177,7 +179,8 @@ import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
 export { MessageColors } from "message-colors.slint";
 import { MessageColors } from "message-colors.slint";
-export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
+export { FilesUi, FileRow } from "views/files-view.slint";
+export { OperationRow } from "views/transfers-page.slint";
 export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
@@ -474,6 +477,7 @@ export global I18n {
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
         if (key == "Update preference saved.") { return @tr("Update preference saved."); }
         if (key == "Link preference saved.") { return @tr("Link preference saved."); }
+        if (key == "Reply preference saved.") { return @tr("Reply preference saved."); }
         if (key == "Shortcut preference saved.") { return @tr("Shortcut preference saved."); }
         if (key == "AI agents can be set up once an account is added.") { return @tr("AI agents can be set up once an account is added."); }
         if (key == "No folders") { return @tr("No folders"); }
@@ -495,6 +499,12 @@ export global I18n {
         if (key == "Moved messages") { return @tr("Moved messages"); }
         if (key == "Labeled messages") { return @tr("Labeled messages"); }
         if (key == "Asked to send a draft") { return @tr("Asked to send a draft"); }
+        if (key == "Listed rules") { return @tr("Listed rules"); }
+        if (key == "Counted the mail a rule matches") { return @tr("Counted the mail a rule matches"); }
+        if (key == "Wrote a rule for you to check") { return @tr("Wrote a rule for you to check"); }
+        if (key == "Wrote a change to a rule for you to check") { return @tr("Wrote a change to a rule for you to check"); }
+        if (key == "{} wrote this rule. Check it, and save it only if it's right.") { return @tr("{} wrote this rule. Check it, and save it only if it's right.", argument); }
+        if (key == "{} wrote changes to this rule. Check it, and save it only if it's right.") { return @tr("{} wrote changes to this rule. Check it, and save it only if it's right.", argument); }
         if (key == "{} asked to send this message. Check it, and send it only if it's right.") { return @tr("{} asked to send this message. Check it, and send it only if it's right.", argument); }
         if (key == "{} messages") { return @tr("{n} message" | "{n} messages" % round(argument.to-float())); }
         if (key == "There's nothing left to undo.") { return @tr("There's nothing left to undo."); }
@@ -530,6 +540,7 @@ export global I18n {
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the link preference: {}") { return @tr("Could not save the link preference: {}", argument); }
+        if (key == "Could not save the reply preference: {}") { return @tr("Could not save the reply preference: {}", argument); }
         if (key == "Could not save the shortcut preference: {}") { return @tr("Could not save the shortcut preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
@@ -900,6 +911,7 @@ export global I18n {
         if (key == "The text changed while the AI server worked, so it stays as it is.") { return @tr("The text changed while the AI server worked, so it stays as it is."); }
         if (key == "Changed by AI. Check it before you send it. Undo restores your text.") { return @tr("Changed by AI. Check it before you send it. Undo restores your text."); }
         if (key == "The AI server found nothing to change.") { return @tr("The AI server found nothing to change."); }
+        if (key == "Translated into {}. Check it before you send it. Undo restores your text.") { return @tr("Translated into {}. Check it before you send it. Undo restores your text.", argument); }
         // Display language: the first choice, which follows the system.
         if (key == "System language") { return @tr("System language"); }
         // Translate into: the language translations go into until one is chosen.
@@ -911,6 +923,7 @@ export global I18n {
         if (key == "Could not load event details: {}") { return @tr("Could not load event details: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
+        if (key == "Event saved in a calendar you've hidden.") { return @tr("Event saved in a calendar you've hidden."); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";
     }
@@ -1100,13 +1113,14 @@ export global I18n {
         if (key == "Could not close preview: {}") { return @tr("Could not close preview: {}", argument); }
         if (key == "Opened the system print view.") { return @tr("Opened the system print view."); }
         if (key == "Could not print message: {}") { return @tr("Could not print message: {}", argument); }
+        if (key == "This message is still loading. Print it again in a moment.") { return @tr("This message is still loading. Print it again in a moment."); }
+        if (key == "This message couldn't be downloaded.") { return @tr("This message couldn't be downloaded."); }
         if (key == "Opened the message in your browser.") { return @tr("Opened the message in your browser."); }
         if (key == "Could not open message in browser: {}") { return @tr("Could not open message in browser: {}", argument); }
         if (key == "Connect an account before replying or forwarding.") { return @tr("Connect an account before replying or forwarding."); }
         if (key == "Choose a message first.") { return @tr("Choose a message first."); }
         if (key == "Only drafts can be reopened for editing.") { return @tr("Only drafts can be reopened for editing."); }
         if (key == "Could not open draft: {}") { return @tr("Could not open draft: {}", argument); }
-        if (key == "This message couldn't be downloaded.") { return @tr("This message couldn't be downloaded."); }
         if (key == "This message couldn't be downloaded. Check the connection and try again.") { return @tr("This message couldn't be downloaded. Check the connection and try again."); }
         if (key == "Sign in again on this device to keep getting mail.") { return @tr("Sign in again on this device to keep getting mail."); }
         if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
@@ -1255,6 +1269,7 @@ export global I18n {
         if (key == "Could not save automatic replies: {}") { return @tr("Could not save automatic replies: {}", argument); }
         if (key == "Add app keys in Sign-in settings to enable this provider.") { return @tr("Add app keys in Sign-in settings to enable this provider."); }
         if (key == "Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead.") { return @tr("Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead."); }
+        if (key == "Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password.") { return @tr("Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password."); }
         if (key == "Choose Gmail or Outlook OAuth.") { return @tr("Choose Gmail or Outlook OAuth."); }
         if (key == "Complete sign-in in your browser, or choose Cancel here.") { return @tr("Complete sign-in in your browser, or choose Cancel here."); }
         if (key == "Cancelling browser sign-in…") { return @tr("Cancelling browser sign-in…"); }
@@ -1289,7 +1304,7 @@ export global I18n {
         if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
         if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
         if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
-        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "This change waits for a connection. Once you are online again, resume it in Transfers.") { return @tr("This change waits for a connection. Once you are online again, resume it in Transfers."); }
         if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
         if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
         if (key == "File is available offline.") { return @tr("File is available offline."); }
@@ -1301,6 +1316,11 @@ export global I18n {
         if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
         if (key == "File updated.") { return @tr("File updated."); }
         if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
+        if (key == "The storage has changed in the meantime. Dismiss this and make the change again.") { return @tr("The storage has changed in the meantime. Dismiss this and make the change again."); }
+        if (key == "Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected.") { return @tr("Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected."); }
+        if (key == "The app was closed before the server answered.") { return @tr("The app was closed before the server answered."); }
+        if (key == "Cancelled before the server answered.") { return @tr("Cancelled before the server answered."); }
+        if (key == "The upload was interrupted before it was sent. Choose the file again.") { return @tr("The upload was interrupted before it was sent. Choose the file again."); }
         if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
         if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
         if (key == "This file is too large to preview. Download it to view locally.") { return @tr("This file is too large to preview. Download it to view locally."); }
@@ -2231,6 +2251,9 @@ export component AppWindow inherits Window {
     private property <color> page-bg: AppTheme.page-bg;
     private property <color> surface: AppTheme.surface;
     private property <color> surface-raised: AppTheme.surface-raised;
+    // What the cards of Settings and of the files' transfers stand on.
+    private property <color> card-ground: SettingsMetrics.boxed-cards ? root.surface : root.surface-raised;
+    private property <bool> transfers-shown: root.active_view == "files" && FilesUi.transfers-open;
     private property <color> sidebar-bg: AppTheme.sidebar-bg;
     private property <color> control-bg: AppTheme.control-bg;
     private property <color> muted-control-bg: AppTheme.muted-control-bg;
@@ -2377,6 +2400,13 @@ export component AppWindow inherits Window {
     } : root.view-dims ? root.view-dialog : root.no-dialog;
     // Tab shortcuts wait while a dialog is open.
     out property <bool> dialog-open: root.window-dialog-open || root.question-open || root.view-dialog.open;
+    // Something lies over the view, whatever the window's width: a dialog of
+    // the window, or what is a full page in a narrow one. A dialog of the view
+    // itself does not count.
+    out property <bool> view-covered: root.window-dialog-open || root.question-open
+        || ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open
+        || AccountMailPreferences.reader-open
+        || (TabsUi.enabled && TabsUi.compact && TabsUi.overview-open);
     // A phone's page goes on behind the system's own bars: this is the color at
     // its head, and in the wide layout the tab strip's. What the views show
     // inside themselves they report as they do their dialogs.
@@ -4614,12 +4644,12 @@ export component AppWindow inherits Window {
             : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
-        // surface across Settings, the plain one across every workspace, and
-        // the layer of a look that has one of its own there. The transfers
-        // of the files cover that layer as they cover the workspace.
+        // surface across Settings and the transfers of the files, the plain
+        // one across every workspace, and the layer of a look that has one of
+        // its own there, which the transfers cover.
         active-tab-background: TabStripMetrics.layered
-            ? (root.active_view == "files" && FilesUi.transfers-open ? root.surface : TabStripMetrics.layer)
-            : root.settings-open ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
+            ? (root.transfers-shown ? root.card-ground : TabStripMetrics.layer)
+            : root.settings-open || root.transfers-shown ? root.card-ground : root.surface;
         // Tabs that stand in a track of the look's own take the fill under
         // the pointer and the rule between two tabs from the look, which
         // knows what shows on its track.

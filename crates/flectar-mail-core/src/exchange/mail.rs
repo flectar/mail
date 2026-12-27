@@ -108,6 +108,9 @@ pub(crate) enum Delta<T> {
 pub(crate) struct MessagePage {
     pub(crate) page: ItemPage,
     pub(crate) items: HashMap<String, Item>,
+    /// Messages of the page that the server gave no good answer for. A change
+    /// to one of them is there only if the page also has an earlier state of it.
+    pub(crate) left_out: Vec<String>,
 }
 
 /// A page of changes to the items of a folder.

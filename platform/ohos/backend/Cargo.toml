@@ -28,3 +28,10 @@ i-slint-renderer-femtovg = { version = "=1.19.1", default-features = false, feat
     "unstable-wgpu-30",
 ] }
 raw-window-handle = "0.6"
+# OpenHarmony has no Fontconfig to link, so fontique looks for it when it runs.
+# The backend registers the system's fonts itself.
+fontique = { version = "=0.12.0", features = ["fontconfig-dlopen"] }
+
+# Enabled for its feature, not named in the code.
+[package.metadata.cargo-machete]
+ignored = ["fontique"]
