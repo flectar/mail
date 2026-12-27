@@ -213,7 +213,7 @@ async fn listed_in_drafts(
 
 /// The Emails in Drafts with this Message-ID, as the server's search knows
 /// them.
-async fn in_drafts_with(
+pub(super) async fn in_drafts_with(
     c: &ConnectedClient,
     drafts: &str,
     message_id: &str,
@@ -482,6 +482,16 @@ pub(super) async fn take_users(
     Ok(true)
 }
 
+/// What Drafts has of a draft besides the version that this device knows.
+#[derive(Default)]
+pub(super) struct Found {
+    pub(super) unknown: Vec<String>,
+    /// A version may be missing that a save made whose answer was lost.
+    pub(super) missing: bool,
+    /// Another app's version is there that `unknown` doesn't have.
+    pub(super) anothers: bool,
+}
+
 /// The versions of the draft on the server that this device doesn't know:
 /// those that saves made whose answer was lost, by the dates that they
 /// `noted`, and for the draft of an agent (`any`) also one that another app
@@ -495,22 +505,23 @@ pub(super) async fn unknown_versions(
     message_id: &str,
     known: Option<&str>,
     (noted, any): (&[i64], bool),
-) -> Result<Vec<String>> {
+) -> Result<Found> {
     let interrupted = !noted.is_empty();
     // An ordinary save doesn't go through all of Drafts.
-    let found = if interrupted {
-        let listed = listed_in_drafts(c, drafts, message_id).await?;
-        match any {
-            true => listed.into_iter().map(|(id, _)| id).collect(),
-            false => made_at(noted, listed),
-        }
+    let listed = if interrupted {
+        listed_in_drafts(c, drafts, message_id).await?
     } else {
-        in_drafts_with(c, drafts, message_id).await?
+        let found = in_drafts_with(c, drafts, message_id).await?;
+        found.into_iter().map(|id| (id, None)).collect()
     };
     // The save replaces the version it knows, so it adds none.
-    if !interrupted && known.is_some_and(|known| found.iter().any(|id| id == known)) {
-        return Ok(Vec::new());
+    if !interrupted && known.is_some_and(|known| listed.iter().any(|(id, _)| id == known)) {
+        return Ok(Found::default());
     }
+    let there = |date: &i64| listed.iter().any(|(_, received)| received == &Some(*date));
+    let missing = !noted.iter().all(there);
+    let found = listed.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    let ours = made_at(noted, listed);
     // Earlier versions that are still to go aren't news.
     let mut unknown = ctx
         .db
@@ -528,7 +539,13 @@ pub(super) async fn unknown_versions(
         })
         .await?;
     unknown.retain(|id| Some(id.as_str()) != known);
-    Ok(unknown)
+    let all = unknown.len();
+    unknown.retain(|id| any || ours.contains(id));
+    Ok(Found {
+        anothers: unknown.len() < all,
+        unknown,
+        missing,
+    })
 }
 
 /// Add the uploaded message to Drafts as received at `date`, only in the state
@@ -638,11 +655,20 @@ pub(super) async fn add_version(
     // 4.8). For this draft the version before has to go first, then. The
     // draft is only here until the server takes the new one, and stays: a
     // sync that finds the old Email gone has nothing to delete.
-    if remove_version(ctx, account_id, c, before, upload.drafts).await? == Before::Sent {
+    let removed = remove_version(ctx, account_id, c, before, upload.drafts).await?;
+    if removed == Before::Sent {
         return Err(client::map_error(jmap_client::Error::Set(refused)));
     }
     ctx.db
-        .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            if removed == Before::Gone {
+                repo::actions::note_made_anew(&tx, draft_id)?;
+            }
+            repo::messages::forget_jmap_remote(&tx, draft_id)?;
+            tx.commit()?;
+            Ok(())
+        })
         .await?;
     // Refused again, the note stays with the draft for the next try.
     let new = import(c, upload, date, None).await;

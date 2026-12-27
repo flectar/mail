@@ -306,7 +306,9 @@ async fn a_change_wakes_only_accounts_that_are_offline() {
     let mut offline = core.pace.returned(ids[1]);
     let mut idle = core.pace.returned(ids[0]);
     let mut any = core.pace.network_returned();
+    let mut events = core.bus.subscribe();
     core.wake_accounts(false, false).await;
+    assert!(matches!(events.try_recv(), Ok(CoreEvent::NetworkBack)));
     until(|| !heard.is_empty()).await;
     settle().await;
     let woken = drained(&mut heard);

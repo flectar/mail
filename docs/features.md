@@ -1476,6 +1476,10 @@ elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
 the text. **Horizontal line** under **Insert** in the toolbar puts a line
 across the message on a line of its own.
 
+Tab goes from the subject to the text, and Shift+Tab from the text to the
+toolbar. There the left and right arrow keys move between the buttons, Tab goes
+back to the text, and another Shift+Tab goes to the subject.
+
 **Alignment and direction** lets you set the reading direction and alignment
 of each paragraph separately. **Automatic direction** follows the first
 strong letter. If an Arabic paragraph starts with an English name, choose
@@ -1791,8 +1795,9 @@ own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device
-that scheduled it is off, whatever kind of account it is from. A message goes
-out once however many devices you have: a device sends only in its turn, and
+that scheduled it is off, whatever kind of account it is from. Removing an
+account from a device cancels only the messages you scheduled on that device. A
+message goes out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
@@ -1905,10 +1910,11 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail,
-scheduled messages and the mail of [shared mailboxes](#shared-mailboxes) stay.
-Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
-already empty both folders after 30 days on their own.
+message went into the folder, not from when it arrived. If you make another
+folder Trash or Junk, it counts from then for the mail already in it. Starred
+mail, scheduled messages and the mail of [shared mailboxes](#shared-mailboxes)
+stay. Flectar Mail deletes such mail for good while it's open. Gmail and
+Outlook.com already empty both folders after 30 days on their own.
 
 ## Importance
 
@@ -1936,6 +1942,12 @@ A receipt says only that the message was shown on your screen, as the
 standard puts it (RFC 8098). Sending one or ignoring the request answers it for
 good, and IMAP and JMAP servers usually keep that answer, so your other devices
 don't ask again.
+
+On a personal Microsoft account connected through Microsoft Graph, a message
+whose sender asked for a receipt stays unread on the server and your other
+devices, even once you read it here. Microsoft doesn't let Flectar Mail take
+back such a request there, so marking the message read could send the receipt
+without asking you.
 
 To ask for a receipt yourself, choose **Request a read receipt** under **More
 options** next to **Discard** in the composer. The message then asks to send
@@ -2121,7 +2133,8 @@ app's language and your system's languages as the ones you read. The bar's menu
 translates a language always, or never offers it again. **Translate message**
 in a message's menu works on any message. The translation shows in place of
 the message, links and formatting included, and **Show original** brings the
-message back. Translations stay on your device for 15 days, so a message opened
+message back. A reply or a forward takes what the sender wrote along, not the
+translation. Translations stay on your device for 15 days, so a message opened
 again isn't sent again, and search never sees them.
 
 When the service leaves out parts of a message, those stay as they were and
@@ -2343,6 +2356,10 @@ Outlook once. Every Android phone signs in to Gmail itself. App keys entered in
 Sign-in settings go to your devices of the same kind too, so you type them once
 for each kind of device. **Passwords and sign-ins** in Settings → Sync turns
 all of this on or off for every device.
+
+Removing an account from one device leaves it on the others, along with its
+signatures, snoozes and reply reminders. It no longer syncs there until you add
+it again on another device.
 
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,

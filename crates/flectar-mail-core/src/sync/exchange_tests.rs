@@ -108,6 +108,7 @@ async fn fixture_answering(answer: Answer, history: MailHistory) -> Fixture {
         client: super::Mailbox::open(&ctx, &config).await.unwrap(),
         folders: None,
         rounds: HashMap::new(),
+        waited: None,
     };
     let events = ctx.bus.subscribe();
     Fixture {

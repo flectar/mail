@@ -1,7 +1,7 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::folders::id_list;
+use super::folders::{id_list, with_ids};
 use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
@@ -61,7 +61,10 @@ const MESSAGE_ROWS_SQL: &str = "
 /// Unread conversations or messages per manual label. A conversation is
 /// listed when a message outside Trash and Spam has the label. Categories
 /// are inbox tabs and are counted with the inbox. The condition names the
-/// label so that only the folders of mail that has one are looked up.
+/// label so that only the folders of mail that has one are looked up. The
+/// order is fixed for conversations: with the statistics of a store that was
+/// empty at the launch, SQLite read all labelled mail for each unread one. For
+/// messages it may start from the labels, which is faster when few have one.
 fn labels_sql(messages: bool) -> String {
     let (unread, counted) = if messages {
         (
@@ -75,8 +78,8 @@ fn labels_sql(messages: bool) -> String {
         (
             "threads t
              CROSS JOIN messages m ON m.thread_id = t.id
-             JOIN message_labels ml ON ml.message_id = m.id
-             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             CROSS JOIN message_labels ml ON ml.message_id = m.id
+             CROSS JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
              WHERE t.unread_count > 0",
             "DISTINCT t.id",
         )
@@ -251,11 +254,14 @@ impl<'db> Tally<'db> {
             .collect();
         let mut standard = HashSet::new();
         let roles = conn
-            .prepare(&format!(
-                "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
-                 WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
-                super::folders::ARCHIVED
-            ))?
+            .prepare(&with_ids(
+                conn,
+                format!(
+                    "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                     WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                    super::folders::ARCHIVED
+                ),
+            )?)?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -472,7 +478,7 @@ impl<'db> Tally<'db> {
 
 fn tally_conversations(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
     let starred = conn
-        .prepare(&starred_conversations_sql())?
+        .prepare(&with_ids(conn, starred_conversations_sql())?)?
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     let mut stmt = conn.prepare(CONVERSATION_ROWS_SQL)?;
@@ -602,6 +608,9 @@ pub fn mailbox_badge_counts(
     grouping: MailGrouping,
 ) -> Result<Vec<MailboxBadgeCounts>> {
     let messages = grouping == MailGrouping::Messages;
+    // All badges are of the same moment, also while mail is stored or a folder
+    // moves: the statements have the ids of the folders written in.
+    let conn = &conn.unchecked_transaction()?;
     let mut tally = Tally::new(conn, messages)?;
     if messages {
         tally_messages(conn, &mut tally)?;
@@ -609,7 +618,7 @@ pub fn mailbox_badge_counts(
         tally_conversations(conn, &mut tally)?;
     }
     tally.add_unrouted(conn)?;
-    tally.add_labels(conn, &labels_sql(messages))?;
+    tally.add_labels(conn, &with_ids(conn, labels_sql(messages))?)?;
 
     let mut drafts = conn.prepare(&drafts_sql(messages))?;
     for row in drafts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
@@ -619,7 +628,7 @@ pub fn mailbox_badge_counts(
         }
     }
 
-    let mut non_empty = conn.prepare(&non_empty_sql())?;
+    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql())?)?;
     let rows = non_empty.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -684,6 +693,23 @@ fn tab_unread(counts: &MailboxBadgeCounts, tab: &str) -> i64 {
 pub(super) mod tests {
     use super::*;
     use rusqlite::params;
+
+    #[test]
+    fn labels_are_counted_from_the_unread_conversations_after_a_first_sync() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        let sql = with_ids(&conn, labels_sql(false)).unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let look_up =
+            "SEARCH ml USING COVERING INDEX sqlite_autoindex_message_labels_1 (message_id=?)";
+        assert!(plan.iter().any(|step| step == look_up), "{plan:?}");
+    }
 
     #[test]
     fn the_app_icon_counts_what_notifications_cover() {

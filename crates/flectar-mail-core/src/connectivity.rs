@@ -19,6 +19,7 @@
 use crate::Core;
 use crate::db::repo;
 use crate::error::CoreError;
+use crate::events::CoreEvent;
 use crate::models::{CheckInterval, now_ms};
 use crate::net::slept;
 use crate::sync::engine::SyncCmd;
@@ -415,6 +416,7 @@ impl Core {
             // The proxy may be another one here, and kept connections dead.
             crate::net::proxy::system_changed();
         }
+        self.bus.emit(CoreEvent::NetworkBack);
         self.device_sync_network(returned);
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();

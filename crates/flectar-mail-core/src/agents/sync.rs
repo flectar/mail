@@ -141,6 +141,11 @@ impl SyncBaseline {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set(&self, account_id: i64, at: i64) {
+        self.since().insert(account_id, at);
+    }
+
     pub(crate) fn of(&self, account_id: i64) -> i64 {
         let since = self.since();
         since.get(&account_id).copied().unwrap_or(self.started_at)
@@ -578,7 +583,7 @@ mod tests {
         let ctx = core.sync_ctx();
         let told = async || core.agent_sync(1, vec![1]).await.unwrap().state;
         let ahead = now_ms() + 60 * MINUTE;
-        core.sync_baseline.since().insert(1, ahead);
+        core.sync_baseline.set(1, ahead);
         assert_eq!(told().await, AgentSyncState::CatchingUp);
         // One more outage leaves it to the next complete sync.
         engine::set_state(&ctx, 1, "offline").await;
