@@ -67,6 +67,7 @@ async fn paced_fixture(replies: Vec<(Response, Pace)>) -> Fixture<MockGraph> {
             .unwrap(),
         folders: None,
         rounds: HashMap::new(),
+        waited: None,
     };
     let events = ctx.bus.subscribe();
     Fixture {
