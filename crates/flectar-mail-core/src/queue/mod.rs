@@ -512,6 +512,18 @@ fn deletes(kind: &str) -> bool {
     matches!(kind, "delete_permanently" | "remove_transferred")
 }
 
+/// Whether `action`, which deletes a message for good, still does so now that
+/// the message is in the folder `id` with `role`. That is the folder it was
+/// deleted from, and Trash, or Junk for a message that was named: a whole
+/// conversation is deleted from Trash alone (#1793), which one that has waited
+/// since an earlier version may not know. What somebody took out of there
+/// since stays.
+fn still_deletes(action: &repo::actions::PendingAction, id: i64, role: Option<&str>) -> bool {
+    let named = action.payload["messageOnly"].as_bool() == Some(true);
+    (role == Some(roles::TRASH) || named && role == Some(roles::SPAM))
+        && action.payload["folderId"].as_i64() == Some(id)
+}
+
 /// Whether a message leaves its folder on the server with an action of this
 /// kind.
 fn takes_away(kind: &str) -> bool {
@@ -836,32 +848,31 @@ async fn execute_on_imap(
             let Some(row) = row else {
                 return Ok(());
             };
-            let (Some(folder_id), Some(uid)) = (row.folder_id, row.uid) else {
-                return Err(CoreError::Other(
-                    "message is waiting for its Trash UID".into(),
-                ));
-            };
-            let uid = u32::try_from(uid)
-                .ok()
-                .filter(|uid| *uid > 0)
-                .ok_or_else(|| CoreError::NotFound("valid Trash UID".into()))?;
             let folder = ctx
                 .db
-                .read(move |conn| repo::folders::get(conn, folder_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("Trash folder".into()))?;
-            if folder.account_id != config.id
-                || folder.role.as_deref() != Some(crate::models::roles::TRASH)
-            {
-                return Err(CoreError::NotFound("message is no longer in Trash".into()));
-            }
+                .read(move |conn| match row.folder_id {
+                    Some(folder_id) => repo::folders::get(conn, folder_id),
+                    None => Ok(None),
+                })
+                .await?;
+            let still = folder.filter(|folder| {
+                folder.account_id == config.id
+                    && still_deletes(action, folder.id, folder.role.as_deref())
+            });
+            // Either somebody took it out of there and sees where it is, or
+            // the folder is no longer Trash or Junk and the mail stays in it.
+            // Neither is told, as with JMAP.
+            let Some(folder) = still else {
+                return Ok(());
+            };
+            let uid = valid_uid(row.uid)
+                .ok_or_else(|| CoreError::Other("message is waiting for its UID".into()))?;
             let selected = imap::select(session, &folder.path).await?;
             match (folder.uidvalidity, selected.uid_validity) {
                 (Some(stored), Some(remote)) if stored == remote => {}
                 _ => {
                     return Err(CoreError::Imap(
-                        "Trash UIDVALIDITY changed or is unavailable; waiting for mailbox sync"
-                            .into(),
+                        "UIDVALIDITY changed or is unavailable; waiting for mailbox sync".into(),
                     ));
                 }
             }

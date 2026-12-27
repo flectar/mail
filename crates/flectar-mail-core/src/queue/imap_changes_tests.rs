@@ -13,6 +13,7 @@ const INBOX: i64 = 1;
 const ARCHIVE: i64 = 2;
 const TRASH: i64 = 3;
 const PROJECTS: i64 = 4;
+const JUNK: i64 = 5;
 
 /// The Message-ID of the message that had `uid` in the Inbox at first.
 fn name(uid: u32) -> String {
@@ -109,6 +110,38 @@ impl World {
             params: Some(params),
         };
         self.core.perform_action(args).await.unwrap().action_ids
+    }
+
+    /// An account whose Junk has all its mail, for a long time.
+    async fn with_junk(uids: impl IntoIterator<Item = u32>) -> Self {
+        let ways = Ways {
+            tells_uids: true,
+            ..Default::default()
+        };
+        let mut world = Self::new(uids, ways).await;
+        world.server.change(|mailboxes| {
+            mailboxes.insert("Junk".into(), (400, Vec::new()));
+        });
+        let junk = world.core.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                 VALUES (?1, 1, 'Junk', 'spam', 7)",
+                [JUNK],
+            )?;
+            Ok(())
+        });
+        junk.await.unwrap();
+        let all = world.mail.keys().copied().collect::<Vec<_>>();
+        world.perform(ActionKind::Spam, all.clone()).await;
+        world.run().await;
+        assert_eq!(world.mail_in("Junk"), all);
+        let long_ago = world.core.db.write(|conn| {
+            conn.execute("UPDATE messages SET folder_since = 1", [])?;
+            Ok(())
+        });
+        long_ago.await.unwrap();
+        world.server.commands();
+        world
     }
 
     async fn turn(&mut self) -> Result<ActionSliceResult> {
@@ -605,6 +638,98 @@ async fn mail_in_trash_is_deleted_at_once() {
     );
     assert_eq!(world.server.mailbox("Trash"), [marked]);
     assert!(world.here().await.is_empty());
+}
+
+/// Junk that empties itself of old mail does so on the server too, but for
+/// what somebody took out before the server heard of it.
+#[tokio::test]
+async fn old_mail_in_junk_is_deleted_on_the_server() {
+    let mut world = World::with_junk(1..=4).await;
+    world.core.set_folder_cleanup(0, 30).await.unwrap();
+    world.perform(ActionKind::NotSpam, 3..=3).await;
+    world.perform(ActionKind::Trash, 4..=4).await;
+    world.run().await;
+    let deleted = "UID EXPUNGE 400:401".to_owned();
+    assert!(world.server.commands().contains(&deleted));
+    assert!(world.mail_in("Junk").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [3]);
+    assert_eq!(world.mail_in("Trash"), [4]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(here.collect::<Vec<_>>(), [(3, INBOX), (4, TRASH)]);
+    let outcomes = world.outcomes().await;
+    let deletions = outcome("delete_permanently", "done", 4);
+    assert!(outcomes.contains(&deletions), "{outcomes:?}");
+}
+
+/// The same for a message whose turn comes by itself.
+#[tokio::test]
+async fn a_message_in_junk_is_deleted_by_itself() {
+    let mut world = World::with_junk(1..=2).await;
+    world.perform(ActionKind::DeletePermanently, 1..=1).await;
+    let ctx = world.core.sync_ctx();
+    let due = ctx
+        .db
+        .read(|conn| repo::actions::due_except_send(conn, 1, now_ms(), 10));
+    let due = due.await.unwrap();
+    assert_eq!(due.len(), 1);
+    let target = super::super::ActionTarget::Imap(&world.config, &mut world.session);
+    let mut turn = batch::Turn::begin(&ctx, &world.config);
+    turn.one_by_one(target, due).await.unwrap();
+    assert_eq!(world.mail_in("Junk"), [2]);
+    let here = world.here().await;
+    assert_eq!(here.keys().copied().collect::<Vec<_>>(), [2]);
+}
+
+/// Mail that somebody takes out of Trash before the server hears of its
+/// deletion is back where they put it, and nobody is told of a failure.
+#[tokio::test]
+async fn a_deletion_of_mail_taken_out_since_ends_quietly() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Trash, 1..=2).await;
+    world.run().await;
+    let mut events = world.core.bus.subscribe();
+    world.perform(ActionKind::DeletePermanently, 1..=2).await;
+    let to_inbox = ActionParams {
+        target_folder_id: Some(INBOX),
+        ..Default::default()
+    };
+    world.perform_with(ActionKind::Move, 2..=2, to_inbox).await;
+    world.run().await;
+    assert!(world.mail_in("Trash").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [2]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(here.collect::<Vec<_>>(), [(2, INBOX)]);
+    let deletions = outcome("delete_permanently", "done", 2);
+    assert!(world.outcomes().await.contains(&deletions));
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, crate::events::CoreEvent::ChangeFailed { .. }),
+            "{event:?}"
+        );
+    }
+}
+
+/// A deletion of a whole conversation can have waited since a version that
+/// queued one for its mail in Junk too (#1793).
+#[tokio::test]
+async fn a_conversation_deleted_before_an_update_keeps_its_mail_in_junk() {
+    let mut world = World::with_junk(1..=1).await;
+    let message = world.mail[&1];
+    let waiting = world.core.db.write(move |conn| {
+        let payload = serde_json::json!({"folderId": JUNK, "uid": 400});
+        let kind = "delete_permanently";
+        repo::actions::enqueue(conn, 1, kind, Some(message), None, &payload, None)
+    });
+    waiting.await.unwrap();
+    world.run().await;
+    assert_eq!(world.mail_in("Junk"), [1]);
+    assert_eq!(world.here().await[&1], (JUNK, Some(400)));
 }
 
 /// A server can be so slow that the turn is over while what it refused is
