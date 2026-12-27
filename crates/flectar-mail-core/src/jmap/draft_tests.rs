@@ -1576,6 +1576,43 @@ async fn a_draft_sent_elsewhere_as_a_new_email_asks_before_it_goes_out() {
     }
 }
 
+/// The server takes only one Email with a Message-ID, and has the message that
+/// went out. The draft goes up with one of its own then, and no send of it asks.
+#[tokio::test]
+async fn a_server_that_takes_one_email_per_message_gets_a_draft_sent_elsewhere() {
+    for synced in [true, false] {
+        let change = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1"), plans_draft("E2")],
+            places: draft_e1(),
+            changes: Some(change),
+            imported: Some(Arc::default()),
+            one_per_message: true,
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        put(&mock, "E1", Value::Null);
+        let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+        put(&mock, "E2", sent);
+        let saves = save(&ctx, draft).await;
+        if synced {
+            sync_again(&ctx, &config, &mock).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "done", "synced: {synced}");
+        let up = there(&mock);
+        assert_eq!(up.len(), 2, "synced: {synced}, {up:?}");
+        assert_eq!(here(&ctx).await, emails(&[&up[0], "E2"]), "{synced}");
+        let id = message_id_of(&ctx, draft).await;
+        assert_ne!(id.as_deref(), Some("plans@mail.example"), "{synced}");
+        let send = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, send).await.0, "done", "synced: {synced}");
+        mock.task.abort();
+    }
+}
+
 /// Another app files the message it sent as a new Email and deletes the draft,
 /// which is open here with nothing saved since. The sync deletes it here too, and
 /// whoever has it open still knows its Message-ID.
