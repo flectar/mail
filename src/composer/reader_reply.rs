@@ -176,26 +176,7 @@ pub(crate) fn answer(message: i64, step: ReplyStep) {
 /// Goes on with the reply to `message` in a composer, with the selection the
 /// field had: the open one, or else the saved draft `draft`.
 pub(crate) fn go_on(reader: ReaderKey, message: i64, draft: Option<i64>, selection: (i32, i32)) {
-    with_composers(|composers| {
-        if let Some(session) = composers.reply_to(message) {
-            session.show_whole(Some(selection));
-            session.bring_forward();
-            return;
-        }
-        let (Some(app), Some(core), Some(draft)) =
-            (composers.app.upgrade(), composers.core(), draft)
-        else {
-            return;
-        };
-        match composers.runtime.block_on(core.draft_row(draft)) {
-            Ok(Some(row)) => composers.open_draft(&app, &core, &row, reader),
-            // It was deleted, or sent, meanwhile.
-            Ok(None) => {}
-            Err(error) => {
-                crate::undo::tell(&app, UiMessage::detail("Could not open draft: {}", error));
-            }
-        }
-    });
+    with_composers(|composers| composers.go_on(reader, message, draft, Some(selection)));
 }
 
 /// No reader shows a message any more that a reply was written under, or none
@@ -234,6 +215,54 @@ impl Composers {
             };
             sessions.iter().find(answers).cloned()
         })
+    }
+
+    fn go_on(
+        self: &Rc<Self>,
+        reader: ReaderKey,
+        message: i64,
+        draft: Option<i64>,
+        selection: Option<(i32, i32)>,
+    ) {
+        if let Some(session) = self.reply_to(message) {
+            session.show_whole(selection);
+            session.bring_forward();
+            return;
+        }
+        let (Some(app), Some(core), Some(draft)) = (self.app.upgrade(), self.core(), draft) else {
+            return;
+        };
+        match self.runtime.block_on(core.draft_row(draft)) {
+            Ok(Some(row)) => self.open_draft(&app, &core, &row, reader),
+            // It was deleted, or sent, meanwhile.
+            Ok(None) => {}
+            Err(error) => {
+                crate::undo::tell(&app, UiMessage::detail("Could not open draft: {}", error));
+            }
+        }
+    }
+
+    /// Goes on with a draft of the conversation `reader` shows from another
+    /// message there: with the reply to that message, as the field under it
+    /// does, or else with `newest`, the conversation's newest draft.
+    pub(super) fn go_on_beside(
+        self: &Rc<Self>,
+        core: &CoreMailSource,
+        reader: ReaderKey,
+        newest: i64,
+    ) {
+        let Some(message) = crate::reader_host::shown_conversation_message(&self.state, reader)
+        else {
+            return;
+        };
+        let answers = self
+            .runtime
+            .block_on(core.draft_answering(message))
+            .inspect_err(|error| tracing::warn!(%error, "could not look for a draft of a reply"))
+            .ok()
+            .flatten();
+        let draft = answers.map_or(newest, |(draft, _)| draft);
+        self.go_on(reader, message, Some(draft), None);
     }
 
     fn under(&self, message: i64) -> Option<Rc<ComposeSession>> {
