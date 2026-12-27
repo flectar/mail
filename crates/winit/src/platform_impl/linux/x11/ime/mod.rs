@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use self::callbacks::*;
 use self::context::ImeContext;
 pub use self::context::ImeContextCreationError;
-use self::inner::{close_im, ImeInner};
+use self::inner::{close_im, ImeInner, ImeWish};
 use self::input_method::PotentialInputMethods;
 pub use self::spots::{ImeSpots, QuietSpot};
 use super::{ffi, util, XConnection, XError};
@@ -46,8 +46,6 @@ pub enum ImeRequest {
 
 #[derive(Debug)]
 pub(crate) enum ImeCreationError {
-    // Boxed to prevent large error type
-    OpenFailure(Box<PotentialInputMethods>),
     SetDestroyCallbackFailed(#[allow(dead_code)] XError),
 }
 
@@ -59,11 +57,14 @@ pub(crate) struct Ime {
 }
 
 impl Ime {
+    /// Returns `None` if the user has no input method. If it doesn't run yet, this waits for it.
     pub fn new(
         xconn: Arc<XConnection>,
         event_sender: ImeEventSender,
-    ) -> Result<Self, ImeCreationError> {
-        let potential_input_methods = PotentialInputMethods::new(&xconn);
+    ) -> Result<Option<Self>, ImeCreationError> {
+        let Some(potential_input_methods) = PotentialInputMethods::new(&xconn) else {
+            return Ok(None);
+        };
 
         let (mut inner, client_data) = {
             let mut inner = Box::new(ImeInner::new(xconn, potential_input_methods, event_sender));
@@ -78,16 +79,7 @@ impl Ime {
 
         let xconn = Arc::clone(&inner.xconn);
 
-        let input_method = inner.potential_input_methods.open_im(
-            &xconn,
-            Some(&|| {
-                let _ = unsafe { set_instantiate_callback(&xconn, client_data) };
-            }),
-        );
-
-        let is_fallback = input_method.is_fallback();
-        if let Some(input_method) = input_method.ok() {
-            inner.is_fallback = is_fallback;
+        if let Some(input_method) = inner.potential_input_methods.open_im(&xconn) {
             unsafe {
                 let result = set_destroy_callback(&xconn, input_method.im, &inner)
                     .map_err(ImeCreationError::SetDestroyCallbackFailed);
@@ -97,10 +89,13 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner })
+            inner.is_destroyed = false;
         } else {
-            Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
+            tracing::info!("No input method yet: {:?}", inner.potential_input_methods);
+            // This can already call back.
+            let _ = unsafe { set_instantiate_callback(&xconn, client_data) };
         }
+        Ok(Some(Ime { xconn, inner }))
     }
 
     pub fn is_destroyed(&self) -> bool {
@@ -140,6 +135,7 @@ impl Ime {
         };
 
         self.inner.contexts.insert(window, context);
+        self.inner.wishes.insert(window, ImeWish { allowed: with_ime, spot: None });
         Ok(!self.is_destroyed())
     }
 
@@ -155,6 +151,7 @@ impl Ime {
     }
 
     pub fn remove_context(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        self.inner.wishes.remove(&window);
         if let Some(Some(context)) = self.inner.contexts.remove(&window) {
             unsafe {
                 self.inner.destroy_ic_if_necessary(context.ic)?;
@@ -190,6 +187,9 @@ impl Ime {
     /// Takes only a spot that `ImeSpots` gave out, since this waits for the input method's reply.
     pub fn send_xim_spot(&mut self, spot: QuietSpot) {
         let (window, x, y) = spot.into_parts();
+        if let Some(wish) = self.inner.wishes.get_mut(&window) {
+            wish.spot = Some(ffi::XPoint { x: x as _, y: y as _ });
+        }
         if self.is_destroyed() {
             return;
         }
@@ -200,6 +200,9 @@ impl Ime {
 
     pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool) {
         if self.is_destroyed() {
+            // For the input method that comes.
+            self.inner.contexts.entry(window).or_insert(None);
+            self.inner.wishes.entry(window).or_default().allowed = allowed;
             return;
         }
 
