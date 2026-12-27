@@ -69,7 +69,8 @@ pub struct ElementData {
 
     pub mask_images: ThinVec<Option<ImageResourceData>>,
 
-    pub content_image: Option<ImageResourceData>,
+    /// The image that `content: url()` shows instead of what the element holds.
+    pub content_image: Option<Box<ImageResourceData>>,
 
     /// Parley text layout (elements with inline inner display mode only)
     pub inline_layout_data: Option<Box<TextLayout>>,

@@ -1330,7 +1330,7 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
             &style.get_background().background_image.0,
             &el.background_images,
         ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
-            || content_out_of_sync(el.content_image.as_ref())
+            || content_out_of_sync(el.content_image.as_deref())
     })
 }
 
