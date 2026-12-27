@@ -8,7 +8,9 @@ piece holds some of it. Next to each other, the same functions fill a quarter
 of the pieces, and most of the program stays on the disk. A launch finds them
 in the order it needs them, so that the disk reads on instead of jumping about.
 The app asks for those of a launch as soon as it runs (`src/launch_code.rs`).
-What only the other views use, such as the calendar, follows after mail.
+What nothing but a launch uses comes first, and leaves the app's memory at its
+first rest. What only the other views use, such as the calendar, follows after
+mail.
 
 The Linux packages link the app with this script:
 
@@ -37,6 +39,8 @@ leaves equal functions only one of their names:
     scripts/link-in-order.py --list $(ls -v launch.*) -- mail views > packaging/linux/used-functions.txt
 
 X11 and Wayland have code of their own, so pass on a launch and mail on each.
+What runs by itself counts as well: with mail, let the app rest for a while and
+let mail arrive. A function that only the launches show leaves the memory.
 
 A new list also changes what a start needs in memory, so update the usual
 `program_pages` in `packaging/linux/expected-memory.toml` with the figures from
@@ -60,8 +64,10 @@ import tempfile
 from pathlib import Path
 
 USED_FUNCTIONS = Path(__file__).resolve().parent.parent / "packaging/linux/used-functions.txt"
-# Functions of the app that the list has around those of a launch.
+# Functions of the app that the list has around those of a launch, and after
+# those that nothing else uses.
 START, END = "flectar_launch_code_start", "flectar_launch_code_end"
+ONLY_END = "flectar_launch_only_end"
 SHT_SYMTAB = 2
 SHT_LLVM_ADDRSIG = 0x6FFF4C03
 SHF_EXCLUDE = 0x80000000
@@ -88,8 +94,9 @@ def unnumbered(name):
     return re.sub(r"\d+", "", name) if "slint_generated" in name else name
 
 
-def functions(executable):
-    """The names in the symbol table of an executable that are functions."""
+def places(executable):
+    """The functions in the symbol table of an executable, as names and
+    addresses."""
     data = Path(executable).read_bytes()
     if data[:6] != b"\x7fELF\x02\x01":
         raise ValueError(f"{executable}: expected a little-endian 64-bit ELF file")
@@ -101,9 +108,14 @@ def functions(executable):
         if kind != SHT_SYMTAB:
             continue
         names = sections[link][1]
-        for name, info, _, section, _, length in struct.iter_unpack("<IBBHQQ", data[offset : offset + size]):
+        for name, info, _, section, address, length in struct.iter_unpack("<IBBHQQ", data[offset : offset + size]):
             if info & 15 == STT_FUNC and section and length:
-                yield data[names + name : data.index(0, names + name)].decode()
+                yield data[names + name : data.index(0, names + name)].decode(), address
+
+
+def functions(executable):
+    """The names in the symbol table of an executable that are functions."""
+    return (name for name, _ in places(executable))
 
 
 def in_order(names, used):
@@ -118,6 +130,20 @@ def in_order(names, used):
     gone = {unnumbered(name) for name in used if name not in known}
     front.update(dict.fromkeys(name for name in known if unnumbered(name) in gone))
     return [name for key in front for name in known[key]], found
+
+
+def without_shared(front, addresses):
+    """`front`, with those before ONLY_END whose code is also one's after it
+    moved behind it. LLD keeps equal functions once, at the first of their
+    places in the order, where the app would let go of what it still uses."""
+    if ONLY_END not in front:
+        return front
+    at = front.index(ONLY_END)
+    later = {address for name in front[at:] for address in addresses[name]}
+    only, shared = [], []
+    for name in front[:at]:
+        (only if later.isdisjoint(addresses[name]) else shared).append(name)
+    return [*only, ONLY_END, *shared, *front[at + 1 :]]
 
 
 def uleb128(number):
@@ -213,9 +239,12 @@ def link(arguments):
         if status:
             return status
         used = USED_FUNCTIONS.read_text().split()
-        front, found = in_order(functions(named), used)
+        addresses = {}
+        for name, address in places(named):
+            addresses.setdefault(name, set()).add(address)
+        front, found = in_order(addresses, used)
         named.unlink()
-        listing.write_text("\n".join(front))
+        listing.write_text("\n".join(without_shared(front, addresses)))
         count = f"this build has {found} of the {len(used)} listed functions"
         print(f"link-in-order: {count}", file=sys.stderr)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -267,6 +296,9 @@ if __name__ == "__main__":
         for names in launch, later:
             if not any(name.startswith("_R") for name in names):
                 sys.exit("link-in-order: --list LAUNCH... -- LATER..., all recorded with --demangle=no")
-        print("\n".join(dict.fromkeys([START, *launch, END, *later])))
+        still = set(later)
+        only = [name for name in launch if name not in still]
+        both = [name for name in launch if name in still]
+        print("\n".join(dict.fromkeys([START, *only, ONLY_END, *both, END, *later])))
     else:
         sys.exit(link(sys.argv[1:]))
