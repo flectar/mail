@@ -13,8 +13,8 @@ use flectar_mail::{
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
     MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
-    SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe,
-    WhenUi,
+    SidebarRow, SidebarRowKind, StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm,
+    Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -1791,11 +1791,18 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
         "Quarterly plan.pdf",
         "OpenPGP message",
     ];
+    let damage: fn(&App) -> Opened = |app| {
+        let damage = app.app.global::<StoreDamage>();
+        damage.set_store("mail".into());
+        damage.set_open(true);
+        Ok(())
+    };
     let forms = over.map(|name| {
         let form = FORMS.iter().find(|form| form.0 == name).unwrap();
         (form.0, form.1)
     });
-    for (name, open) in forms.into_iter().chain([("a question", ask)]) {
+    let others = [("a question", ask), ("the damaged database", damage)];
+    for (name, open) in forms.into_iter().chain(others) {
         app.app.set_active_view("contacts".into());
         app.settle();
         let search = app
@@ -1816,9 +1823,7 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
         assert_eq!(app.focused_label(), text, "once {name} is closed");
         composer.set_open(false);
         app.settle();
-        if name != "a question" {
-            assert!(app.focused() == page, "the page after {name}");
-        }
+        assert!(app.focused() == page, "the page after {name}");
         app.reset();
     }
 
@@ -1833,6 +1838,36 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
     composer.set_open(false);
     app.settle();
     assert!(app.focused() == field, "the form of the page has it again");
+    app.reset();
+    // Also a button of it, in the mail, whose list has keys of its own.
+    let label = FORMS.iter().find(|form| form.0 == "Create label").unwrap();
+    label.1(&app).unwrap();
+    app.settle();
+    app.tab_to("Cancel");
+    let button = app.focused();
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    composer.set_open(false);
+    app.settle();
+    assert!(app.focused() == button, "its button has it again");
+    app.key(Key::Escape);
+    app.reset();
+
+    // A minimized message that comes back up waits as well.
+    composer.set_to("".into());
+    app.compose();
+    composer.set_minimized(true);
+    app.settle();
+    app.app.global::<MovePickerUi>().set_open(true);
+    app.settle();
+    let field = app.focused();
+    assert_eq!(app.focused_form().as_deref(), Some("Move to"));
+    composer.set_minimized(false);
+    app.settle();
+    assert!(app.focused() == field, "the picker keeps the keyboard");
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.focused_label(), text);
     app.reset();
     // Settings is a page too.
     app.settings("General");

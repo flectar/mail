@@ -447,7 +447,8 @@ export component EmailComposer inherits Rectangle {
 
     // Back from the bottom of the window, the cursor returns to the text.
     public function focus-body() {
-        body-input.focus();
+        root.text-waits = root.covered;
+        if !root.covered { body-input.focus(); }
     }
 
     function request-close() {
@@ -637,14 +638,25 @@ export component EmailComposer inherits Rectangle {
     }
 
     private property <bool> focus-waits;
+    // The same for a message that came back up, which goes on in its text also
+    // without a recipient.
+    private property <bool> text-waits;
     // What lay over the message has given the focus back by then.
     Timer {
         interval: 0ms;
-        running: root.focus-waits && root.open && !root.covered;
-        triggered => { root.take-opening-focus(); }
+        running: (root.focus-waits || root.text-waits) && root.open && !root.covered;
+        triggered => {
+            if root.text-waits {
+                root.focus-waits = false;
+                root.focus-body();
+            } else {
+                root.take-opening-focus();
+            }
+        }
     }
 
     function take-opening-focus() {
+        root.text-waits = false;
         // What lies over the message keeps the keyboard until it closes.
         if root.covered {
             root.focus-waits = true;

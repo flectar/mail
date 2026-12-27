@@ -157,6 +157,30 @@ where
             left.len() as i32 - 1
         }
     });
+    let before_composer = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
+    let weak = window.as_weak();
+    forms.on_composer_opens({
+        let before_composer = before_composer.clone();
+        let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
+        move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if window.global::<crate::FormFocus>().get_composer_covers() {
+                return;
+            }
+            let item = focused(window.window());
+            let mut before = before_composer.borrow_mut();
+            before.clear();
+            before.extend(item.as_ref().map(|item| item.downgrade()));
+            // A form or a question can go away meanwhile, but what had the focus
+            // before it stays.
+            if opened.borrow().covers(item.as_ref()) {
+                before.extend(left.borrow().iter().rev().cloned());
+                before.push(opener.borrow().clone());
+            }
+        }
+    });
     let weak = window.as_weak();
     forms.on_question_closed(move |place, give_back| {
         // With it go those over it that closed without a word.
@@ -180,28 +204,6 @@ where
             let item = weak.upgrade().and_then(|window| focused(window.window()));
             if !opened.borrow().covers(item.as_ref()) {
                 opener.replace(item.map(|item| item.downgrade()).unwrap_or_default());
-            }
-        }
-    });
-    let before_composer = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
-    let weak = window.as_weak();
-    forms.on_composer_opens({
-        let before_composer = before_composer.clone();
-        let (opened, opener) = (opened.clone(), opener.clone());
-        move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            if window.global::<crate::FormFocus>().get_composer_covers() {
-                return;
-            }
-            let item = focused(window.window());
-            let mut before = before_composer.borrow_mut();
-            before.clear();
-            before.extend(item.as_ref().map(|item| item.downgrade()));
-            // A form can go away meanwhile, but what it was opened from stays.
-            if opened.borrow().covers(item.as_ref()) {
-                before.push(opener.borrow().clone());
             }
         }
     });
