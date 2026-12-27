@@ -1,6 +1,6 @@
 //! Which of a window's surfaces the next frame is drawn into, and what that one lacks. Slint keeps
-//! no picture of its own beside them: a surface that is drawn into again first gets what changed
-//! since from the one on screen.
+//! no picture of its own beside them: a surface that is drawn into again takes over what changed
+//! since from the one on screen, unless the frame draws there anyway.
 
 /// A rectangle in pixels: x, y, width, height.
 pub type Rect = [usize; 4];
@@ -115,15 +115,6 @@ pub fn damage(
             (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
         })
         .collect()
-}
-
-/// Copies `rects` from one surface to another. The strides are pixels in a row of each.
-pub fn copy(to: (&mut [u32], usize), from: (&[u32], usize), rects: &[Rect]) {
-    for &[x, y, w, h] in rects {
-        for row in y..y + h {
-            to.0[row * to.1 + x..][..w].copy_from_slice(&from.0[row * from.1 + x..][..w]);
-        }
-    }
 }
 
 /// Sets `bits` in every pixel of `rects`.

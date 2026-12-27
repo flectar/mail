@@ -4,7 +4,7 @@
 #[path = "../crates/i-slint-backend-winit/renderer/sw/kept_surfaces.rs"]
 mod kept_surfaces;
 
-use kept_surfaces::{KeptSurfaces, Rect, copy, damage, set_bits};
+use kept_surfaces::{KeptSurfaces, Rect, damage, set_bits};
 use std::{cell::RefCell, collections::HashSet};
 
 const WIDTH: usize = 64;
@@ -29,6 +29,16 @@ struct Surface {
     id: usize,
     pixels: Vec<u32>,
     volatile: bool,
+}
+
+/// Copies `rects` from one surface to another. The strides are pixels in a row
+/// of each.
+fn copy(to: (&mut [u32], usize), from: (&[u32], usize), rects: &[Rect]) {
+    for &[x, y, w, h] in rects {
+        for row in y..y + h {
+            to.0[row * to.1 + x..][..w].copy_from_slice(&from.0[row * from.1 + x..][..w]);
+        }
+    }
 }
 
 fn whole_rows(pixels: &[u32], stride: usize) -> Vec<u32> {

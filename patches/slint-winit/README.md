@@ -498,6 +498,10 @@ Arm processor has, and the pixels are the same.
 frame's pixels, which patch 0045 of `patches/softbuffer` adds. The compositor is
 told only of what the frame changes.
 
+`0053-macos-take-over-what-the-last-frame-drew.patch` does the same with the
+surfaces of patch 0042, which got all they lacked before Slint drew over a part
+of it.
+
 `0034-no-raw-mouse-and-keyboard-reports.patch` tells winit that nobody reads raw
 reports of the mouse and the keyboard. Slint only passes them on to a custom
 application handler, which can still ask for them. They woke the application for
