@@ -101,6 +101,7 @@ mod mail;
 mod mail_drop_tests;
 mod mail_groups;
 mod mail_limits;
+mod mail_list_model;
 mod mail_navigation;
 mod mail_render_projection;
 mod mail_rules;
@@ -294,13 +295,13 @@ use flectar_mail_core::tasks::SpawnTask as _;
 #[cfg(test)]
 use mail::fixture_messages;
 use mail::{
-    ComposeMessage, ComposeSource, CoreMailSource, MailCursor, MailMessage, MailMetadata,
-    MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
+    ComposeMessage, ComposeSource, CoreMailSource, MailContent, MailCursor, MailMessage,
+    MailMetadata, MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
-    MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
-    same_mail_list_entry, server_only_entry,
+    MailGroupState, earlier_entry, mail_group_key, project_mail_list, server_only_entry,
 };
+use mail_list_model::{ListRow, MailListModel, RowLook};
 use mail_render_projection::*;
 use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
@@ -731,11 +732,11 @@ struct InboxState {
     /// The messages open in the conversation, and the renderers of the ones
     /// kept open beside the active message in `email_renderer` (#435).
     kept: kept_messages::KeptMessages,
-    labels: Vec<Label>,
+    labels: Rc<Vec<Label>>,
     /// What the reader's label picker searches for, so that a refresh of the
     /// list leaves it the labels it found.
     label_search: String,
-    mail_list_entries: Rc<VecModel<MailListEntry>>,
+    mail_list_entries: Rc<MailListModel>,
     mail_groups: MailGroupState,
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
@@ -807,7 +808,7 @@ struct InboxState {
     rendered_from: Option<(Scope, bool, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
-    favicon_icons: HashMap<String, FaviconImages>,
+    favicon_icons: Rc<HashMap<String, FaviconImages>>,
     favicon_pending: HashSet<String>,
     favicon_missing: HashSet<String>,
     favicon_retry: HashMap<String, FaviconRetry>,
@@ -1835,9 +1836,9 @@ impl InboxState {
             conversation_selected_index: 0,
             conversation_rows: Rc::new(VecModel::default()),
             kept: kept_messages::KeptMessages::default(),
-            labels: Vec::new(),
+            labels: Rc::default(),
             label_search: String::new(),
-            mail_list_entries: Rc::new(VecModel::default()),
+            mail_list_entries: Rc::default(),
             mail_groups: MailGroupState::default(),
             scope: Scope::UNIFIED_INBOX,
             query: String::new(),
@@ -1858,7 +1859,7 @@ impl InboxState {
             rendered_from: None,
             preview_closed: false,
             favicon_loader,
-            favicon_icons: HashMap::new(),
+            favicon_icons: Rc::default(),
             favicon_pending: HashSet::new(),
             favicon_missing: HashSet::new(),
             favicon_retry: HashMap::new(),
@@ -2706,7 +2707,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         look::material::show(&app, schemes);
     }
     app.global::<MailListNavigation>()
-        .on_target(mail_navigation::target);
+        .on_target(mail_list_model::navigation_target);
     let sidebar = app.global::<SidebarNavigation>();
     sidebar.on_target(sidebar_navigation::target);
     sidebar.on_index(sidebar_navigation::index);
@@ -6062,7 +6063,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.favicon_retry.remove(&update.domain);
                     let state = &mut *state;
                     insert_bounded_favicon_result(
-                        &mut state.favicon_icons,
+                        Rc::make_mut(&mut state.favicon_icons),
                         &mut state.favicon_missing,
                         update.domain,
                         icons,
@@ -6129,7 +6130,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 if state.favicon_pixel_sides != (0, 0) && state.favicon_pixel_sides != pixel_sides {
                     state.favicon_pixel_sides = pixel_sides;
                     state.favicon_generation = state.favicon_generation.wrapping_add(1);
-                    state.favicon_icons.clear();
+                    state.favicon_icons = Rc::default();
                     state.favicon_pending.clear();
                     state.favicon_missing.clear();
                     changed = true;
@@ -6386,7 +6387,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             }
                             state.messages = page.messages;
                             state.list_order = page.order;
-                            state.labels = page.labels;
+                            state.labels = Rc::new(page.labels);
                             state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
@@ -6398,7 +6399,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         } else {
                             state.using_core = true;
                             state.messages.clear();
-                            state.labels.clear();
+                            state.labels = Rc::default();
                             state.mailboxes.clear();
                             state.unified_mailboxes.clear();
                             state.inbox_count = 0;
@@ -7110,7 +7111,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.messages = page.messages;
                         state.new_list = true;
                         state.list_order = page.order;
-                        state.labels = page.labels;
+                        state.labels = Rc::new(page.labels);
                         state.next_cursor = page.next_cursor;
                     }
                     current && has_page
@@ -7827,7 +7828,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
             state.kept.open.reset_images();
-            state.favicon_icons.clear();
+            state.favicon_icons = Rc::default();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
             state.favicon_retry.clear();
@@ -8136,14 +8137,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let entries = Rc::clone(&state_for_range.borrow().mail_list_entries);
-        let range = mail_navigation::range(&*entries, anchor, target);
+        let ids = state_for_range.borrow().mail_list_entries.ids();
+        let range = mail_navigation::range(&ids, anchor, target);
         if range.is_empty() {
             return;
         }
         let range = range.into_iter().collect::<HashSet<_>>();
         let reached = if previous >= 0 {
-            mail_navigation::range(&*entries, anchor, previous)
+            mail_navigation::range(&ids, anchor, previous)
         } else {
             Vec::new()
         };
@@ -8173,8 +8174,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let header_exists = state_for_mail_group
             .borrow()
             .mail_list_entries
-            .iter()
-            .any(|entry| entry.is_header && entry.group_key.as_str() == key);
+            .has_section(&key);
         if !header_exists {
             return;
         }
@@ -8429,7 +8429,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let shown = {
                 let mut state = state_for_delete_label.borrow_mut();
                 // Tabs on the label now reopen at the inbox.
-                state.labels.retain(|label| label.id != label_id);
+                Rc::make_mut(&mut state.labels).retain(|label| label.id != label_id);
                 state.scope.label_id() == Some(label_id)
             };
             if shown {

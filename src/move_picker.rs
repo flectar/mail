@@ -1325,16 +1325,18 @@ mod tests {
         keep_for_drafts(&mut filed, &[1], false);
         assert!(filed.iter().any(elsewhere));
 
-        let row = |label: &str| MailMessage {
-            label: label.into(),
-            ..MailMessage::default()
+        let row = |label: &str| {
+            MailMessage::from(MailContent {
+                label: label.into(),
+                ..Default::default()
+            })
         };
         assert!(are_drafts(&[row("DRAFT"), row("DRAFT")]));
         // A conversation of nothing else, in another list than Drafts.
-        let alone = MailMessage {
+        let alone = MailMessage::from(MailContent {
             rights: RowRights::ALL.for_drafts(false),
-            ..row("MAIL")
-        };
+            ..(*row("MAIL")).clone()
+        });
         assert!(are_drafts(&[alone]));
         assert!(!are_drafts(&[row("DRAFT"), row("MAIL")]));
         assert!(!are_drafts(&[]));

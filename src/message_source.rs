@@ -150,7 +150,7 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     let (Some((row, target)), Some(core)) = (selected, core) else {
         return;
     };
-    let (selected_id, subject) = (row.id, row.subject);
+    let (selected_id, subject) = (row.id, row.subject.clone());
     let asked = source(key).asked.wrapping_add(1);
     SOURCES.with(|sources| {
         sources.set(

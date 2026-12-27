@@ -1,9 +1,10 @@
 //! Date sections for the virtualized mailbox list.
 
-use crate::{EmailRow, MailListEntry, mail::MailMessage, mail_view_model::same_email_row};
-use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
+use crate::{EmailRow, MailListEntry, mail::MailMessage, mail_list_model::ListRow};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
-use std::collections::{HashMap, HashSet};
+use slint::SharedString;
+use std::collections::HashSet;
 
 /// The closed date sections. A section opens and closes at once: its rows
 /// join or leave the list in one change, so the list only ever builds the
@@ -78,6 +79,34 @@ fn date_group(timestamp_ms: i64, now: DateTime<Local>, first_weekday: Weekday) -
     DateGroup { key, kind }
 }
 
+/// When the sections of recent mail start, in ms since the epoch: today's,
+/// yesterday's, those of this week, last week and this month. A message is in
+/// the first of them that started by its time.
+fn section_starts(now: DateTime<Local>, first_weekday: Weekday) -> [i64; 5] {
+    let today = now.date_naive();
+    let this_week = crate::calendar::start_of_week(today, first_weekday);
+    [
+        today,
+        today - Duration::days(1),
+        this_week,
+        this_week - Duration::days(7),
+        today.with_day(1).unwrap_or(today),
+    ]
+    .map(|day| day_start(&Local, day))
+}
+
+/// The first moment of `day`. Where the clocks go forward at midnight, that
+/// is later than midnight, which the day doesn't have.
+fn day_start(zone: &impl TimeZone, day: NaiveDate) -> i64 {
+    let midnight = day.and_time(NaiveTime::MIN);
+    (0..48 * 60)
+        .find_map(|minutes| {
+            zone.from_local_datetime(&(midnight + Duration::minutes(minutes)))
+                .earliest()
+        })
+        .map_or(i64::MAX, |start| start.timestamp_millis())
+}
+
 pub(super) fn mail_group_key(
     timestamp_ms: i64,
     now: DateTime<Local>,
@@ -91,56 +120,52 @@ pub(super) fn mail_group_key(
 /// oldest first they begin with the older mail and end with today's.
 pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
-    rows: &[EmailRow],
     groups: &MailGroupState,
     group_by_date: bool,
     order: ListOrder,
     now: DateTime<Local>,
     first_weekday: Weekday,
-) -> Vec<MailListEntry> {
-    debug_assert_eq!(messages.len(), rows.len());
+) -> Vec<ListRow> {
+    let messages = messages
+        .iter()
+        .map(<M as std::borrow::Borrow<MailMessage>>::borrow);
+    let mut entries = Vec::with_capacity(messages.len());
+    let mut display_index = 0;
     if !group_by_date {
-        return rows
-            .iter()
-            .enumerate()
-            .map(|(index, email)| message_entry(email, index, ""))
-            .collect();
+        push_flat(&mut entries, &mut display_index, messages.collect());
+        return entries;
     }
 
     // Keep source order within each section. A late sync can briefly deliver
-    // rows out of date order, so gather by key and sort the sections by the
-    // message nearest the list's start before flattening.
-    let mut ordered = Vec::<(DateGroup, i64, Vec<&EmailRow>)>::new();
-    let mut group_indices = HashMap::<String, usize>::new();
+    // rows out of date order, so gather by section and sort the sections by
+    // the message nearest the list's start before flattening. Only the recent
+    // sections are accordions. Older and undated mail stays visible as one
+    // flat run, regardless of collapse state.
+    let starts = section_starts(now, first_weekday);
+    let mut sections = starts.map(|_| None::<(DateGroup, i64, Vec<&MailMessage>)>);
     let mut older_rows = Vec::new();
-    for (message, row) in messages.iter().zip(rows) {
-        let message = std::borrow::Borrow::borrow(message);
-        let group = date_group(message.date_ms, now, first_weekday);
-        // Only recent calendar sections are accordions. Older and undated
-        // mail stays visible as one flat run, regardless of collapse state.
-        if matches!(group.kind, "last-month" | "month" | "unknown") {
-            older_rows.push(row);
+    for message in messages {
+        let Some(section) = starts.iter().position(|start| message.date_ms >= *start) else {
+            older_rows.push(message);
             continue;
-        }
-        if let Some(&index) = group_indices.get(&group.key) {
-            let (_, first, group_rows) = &mut ordered[index];
-            *first = match order {
-                ListOrder::NewestFirst => (*first).max(message.date_ms),
-                ListOrder::OldestFirst => (*first).min(message.date_ms),
-            };
-            group_rows.push(row);
-        } else {
-            group_indices.insert(group.key.clone(), ordered.len());
-            ordered.push((group, message.date_ms, vec![row]));
-        }
+        };
+        let (_, first, group_rows) = sections[section].get_or_insert_with(|| {
+            let group = date_group(message.date_ms, now, first_weekday);
+            (group, message.date_ms, Vec::new())
+        });
+        *first = match order {
+            ListOrder::NewestFirst => (*first).max(message.date_ms),
+            ListOrder::OldestFirst => (*first).min(message.date_ms),
+        };
+        group_rows.push(message);
     }
+    let mut ordered = sections.into_iter().flatten().collect::<Vec<_>>();
     match order {
         ListOrder::NewestFirst => ordered.sort_by_key(|(_, first, _)| std::cmp::Reverse(*first)),
         ListOrder::OldestFirst => ordered.sort_by_key(|(_, first, _)| *first),
     }
 
-    let mut entries = Vec::with_capacity(rows.len() + ordered.len());
-    let mut display_index = 0;
+    entries.reserve(ordered.len());
     // The older mail is at the list's old end, its start when oldest first.
     if order == ListOrder::OldestFirst {
         push_flat(
@@ -151,21 +176,23 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     }
     for (group, _, group_rows) in ordered {
         let collapsed = groups.collapsed.contains(&group.key);
-        entries.push(MailListEntry {
+        let group_key = SharedString::from(group.key);
+        entries.push(ListRow::Header(Box::new(MailListEntry {
             is_header: true,
-            group_key: group.key.clone().into(),
+            group_key: group_key.clone(),
             group_kind: group.kind.into(),
             group_count: i32::try_from(group_rows.len()).unwrap_or(i32::MAX),
             expanded: !collapsed,
+            parted: false,
             email_index: -1,
             email: EmailRow::default(),
-        });
+        })));
         if collapsed {
             display_index += group_rows.len();
             continue;
         }
-        for row in group_rows {
-            entries.push(message_entry(row, display_index, &group.key));
+        for message in group_rows {
+            entries.push(message_row(message, display_index, &group_key));
             display_index += 1;
         }
     }
@@ -174,96 +201,87 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
 }
 
 /// Rows without a section, which stay shown whatever is collapsed.
-fn push_flat(entries: &mut Vec<MailListEntry>, display_index: &mut usize, rows: Vec<&EmailRow>) {
-    for row in rows {
-        entries.push(message_entry(row, *display_index, ""));
+fn push_flat(entries: &mut Vec<ListRow>, display_index: &mut usize, rows: Vec<&MailMessage>) {
+    for message in rows {
+        entries.push(message_row(message, *display_index, &SharedString::new()));
         *display_index += 1;
     }
 }
 
 /// Starts a list opened further down, offering the rows before. It is a
 /// header, which keyboard navigation passes over.
-pub(super) fn earlier_entry() -> MailListEntry {
-    MailListEntry {
+pub(super) fn earlier_entry() -> ListRow {
+    ListRow::Header(Box::new(MailListEntry {
         is_header: true,
         group_key: "earlier".into(),
         group_kind: "earlier".into(),
         group_count: 0,
         expanded: false,
+        parted: false,
         email_index: -1,
         email: EmailRow::default(),
-    }
+    }))
 }
 
 /// Ends a list whose older unread mail is only on the server, or starts one
 /// shown oldest first, saying how much. It is a header, which keyboard
 /// navigation passes over.
-pub(super) fn server_only_entry(count: u32) -> MailListEntry {
-    MailListEntry {
+pub(super) fn server_only_entry(count: u32) -> ListRow {
+    ListRow::Header(Box::new(MailListEntry {
         is_header: true,
         group_key: "server-only".into(),
         group_kind: "server-only".into(),
         group_count: i32::try_from(count).unwrap_or(i32::MAX),
         expanded: false,
+        parted: false,
         email_index: -1,
         email: EmailRow::default(),
-    }
+    }))
 }
 
 /// Ends a list of search results whose rows are all here: the search of the
 /// servers past them. It is a header, which keyboard navigation passes over.
-pub(super) fn server_search_entry() -> MailListEntry {
-    MailListEntry {
+pub(super) fn server_search_entry() -> ListRow {
+    ListRow::Header(Box::new(MailListEntry {
         is_header: true,
         group_key: "server-search".into(),
         group_kind: "server-search".into(),
         group_count: 0,
         expanded: false,
+        parted: false,
         email_index: -1,
         email: EmailRow::default(),
-    }
+    }))
 }
 
-fn message_entry(row: &EmailRow, index: usize, group_key: &str) -> MailListEntry {
-    MailListEntry {
-        is_header: false,
-        group_key: group_key.into(),
-        group_kind: "".into(),
-        group_count: 0,
-        expanded: false,
-        email_index: i32::try_from(index).unwrap_or(i32::MAX),
-        email: row.clone(),
-    }
-}
-
-pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool {
-    a.is_header == b.is_header
-        && a.group_key == b.group_key
-        && a.group_kind == b.group_kind
-        && a.group_count == b.group_count
-        && a.expanded == b.expanded
-        && a.email_index == b.email_index
-        && (a.is_header || same_email_row(&a.email, &b.email))
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) enum MailListEntryKey {
-    Section(slint::SharedString),
-    Message(i32),
-}
-
-pub(super) fn mail_list_entry_key(entry: &MailListEntry) -> MailListEntryKey {
-    if entry.is_header {
-        MailListEntryKey::Section(entry.group_key.clone())
-    } else {
-        MailListEntryKey::Message(entry.email.id)
+fn message_row(message: &MailMessage, index: usize, group_key: &SharedString) -> ListRow {
+    ListRow::Message {
+        message: message.clone(),
+        group_key: group_key.clone(),
+        index: i32::try_from(index).unwrap_or(i32::MAX),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone};
+    use crate::mail_list_model::MailListModel;
+    use slint::Model;
+
+    fn project_mail_list(
+        messages: &[MailMessage],
+        groups: &MailGroupState,
+        group_by_date: bool,
+        order: ListOrder,
+        now: DateTime<Local>,
+        first_weekday: Weekday,
+    ) -> Vec<MailListEntry> {
+        let rows =
+            super::project_mail_list(messages, groups, group_by_date, order, now, first_weekday);
+        let model = MailListModel::default();
+        model.show(rows, Default::default());
+        model.iter().collect()
+    }
 
     fn local_day(year: i32, month: u32, day: u32) -> DateTime<Local> {
         let naive = NaiveDate::from_ymd_opt(year, month, day)
@@ -302,6 +320,91 @@ mod tests {
     }
 
     #[test]
+    fn the_sections_start_where_their_messages_do() {
+        let kinds = ["today", "yesterday", "this-week", "last-week", "this-month"];
+        // A Monday that is the first of its month, a day in the middle of
+        // one, a year's first days, and the days the clocks change here.
+        for (year, month, day) in [
+            (2026, 6, 1),
+            (2026, 9, 30),
+            (2026, 1, 1),
+            (2026, 1, 5),
+            (2026, 3, 29),
+            (2026, 10, 25),
+        ] {
+            let now = local_day(year, month, day);
+            for first_weekday in [Weekday::Mon, Weekday::Sun, Weekday::Sat] {
+                let starts = section_starts(now, first_weekday);
+                for hours in -24..24 * 45 {
+                    let time = (now - Duration::hours(hours)).timestamp_millis();
+                    let section = starts.iter().position(|start| time >= *start);
+                    let kind = date_group(time, now, first_weekday).kind;
+                    assert_eq!(
+                        section.map(|section| kinds[section]),
+                        kinds.contains(&kind).then_some(kind),
+                        "{hours} hours before {now}, weeks from {first_weekday}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Two hours behind UTC, one from the clock change of 2026-03-29 at
+    /// midnight on.
+    #[derive(Clone, Copy, Debug)]
+    struct NoMidnight;
+    impl TimeZone for NoMidnight {
+        type Offset = chrono::FixedOffset;
+
+        fn from_offset(_: &Self::Offset) -> Self {
+            Self
+        }
+        fn offset_from_local_date(&self, _: &NaiveDate) -> chrono::LocalResult<Self::Offset> {
+            unreachable!()
+        }
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<Self::Offset> {
+            let change = NaiveDate::from_ymd_opt(2026, 3, 29)
+                .unwrap()
+                .and_time(NaiveTime::MIN);
+            let hours = if *local < change {
+                2
+            } else if *local < change + Duration::hours(1) {
+                return chrono::LocalResult::None;
+            } else {
+                1
+            };
+            chrono::LocalResult::Single(chrono::FixedOffset::west_opt(hours * 3600).unwrap())
+        }
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> Self::Offset {
+            unreachable!()
+        }
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
+            let change = NaiveDate::from_ymd_opt(2026, 3, 29)
+                .unwrap()
+                .and_hms_opt(2, 0, 0)
+                .unwrap();
+            let hours = if *utc < change { 2 } else { 1 };
+            chrono::FixedOffset::west_opt(hours * 3600).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_starts_when_the_clocks_have_changed() {
+        let start = |day| {
+            let day = NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
+            DateTime::<Utc>::from_timestamp_millis(day_start(&NoMidnight, day))
+                .unwrap()
+                .to_rfc3339()
+        };
+        assert_eq!(start(28), "2026-03-28T02:00:00+00:00");
+        assert_eq!(start(29), "2026-03-29T02:00:00+00:00");
+        assert_eq!(start(30), "2026-03-30T01:00:00+00:00");
+    }
+
+    #[test]
     fn collapsed_sections_keep_headers_and_other_messages_in_order() {
         let now = local_day(2026, 1, 5);
         let mut messages = crate::mail::fixture_messages();
@@ -309,16 +412,11 @@ mod tests {
         messages[0].date_ms = now.timestamp_millis();
         messages[1].date_ms = now.timestamp_millis();
         messages[2].date_ms = local_day(2025, 12, 30).timestamp_millis();
-        let rows = messages
-            .iter()
-            .map(|message| EmailRow { id: message.id, ..Default::default() })
-            .collect::<Vec<_>>();
         let today_key = mail_group_key(messages[0].date_ms, now, Weekday::Mon);
         let mut groups = MailGroupState::default();
 
         let expanded = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -335,7 +433,6 @@ mod tests {
         assert!(!groups.toggle(&today_key));
         let closed = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -351,7 +448,6 @@ mod tests {
         assert!(groups.toggle(&today_key));
         let reopened = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -359,18 +455,18 @@ mod tests {
             Weekday::Mon,
         );
         assert_eq!(reopened.len(), expanded.len());
-        assert!(
-            reopened
+        let shown = |entries: &[MailListEntry]| {
+            entries
                 .iter()
-                .zip(&expanded)
-                .all(|(a, b)| same_mail_list_entry(a, b))
-        );
+                .map(|entry| (entry.email.id, entry.email_index, entry.expanded))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&reopened), shown(&expanded));
 
         groups.toggle(&today_key);
         groups.reveal(&today_key);
         let revealed = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -380,11 +476,13 @@ mod tests {
         assert_eq!(revealed.len(), 5);
         assert!(revealed[0].expanded);
 
-        let reordered_messages = vec![messages[2].clone(), messages[0].clone(), messages[1].clone()];
-        let reordered_rows = vec![rows[2].clone(), rows[0].clone(), rows[1].clone()];
+        let reordered_messages = vec![
+            messages[2].clone(),
+            messages[0].clone(),
+            messages[1].clone(),
+        ];
         let reordered = project_mail_list(
             &reordered_messages,
-            &reordered_rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -404,13 +502,8 @@ mod tests {
         messages.truncate(2);
         let mut groups = MailGroupState::default();
         groups.toggle(&mail_group_key(messages[0].date_ms, now, Weekday::Mon));
-        let rows = messages
-            .iter()
-            .map(|message| EmailRow { id: message.id, ..Default::default() })
-            .collect::<Vec<_>>();
         let entries = project_mail_list(
             &messages,
-            &rows,
             &groups,
             false,
             ListOrder::NewestFirst,
@@ -439,16 +532,8 @@ mod tests {
             message.id = index as i32;
             message.date_ms = date.timestamp_millis();
         }
-        let rows = messages
-            .iter()
-            .map(|message| EmailRow {
-                id: message.id,
-                ..Default::default()
-            })
-            .collect::<Vec<_>>();
         let entries = project_mail_list(
             &messages,
-            &rows,
             &MailGroupState::default(),
             true,
             ListOrder::OldestFirst,
@@ -506,16 +591,8 @@ mod tests {
             let key = mail_group_key(date, now, Weekday::Mon);
             groups.toggle(&key);
         }
-        let rows = messages
-            .iter()
-            .map(|message| EmailRow {
-                id: message.id,
-                ..Default::default()
-            })
-            .collect::<Vec<_>>();
         let entries = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,
@@ -538,7 +615,6 @@ mod tests {
         groups.clear();
         let expanded = project_mail_list(
             &messages,
-            &rows,
             &groups,
             true,
             ListOrder::NewestFirst,

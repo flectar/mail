@@ -1491,7 +1491,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     plain_text_view::switch_shown(&main);
     let receipts = app.global::<ReadReceipts>();
     receipts.set_policy("ask".into());
-    let asks = MailMessage {
+    let asks = MailMessage::from(MailContent {
         id: 2,
         html_part: true,
         receipt: Some(Box::new(mail::ReceiptAsk {
@@ -1502,7 +1502,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             },
         })),
         ..Default::default()
-    };
+    });
     read_receipts::project(&main, &asks);
     assert!(receipts.get_available());
     receipts.invoke_ignore();
@@ -3232,7 +3232,7 @@ fn a_window_keeps_its_row_until_the_list_changes() {
     let row = list(&inbox, Scope::UNIFIED_INBOX);
     inbox.app.global::<ReaderWindows>().invoke_open(row.id);
     reader_window::load_now(1, &inbox.runtime);
-    let labels = || reader_window::row(1).unwrap().labels;
+    let labels = || reader_window::row(1).unwrap().labels.clone();
     for listed in &mut inbox.state.borrow_mut().messages {
         listed.labels = vec![7];
     }
@@ -3490,7 +3490,7 @@ fn the_reply_to_line_knows_the_accounts_own_addresses() {
 
     // A message from and to one's own address, whose replies go elsewhere.
     let forged = open_message(&inbox, 3, own, own, Some("collect@elsewhere.test"), None);
-    let line = forged.reply_to_line.expect("a Reply-To line");
+    let line = forged.reply_to_line.as_ref().expect("a Reply-To line");
     assert!(line.warning);
     assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
 
@@ -3544,7 +3544,7 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
         None,
         Some(original.to_string_lossy().into_owned()),
     );
-    let line = message.reply_to_line.expect("a Reply-To line");
+    let line = message.reply_to_line.as_ref().expect("a Reply-To line");
     assert!(line.warning);
     assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
     assert_eq!(message.reply_to_people[0].name.as_deref(), Some("Desk"));
@@ -3553,7 +3553,7 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
     // though the original is gone.
     std::fs::remove_file(&original).unwrap();
     let again = load_message(&inbox, 3);
-    assert_eq!(again.reply_to_line, Some(line));
+    assert_eq!(again.reply_to_line.as_ref(), Some(line));
     assert_eq!(again.reply_to_people, message.reply_to_people);
 
     // Without a kept original there is nothing to read.
@@ -3723,10 +3723,8 @@ fn a_hidden_window_brings_a_reply_back_as_it_showed() {
         .messages
         .remove(0);
     assert!(found.repeated_end.html.is_some());
-    let whole = MailMessage {
-        repeated_end: RepeatedEnd::default(),
-        ..found.clone()
-    };
+    let mut whole = found.clone();
+    whole.repeated_end = RepeatedEnd::default();
     let reader = ReaderRef::main(app);
     let renderer = Rc::clone(&state.borrow().email_renderer);
     let folds = |message: &MailMessage| {
@@ -3845,10 +3843,12 @@ fn a_message_loaded_while_hidden_shows_whole_when_the_window_returns() {
 fn a_hidden_window_comes_back_to_the_draft_there_is_then() {
     let inbox = inbox();
     let (app, state) = (&inbox.app, &inbox.state);
-    let message = |id: i32, label: &str| MailMessage {
-        id,
-        label: label.into(),
-        ..MailMessage::default()
+    let message = |id: i32, label: &str| {
+        MailMessage::from(MailContent {
+            id,
+            label: label.into(),
+            ..MailContent::default()
+        })
     };
     app.set_active_view("mail".into());
     app.invoke_release_view();
