@@ -20407,7 +20407,8 @@ struct Applied {
     /// The messages it left as they were, because a folder they are in, or
     /// were to go to, doesn't allow it.
     refused: Vec<i64>,
-    /// The folder a move was made from has none of the conversation any more.
+    /// The folder a move or a copy was made from has none of the conversation
+    /// any more.
     gone: bool,
 }
 
@@ -20514,6 +20515,20 @@ fn listed_folders(conn: &rusqlite::Connection, opened: i64) -> Result<HashSet<i6
     }
 }
 
+/// The folders whose mail the open list shows, that of folder `opened`, or
+/// none in a list of no folder, and whether it is the Inbox.
+fn open_list(
+    conn: &rusqlite::Connection,
+    opened: Option<i64>,
+) -> Result<(Option<HashSet<i64>>, bool)> {
+    let Some(opened) = opened else {
+        return Ok((None, false));
+    };
+    let is_inbox = repo::folders::get(conn, opened)?
+        .is_some_and(|folder| folder.role.as_deref() == Some(roles::INBOX));
+    Ok((Some(listed_folders(conn, opened)?), is_inbox))
+}
+
 /// The messages of the conversation that are in one of `folders`.
 fn mail_in(
     conn: &rusqlite::Connection,
@@ -20533,11 +20548,11 @@ fn mail_in(
     Ok(found)
 }
 
-/// The mail that a move of the whole conversation takes: what the folders
-/// `listed` of the open list have of it, or without any what [`filed_mail`]
-/// counts. The Inbox also lists a conversation for a reply that is overdue,
-/// wherever its mail is, so out of there (`from_inbox`) it takes that mail
-/// too when nothing is in the Inbox.
+/// The mail that a move or a copy of the whole conversation takes: what the
+/// folders `listed` of the open list have of it, or without any what
+/// [`filed_mail`] counts. The Inbox also lists a conversation for a reply that
+/// is overdue, wherever its mail is, so out of there (`from_inbox`) it takes
+/// that mail too when nothing is in the Inbox.
 fn mail_to_move(
     conn: &rusqlite::Connection,
     thread_id: i64,
@@ -21146,14 +21161,7 @@ pub(crate) fn apply_thread_action_in(
                 ));
             }
             let opened = params.and_then(|p| p.source_folder_id);
-            let listed = opened
-                .map(|opened| listed_folders(tx, opened))
-                .transpose()?;
-            let from_inbox = match opened {
-                Some(opened) => repo::folders::get(tx, opened)?
-                    .is_some_and(|folder| folder.role.as_deref() == Some(roles::INBOX)),
-                None => false,
-            };
+            let (listed, from_inbox) = open_list(tx, opened)?;
             let taken = if message_only {
                 None
             } else {
@@ -21232,7 +21240,22 @@ pub(crate) fn apply_thread_action_in(
                     "this account keeps each message in one folder".into(),
                 ));
             }
+            let (listed, from_inbox) = open_list(tx, params.and_then(|p| p.source_folder_id))?;
+            let taken = if message_only {
+                None
+            } else {
+                Some(mail_to_move(tx, thread_id, listed.as_ref(), from_inbox)?)
+            };
+            // What is in the target already is still in the list. So are
+            // drafts, which stay out of a copy.
+            if taken.as_ref().is_some_and(HashSet::is_empty) {
+                applied.gone = true;
+                return Ok(applied);
+            }
             for (id, f, _u, _r, _s, _role) in &msgs {
+                if taken.as_ref().is_some_and(|taken| !taken.contains(id)) {
+                    continue;
+                }
                 if *f == Some(target) {
                     continue;
                 }

@@ -144,9 +144,12 @@ pub(super) enum Operation {
     Label(i64, bool),
     /// Files mail in one more folder: another of its own account's, where
     /// a message can be in several (JMAP), or a copy in another account's.
+    /// Within its account it is the mail that `from` has, the folder it was
+    /// listed in.
     Copy {
         folder_id: i64,
         other_account: bool,
+        from: Option<i64>,
     },
     /// Snoozes the conversation until a time (ms since the epoch), or ends
     /// its snooze.
@@ -214,12 +217,6 @@ impl Operation {
     /// The action of the core that carries it out, which takes many rows in
     /// one go. `None` for what goes row by row.
     fn core_action(&self) -> Option<(ActionKind, Option<ActionParams>)> {
-        let folder = |id: &i64| {
-            Some(ActionParams {
-                target_folder_id: Some(*id),
-                ..ActionParams::default()
-            })
-        };
         let label = |id: &i64| {
             Some(ActionParams {
                 label_id: Some(*id),
@@ -247,7 +244,15 @@ impl Operation {
             Self::Copy {
                 folder_id,
                 other_account: false,
-            } => (ActionKind::Copy, folder(folder_id)),
+                from,
+            } => {
+                let params = ActionParams {
+                    target_folder_id: Some(*folder_id),
+                    source_folder_id: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Copy, Some(params))
+            }
             Self::Label(id, true) | Self::Drop(MailDropDestination::Label(id)) => {
                 (ActionKind::AddLabel, label(id))
             }
@@ -2002,9 +2007,10 @@ mod tests {
 
     #[test]
     fn operations_name_their_action_folder_and_label_for_the_core() {
-        let folder = |id| {
+        let from_3_to_9 = || {
             Some(ActionParams {
-                target_folder_id: Some(id),
+                target_folder_id: Some(9),
+                source_folder_id: Some(3),
                 ..ActionParams::default()
             })
         };
@@ -2017,6 +2023,7 @@ mod tests {
         let copy = |other_account| Operation::Copy {
             folder_id: 9,
             other_account,
+            from: Some(3),
         };
         for (operation, kind, params) in [
             (Operation::Action("trash".into()), ActionKind::Trash, None),
@@ -2037,13 +2044,9 @@ mod tests {
                     from: Some(3),
                 }),
                 ActionKind::Move,
-                Some(ActionParams {
-                    target_folder_id: Some(9),
-                    source_folder_id: Some(3),
-                    ..ActionParams::default()
-                }),
+                from_3_to_9(),
             ),
-            (copy(false), ActionKind::Copy, folder(9)),
+            (copy(false), ActionKind::Copy, from_3_to_9()),
             (Operation::Label(7, true), ActionKind::AddLabel, label(7)),
             (
                 Operation::Drop(MailDropDestination::Label(7)),

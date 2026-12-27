@@ -599,6 +599,7 @@ Moving a conversation out of a folder, by dragging or with **Move to**, takes
 the messages it has in that folder. Its messages in other folders, such as your
 replies in Sent, stay where they are. From a search, a label or Starred, all of
 the conversation moves but your sent replies and what is in Trash or Spam.
+**Copy to** another folder of the same account takes the same messages.
 
 ## Sender addresses
 

@@ -758,7 +758,7 @@ pub(super) fn attach(
                     i32::try_from(target.folder_id).unwrap_or(-1),
                 ),
             ),
-            PickerMode::Copy => copy_mail(&choose_state, &rows, &target),
+            PickerMode::Copy => copy_mail(&choose_state, &rows, from, &target),
         };
         match result {
             Ok(()) if mode == PickerMode::Move => {
@@ -866,6 +866,22 @@ pub(crate) fn stays_off_device(
     mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
 }
 
+/// What copies mail of account `account_id`, which `from` shows, into the
+/// folder `folder_id` of its own account or another.
+pub(crate) fn copy_into(
+    state: &InboxState,
+    account_id: i64,
+    from: Option<Scope>,
+    (folder_id, other_account): (i64, bool),
+) -> mail_work::Operation {
+    let from = listed_folder(state, account_id, from).filter(|_| !other_account);
+    mail_work::Operation::Copy {
+        folder_id,
+        other_account,
+        from,
+    }
+}
+
 /// What files mail of account `account_id`, which `from` shows, in the folder
 /// `folder_id` of this device: a move goes there as a drop on it would, within
 /// local mail (`local`) or from another account, and a copy from another
@@ -886,10 +902,7 @@ pub(crate) fn into_device_folder(
             id: folder_id,
             from: listed_folder(state, account_id, from),
         }),
-        PickerMode::Copy => mail_work::Operation::Copy {
-            folder_id,
-            other_account,
-        },
+        PickerMode::Copy => copy_into(state, account_id, from, (folder_id, other_account)),
     }
 }
 
@@ -928,11 +941,12 @@ fn file_in_device_folder(
     mail_work::enqueue(state, core, operations)
 }
 
-/// Copies the mail to the target: to another folder of a JMAP account, or
-/// another account.
+/// Copies the mail of `rows`, which `from` shows, to the target: to another
+/// folder of a JMAP account, or another account.
 fn copy_mail(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
+    from: Option<Scope>,
     target: &MoveTarget,
 ) -> Result<(), String> {
     let (core, operations) = {
@@ -942,14 +956,9 @@ fn copy_mail(
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                Ok((
-                    message.id,
-                    mail,
-                    mail_work::Operation::Copy {
-                        folder_id: target.folder_id,
-                        other_account: message.account_id != target.account_id,
-                    },
-                ))
+                let account_id = message.account_id;
+                let there = (target.folder_id, account_id != target.account_id);
+                Ok((message.id, mail, copy_into(&state, account_id, from, there)))
             })
             .collect::<Result<Vec<_>, String>>()?;
         (

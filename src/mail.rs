@@ -454,7 +454,7 @@ pub enum Acted {
     /// So does mail to archive, as the account with this address has no
     /// archive folder.
     NoArchive(String),
-    /// A move found none of it in the folder whose list showed it.
+    /// A move or a copy found none of it in the folder whose list showed it.
     Gone,
 }
 

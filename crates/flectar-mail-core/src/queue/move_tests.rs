@@ -1937,6 +1937,67 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
 }
 
+/// A copy takes the same mail of a conversation as a move: neither a sent
+/// reply nor a deleted message gets the folder, but out of their own folders.
+/// Mail that is there already is not gone.
+#[tokio::test]
+async fn a_copy_takes_the_mail_that_a_move_would() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let places: &[&[&[i64]]] = &[&[&[1], &[6], &[3]], &[&[1], &[6], &[3]]];
+    let seeded = seed_places(&core, places).await;
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
+                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;
+                 INSERT INTO message_folders (message_id, folder_id)
+                   SELECT id, folder_id FROM messages WHERE account_id = 1;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Copies conversation `at` to Receipts. Returns which of its messages are
+    // there now, how many were copied, and whether none was in the list.
+    let copy = async |at: usize, from| {
+        let (thread, ids) = &seeded[at];
+        let params = ActionParams {
+            target_folder_id: Some(10),
+            source_folder_id: from,
+            ..Default::default()
+        };
+        let copied = core
+            .perform_action(PerformActionArgs {
+                kind: ActionKind::Copy,
+                target: ActionTarget::Threads(vec![*thread]),
+                params: Some(params),
+            })
+            .await
+            .unwrap();
+        let ids = ids.clone();
+        let there = core
+            .db
+            .read(move |conn| {
+                let mut there = Vec::new();
+                for id in ids {
+                    there.push(crate::folder_ids(conn, id)?.contains(&10));
+                }
+                Ok(there)
+            })
+            .await
+            .unwrap();
+        (there, copied.action_ids.len(), copied.gone)
+    };
+    assert_eq!(copy(0, Some(5)).await, (vec![false; 3], 0, true));
+    assert_eq!(copy(0, Some(1)).await, (vec![true, false, false], 1, false));
+    assert_eq!(copy(0, Some(1)).await, (vec![true, false, false], 0, false));
+    assert_eq!(copy(0, Some(6)).await, (vec![true, true, false], 1, false));
+    // Out of a search.
+    assert_eq!(copy(1, None).await, (vec![true, false, false], 1, false));
+    assert_eq!(copy(1, None).await, (vec![true, false, false], 0, false));
+}
+
 /// An overdue reply is done with once its conversation leaves the Inbox. A
 /// move out of another folder leaves the Inbox as it is.
 #[tokio::test]

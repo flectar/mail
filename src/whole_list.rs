@@ -754,7 +754,7 @@ fn operations(
             let message = row.message(&listed.folder, &account(row.account_id));
             let found = resolve_mail_move(state, &message, from, scope, account_id, folder_id);
             let operation = found.map(|(_, destination)| {
-                let operation = drop_operation(state, row.account_id, destination, copies);
+                let operation = drop_operation(state, row.account_id, from, destination, copies);
                 (row, operation)
             });
             (draft_stays(&message, scope, account_id), operation)
@@ -795,14 +795,14 @@ fn operations(
         Intent::Pick {
             mode: PickerMode::Copy,
             target,
+            from,
             ..
         } => {
             let operations = rows
                 .map(|row| {
-                    let operation = mail_work::Operation::Copy {
-                        folder_id: target.folder_id,
-                        other_account: row.account_id != target.account_id,
-                    };
+                    let account_id = row.account_id;
+                    let there = (target.folder_id, account_id != target.account_id);
+                    let operation = move_picker::copy_into(state, account_id, *from, there);
                     (row, operation)
                 })
                 .collect();
