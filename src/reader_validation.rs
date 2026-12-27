@@ -1564,7 +1564,7 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     second.labels = vec![2];
     let (first_id, second_id) = (first.id, second.id);
     let view = SoftwareReader::new(vec![first, second]);
-    view.state.borrow_mut().labels = vec![label(1, "News"), label(2, "Work")];
+    view.state.borrow_mut().labels = Rc::new(vec![label(1, "News"), label(2, "Work")]);
     view.state.borrow_mut().selected_id = Some(first_id);
     view.render();
     let shown = || {
@@ -1860,12 +1860,12 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
                  please tell the sender and delete it. Do not copy, forward or disclose it.</p>\
                  {quote}</div>"
             );
-            MailMessage {
+            MailMessage::from(MailContent {
                 id: 100 + index,
                 html: Some(quoted.as_str().into()),
                 html_part: true,
-                ..thread.clone()
-            }
+                ..(*thread).clone()
+            })
         })
         .collect();
     let view = SoftwareReader::new(vec![thread.clone()]);

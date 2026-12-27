@@ -1,22 +1,16 @@
 //! Keyboard targets for the visible mailbox projection, independent of widgets.
 
-use crate::{MailListEntry, MailNavigationTarget};
+use crate::{
+    MailListEntry, MailNavigationTarget,
+    mail_list_model::{ListedMessage, MailListModel},
+};
 use slint::{Model, ModelRc, SharedString};
 
-/// The messages from `anchor` to `target` in the order the list shows them,
-/// both included, for Shift to check them all (#710). Headers are left out.
-/// When the anchor isn't in the list, the range is the target alone, and
-/// when the target isn't, it's empty.
-pub(super) fn range(
-    entries: &impl Model<Data = MailListEntry>,
-    anchor: i32,
-    target: i32,
-) -> Vec<i32> {
-    let ids = (0..entries.row_count())
-        .filter_map(|index| entries.row_data(index))
-        .filter(|entry| !entry.is_header)
-        .map(|entry| entry.email.id)
-        .collect::<Vec<_>>();
+/// The messages from `anchor` to `target` in the order the list shows `ids`,
+/// both included, for Shift to check them all (#710). When the anchor isn't
+/// in the list, the range is the target alone, and when the target isn't,
+/// it's empty.
+pub(super) fn range(ids: &[i32], anchor: i32, target: i32) -> Vec<i32> {
     let Some(end) = ids.iter().position(|id| *id == target) else {
         return Vec::new();
     };
@@ -41,23 +35,34 @@ pub(super) fn target(
         entry_index: -1,
         ..Default::default()
     };
+    // The mail list tells without making a row of each message.
+    let list = entries.as_any().downcast_ref::<MailListModel>();
+    let message = |row| match list {
+        Some(list) => list.listed(row),
+        None => entries
+            .row_data(row)
+            .filter(|entry| !entry.is_header)
+            .map(|entry| ListedMessage {
+                id: entry.email.id,
+                selected: entry.email.selected,
+                checked: entry.email.checked,
+            }),
+    };
     // Where the messages are among the rows.
     let mut rows = Vec::new();
     let mut current = None;
     let mut selected = None;
     for row in 0..entries.row_count() {
-        let Some(entry) = entries.row_data(row) else {
+        let Some(message) = message(row) else {
             continue;
         };
-        if !entry.is_header {
-            if entry.email.selected {
-                selected = Some(rows.len());
-            }
-            if entry.email.id == current_id && current.is_none() {
-                current = Some(rows.len());
-            }
-            rows.push(row);
+        if message.selected {
+            selected = Some(rows.len());
         }
+        if message.id == current_id && current.is_none() {
+            current = Some(rows.len());
+        }
+        rows.push(row);
     }
     let current = current.or(selected);
     let step = step.max(1) as usize;
@@ -79,13 +84,13 @@ pub(super) fn target(
     };
     // A model can be backed by a dynamic source; tolerate a row disappearing
     // between the two reads instead of selecting an unrelated message.
-    match rows.get(index).and_then(|row| entries.row_data(*row)) {
-        Some(entry) if !entry.is_header => MailNavigationTarget {
-            id: entry.email.id,
+    match rows.get(index).and_then(|row| message(*row)) {
+        Some(message) => MailNavigationTarget {
+            id: message.id,
             entry_index: rows[index] as i32,
-            checked: entry.email.checked,
+            checked: message.checked,
         },
-        _ => none,
+        None => none,
     }
 }
 
@@ -180,27 +185,15 @@ mod tests {
     }
 
     #[test]
-    fn a_range_runs_in_list_order_either_way_and_skips_headers() {
-        let row = |id| MailListEntry {
-            email: crate::EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let header = || MailListEntry {
-            is_header: true,
-            ..Default::default()
-        };
+    fn a_range_runs_in_list_order_either_way() {
         // Oldest first or by date, the list's order is what counts, not ids.
-        let model =
-            slint::VecModel::from(vec![header(), row(30), row(10), header(), row(20), row(40)]);
-        assert_eq!(range(&model, 10, 40), vec![10, 20, 40]);
-        assert_eq!(range(&model, 40, 10), vec![10, 20, 40]);
-        assert_eq!(range(&model, 20, 20), vec![20]);
+        let ids = [30, 10, 20, 40];
+        assert_eq!(range(&ids, 10, 40), vec![10, 20, 40]);
+        assert_eq!(range(&ids, 40, 10), vec![10, 20, 40]);
+        assert_eq!(range(&ids, 20, 20), vec![20]);
         // An anchor no longer in the list leaves the target alone, and a
         // target that's gone leaves nothing.
-        assert_eq!(range(&model, 99, 30), vec![30]);
-        assert_eq!(range(&model, 30, 99), Vec::<i32>::new());
+        assert_eq!(range(&ids, 99, 30), vec![30]);
+        assert_eq!(range(&ids, 30, 99), Vec::<i32>::new());
     }
 }

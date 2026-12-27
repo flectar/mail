@@ -358,7 +358,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
         state.messages.clear();
         state.mailboxes.clear();
         state.unified_mailboxes.clear();
-        state.labels.clear();
+        state.labels = Rc::default();
         state.set_scope(Scope::UNIFIED_INBOX);
         state.query.clear();
         state.selected_id = None;

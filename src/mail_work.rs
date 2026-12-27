@@ -1186,7 +1186,7 @@ fn show_page(
         now.messages = page.messages;
         now.list_order = page.order;
         now.window_start = page.start;
-        now.labels = page.labels;
+        now.labels = Rc::new(page.labels);
         now.next_cursor = page.next_cursor;
         // Rows of the last results may have been checked while they stayed on
         // the screen.

@@ -2930,10 +2930,12 @@ mod tests {
         let (app, context, _dir, _) = headless();
         let state = Rc::clone(&context.state);
         let tabs = Tabs::new(&app, context);
-        let message = |id: i32, label: &str| MailMessage {
-            id,
-            label: label.into(),
-            ..MailMessage::default()
+        let message = |id: i32, label: &str| {
+            MailMessage::from(MailContent {
+                id,
+                label: label.into(),
+                ..Default::default()
+            })
         };
         {
             let mut state = state.borrow_mut();

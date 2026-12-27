@@ -763,7 +763,9 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
+    use super::{
+        GpuEmailRenderer, MailContent, MailMessage, apply_email, mailbox_text, release_email_tiles,
+    };
     use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -818,12 +820,12 @@ mod tests {
             .unwrap();
             (ui.get_remote_images_blocked(), ui.get_email_scroll_y())
         };
-        let mut email = MailMessage {
+        let mut email = MailMessage::from(MailContent {
             id: 1,
             preview: "Hello".into(),
             body_pending: true,
             ..Default::default()
-        };
+        });
         assert_eq!(show(&email, false), (false, 0.0));
         email.body_pending = false;
         email.html = Some("<p>Hello</p><img src='https://images.invalid/a.png'>".into());

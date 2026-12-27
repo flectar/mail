@@ -91,9 +91,35 @@ pub struct RowDetails {
     pub standard_folder: bool,
 }
 
-/// Owned view data used by the Slint shell.
+/// A message or conversation as the app shows it. Its copies share what they
+/// hold, so the state, the list's model and the readers can each keep one.
+/// Writing to one gives it a copy of its own.
 #[derive(Clone, Debug, Default)]
-pub struct MailMessage {
+pub struct MailMessage(Arc<MailContent>);
+
+impl std::ops::Deref for MailMessage {
+    type Target = MailContent;
+
+    fn deref(&self) -> &MailContent {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for MailMessage {
+    fn deref_mut(&mut self) -> &mut MailContent {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<MailContent> for MailMessage {
+    fn from(content: MailContent) -> Self {
+        Self(Arc::new(content))
+    }
+}
+
+/// What a [`MailMessage`] holds.
+#[derive(Clone, Debug, Default)]
+pub struct MailContent {
     pub id: i32,
     pub thread_id: Option<i64>,
     /// The message this row shows on its own, in mail lists without
@@ -231,8 +257,8 @@ pub struct MailMessage {
 /// Every loaded row of a list is one of these, so what only an open message
 /// has goes in a `Box` when it is large.
 const _: () = assert!(
-    std::mem::size_of::<MailMessage>() <= 1024,
-    "box the large part of MailMessage"
+    std::mem::size_of::<MailContent>() <= 1024,
+    "box the large part of MailContent"
 );
 
 impl MailMessage {
@@ -243,7 +269,7 @@ impl MailMessage {
 
     #[cfg(test)]
     pub fn from_fixture(email: EmailFixture) -> Self {
-        Self {
+        Self::from(MailContent {
             id: email.id,
             thread_id: None,
             message_id: None,
@@ -312,7 +338,7 @@ impl MailMessage {
             attachment_total: 0,
             details: None,
             detached: false,
-        }
+        })
     }
 
     /// Whether Delete is for good, as nothing is left to move to Trash. Of a
@@ -417,7 +443,7 @@ impl MailMessage {
             return;
         }
         if from_drafts {
-            self.label = before.label;
+            self.label.clone_from(&before.label);
         }
         if before.in_scheduled {
             self.list_in_scheduled();
@@ -1900,11 +1926,10 @@ impl CoreMailSource {
                 } else if in_scheduled {
                     message.list_in_scheduled();
                 }
-                MailMessage {
-                    from_trash,
-                    archive_list,
-                    ..shown_times(message, resolved.view, sends)
-                }
+                let mut message = shown_times(message, resolved.view, sends);
+                message.from_trash = from_trash;
+                message.archive_list = archive_list;
+                message
             })
             .collect();
         if in_drafts || in_scheduled {
@@ -2048,11 +2073,10 @@ impl CoreMailSource {
             if in_drafts {
                 message.list_in_drafts();
             }
-            MailMessage {
-                from_trash,
-                archive_list: ArchiveList::of(list.query, list.resolved),
-                ..shown_times(message, list.resolved.view, list.sends)
-            }
+            let mut message = shown_times(message, list.resolved.view, list.sends);
+            message.from_trash = from_trash;
+            message.archive_list = ArchiveList::of(list.query, list.resolved);
+            message
         });
         if in_drafts {
             self.count_unsent(row.as_mut_slice()).await?;
@@ -6584,7 +6608,7 @@ fn summary_to_message(
     let domain = domain_from_address(&address).unwrap_or_default();
 
     let initials = initials(&sender);
-    Some(MailMessage {
+    Some(MailMessage::from(MailContent {
         id,
         thread_id: Some(thread.id),
         message_id: None,
@@ -6657,7 +6681,7 @@ fn summary_to_message(
         attachment_total: thread.attachment_total,
         details: None,
         detached: false,
-    })
+    }))
 }
 
 /// What a message calls someone: their name where it gives one, else their
@@ -6725,7 +6749,7 @@ fn message_summary_to_message(
         .unwrap_or_else(|| message.account_email.clone().unwrap_or_default());
     let domain = domain_from_address(&address).unwrap_or_default();
     let initials = initials(&sender);
-    Some(MailMessage {
+    Some(MailMessage::from(MailContent {
         id,
         thread_id: Some(message.thread_id),
         message_id: Some(message.id),
@@ -6800,7 +6824,7 @@ fn message_summary_to_message(
         attachment_total: message.attachment_total,
         details: None,
         detached: false,
-    })
+    }))
 }
 
 /// Keep the newest message's display casing and local prefixes while removing
@@ -6916,7 +6940,7 @@ fn detail_to_message(
     let send = sends
         .iter()
         .find(|send| message.is_draft && send.draft_id == message.id);
-    let shown = MailMessage {
+    let shown = MailMessage::from(MailContent {
         id: row.id,
         thread_id: row.thread_id,
         message_id: row.message_id,
@@ -7029,7 +7053,7 @@ fn detail_to_message(
         attachment_total: row.attachment_total,
         details: row.details.clone(),
         detached: false,
-    };
+    });
     let mut shown = with_send(shown, send);
     let send_is = |state| message.is_draft && message.send_state.as_deref() == Some(state);
     shown.being_sent = send_is("queued");
@@ -9574,10 +9598,12 @@ mod account_removal_snapshot_tests {
 
     #[test]
     fn delete_follows_where_the_mail_is() {
-        let row = |in_trash, from_trash| MailMessage {
-            in_trash,
-            from_trash,
-            ..MailMessage::default()
+        let row = |in_trash, from_trash| {
+            MailMessage::from(MailContent {
+                in_trash,
+                from_trash,
+                ..Default::default()
+            })
         };
         // Mail in Trash found from another list is deleted for good, and
         // mail elsewhere goes to Trash.
@@ -9618,10 +9644,12 @@ mod account_removal_snapshot_tests {
             ..resolve_scope(Scope::Snoozed, &[], &[])
         };
         let list = |query, view| ArchiveList::of(query, &resolved(view, None));
-        let row = |archive_list, archivable| MailMessage {
-            archive_list,
-            archivable,
-            ..MailMessage::default()
+        let row = |archive_list, archivable| {
+            MailMessage::from(MailContent {
+                archive_list,
+                archivable,
+                ..Default::default()
+            })
         };
         let archives = |list| [Nothing, Elsewhere, Inbox].map(|has| row(list, has).archives());
         let none = [None; 3];
@@ -9667,38 +9695,40 @@ mod account_removal_snapshot_tests {
         assert_eq!(elsewhere, [None, wherever, wherever]);
 
         // Gmail's mail outside the Inbox is archived already.
-        let label = |archivable| MailMessage {
-            account_uses_labels: true,
-            ..row(folder, archivable)
+        let label = |archivable| {
+            MailMessage::from(MailContent {
+                account_uses_labels: true,
+                ..(*row(folder, archivable)).clone()
+            })
         };
         assert_eq!(label(Nothing).archives(), None);
         assert!(label(Inbox).archives().is_some());
 
         // It also ends a wait, for a reply or for the time a snooze ends.
-        let due = MailMessage {
+        let due = MailMessage::from(MailContent {
             reply_reminder_due: true,
-            ..row(ArchiveList::InboxPart, Nothing)
-        };
+            ..(*row(ArchiveList::InboxPart, Nothing)).clone()
+        });
         assert_eq!(due.archives(), Some(ArchiveFrom::Inbox));
-        let snoozed = MailMessage {
+        let snoozed = MailMessage::from(MailContent {
             snoozed_until: Some(1),
-            ..row(ArchiveList::Wherever, Nothing)
-        };
+            ..(*row(ArchiveList::Wherever, Nothing)).clone()
+        });
         assert_eq!(snoozed.archives(), wherever);
         // But not of a draft in Drafts.
-        let draft = MailMessage {
+        let draft = MailMessage::from(MailContent {
             rights: RowRights::ALL.for_drafts(false),
-            ..snoozed
-        };
+            ..(*snoozed).clone()
+        });
         assert_eq!(draft.archives(), None);
 
         // Mail kept on this device is in no list to archive.
         for list in [folder, list("", View::Starred), list("invoice", View::All)] {
             assert_eq!(row(list, Never).archives(), None);
-            let snoozed = MailMessage {
+            let snoozed = MailMessage::from(MailContent {
                 snoozed_until: Some(1),
-                ..row(list, Never)
-            };
+                ..(*row(list, Never)).clone()
+            });
             assert_eq!(snoozed.archives(), None);
         }
     }

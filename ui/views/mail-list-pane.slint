@@ -1743,10 +1743,7 @@ export component MailListPane inherits FocusScope {
                                 width: mail-row.width;
                                 height: (index == 0 ? root.bars-room : 0px) + mail-row.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
-                                parted: !entry.is_header && !entry.email.selected && row-swipe.offset == 0px
-                                    && index + 1 < root.list_entries.length
-                                    && !root.list_entries[index + 1].is_header
-                                    && !root.list_entries[index + 1].email.selected;
+                                parted: entry.parted && row-swipe.offset == 0px;
                                 line-start: root.table ? root.table-start : root.show-avatars
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;

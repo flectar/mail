@@ -1347,7 +1347,7 @@ fn a_label_key_unchecks_the_row_that_had_the_label() {
     for (key, had) in [(1, 29), (0, 28)] {
         {
             let mut state = mail.state.borrow_mut();
-            state.labels = vec![label.clone()];
+            state.labels = Rc::new(vec![label.clone()]);
             state.checked_ids = [30, had].into();
             let has = |id| {
                 let row = state.messages.iter().find(|row| row.id == id);
@@ -1572,7 +1572,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
         list_visibility: Default::default(),
     };
     crate::label_keys::register(&app, &state);
-    state.borrow_mut().labels = vec![label.clone()];
+    state.borrow_mut().labels = Rc::new(vec![label.clone()]);
     let label_keys = app.global::<LabelKeys>();
     label_keys.invoke_press(1, -1);
     assert!(ui.get_asking());
@@ -1637,7 +1637,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     let press = |set_keywords| {
         {
             let mut state = state.borrow_mut();
-            state.labels = vec![label.clone()];
+            state.labels = Rc::new(vec![label.clone()]);
             state.messages[0].rights.set_keywords = set_keywords;
         }
         label_keys.invoke_press(1, row);
@@ -1902,4 +1902,119 @@ fn a_suggested_address_shows_as_in_the_open_message() {
     assert_eq!(suggested(&|| form.get_attendee_suggestions()), shown);
     form.invoke_select_attendee(0);
     assert_eq!(form.get_attendees(), chosen);
+}
+
+/// The list hears of every row after a change, and draws those that look
+/// different: with labels, files and senders' pictures, whose models and
+/// images are compared by identity.
+#[test]
+fn a_refresh_draws_only_the_rows_that_changed() {
+    let mailbox = Mailbox::new(one_thread(), Duration::ZERO);
+    mailbox.choose(Scope::UNIFIED_INBOX);
+    mailbox.settle();
+    let label = |id, name: &str| Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: name.into(),
+        position: id,
+        owner_account_id: Some(1),
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let picture = |side: u32| crate::favicon::FaviconImage {
+        width: side,
+        height: side,
+        pixels: vec![255; (side * side * 4) as usize].into(),
+    };
+    {
+        let mut state = mailbox.state.borrow_mut();
+        state.labels = Rc::new(vec![label(1, "Work"), label(2, "Trip")]);
+        let icons = FaviconImages {
+            small: picture(16),
+            regular: picture(32),
+        };
+        Rc::make_mut(&mut state.favicon_icons).insert("example.test".into(), icons);
+        for row in &mut state.messages {
+            row.domain = "example.test".into();
+            row.labels = vec![1, 2];
+            row.first_attachment = Some(flectar_mail_core::models::AttachmentMeta {
+                id: 1,
+                filename: Some("plan.pdf".into()),
+                mime_type: Some("application/pdf".into()),
+                size: Some(1),
+                is_inline: false,
+                in_body: false,
+                holds_files: false,
+                inside_message: false,
+            });
+            row.attachment_total = 1;
+        }
+    }
+    // Draws what is due, and says between which heights, in pixels.
+    let drawn = || {
+        slint::platform::update_timers_and_animations();
+        let mut heights = None;
+        mailbox.window.draw_if_needed(|renderer| {
+            renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 800];
+            let region = renderer.render(&mut pixels, 1320);
+            let (top, size) = (region.bounding_box_origin(), region.bounding_box_size());
+            if size.width > 0 && size.height > 0 {
+                heights = Some(top.y..top.y + size.height as i32);
+            }
+        });
+        heights
+    };
+    let refresh = || {
+        mail_view_model::refresh_rows_only(&mailbox.app, &mailbox.state, mailbox.runtime.handle());
+    };
+    refresh();
+    // The first frame goes by the buffer's kind before, and the second draws
+    // everything.
+    for _ in 0..3 {
+        mailbox.app.window().request_redraw();
+        drawn();
+    }
+    let rows = mailbox.app.get_mail_list_entries();
+    let third = rows.iter().filter(|row| !row.is_header).nth(2).unwrap();
+    assert_eq!(third.email.labels.row_count(), 2);
+    assert!(third.email.has_favicon && !third.email.selected);
+
+    refresh();
+    assert_eq!(drawn(), None);
+
+    use i_slint_core::{
+        accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+    };
+    use std::ops::ControlFlow;
+    let subject = third.email.subject.to_string();
+    let root = ItemRc::new_root(WindowInner::from_pub(mailbox.app.window()).component());
+    let row = root
+        .visit_descendants(|item| {
+            let said = item.accessible_string_property(AccessibleStringProperty::Label);
+            if said.is_some_and(|said| said.contains(&subject)) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("the third row is on the screen");
+    let shape = row.geometry();
+    let top = row.map_to_window(shape.origin).y;
+    for message in &mut mailbox.state.borrow_mut().messages {
+        if message.id == third.email.id {
+            message.unread = !message.unread;
+        }
+    }
+    refresh();
+    let heights = drawn().expect("the row changed");
+    // A line, or the row's surface, may reach a little over its text.
+    let near = 4.0;
+    assert!(
+        heights.start as f32 >= top - near && heights.end as f32 <= top + shape.height() + near,
+        "{heights:?} is not in the row at {top}, {} high",
+        shape.height()
+    );
+    assert_eq!(drawn(), None);
 }

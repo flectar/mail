@@ -149,7 +149,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
 
 impl From<WarmStartMessage> for mail::MailMessage {
     fn from(message: WarmStartMessage) -> Self {
-        Self {
+        Self::from(mail::MailContent {
             id: message.id,
             thread_id: message.thread_id,
             message_id: message.message_id,
@@ -218,7 +218,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             attachment_total: 0,
             details: None,
             detached: false,
-        }
+        })
     }
 }
 
@@ -2267,7 +2267,7 @@ mod warm_start_tests {
     }
 
     fn message() -> mail::MailMessage {
-        mail::MailMessage {
+        mail::MailMessage::from(mail::MailContent {
             id: 9,
             thread_id: Some(19),
             message_id: None,
@@ -2344,7 +2344,7 @@ mod warm_start_tests {
             from_trash: false,
             archivable: Default::default(),
             archive_list: Default::default(),
-        }
+        })
     }
 
     fn mailbox() -> mail::MailboxEntry {

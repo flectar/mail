@@ -1401,7 +1401,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     plain_text_view::switch_shown(&main);
     let receipts = app.global::<ReadReceipts>();
     receipts.set_policy("ask".into());
-    let asks = MailMessage {
+    let asks = MailMessage::from(MailContent {
         id: 2,
         html_part: true,
         receipt: Some(Box::new(mail::ReceiptAsk {
@@ -1412,7 +1412,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             },
         })),
         ..Default::default()
-    };
+    });
     read_receipts::project(&main, &asks);
     assert!(receipts.get_available());
     receipts.invoke_ignore();
