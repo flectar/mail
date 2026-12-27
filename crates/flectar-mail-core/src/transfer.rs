@@ -372,7 +372,6 @@ impl crate::Core {
         &self,
         message_ids: Vec<i64>,
     ) -> Vec<(i64, Result<tempfile::TempPath>)> {
-        self.credentials.ask_again();
         let mut run = Run::default();
         let mut originals = Vec::with_capacity(message_ids.len());
         for message_id in message_ids {
