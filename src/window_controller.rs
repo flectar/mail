@@ -447,6 +447,8 @@ fn schedule_dock_icon_sync(app: slint::Weak<AppWindow>) {
 /// Dock icon on macOS so the app has its menu bar and appears in Cmd+Tab.
 #[cfg(desktop)]
 pub(super) fn window_opened() {
+    #[cfg(linux_desktop)]
+    crate::launch_code::leaves_tray();
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
 }
@@ -469,6 +471,8 @@ fn release_hidden(app: &AppWindow) {
         app.invoke_product_changed("".into());
     }
     slint::platform::software_renderer::clear_rendering_caches();
+    #[cfg(linux_desktop)]
+    crate::launch_code::stays_in_tray();
     crate::memory::release_while_hidden();
 }
 
@@ -537,6 +541,8 @@ pub(super) fn window_closed() {
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
+    #[cfg(linux_desktop)]
+    crate::launch_code::leaves_tray();
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
     crate::window_chrome::before_show(app);
