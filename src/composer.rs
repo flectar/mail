@@ -815,6 +815,27 @@ pub(super) fn reopen_draft(draft_id: i64) -> bool {
     .unwrap_or_default()
 }
 
+/// Open message `message_id` as a new one, to those alone whom the server
+/// refused. Why it doesn't open is said, and then this is false.
+pub(super) fn edit_refused(message_id: i64) -> bool {
+    with_composers(|composers| {
+        let (Some(app), Some(core)) = (composers.app.upgrade(), composers.core()) else {
+            return false;
+        };
+        match composers.open_refused(&app, &core, message_id) {
+            Ok(opened) => opened,
+            Err(error) => {
+                crate::undo::tell(
+                    &app,
+                    UiMessage::detail("Could not open composer: {}", error),
+                );
+                false
+            }
+        }
+    })
+    .unwrap_or_default()
+}
+
 /// Open the draft `draft_id` again, whose sending the user took back.
 /// Discarding it takes back `own`, as it would have before it was sent.
 pub(super) fn reopen_unsent(draft_id: i64, own: Option<OwnSave>) {
@@ -1765,19 +1786,6 @@ impl Composers {
             images: !stored.lacks_images,
         };
         let source = stored.source;
-        let account_name = self
-            .state
-            .borrow()
-            .connected_accounts
-            .iter()
-            .find(|account| account.id == source.account_id)
-            .map(|account| {
-                account
-                    .display_name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| account.email.clone())
-            });
         // What the reader shows of the message, which a reply quotes. Plain
         // text shows its quotes as bars without their quote marks, so a reply
         // quotes the text as it was written instead, marks and all (#544),
@@ -1824,6 +1832,65 @@ impl Composers {
                     return None;
                 }
             };
+        let written = (source, prepared);
+        self.open_prepared(app, core, reader, action, written, here, is_under)
+    }
+
+    /// Message `message_id` as a new one to those the server refused, each in
+    /// the field they were in. False when no composer opened.
+    fn open_refused(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        core: &CoreMailSource,
+        message_id: i64,
+    ) -> Result<bool, String> {
+        let (source, refused) = self.runtime.block_on(async {
+            let source = core.sent_compose_source(message_id).await?;
+            let refused = core.refused_as_addressed(message_id).await?;
+            Ok::<_, String>((source, refused))
+        })?;
+        let action = "edit_as_new";
+        let mut prepared = prepare_message_compose(&source, action, "", |message| {
+            translated(app, &message).into()
+        })?;
+        prepared.to = compose_addresses(&refused.to);
+        prepared.cc = compose_addresses(&refused.cc);
+        prepared.bcc = compose_addresses(&refused.bcc);
+        let written = (source, prepared);
+        let here = original_text::Here {
+            text: true,
+            images: true,
+        };
+        Ok(self
+            .open_prepared(app, core, ReaderKey::Main, action, written, here, false)
+            .is_some())
+    }
+
+    /// Opens the composer with what `action` made of a message.
+    #[allow(clippy::too_many_arguments)]
+    fn open_prepared(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        core: &CoreMailSource,
+        reader: ReaderKey,
+        action: &str,
+        (source, prepared): (ComposeSource, PreparedMessageCompose),
+        here: original_text::Here,
+        is_under: bool,
+    ) -> Option<Rc<ComposeSession>> {
+        let account_name = self
+            .state
+            .borrow()
+            .connected_accounts
+            .iter()
+            .find(|account| account.id == source.account_id)
+            .map(|account| {
+                account
+                    .display_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| account.email.clone())
+            });
         let Ok(account_id) = i32::try_from(prepared.account_id) else {
             app.set_render_status(UiMessage::plain(
                 "Could not open composer: invalid account identifier",
@@ -1847,7 +1914,7 @@ impl Composers {
         });
         ui.set_to(prepared.to.into());
         ui.set_cc(prepared.cc.into());
-        ui.set_bcc("".into());
+        ui.set_bcc(prepared.bcc.into());
         *session.opened_subject.borrow_mut() = prepared.subject.clone();
         ui.set_subject(prepared.subject.into());
         let quote = {

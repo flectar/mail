@@ -206,6 +206,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
@@ -749,6 +750,8 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) failed_changes: Option<FailedChanges>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
+    /// The server refused some of a message's recipients.
+    pub(crate) recipients_refused: bool,
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
     pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
@@ -1054,6 +1057,15 @@ pub(crate) fn spawn_core_event_listener(
                 }
                 Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
             }
+            match core.untold_refused_recipients().await {
+                Ok(messages) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .recipients_refused |= !messages.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read whom the server refused"),
+            }
         }
         // So does what a mailbox left that is no longer shared, until the user
         // has closed the notice of it.
@@ -1156,6 +1168,13 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     pending.send_uncertain = true;
                     pending.send_tried = true;
+                    true
+                }
+                Ok(CoreEvent::ActionState { state, .. }) if state == "partly-refused" => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .recipients_refused = true;
                     true
                 }
                 // An action failed or waits to be tried again, as a send after
@@ -1299,6 +1318,7 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     pending.record_damaged(damaged);
+                    pending.recipients_refused = true;
                     pending.changed_threads.clear();
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
@@ -2319,6 +2339,7 @@ mod warm_start_tests {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: Some("48291375".into()),
             account_uses_labels: true,
             first_attachment: Some(flectar_mail_core::models::AttachmentMeta {
