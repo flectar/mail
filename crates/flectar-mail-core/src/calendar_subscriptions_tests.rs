@@ -289,6 +289,12 @@ async fn a_server_that_sends_no_calendar_is_told_from_one_that_is_away() {
         assert_eq!(error.code(), code, "{response}");
         assert_eq!(crate::caldav::task::error_text(&error), code);
     }
+
+    // The login isn't for the server that refuses, so another won't help.
+    let (other, _) = server("HTTP/1.1 401 Unauthorized\r\n\r\n").await;
+    let (url, _) = server(format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\n\r\n")).await;
+    let sent = fetch(&address(url.as_str()), &Version::default()).await;
+    assert_eq!(sent.err().expect("an error").code(), "calendar_not_sent");
 }
 
 /// An error reaches the log and the interface, and whoever reads the address

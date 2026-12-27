@@ -327,7 +327,8 @@ async fn ask(
             from: response.remote_addr().map(|from| from.ip()),
         });
     }
-    if status == StatusCode::UNAUTHORIZED {
+    // Another login doesn't help at a server that gets none.
+    if status == StatusCode::UNAUTHORIZED && address.is_for(&url) {
         return Err(CoreError::NeedsReauth);
     }
     if !status.is_success()

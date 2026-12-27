@@ -88,8 +88,12 @@ impl Address {
     /// The login for a request to `url`: only the server it was entered for
     /// gets it.
     pub(super) fn login_at(&self, url: &Url) -> Option<&Login> {
-        let login = self.login.as_ref()?;
-        (url.origin() == self.url.origin()).then_some(login)
+        self.login.as_ref().filter(|_| self.is_for(url))
+    }
+
+    /// Whether `url` is at the server this address, and so its login, is for.
+    pub(super) fn is_for(&self, url: &Url) -> bool {
+        url.origin() == self.url.origin()
     }
 
     /// How to ask `url`, which is this address or one that its server
