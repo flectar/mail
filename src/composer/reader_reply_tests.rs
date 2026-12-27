@@ -19,13 +19,13 @@ use slint::platform::{Key, WindowEvent};
 use std::sync::mpsc::Receiver;
 
 /// Conversation 1's message is open in the main window, with the field.
-struct Reading {
-    inbox: Inbox,
+pub(super) struct Reading {
+    pub(super) inbox: Inbox,
     events: Receiver<Event>,
-    composers: Rc<Composers>,
+    pub(super) composers: Rc<Composers>,
 }
 
-fn reading() -> Reading {
+pub(super) fn reading() -> Reading {
     let (inbox, events) = inbox_with_events();
     windows::write(
         &inbox,
@@ -79,13 +79,13 @@ fn reading() -> Reading {
 
 impl Reading {
     /// Opens message `id`, which is alone in its conversation, in the main window.
-    fn show(&self, id: i64) {
+    pub(super) fn show(&self, id: i64) {
         let row = list_conversation(&self.inbox, Scope::UNIFIED_INBOX, id);
         show_in_main(&self.inbox, &row, id);
         self.turn();
     }
 
-    fn until(&self, done: impl Fn() -> bool) {
+    pub(super) fn until(&self, done: impl Fn() -> bool) {
         windows::until(&self.inbox, &self.events, || {
             slint::platform::update_timers_and_animations();
             done()
@@ -93,27 +93,27 @@ impl Reading {
     }
 
     /// Lets what waits for the next turn of the event loop happen.
-    fn turn(&self) {
+    pub(super) fn turn(&self) {
         let turns = Cell::new(0);
         self.until(|| turns.replace(turns.get() + 1) > 3);
     }
 
-    fn field(&self) -> QuickReply<'_> {
+    pub(super) fn field(&self) -> QuickReply<'_> {
         self.inbox.app.global()
     }
 
-    fn type_in(&self, text: &str) {
+    pub(super) fn type_in(&self, text: &str) {
         type_in(&self.field(), text);
     }
 
-    fn sessions(&self) -> Vec<Rc<ComposeSession>> {
+    pub(super) fn sessions(&self) -> Vec<Rc<ComposeSession>> {
         let sessions = self.composers.sessions.borrow();
         let open = sessions.iter().filter(|session| !session.disposed.get());
         open.cloned().collect()
     }
 
     /// The composer behind the field, once its account's settings are here.
-    fn session(&self) -> Rc<ComposeSession> {
+    pub(super) fn session(&self) -> Rc<ComposeSession> {
         let sessions = self.sessions();
         assert_eq!(sessions.len(), 1);
         let host = sessions[0].host().unwrap();
@@ -121,7 +121,7 @@ impl Reading {
         sessions[0].clone()
     }
 
-    fn rows(&self, sql: &'static str) -> Vec<String> {
+    pub(super) fn rows(&self, sql: &'static str) -> Vec<String> {
         let core = self.inbox.core.file_core();
         let read = core.db.read(move |conn| {
             let mut rows = conn.prepare(sql)?;
@@ -522,7 +522,7 @@ fn a_reply_comes_from_the_account_of_its_message() {
 }
 
 /// The window that shows the field, for the keyboard and a screen reader.
-struct Keys<'a> {
+pub(super) struct Keys<'a> {
     window: &'a slint::Window,
 }
 
@@ -533,7 +533,7 @@ impl<'a> Keys<'a> {
         Self { window }
     }
 
-    fn main(app: &'a AppWindow) -> Self {
+    pub(super) fn main(app: &'a AppWindow) -> Self {
         app.global::<crate::MotionSettings>().set_enabled(false);
         app.set_startup_hydrated(true);
         app.show().unwrap();
@@ -554,7 +554,7 @@ impl<'a> Keys<'a> {
         .expect("the field")
     }
 
-    fn focus(&self) {
+    pub(super) fn focus(&self) {
         WindowInner::from_pub(self.window).set_focus_item(
             &self.field(),
             true,
@@ -575,7 +575,7 @@ impl<'a> Keys<'a> {
         press_key(self.window, key);
     }
 
-    fn control(&self, key: Key) {
+    pub(super) fn control(&self, key: Key) {
         let text: SharedString = Key::Control.into();
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });

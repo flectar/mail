@@ -98,6 +98,8 @@ export global Shortcuts {
     in property <[Shortcut]> message-source: [{ keys: @keys(Control + U) }];
     // Takes back a message just sent, as Edit > Undo does in Apple Mail.
     in property <[Shortcut]> undo: [{ keys: @keys(Control + Z) }];
+    // It has no key until people give it one.
+    in property <[Shortcut]> send-and-archive: [];
 
     // Thunderbird's keys: F5 checks the accounts in view, Shift+F5 every
     // account. Apple Mail checks every account with Shift-Command-N.
@@ -238,6 +240,7 @@ export global Shortcuts {
         if action == "edit-as-new" { return edit-as-new; }
         if action == "message-source" { return message-source; }
         if action == "undo" { return undo; }
+        if action == "send-and-archive" { return send-and-archive; }
         if action == "check-mail" { return check-mail; }
         if action == "check-all-mail" { return check-all-mail; }
         if action == "label-1" { return label-1; }
@@ -290,6 +293,9 @@ export global Shortcuts {
         if action == "edit-as-new" { return @tr("Edit a message as new"); }
         if action == "message-source" { return @tr("Show a message's source"); }
         if action == "undo" { return @tr("Take back a message just sent"); }
+        if action == "send-and-archive" { return @tr("Send and archive"); }
+        // Its key, Control+Return, stays as it is unless another action gets it.
+        if action == "send" { return @tr("Send"); }
         if action == "check-mail" { return @tr("Check for new mail"); }
         if action == "check-all-mail" { return @tr("Check every account for new mail"); }
         if action == "label-1" { return @tr("Add or remove label {}", 1); }

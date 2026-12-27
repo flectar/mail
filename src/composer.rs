@@ -16,6 +16,9 @@ use slint::SharedString;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
+mod answered;
+#[cfg(all(test, desktop))]
+mod answered_tests;
 #[cfg(all(test, desktop))]
 mod cursor_reopened_tests;
 #[cfg(all(test, desktop))]
@@ -47,6 +50,9 @@ mod signature_search;
 mod suggestions;
 mod template_from_message;
 mod text_field;
+pub(crate) use answered::{
+    Archived, answer_keys, is_offered, offer as offer_archive, open_answer_archives, sent, takes,
+};
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -97,6 +103,9 @@ pub(super) struct Composers {
     /// The draft sent or scheduled last, and its text up to the cursor, which goes back there
     /// when the message opens again.
     left_at: RefCell<Option<(i64, String)>>,
+    /// What archives with the messages on their way, and with the drafts that open now, by
+    /// draft.
+    answered: RefCell<HashMap<i64, answered::Answered>>,
     /// Wakes the composers when a quoted message's image finished loading.
     quote_wake: UiWake,
     quote_poll_pending: Cell<bool>,
@@ -191,6 +200,9 @@ pub(super) struct ComposeSession {
     /// in the message as it came.
     google_translations: RefCell<Vec<String>>,
     pub(super) intent: RefCell<ComposeIntent>,
+    /// What can be archived with the message, and whether it was sent to do so last.
+    answered: RefCell<Option<answered::Answered>>,
+    archives: Cell<bool>,
     /// Keeps the saved draft this composer edits open, so that the files it
     /// opened stay for its own save when an agent replaces them (#1023).
     draft_hold: RefCell<Option<flectar_mail_core::DraftHold>>,
@@ -481,11 +493,13 @@ pub(super) fn install(
         #[cfg(desktop)]
         opens_beside: Cell::default(),
         left_at: RefCell::default(),
+        answered: RefCell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
         dropped: RefCell::default(),
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
+    answered::install(app, state, runtime);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -1264,6 +1278,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_quote_expanded(from.get_quote_expanded());
     to.set_quote_height(from.get_quote_height());
     to.set_remind_time(from.get_remind_time());
+    to.set_offers_archive(from.get_offers_archive());
 }
 
 /// The sender and signature a message chose, for it moving to another window.
@@ -1444,6 +1459,8 @@ impl Composers {
             google_translates: Cell::new(false),
             google_translations: RefCell::default(),
             intent: RefCell::default(),
+            answered: RefCell::default(),
+            archives: Cell::new(false),
             draft_hold: RefCell::default(),
             kept: kept::Kept::default(),
             quote: RefCell::default(),
@@ -1996,6 +2013,7 @@ impl Composers {
         session.show(mode, Some(prepared.sender_email));
         if quotes {
             session.record_opened(&ui);
+            session.answers_in(reader, source.message_id);
         }
         if is_under {
             session.keep_original(core, source, &here);
@@ -2138,6 +2156,7 @@ impl Composers {
             return;
         }
         if row.send_at.is_none() {
+            self.goes_on_from(reader, row);
             self.load_draft(app, core, row, reader);
             return;
         }
@@ -2207,6 +2226,7 @@ impl Composers {
             // A message the user started meanwhile stays in the composer. A
             // conversation's window opens the draft in a window of its own.
             if reader != ReaderKey::Main || composers.in_app().is_none_or(|open| open.is_blank()) {
+                composers.goes_on_from(reader, &row);
                 composers.load_draft(&app, &core, &row, reader);
             }
         });
@@ -2560,7 +2580,9 @@ impl Composers {
             .draft_id
             .zip(self.core())
             .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
+        let answered = (draft.draft_id).and_then(|id| self.answered.borrow_mut().remove(&id));
         session.show(mode, Some(draft_sender_email));
+        session.goes_on_as(answered);
         let servers = draft
             .draft_id
             .zip(self.core())
@@ -2629,9 +2651,21 @@ impl Composers {
         }
         match update.result {
             Ok(()) => {
+                let answered = session.answered.borrow().clone();
+                let draft_id = session.intent.borrow().draft_id;
                 session.dispose();
+                if let Some(draft_id) = draft_id {
+                    self.answered.borrow_mut().remove(&draft_id);
+                }
                 app.set_sync_status(UiMessage::plain("Message sent."));
-                let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
+                let archived =
+                    answered.and_then(|answered| self.archived(&answered, update.action_id));
+                match archived {
+                    Some(archived) => crate::undo::archived(&app, archived),
+                    None => {
+                        let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
+                    }
+                }
                 mailto_links::open_pending_soon(&app);
             }
             Err(error) => {
@@ -3013,6 +3047,7 @@ impl ComposeSession {
         ui.set_quote_tiles(ModelRc::default());
         ui.set_quote_height(0.0);
         ui.set_remind_time("".into());
+        ui.set_offers_archive(false);
         ui.set_notice(UiMessage::EMPTY, false);
         ui.set_review_note("".into());
         apply_rich_compose_state(&ui, &self.document.borrow(), ComposeSelection::default());
@@ -3349,6 +3384,7 @@ impl ComposeSession {
         self.contact_lookup.cancel();
         self.contacts.borrow_mut().clear();
         *self.intent.borrow_mut() = ComposeIntent::default();
+        self.answered.take();
         *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
         self.forget_original();
@@ -3606,9 +3642,22 @@ impl ComposeSession {
         let weak = self.reference();
         ui.on_save(move |account_id, to, cc, bcc, subject, body, send| {
             if let Some(session) = weak.upgrade() {
+                session.archives.set(false);
                 session.save(account_id, &to, &cc, &bcc, &subject, &body, send);
             }
         });
+        let weak = self.reference();
+        ui.on_send_and_archive(move || {
+            if let Some(session) = weak.upgrade()
+                && let Some(host) = session.host()
+            {
+                session.archives.set(true);
+                session.send_shown(&host.ui(), None);
+            }
+        });
+        if let Some(composers) = self.composers() {
+            answer_keys(&host.global(), &composers.app);
+        }
         let weak = self.reference();
         ui.on_schedule_send(move || {
             if let Some(session) = weak.upgrade() {
@@ -6096,9 +6145,11 @@ impl ComposeSession {
             return;
         }
         if send {
+            let answered = self.to_archive();
+            let archive = answered.as_ref().map(answered::Answered::archive);
             let queued = composers
                 .runtime
-                .block_on(core.send_new_message(message, remind_at, kept, as_opened))
+                .block_on(core.send_new_message(message, remind_at, kept, as_opened, archive))
                 .and_then(|queued| {
                     let held = crate::undo::holds(&queued);
                     // Without an undo delay the message leaves now, and the
@@ -6118,6 +6169,12 @@ impl ComposeSession {
             if let Ok((queued, _)) = &queued {
                 own = self.own_save(queued.draft_id, before.take());
                 self.kept_as_draft();
+                if let Some(answered) = self.answered.borrow().clone() {
+                    composers
+                        .answered
+                        .borrow_mut()
+                        .insert(queued.draft_id, answered);
+                }
             }
             match queued {
                 // With one, the composer closes at once, and a notice in the
@@ -6127,7 +6184,10 @@ impl ComposeSession {
                     let _files = core.file_core().hold_draft_files(queued.draft_id);
                     composers.keep_cursor(self, queued.draft_id);
                     self.dispose();
-                    crate::undo::sending(&app, queued, own);
+                    let archived = answered.and_then(|answered| {
+                        composers.archived_at_once(&answered, queued.draft_id, queued.action_id)
+                    });
+                    crate::undo::sending(&app, queued, own, archived);
                     mailto_links::open_pending_soon(&app);
                 }
                 Ok((queued, false)) => {

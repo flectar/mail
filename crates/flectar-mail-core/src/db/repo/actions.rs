@@ -1100,9 +1100,17 @@ pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
         .unwrap_or_default())
 }
 
+/// Write the payload of an action, but for what it says of the conversation
+/// that its send archives. That changes while the send is under way (see
+/// [`crate::answered_archive`]).
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions SET payload=?2 WHERE id=?1",
+        "UPDATE pending_actions
+         SET payload = CASE WHEN NOT json_valid(payload) THEN ?2
+                            WHEN json_extract(payload, '$.archive') IS NULL THEN ?2
+                            ELSE json_set(?2, '$.archive', json(json_extract(payload, '$.archive')))
+                       END
+         WHERE id=?1",
         params![id, serde_json::to_string(payload)?],
     )?;
     Ok(())
@@ -2474,6 +2482,19 @@ pub fn marks_mail(kind: &str) -> bool {
             | "set_keyword"
             | "clear_keyword"
     )
+}
+
+/// When the last of the moves and copies of `message_id` that wait for a time
+/// is due.
+pub fn moves_due(conn: &Connection, message_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT MAX(not_before) FROM pending_actions
+             WHERE message_id = ?1 AND state = 'pending' AND {FILES_MAIL}"
+        ),
+        [message_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Put `deletion` off while a move or copy queued before it is yet to go
