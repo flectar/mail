@@ -568,6 +568,8 @@ pub struct ComposeSource {
     pub html_body: Option<String>,
     /// The message's files, for a forward or an edited copy to carry along.
     pub attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    /// Its files that `html_body` shows. An edited copy carries those the composer can't.
+    pub pictures: Vec<flectar_mail_core::models::AttachmentMeta>,
     /// The reader shows messages it carries below what was written, which a
     /// reply, a forward and an edited copy take without them (#257).
     pub shows_messages: bool,
@@ -6754,6 +6756,12 @@ fn compose_source(
         flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
     });
     let html_body = message.html_body.filter(|html| !html.trim().is_empty());
+    let pictures = message
+        .attachments
+        .iter()
+        .filter(|file| html_body.is_some() && file.in_body && !file.inside_message)
+        .cloned()
+        .collect();
     let attachments = files_to_carry(message.attachments, html_body.is_some());
     ComposeSource {
         message_id: message.id,
@@ -6777,6 +6785,7 @@ fn compose_source(
             .unwrap_or_default(),
         html_body,
         attachments,
+        pictures,
         shows_messages,
     }
 }

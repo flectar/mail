@@ -7087,6 +7087,41 @@ impl Core {
         Ok(detail)
     }
 
+    /// The files of `pictures`, which a message's HTML draws, that are none of
+    /// `held`, those an editor took over from it. Nothing is downloaded for this.
+    pub async fn pictures_left_out(
+        &self,
+        pictures: Vec<AttachmentMeta>,
+        held: Vec<Arc<[u8]>>,
+    ) -> Vec<AttachmentMeta> {
+        let mut left_out = Vec::new();
+        for picture in pictures {
+            if !self.is_one_of(picture.id, &held).await {
+                left_out.push(picture);
+            }
+        }
+        left_out
+    }
+
+    async fn is_one_of(&self, attachment_id: i64, files: &[Arc<[u8]>]) -> bool {
+        if files.is_empty() {
+            return false;
+        }
+        let Ok(stored) = self.stored_attachment(attachment_id).await else {
+            return false;
+        };
+        let Some(path) = stored.file_path else {
+            return false;
+        };
+        let Ok(size) = tokio::fs::metadata(&path).await.map(|file| file.len()) else {
+            return false;
+        };
+        files.iter().any(|file| file.len() as u64 == size)
+            && tokio::fs::read(path)
+                .await
+                .is_ok_and(|bytes| files.iter().any(|file| **file == *bytes))
+    }
+
     /// As [`Self::get_body_for_compose`], once the text is on this device: one
     /// that isn't yet is waited for, for as long as that takes. `None` when it
     /// can't be downloaded.

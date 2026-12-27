@@ -14,7 +14,10 @@ pub(super) struct Original {
 }
 
 /// The files `attachments` of message `message_id`, as a forward of it starts out without them.
-pub(super) fn files_of(message_id: i64, attachments: Vec<AttachmentMeta>) -> Vec<MissingFile> {
+pub(super) fn files_of(
+    message_id: i64,
+    attachments: impl IntoIterator<Item = AttachmentMeta>,
+) -> Vec<MissingFile> {
     attachments
         .into_iter()
         .map(|attachment| MissingFile {
@@ -25,6 +28,32 @@ pub(super) fn files_of(message_id: i64, attachments: Vec<AttachmentMeta>) -> Vec
             size: attachment.size,
         })
         .collect()
+}
+
+/// Those of `pictures`, which the original's `html` shows, that neither `document`, a copy of
+/// it to edit, nor the `quote` below that could take: of a type or size the composer can't
+/// show, or in HTML that it couldn't read.
+pub(super) async fn pictures_left_out(
+    core: &CoreMailSource,
+    pictures: &[AttachmentMeta],
+    html: &str,
+    document: &RichComposeDocument,
+    quote: Option<&ComposeQuote>,
+) -> Vec<AttachmentMeta> {
+    let quoted = quote.map_or("", |quote| quote.html.as_str());
+    let drawn_in = |html: &str| html.matches("data:image/").count();
+    if pictures.is_empty()
+        || !html.contains("cid:")
+            && document.images().count() + drawn_in(quoted) == drawn_in(html)
+    {
+        return Vec::new();
+    }
+    let held = document
+        .images()
+        .map(|image| Arc::clone(&image.data))
+        .chain(crate::compose_paste::picture_files(quoted))
+        .collect();
+    core.file_core().pictures_left_out(pictures.to_vec(), held).await
 }
 
 impl ComposeSession {

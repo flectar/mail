@@ -80,6 +80,15 @@ pub(crate) struct WebPicture {
     height: Option<u32>,
 }
 
+/// The file a `data:` URI holds.
+pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()
+}
+
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
     pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
@@ -165,12 +174,7 @@ impl InlineImage {
 
     /// The image a `data:` URI holds, as the composer writes them.
     pub(crate) fn from_data_uri(uri: &str, alt: &str) -> Option<Self> {
-        use base64::Engine;
-        let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .ok()?;
-        Self::from_file_bytes(data, alt)
+        Self::from_file_bytes(data_uri_file(uri)?, alt)
     }
 
     /// Its size as shown, in CSS pixels.

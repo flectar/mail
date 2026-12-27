@@ -51,6 +51,12 @@ pub(crate) fn message_text(
     read_styled(html, base)
 }
 
+/// The files of the pictures that `html` holds.
+pub(crate) fn picture_files(html: &str) -> Vec<Arc<[u8]>> {
+    let (_, pictures) = draft::take_pictures(html);
+    pictures.files().map(Arc::from).collect()
+}
+
 fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     let parts = parts(html);
     let marked = is_marked(&parts);

@@ -1659,6 +1659,17 @@ impl Composers {
             }
             split
         };
+        let left_out = if action == "edit_as_new" {
+            self.runtime.block_on(originals::pictures_left_out(
+                &core,
+                &source.pictures,
+                source.html_body.as_deref().unwrap_or_default(),
+                &session.document.borrow(),
+                quote.as_ref(),
+            ))
+        } else {
+            Vec::new()
+        };
         session.set_quote(&ui, prepared.quote.or(quote));
         // A message edited as new keeps the original's format; replies and forwards start as
         // the account's preference says once it's loaded, which may follow the original's.
@@ -1687,7 +1698,10 @@ impl Composers {
         if matches!(action, "forward" | "edit_as_new") {
             session.attach_originals(
                 &core,
-                originals::files_of(source.message_id, source.attachments),
+                originals::files_of(
+                    source.message_id,
+                    source.attachments.into_iter().chain(left_out),
+                ),
             );
         }
         // Until something in it changes, a message edited as new is the one it came from.

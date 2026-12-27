@@ -171,6 +171,11 @@ pub(super) fn take_pictures(html: &str) -> (String, Pictures) {
 }
 
 impl Pictures {
+    pub(super) fn files(&self) -> impl Iterator<Item = Vec<u8>> {
+        let uris = self.0.iter();
+        uris.filter_map(|uri| crate::rich_compose::data_uri_file(uri))
+    }
+
     fn put_back(&self, html: &str) -> String {
         let mut pieces = html.split(PICTURE);
         let mut whole = pieces.next().unwrap_or_default().to_owned();
