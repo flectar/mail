@@ -100,6 +100,13 @@ pub(super) fn parse_size(line: &[u8]) -> Result<(u32, u64)> {
     Ok((number, size))
 }
 
+/// `2 320`, what follows `+OK` in the answer to STAT: how many messages the
+/// maildrop has and their size in octets. A server may add more after them.
+pub(super) fn parse_maildrop(text: &str) -> Option<(u32, u64)> {
+    let mut numbers = text.split_ascii_whitespace();
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
 fn split_number<'a>(line: &'a [u8], command: &'static str) -> Result<(u32, &'a [u8])> {
     let line_trimmed = line.trim_ascii_start();
     let end = line_trimmed
