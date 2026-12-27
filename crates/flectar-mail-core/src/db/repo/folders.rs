@@ -1288,14 +1288,15 @@ fn changes_server_only(
 }
 
 /// The folder's unread messages that are only on the server: the server's
-/// unread count `unseen` less those kept here, the folder's own and those
-/// also filed in it. Unknown until `history_complete`, as mail on its way
+/// unread count `unseen` less those kept here, the folder's own, those also
+/// filed in it and those read only here. Unknown until `history_complete`, as mail on its way
 /// here would count. While an action that changes counts is on its way to
 /// the server, the two sides disagree about it, so the last value stays:
 /// mail read here and there alike leaves the difference as it was.
 fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
-    // Two counts, each on an index of the folder's own mail: one over every
-    // unread message of the account would be read again for each folder.
+    // The first two are each on an index of the folder's own mail: one over
+    // every unread message of the account would be read again for each folder.
+    // CROSS JOIN has the last one begin with the few read only here.
     format!(
         "CASE WHEN NOT ({history_complete}) THEN NULL
               WHEN {} THEN server_only_unseen
@@ -1306,7 +1307,10 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
                 - (SELECT COUNT(*) FROM message_folders mf
                    JOIN messages m ON m.id = mf.message_id
                    WHERE mf.folder_id = folders.id AND m.folder_id <> folders.id
-                     AND m.is_read = 0 AND m.is_draft = 0)) END",
+                     AND m.is_read = 0 AND m.is_draft = 0)
+                - (SELECT COUNT(*) FROM read_only_here r
+                   CROSS JOIN messages m ON m.id = r.message_id
+                   WHERE m.folder_id = folders.id AND m.is_read = 1 AND m.is_draft = 0)) END",
         super::actions::counts_settling_sql("folders.account_id")
     )
 }

@@ -10,7 +10,7 @@
 //! version went out, so a draft that was changed since gets another one.
 
 use super::actions;
-use crate::error::Result;
+use crate::error::{CoreError, Result, SENT_ALREADY};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -218,6 +218,72 @@ pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result
     }))
 }
 
+/// The send of a draft written here that waits, if the mail server can't have
+/// its message from it yet.
+fn waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let send: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT id FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'send' AND state = 'pending'
+                   AND NOT {} AND json_extract(payload, '$.asIs') IS NOT 1
+                   AND json_extract(payload, '$.jmapPreparedEmailId') IS NULL
+                 ORDER BY id DESC LIMIT 1",
+                actions::SEND_TAKEN
+            ),
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(send), Some(id)) = (send, message_id(conn, draft_id)?) else {
+        return Ok(None);
+    };
+    Ok((!was_handed(conn, send, &id)?).then_some(send))
+}
+
+/// An older text of a draft went out from elsewhere, as the server had it,
+/// while a send of the text here waits. That send would take the other message
+/// for its own, so it ends as one that may have gone out. The draft becomes one
+/// of its own and is saved again, over the version that a save made anew. Returns
+/// the send that ended.
+pub fn end_waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let send = waiting(conn, draft_id)?;
+    if let Some(send) = send {
+        let made_anew = actions::made_anew(conn, send)?;
+        actions::end_sends(
+            conn,
+            draft_id,
+            &CoreError::SendUncertain(SENT_ALREADY.into()),
+        )?;
+        super::gmail::read_again(conn, draft_id)?;
+        if made_anew {
+            actions::save_with_new_id(conn, draft_id)?;
+        } else {
+            super::messages::set_apart(conn, draft_id)?;
+            actions::save_again(conn, draft_id)?;
+        }
+        super::draft_versions::forget_import(conn, draft_id)?;
+    }
+    Ok(send)
+}
+
+/// [`end_waiting`] when the message that went out is here already.
+pub fn end_if_sent(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    let sent: bool = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM messages d
+           JOIN messages o ON o.account_id = d.account_id AND o.message_id = d.message_id
+           WHERE d.id = ?1 AND d.message_id <> '' AND o.is_draft = 0)",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    if sent {
+        end_waiting(conn, draft_id)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Note that a copy of the message arrived from the server while the draft is
 /// being sent, which proves that it went out. On Exchange the draft then takes
 /// the copy's id, so the server's own draft is noted with it, once for all
@@ -412,6 +478,46 @@ mod tests {
         note_missing(conn, draft).unwrap();
         conn.execute(sql, [draft]).unwrap();
         renew_if_changed(conn, draft).unwrap();
+    }
+
+    /// A message with the Message-ID of the draft went out. Only a send of the
+    /// text here that waits and wasn't handed over ends for that.
+    #[test]
+    fn a_waiting_send_ends_when_the_message_went_out_from_elsewhere() {
+        for (sql, ends) in [
+            ("SELECT 1", true),
+            ("UPDATE pending_actions SET state = 'inflight'", false),
+            (
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.asIs', json('true'))",
+                false,
+            ),
+            (
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.jmapPreparedEmailId', 'E1')",
+                false,
+            ),
+            (
+                "UPDATE pending_actions SET payload = json_set(
+                   payload, '$.sent', json('{\"id\": \"plans@test.dev\", \"handed\": true}'))",
+                false,
+            ),
+        ] {
+            let (conn, draft, send) = sending();
+            actions::set_state(&conn, send, "pending", None).unwrap();
+            conn.execute_batch(sql).unwrap();
+            assert_eq!(end_if_sent(&conn, draft).unwrap(), None, "{sql}");
+            let (_, sent) = testutil::seed_message(&conn, "me@test.dev", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@test.dev' WHERE id = ?1",
+                [sent],
+            )
+            .unwrap();
+            let ended = end_if_sent(&conn, draft).unwrap();
+            assert_eq!(ended, ends.then_some(send), "{sql}");
+            let id = message_id(&conn, draft).unwrap().unwrap();
+            assert_eq!(id != "plans@test.dev", ends, "{sql}");
+        }
     }
 
     /// A copy in the Inbox ends a send whose original is here to file in Sent.
