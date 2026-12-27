@@ -475,15 +475,21 @@ fn introduces_quote(line: &str, marked: bool) -> bool {
     });
     writers.any(|(before, word, after)| {
         // The word stands alone, but for the ending of a verb, as in "napisala"
-        // or "написала". Some scripts put no space between words.
-        let spaced = word.starts_with(|c: char| c < '\u{590}');
-        let ending = after.split(|c: char| !c.is_alphabetic()).next();
-        let alone = !before.ends_with(char::is_alphanumeric)
-            && matches!(ending, Some("" | "a" | "а" | "л" | "ла"));
+        // or "написала". Chinese, Japanese and Korean don't part it from others,
+        // and end the line with it.
+        let is_spaced = word.starts_with(|c: char| c < '\u{700}');
+        let stands_apart = if is_spaced {
+            let ending = after.split(|c: char| !c.is_alphabetic()).next();
+            !before.ends_with(char::is_alphanumeric)
+                && matches!(ending, Some("" | "a" | "а" | "л" | "ла"))
+        } else {
+            let after = after.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：'));
+            after.is_empty()
+        };
         // "Par écrit" is no verb.
         let is_verb = word != "écrit" || before.trim_end().ends_with(" a");
         let dated = has_date(before) && has_time(before) && !has_date(after);
-        (alone || !spaced) && is_verb && (marked || dated)
+        stands_apart && is_verb && (marked || dated)
     })
 }
 

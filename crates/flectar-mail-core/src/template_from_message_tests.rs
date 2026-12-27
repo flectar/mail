@@ -317,6 +317,10 @@ fn a_sentence_with_a_word_for_writing_ends_nothing() {
         "Send det til info@example.com som beskrevet:\n\nNavn\nAdresse",
         "At 10:00 the customer wrote:\n\nThe door is stuck.",
         "Hi,\n\nas we wrote on 03.11.2026 at 10:00:\n\nThe door is 100.",
+        "الاجتماع يوم 3/11/2026 الساعة 10:00 في مكتب المدير:\n\nالاسم",
+        "הפגישה ב-3.11.2026 בשעה 10:00, לפי המכתב:\n\nשם",
+        "2026년 11월 3일 10:00까지 아래 양식을 작성해 주세요:\n\n이름",
+        "2026年11月3日 10:00のメッセージの件：\n\n名前",
     ] {
         assert_eq!(own(text), text);
     }
@@ -324,6 +328,10 @@ fn a_sentence_with_a_word_for_writing_ends_nothing() {
         "Le mar. 3 nov. 2026 à 10:00, Ana a écrit :",
         "3 нояб. 2026 г. в 10:00 Ана написала:",
         "Ana 于2026年11月3日周二 10:00写道：",
+        "2026/11/03 10:00、Ana のメッセージ:",
+        "2026년 11월 3일 (화) 오전 10:00, Ana님이 작성:",
+        "בתאריך 3.11.2026 בשעה 10:00, Ana כתב:",
+        "في 3/11/2026 10:00، كتب Ana:",
     ] {
         assert_eq!(own(&format!("100.\n\n{header}\n\n?")), "100.", "{header}");
     }
