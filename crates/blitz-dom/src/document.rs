@@ -55,6 +55,7 @@ use style::servo_arc::Arc as ServoArc;
 use style::values::GenericAtomIdent;
 use style::values::computed::UserSelect;
 use style::values::computed::ui::CursorKind;
+use style::values::specified::length::ViewportVariant;
 use style::{
     device::Device,
     dom::{TDocument, TNode},
@@ -441,6 +442,8 @@ pub struct BaseDocument {
     /// Whether an `image-set()` in `content` picked its image for the screen's
     /// density, so another density needs the styles again.
     pub(crate) content_image_sets: bool,
+    /// Whether the scale changed since `restyles_next` was last asked.
+    pub(crate) rescaled: bool,
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
@@ -591,6 +594,7 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             content_image_sets: false,
+            rescaled: false,
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
             net_provider,
@@ -2398,6 +2402,7 @@ impl BaseDocument {
         // Text is shaped at a specific scale factor, so cached inline layouts
         // must be invalidated when the scale changes.
         if changes.contains(DeviceChanges::SCALE) {
+            self.rescaled = true;
             self.invalidate_inline_contexts();
         }
 
@@ -2441,6 +2446,11 @@ impl BaseDocument {
         let old_device = self.stylist.device();
         let viewport_size_changed = old_device.au_viewport_size() != device.au_viewport_size();
         let styles_use_viewport_units = old_device.used_viewport_size();
+        if styles_use_viewport_units {
+            // The new device only learns of the units from styles worked out
+            // again, and these may all stay as they are until the next size.
+            device.au_viewport_size_for_viewport_unit_resolution(ViewportVariant::UADefault);
+        }
 
         let origins = {
             let guard = &self.guard;

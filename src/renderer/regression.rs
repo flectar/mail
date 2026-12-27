@@ -1113,7 +1113,7 @@ fn a_smaller_view_gives_its_tiles_back() {
 }
 
 #[derive(Default)]
-struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
+pub(super) struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
 impl blitz_traits::net::NetProvider for DeferredImages {
     fn fetch(
         &self,
@@ -1128,7 +1128,7 @@ impl blitz_traits::net::NetProvider for DeferredImages {
     }
 }
 impl DeferredImages {
-    fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
+    pub(super) fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
         let mut queued = self.0.lock().unwrap();
         let index = queued
             .iter()
@@ -1175,7 +1175,7 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     );
 }
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png(width: u32, height: u32) -> Vec<u8> {
     png_of([0, 180, 0, 255], width, height)
 }
 
@@ -1188,7 +1188,11 @@ fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A message whose images arrive when `deliver` says so, shown `width` wide.
-fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+pub(super) fn deferred(
+    html: &str,
+    width: u32,
+    scale: f32,
+) -> (GpuEmailRenderer, Arc<DeferredImages>) {
     let provider = Arc::new(DeferredImages::default());
     let mut r = GpuEmailRenderer::default();
     r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
@@ -1333,7 +1337,10 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
     );
     for side in ["before", "after"] {
         assert_eq!(
-            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            cell(
+                &format!("#logo::{side}{{{url}}}"),
+                "<span id='logo'></span>"
+            ),
             ordinary,
             "{side}"
         );
@@ -2113,10 +2120,26 @@ fn limited_images_are_counted_separately_from_failed_images() {
          </body>",
     );
     mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
-    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
-    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
-    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
-    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    set_state(
+        &mixed,
+        "https://a.example/limited.png",
+        ResourceState::Limited,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/failed.png",
+        ResourceState::Failed,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/blocked.png",
+        ResourceState::Blocked,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/loading.png",
+        ResourceState::Loading,
+    );
     let mixed_counts = mixed.missing_image_counts();
     assert_eq!(mixed_counts.limited, 1);
     assert_eq!(mixed_counts.failed, 1);
@@ -3703,9 +3726,7 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
         image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .unwrap();
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     for scale in [1.0_f32, 1.25, 1.5] {
         let provider = Arc::new(DeferredImages::default());
         let html = "<body style='margin:0;background:#fff'>\

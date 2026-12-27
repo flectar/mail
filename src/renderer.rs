@@ -723,6 +723,7 @@ impl GpuEmailRenderer {
             self.dirty = true;
             return false;
         };
+        email.appearance.page_changed();
         let layout = lay_out_email(email, size, self.zoom);
         self.unit_order = details::inline_roots(&email.document);
         self.layout_count += 1;
@@ -1362,6 +1363,9 @@ impl GpuEmailRenderer {
         // The appearance is worked out from the message's own styles, which
         // its colors may hide, so any style made again calls for it again.
         let restyled = style_identity(&email.document) != styles;
+        if restyled {
+            email.appearance.page_changed();
+        }
         let moved = restyled || layout_geometry(&email.document) != boxes;
         if let Some(start) = start {
             eprintln!(

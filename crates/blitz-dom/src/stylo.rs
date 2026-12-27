@@ -176,6 +176,73 @@ impl crate::document::BaseDocument {
         style::thread_state::exit(ThreadState::LAYOUT);
     }
 
+    /// Whether the next `resolve` styles any element again for more than a new
+    /// scale, for an embedder with style sheets of its own that follow from the
+    /// message's styles. While it says no, these sheets still fit.
+    ///
+    /// Handles resource events and device changes first, as `resolve` does. A
+    /// new scale alone only changes how wide borders and outlines are, which
+    /// Stylo rounds to device pixels, so it has just the elements with one
+    /// styled again, with the rules they have.
+    pub fn restyles_next(&mut self) -> bool {
+        self.handle_messages();
+        if self.has_pending_critical_resources() || self.try_root_element().is_none() {
+            return true;
+        }
+        self.flush_pending_device_changes();
+        let rescaled = std::mem::take(&mut self.rescaled);
+        self.has_pending_styles() || (rescaled && self.restyle_for_scale())
+    }
+
+    /// Whether `resolve_stylist` would style any element.
+    fn has_pending_styles(&self) -> bool {
+        let root = self.root_element();
+        self.stylist.stylesheets_have_changed()
+            || !self.snapshots.is_empty()
+            || !self.animations.sets.read().is_empty()
+            || root.has_dirty_descendants()
+            || root
+                .try_stylo_element_data()
+                .and_then(|data| data.get())
+                .is_none_or(|data| !data.has_styles() || !data.hint.is_empty())
+    }
+
+    /// Have the elements styled again whose styles depend on the scale. Returns
+    /// whether that may change more than the width of their lines, as where an
+    /// `image-set()` picks another image.
+    fn restyle_for_scale(&mut self) -> bool {
+        let mut lined = Vec::new();
+        let mut image_set = false;
+        for (id, node) in self.nodes.iter() {
+            if !node.is_element() || node.is_anonymous() || !node.flags.is_in_document() {
+                continue;
+            }
+            let Some(data) = node.try_stylo_element_data().and_then(|data| data.get()) else {
+                continue;
+            };
+            let styles = || {
+                let pseudos = data.styles.pseudos.as_array().iter().flatten();
+                data.styles.get_primary().into_iter().chain(pseudos)
+            };
+            if styles().any(|style| has_image_set(style)) {
+                image_set = true;
+                break;
+            }
+            if styles().any(|style| has_lines(style)) {
+                lined.push(id);
+            }
+        }
+        if image_set {
+            let root = self.root_element().id;
+            self.nodes[root].set_restyle_hint(RestyleHint::recascade_subtree());
+            return true;
+        }
+        for id in lined {
+            self.nodes[id].set_restyle_hint(RestyleHint::RECASCADE_SELF);
+        }
+        false
+    }
+
     /// Compute the style of an element which the regular style traversal
     /// skipped because it lives inside a `display: none` subtree.
     ///
@@ -1150,6 +1217,37 @@ fn sync_pseudo_element_styles(
 
 pub(crate) fn content_image_url(style: &ComputedValues) -> Option<&style::url::ComputedUrl> {
     content_image(style).map(|(url, _)| url)
+}
+
+/// Whether an image of `style` is an `image-set()`, which picks one by the
+/// scale.
+fn has_image_set(style: &ComputedValues) -> bool {
+    use style::values::computed::image::Image;
+
+    let border = style.get_border();
+    let list = style.get_list();
+    let backgrounds = style.get_background().background_image.0.iter();
+    let masks = style.get_svg().mask_image.0.iter();
+    is_content_image_set(style)
+        || backgrounds
+            .chain(masks)
+            .chain([&border.border_image_source, &list.list_style_image])
+            .any(|image| matches!(image, Image::ImageSet(_)))
+}
+
+/// Whether `style` draws a border or an outline.
+fn has_lines(style: &ComputedValues) -> bool {
+    let border = style.get_border();
+    let outline = style.get_outline();
+    [
+        (border.border_top_style, &border.border_top_width),
+        (border.border_right_style, &border.border_right_width),
+        (border.border_bottom_style, &border.border_bottom_width),
+        (border.border_left_style, &border.border_left_width),
+    ]
+    .into_iter()
+    .any(|(line, width)| !line.none_or_hidden() && width.0.0 > 0)
+        || !outline.outline_style.none_or_hidden() && outline.outline_width.0.0 > 0
 }
 
 pub(crate) fn is_content_image_set(style: &ComputedValues) -> bool {
