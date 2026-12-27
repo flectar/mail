@@ -21,7 +21,7 @@ use crate::rich_compose::{
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
-use std::{cell::RefCell, ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::HashSet, ops::Range, sync::Arc};
 
 /// Clipboard HTML larger than this pastes as plain text: reading it would hold up typing.
 pub const MAX_HTML_BYTES: usize = 4 << 20;
@@ -64,7 +64,7 @@ pub(crate) fn picture_files(html: &str) -> Vec<Arc<[u8]>> {
 
 fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     let mut parts = parts(html);
-    take_sheet_margins_off(&mut parts, html);
+    take_sheet_margins_off(&mut parts);
     let marked = is_marked(&parts);
     // Mail written in Outlook spaces its paragraphs with empty ones, in a style sheet that takes
     // their margins off, which a copy can leave out: there, each paragraph is a line.
@@ -422,38 +422,87 @@ fn is_marked(parts: &[Part]) -> bool {
         .any(|part| matches!(part, Part::Comment(text) if text.trim() == "StartFragment"))
 }
 
-/// Writes on each paragraph of `parts` that the style sheets of `html` leave without margins
-/// that it has none.
-fn take_sheet_margins_off(parts: &mut [Part], html: &str) {
-    fn paragraphs(parts: &mut [Part]) -> Vec<&mut Vec<(String, String)>> {
+/// Writes on each paragraph that the style sheets among `parts` leave without margins that it
+/// has none. Sheets of a message too large to read them, by the limits of
+/// [`inline_style_sheets`], are left out, and its paragraphs keep their space.
+fn take_sheet_margins_off(parts: &mut [Part]) {
+    const NUMBER: &str = "data-paragraph";
+    let has = |wanted: &str| {
         parts
-            .iter_mut()
-            .filter_map(|part| match part {
-                Part::Start {
-                    name, attributes, ..
-                } if name == "p" => Some(attributes),
-                _ => None,
-            })
-            .collect()
-    }
-    let mut written = paragraphs(parts);
-    if written.is_empty() {
+            .iter()
+            .any(|part| matches!(part, Part::Start { name, .. } if name == wanted))
+    };
+    if !has("style") || !has("p") {
         return;
     }
-    let Some(inlined) = inline_style_sheets(html) else {
+    // A copy that is only read here, without the files of its pictures. Each paragraph has its
+    // number in it, as HTML can end one early and start others, such as at a list.
+    let mut html = String::new();
+    let mut paragraphs = 0..;
+    let mut in_sheet = false;
+    for part in parts.iter() {
+        match part {
+            Part::Start {
+                name, attributes, ..
+            } => {
+                in_sheet = name == "style";
+                let number = (name == "p")
+                    .then(|| paragraphs.next())
+                    .flatten()
+                    .map(|number: usize| number.to_string());
+                let attributes: Vec<_> = attributes
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), take_pictures(value).0))
+                    .collect();
+                // The first of two attributes with one name counts.
+                let numbered = number.iter().map(|number| (NUMBER, number.as_str()));
+                let attributes = attributes
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()));
+                push_start_tag(&mut html, name, numbered.chain(attributes));
+            }
+            Part::End(name) => {
+                in_sheet = false;
+                html.push_str("</");
+                html.push_str(name);
+                html.push('>');
+            }
+            Part::Text(text) if in_sheet => html.push_str(&take_pictures(text).0),
+            Part::Text(text) => push_text(&mut html, text),
+            Part::Comment(_) => {}
+        }
+    }
+    let Some(inlined) = inline_style_sheets(&html) else {
         return;
     };
-    let mut inlined = self::parts(&inlined);
-    let styled = paragraphs(&mut inlined);
-    // Markup that was mended on the way can have other paragraphs.
-    if styled.len() != written.len() {
-        return;
-    }
-    for (attributes, styled) in written.iter_mut().zip(styled) {
-        let margins_off = styled.iter().any(|(name, value)| {
-            name == "style" && apply_css(value, &mut Look::default(), NORMAL_PX, &mut false)
-        });
-        if !margins_off {
+    let without_margins: HashSet<usize> = self::parts(&inlined)
+        .iter()
+        .filter_map(|part| {
+            let Part::Start {
+                name, attributes, ..
+            } = part
+            else {
+                return None;
+            };
+            let attribute = |wanted: &str| {
+                attributes
+                    .iter()
+                    .find(|(name, _)| name == wanted)
+                    .map(|(_, value)| value.as_str())
+            };
+            let number = attribute(NUMBER).filter(|_| name == "p")?.parse().ok()?;
+            let style = attribute("style")?;
+            apply_css(style, &mut Look::default(), NORMAL_PX, &mut false).then_some(number)
+        })
+        .collect();
+    let paragraphs = parts.iter_mut().filter_map(|part| match part {
+        Part::Start {
+            name, attributes, ..
+        } if name == "p" => Some(attributes),
+        _ => None,
+    });
+    for (number, attributes) in paragraphs.enumerate() {
+        if !without_margins.contains(&number) {
             continue;
         }
         match attributes.iter_mut().find(|(name, _)| name == "style") {
@@ -1806,6 +1855,25 @@ mod tests {
             (
                 "<style>p { margin: 0 0 1em }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
                 "Hi Ben,\n\n{}\n\nBye",
+            ),
+            (
+                "<style>P { MARGIN: 0 }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\nBye",
+            ),
+            (
+                "<style>@media print { p { margin: 0 } }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            (
+                "<style>p { margin: 0 }</style>\
+                 <p>Hi Ben,</p><p style='margin:1em 0'>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            // A list ends the paragraph it is in, and what closes that one makes another.
+            (
+                "<style>p { margin: 0 }</style>\
+                 <p>Items:<ul><li>One</li></ul></p><p>{}</p><p style='margin:1em 0'>Bye</p>",
+                "Items:\n• One\n{}\n\nBye",
             ),
             // The margins of each paragraph are its own.
             (
