@@ -422,11 +422,23 @@ async fn an_agents_draft_stays_after_a_lost_connection() {
     assert!(is_draft(&ctx, draft).await);
 }
 
+/// There are this many messages here, and no address was learned.
+async fn shows(ctx: &SyncCtx, wanted: i64) {
+    assert_eq!(messages(ctx).await, wanted);
+    let learned = ctx.db.read(|conn| {
+        let mut learned = conn.prepare("SELECT email FROM contacts")?;
+        let learned = learned.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(learned.collect::<rusqlite::Result<Vec<_>>>()?)
+    });
+    assert_eq!(learned.await.unwrap(), [""; 0]);
+}
+
 /// Drafts of an account that protects its mail stay on this device. What is in
-/// Sent goes, and the draft lets go of it.
+/// Sent goes, never shows here, and the draft lets go of it.
 #[tokio::test]
 async fn a_draft_that_stays_on_this_device_leaves_nothing_in_sent() {
-    let (_dir, ctx, config, mock, draft) = with_draft(cut_at_the_move()).await;
+    let (_dir, _core, ctx, config, mock, draft) =
+        sends_tests::core_with_mail(cut_at_the_move()).await;
     let protects = ctx.db.write(|conn| {
         let mut config = repo::accounts::get_config(conn, 1)?.unwrap();
         config.settings.security.sign_by_default = true;
@@ -438,14 +450,40 @@ async fn a_draft_that_stays_on_this_device_leaves_nothing_in_sent() {
     run(&ctx, &config, &mock).await;
     assert_eq!(action(&ctx, send).await.0, "failed");
     mock.submissions.lock().unwrap().clear();
+    assert_eq!(in_sent(&mock), ["E1"]);
+    read_mail(&ctx, &config, &mock).await;
+    shows(&ctx, 2).await;
+
     run(&ctx, &config, &mock).await;
     assert!(mock.places.lock().unwrap()["E1"].is_null());
     assert!(mock.calls("Email/import").is_empty());
+    read_mail(&ctx, &config, &mock).await;
+    shows(&ctx, 2).await;
     assert!(is_draft(&ctx, draft).await);
     let remote = ctx
         .db
         .read(move |conn| Ok(repo::messages::get_row(conn, draft)?.unwrap().jmap_id));
     assert_eq!(remote.await.unwrap(), None);
+}
+
+/// The person deletes the draft before the connection is back. The message that
+/// nobody got goes from Sent and never shows here.
+#[tokio::test]
+async fn a_draft_deleted_after_a_lost_connection_leaves_nothing_in_sent() {
+    let (_dir, core, ctx, config, mock, draft) =
+        sends_tests::core_with_mail(cut_at_the_move()).await;
+    send_now(&ctx, draft).await;
+    run(&ctx, &config, &mock).await;
+    mock.submissions.lock().unwrap().clear();
+    core.delete_draft(draft).await.unwrap();
+    assert_eq!(in_sent(&mock), ["E1"]);
+    read_mail(&ctx, &config, &mock).await;
+    shows(&ctx, 1).await;
+
+    run(&ctx, &config, &mock).await;
+    assert!(mock.places.lock().unwrap()["E1"].is_null());
+    read_mail(&ctx, &config, &mock).await;
+    shows(&ctx, 1).await;
 }
 
 /// A message that waited in Scheduled is a draft in Drafts here at once.

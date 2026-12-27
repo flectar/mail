@@ -2030,6 +2030,24 @@ pub fn queue_save(
     )
 }
 
+/// The Emails of the account that [`replace_refused`] noted and whose removal
+/// waits.
+pub fn refused_and_leaving(conn: &Connection, account_id: i64) -> Result<HashSet<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT json_extract(leaving.payload, '$.jmapEmailId') FROM pending_actions leaving
+             WHERE leaving.account_id = ?1 AND leaving.state IN ('pending', 'inflight')
+               AND leaving.kind = 'delete_draft'
+               AND EXISTS (SELECT 1 FROM pending_actions noted
+                           WHERE noted.account_id = ?1
+                             AND noted.kind IN ('save_draft', 'delete_draft')
+                             AND json_extract(noted.payload, '$.neverSent')
+                                 = json_extract(leaving.payload, '$.jmapEmailId'))",
+        )?
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Email `email_id` is handed over once more, so what [`replace_refused`] noted
 /// of it counts no longer.
 pub fn forget_refused(conn: &Connection, account_id: i64, email_id: &str) -> Result<()> {

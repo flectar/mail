@@ -27,8 +27,10 @@ fn held_page_and_submission(method: &str, args: &Value) -> Option<Duration> {
 
 /// `server` with the draft of [`with_draft`] and one more message, `E2`.
 fn two(server: MockJmap) -> MockJmap {
+    let mut plans = plans_draft("E1");
+    plans["to"] = json!([{"name": "Alice", "email": "alice@mail.example"}]);
     MockJmap {
-        emails: vec![plans_draft("E1"), email("E2", "T2")],
+        emails: vec![plans, email("E2", "T2")],
         places: draft_e1(),
         mail_log: Some(Arc::default()),
         ..server

@@ -2214,6 +2214,7 @@ async fn persist_emails(
             let (outgoing_learning_since, incoming_learning_since) =
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
             let account_emails = repo::sender_identities::own_addresses(&tx, account_id)?;
+            let nobody_got = repo::actions::refused_and_leaving(&tx, account_id)?;
             let mut changed_threads = HashSet::new();
             // Threads queued for a new-mail notification, once each.
             let mut notified_threads = Vec::new();
@@ -2304,6 +2305,10 @@ async fn persist_emails(
                     )?
                     .execute(params![account_id, remote_id])?;
                     left.push(remote_id);
+                    continue;
+                }
+                // It left Drafts, but nobody got it (#1839).
+                if linked.is_none() && nobody_got.contains(&remote_id) {
                     continue;
                 }
                 // A version of a draft that is about to go: the draft has a
