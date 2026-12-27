@@ -8,7 +8,7 @@ use flectar_mail_core::{
     config::Paths,
     error::CoreError,
     events::CoreEvent,
-    missing_files::FetchedFile,
+    missing_files::{FetchedFile, WhyMissing},
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
         AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, Archivable,
@@ -2686,13 +2686,8 @@ impl CoreMailSource {
     pub async fn fetch_missing_files(
         &self,
         files: Vec<MissingFile>,
-    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, String>)> {
-        self.core
-            .fetch_missing_files(files)
-            .await
-            .into_iter()
-            .map(|(file, fetched)| (file, fetched.map_err(|error| error.to_string())))
-            .collect()
+    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, WhyMissing>)> {
+        self.core.fetch_missing_files(files).await
     }
 
     /// The account a reply or forward of `message` goes from, with its sender identities and
