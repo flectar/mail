@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-app_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# Without dirname, a program of its own that would cost each start 1 ms.
+app_dir=.
+if [[ "$0" == */* ]]; then
+  app_dir="${0%/*}/"
+fi
+app_dir="$(CDPATH= cd -- "$app_dir" && pwd)"
 
 integrate_appimage() {
   if [[ -z "${APPIMAGE:-}" || ! -f "$APPIMAGE" ]]; then
