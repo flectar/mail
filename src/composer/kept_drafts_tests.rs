@@ -215,11 +215,9 @@ fn a_message_is_edited_as_new_for_those_the_server_refused() {
     a_sent_message(&setup, &core);
     // No list shows it.
     setup.composers.state.borrow_mut().messages.clear();
+    let store = core.file_core();
     let write = |sql: &'static str| {
-        let written = core
-            .file_core()
-            .db
-            .write(move |conn| Ok(conn.execute_batch(sql)?));
+        let written = store.db.write(move |conn| Ok(conn.execute_batch(sql)?));
         setup._runtime.block_on(written).unwrap();
     };
     write(

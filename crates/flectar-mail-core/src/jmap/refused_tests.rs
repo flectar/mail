@@ -196,7 +196,8 @@ async fn the_request_that_submits_also_asks_whom_the_server_refused() {
 /// whose answer makes no sense: the message went out, as far as anyone knows.
 #[tokio::test]
 async fn a_look_that_shows_nothing_leaves_a_message_sent() {
-    let broken: [Option<fn() -> std::result::Result<Value, Value>>; 4] = [
+    type Look = fn() -> std::result::Result<Value, Value>;
+    let broken: [Option<Look>; 4] = [
         None,
         Some(|| Err(json!({"type": "serverFail"}))),
         Some(|| Ok(json!({"list": "none"}))),
