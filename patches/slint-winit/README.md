@@ -513,6 +513,13 @@ loop applies them on its first turn. The changes that follow, the 500 ms after
 which the window shows without answers, and the settings themselves stay as they
 were.
 
+`0059-windows-make-the-device-beside-the-window.patch` makes the Direct3D device
+that patch 0004 presents with on a thread of its own while Windows creates the
+window, so a start waits for the longer of the two instead of for both. Nothing
+is made before a window is, and with a device that another window already has no
+thread starts. If the thread fails, the device is made after the window, as
+before, with the same errors and the same way back to GDI.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -708,5 +715,6 @@ the core's 0048. Patches 0060 to 0063 only save time. The test of 0060 is in
 supported systems know the size. Patch 0054 stays until a Slint release empties
 the cache when the app leaves. Patch 0057 stays until a Slint release asks
 before the event loop turns. Its test, `tests/portal_settings.rs`, uses the
-patched module directly. Patch 0066 goes with the core's 0076.
+patched module directly. Patch 0059 goes with 0004. Patch 0066 goes with the
+core's 0076.
 Remove the vendored crate when none is left.
