@@ -154,6 +154,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/123_list_post.sql")),
     Migration::Plain(include_str!("migrations/124_text_readings.sql")),
     Migration::Plain(include_str!("migrations/125_read_only_here.sql")),
+    Migration::Plain(include_str!("migrations/126_refused_recipients.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -815,6 +816,7 @@ mod tests {
             "pop3_sync_state",
             "pop3_uidls",
             "read_only_here",
+            "refused_recipients",
             "reply_reminders",
             "returned_receipts",
             "route_cache",

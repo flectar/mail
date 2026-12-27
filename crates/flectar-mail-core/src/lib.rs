@@ -9921,6 +9921,31 @@ impl Core {
             .await
     }
 
+    /// The messages that went out, or wait to, without recipients that the
+    /// mail server refused, until the user is told of each.
+    pub async fn untold_refused_recipients(&self) -> Result<Vec<models::PartlyRefused>> {
+        self.db
+            .read(|conn| repo::refused_recipients::untold(conn))
+            .await
+    }
+
+    /// The recipients of the message that the server refused, in its fields.
+    pub async fn refused_as_addressed(
+        &self,
+        message_id: i64,
+    ) -> Result<models::RefusedAsAddressed> {
+        self.db
+            .read(move |conn| repo::refused_recipients::as_addressed(conn, message_id))
+            .await
+    }
+
+    /// The user knows whom the server refused of this message.
+    pub async fn told_of_refused_recipients(&self, message_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| repo::refused_recipients::told(conn, message_id))
+            .await
+    }
+
     /// Whether the draft may have been sent already.
     pub async fn draft_may_be_out(&self, draft_id: i64) -> Result<bool> {
         self.db
