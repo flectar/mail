@@ -1251,7 +1251,7 @@ async fn changes_find_their_message_in_a_renumbered_folder() {
         if noticed {
             let source = core.db.write(move |conn| {
                 repo::folders::reset_uid_mappings(conn, 1)?;
-                repo::folders::set_uid_state(conn, 1, Some(8), Some(7), None)?;
+                repo::folders::set_uid_state(conn, 1, Some(8), Some(7))?;
                 repo::actions::next_move_source(conn, plans, 0)
             });
             assert_eq!(source.await.unwrap(), Some((1, None)));

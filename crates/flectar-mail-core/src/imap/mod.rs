@@ -1,9 +1,10 @@
 //! Thin wrapper around async-imap. Everything the sync engine needs goes
 //! through `ImapSession`, so async-imap API churn stays contained here.
 //!
-//! v1 keeps the protocol surface small: no CONDSTORE/QRESYNC - incremental
-//! sync is done with new-UID fetches, windowed flag polls, and UID-set
-//! reconciliation, which is correct on every server.
+//! Incremental sync is done with new-UID fetches, windowed flag polls, and
+//! UID-set reconciliation, which is correct on every server. Where the server
+//! has CONDSTORE (RFC 7162), the mod-sequence that STATUS reports tells which
+//! mailboxes need none of that.
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::mime::{self, MimePlan, PartLocation};
@@ -53,6 +54,17 @@ where
         );
         CoreError::Imap(format!("{label} timed out after {}s", timeout.as_secs()))
     })?
+}
+
+/// The same with a limit only where there is one.
+async fn within<T, F>(label: &'static str, limit: Option<Duration>, future: F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    match limit {
+        Some(limit) => with_deadline(label, limit, future).await,
+        None => future.await,
+    }
 }
 
 #[derive(Clone)]
@@ -2369,29 +2381,22 @@ async fn store_flag_inner(session: &mut Session, uid: u32, flag: &str, add: bool
 const MARK_SEEN_WINDOW: u32 = 10_000;
 
 /// Mark every message of the selected mailbox up to UID `through` seen
-/// (#234). One command does it, as `.SILENT` without CONDSTORE draws no
-/// per-message replies. A server that turns that down gets windows of
-/// [`MARK_SEEN_WINDOW`] UIDs from the newest down: a window that wide holds
-/// at most that many messages.
+/// (#234). One command does it. A server that turns that down gets windows
+/// of [`MARK_SEEN_WINDOW`] UIDs from the newest down: a window that wide
+/// holds at most that many messages. A server with CONDSTORE may report each
+/// message it marks, some 60 bytes each, which on a slow line takes longer
+/// than any one answer may: the time counts anew from each report.
 pub async fn mark_seen_through(session: &mut Session, through: u32) -> Result<()> {
-    let whole = with_deadline(
-        "UID STORE seen",
-        CONTENT_TIMEOUT,
-        store_flag_set_inner(session, &format!("1:{through}"), "\\Seen", true),
-    )
-    .await;
+    let limit = Some(CONTENT_TIMEOUT);
+    let whole = store_flags_reading(session, &format!("1:{through}"), "\\Seen", true, limit).await;
     match whole {
         Err(CoreError::ImapRefused(reply)) if through > MARK_SEEN_WINDOW => {
             tracing::info!(%reply, "marking a mailbox read in windows");
             let mut high = through;
             while high > 0 {
                 let low = high.saturating_sub(MARK_SEEN_WINDOW - 1).max(1);
-                with_deadline(
-                    "UID STORE seen",
-                    CONTENT_TIMEOUT,
-                    store_flag_set_inner(session, &format!("{low}:{high}"), "\\Seen", true),
-                )
-                .await?;
+                let window = format!("{low}:{high}");
+                store_flags_reading(session, &window, "\\Seen", true, limit).await?;
                 high = low - 1;
             }
             Ok(())
@@ -2409,17 +2414,68 @@ async fn store_flag_set_inner<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
+    store_flags_reading(session, uid_set, flag, add, None).await
+}
+
+/// Sets or clears a flag. What the server reports of the messages is read
+/// and dropped: async-imap would put the first hundred aside, which nothing
+/// reads. The command and every answer have the time `each`, if there is a
+/// limit.
+async fn store_flags_reading<T>(
+    session: &mut async_imap::Session<T>,
+    uid_set: &str,
+    flag: &str,
+    add: bool,
+    each: Option<Duration>,
+) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{Response, Status};
     let op = if add {
         "+FLAGS.SILENT"
     } else {
         "-FLAGS.SILENT"
     };
-    // The command's own status says whether the server made the change: a
-    // FETCH stream ends at a tagged NO or BAD just as it does at OK.
-    session
-        .run_command_and_check_ok(format!("UID STORE {uid_set} {op} ({flag})"))
-        .await
-        .map_err(command_error)
+    let command = format!("UID STORE {uid_set} {op} ({flag})");
+    let tag = within("UID STORE", each, async {
+        session.run_command(command).await.map_err(command_error)
+    })
+    .await?;
+    loop {
+        let answer = within("UID STORE", each, async {
+            session
+                .read_response()
+                .await
+                .map_err(|error| command_error(error.into()))?
+                .ok_or_else(|| CoreError::Imap("connection closed during UID STORE".into()))
+        })
+        .await?;
+        match answer.parsed() {
+            // The command's own status says whether the server made the change.
+            Response::Done {
+                tag: done,
+                status,
+                outcome,
+            } if *done == tag => {
+                if *status == Status::Ok {
+                    return Ok(());
+                }
+                let reply = ServerReply::from_outcome(*status == Status::Bad, outcome);
+                return Err(refusal(reply));
+            }
+            Response::Done { .. } => {
+                return Err(CoreError::ImapParse(
+                    "unexpected STORE completion tag".into(),
+                ));
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(CoreError::Imap("server closed UID STORE session".into())),
+            _ => {}
+        }
+    }
 }
 
 /// Why a move or deletion failed that a server said OK to without doing it.
@@ -2735,14 +2791,12 @@ where
 /// Empty the selected Trash mailbox. Mailbox-wide EXPUNGE is appropriate here
 /// because the user explicitly chose to remove every message in that mailbox.
 pub async fn empty_selected_trash(session: &mut Session) -> Result<()> {
-    with_deadline("EMPTY TRASH", METADATA_TIMEOUT, async {
-        if uid_search_all(session).await?.is_empty() {
-            return Ok(());
-        }
-        store_flag_set_inner(session, "1:*", "\\Deleted", true).await?;
-        expunge_all_inner(session).await
-    })
-    .await
+    if uid_search_all(session).await?.is_empty() {
+        return Ok(());
+    }
+    // It may be reported message by message, as in `mark_seen_through`.
+    store_flags_reading(session, "1:*", "\\Deleted", true, Some(METADATA_TIMEOUT)).await?;
+    with_deadline("EXPUNGE", METADATA_TIMEOUT, expunge_all_inner(session)).await
 }
 
 async fn expunge_all_inner<T>(session: &mut async_imap::Session<T>) -> Result<()>
@@ -2793,6 +2847,9 @@ pub struct ServerCapabilities {
     /// UIDPLUS (RFC 4315): expunges the messages a command names, and no
     /// others.
     pub uidplus: bool,
+    /// CONDSTORE (RFC 7162): STATUS reports a number that rises with every
+    /// change to a mailbox, its flags included.
+    pub condstore: bool,
     pub limits: CommandLimits,
 }
 
@@ -2814,6 +2871,8 @@ async fn capabilities_inner(session: &mut Session) -> Result<ServerCapabilities>
         literals: Literals::offered(&caps),
         moves: has("MOVE"),
         uidplus: has("UIDPLUS"),
+        // IMAP4rev2 doesn't include it, and QRESYNC implies it.
+        condstore: caps.has_str("CONDSTORE") || caps.has_str("QRESYNC"),
         limits: CommandLimits::offered(&caps),
     })
 }
@@ -2826,9 +2885,28 @@ pub struct MailboxStatus {
     pub uid_next: Option<u32>,
     pub unseen: Option<u32>,
     pub uid_validity: Option<u32>,
+    /// The highest mod-sequence, if the server was asked for it and keeps
+    /// them for this mailbox.
+    pub mod_sequence: Option<i64>,
 }
 
-const STATUS_ITEMS: &str = "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY)";
+/// What STATUS asks for, with the mod-sequence only when `numbered`. That
+/// question makes the server count the session as one that knows CONDSTORE
+/// (RFC 7162 section 3.1): from then on it reports each message a STORE
+/// changes, `.SILENT` or not.
+const fn status_items(numbered: bool) -> &'static str {
+    if numbered {
+        "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY HIGHESTMODSEQ)"
+    } else {
+        "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY)"
+    }
+}
+
+/// 0 is for a mailbox without mod-sequences (RFC 7162 section 3.1.2.1), and
+/// none is over 63 bits.
+fn mod_sequence(reported: u64) -> Option<i64> {
+    i64::try_from(reported).ok().filter(|number| *number > 0)
+}
 
 fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> MailboxStatus {
     use async_imap::imap_proto::StatusAttribute;
@@ -2839,6 +2917,7 @@ fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> Mai
             StatusAttribute::UidNext(uid_next) => status.uid_next = Some(*uid_next),
             StatusAttribute::Unseen(unseen) => status.unseen = Some(*unseen),
             StatusAttribute::UidValidity(uid_validity) => status.uid_validity = Some(*uid_validity),
+            StatusAttribute::HighestModSeq(number) => status.mod_sequence = mod_sequence(*number),
             _ => {}
         }
     }
@@ -2846,11 +2925,12 @@ fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> Mai
 }
 
 /// The STATUS of one mailbox. RFC 9051 asks clients not to use it on the
-/// selected mailbox, whose changes the server reports on its own.
-pub async fn status(session: &mut Session, folder: &str) -> Result<MailboxStatus> {
+/// selected mailbox, whose changes the server reports on its own. `numbered`
+/// is for servers with CONDSTORE.
+pub async fn status(session: &mut Session, folder: &str, numbered: bool) -> Result<MailboxStatus> {
     with_deadline("STATUS", METADATA_TIMEOUT, async {
         let mailbox = session
-            .status(folder, STATUS_ITEMS)
+            .status(folder, status_items(numbered))
             .await
             .map_err(command_error)?;
         Ok(MailboxStatus {
@@ -2858,6 +2938,7 @@ pub async fn status(session: &mut Session, folder: &str) -> Result<MailboxStatus
             uid_next: mailbox.uid_next,
             unseen: mailbox.unseen,
             uid_validity: mailbox.uid_validity,
+            mod_sequence: mailbox.highest_modseq.and_then(mod_sequence),
         })
     })
     .await
@@ -2871,15 +2952,17 @@ const LIST_PATTERNS_MAX: usize = 8000;
 /// LIST names it: one LIST-STATUS command for every mailbox, and as few as
 /// keep each command line short for a list of them (RFC 5258 patterns). A
 /// server may leave out a mailbox it could not look up (RFC 5819), so a
-/// missing name means "unknown", not "unchanged".
+/// missing name means "unknown", not "unchanged". `numbered` is for servers
+/// with CONDSTORE.
 pub async fn list_status(
     session: &mut Session,
     mailboxes: Option<&[&str]>,
+    numbered: bool,
 ) -> Result<HashMap<String, MailboxStatus>> {
     with_deadline("LIST-STATUS", METADATA_TIMEOUT, async {
         let mut statuses = HashMap::new();
         for patterns in list_status_patterns(mailboxes) {
-            list_status_inner(session, &patterns, &mut statuses).await?;
+            list_status_inner(session, &patterns, numbered, &mut statuses).await?;
         }
         Ok(statuses)
     })
@@ -2915,12 +2998,14 @@ fn list_status_patterns(mailboxes: Option<&[&str]>) -> Vec<String> {
 async fn list_status_inner(
     session: &mut Session,
     patterns: &str,
+    numbered: bool,
     statuses: &mut HashMap<String, MailboxStatus>,
 ) -> Result<()> {
     use async_imap::imap_proto::{MailboxDatum, Response, Status};
     let tag = session
         .run_command(format!(
-            "LIST \"\" {patterns} RETURN (STATUS {STATUS_ITEMS})"
+            "LIST \"\" {patterns} RETURN (STATUS {})",
+            status_items(numbered)
         ))
         .await
         .map_err(command_error)?;
@@ -4682,6 +4767,57 @@ mod tests {
             [6]
         );
         script.await.unwrap();
+    }
+
+    /// Once it was asked for a mod-sequence, a server reports each message a
+    /// STORE changes, which can take longer than one answer may. None of the
+    /// reports is kept, and one that never comes still ends the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_reads_a_report_for_every_message() {
+        use super::{CONTENT_TIMEOUT, store_flags_reading};
+        let (mut session, mut server) = scripted_session().await;
+        let each = Some(CONTENT_TIMEOUT);
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID STORE 1:900 +FLAGS.SILENT (\\Seen)\r\n")
+                .await;
+            for uid in 1..=300 {
+                tokio::time::sleep(CONTENT_TIMEOUT / 10).await;
+                server
+                    .send(&format!("* {uid} FETCH (UID {uid} MODSEQ ({}))", uid + 9))
+                    .await;
+            }
+            server
+                .send(&format!("{tag} OK [HIGHESTMODSEQ 309] stored"))
+                .await;
+            let tag = server.expect("UID STORE 5 ").await;
+            server
+                .send(&format!("{tag} NO [CANNOT] Mailbox is read-only"))
+                .await;
+            server.expect("UID STORE 6 ").await;
+            server.send("* 6 FETCH (UID 6 MODSEQ (310))").await;
+            server
+        });
+        store_flags_reading(&mut session, "1:900", "\\Seen", true, each)
+            .await
+            .unwrap();
+        assert!(session.unsolicited_responses.try_recv().is_err());
+        let refused = store_flags_reading(&mut session, "5", "\\Seen", true, each).await;
+        assert!(
+            matches!(&refused, Err(CoreError::ImapRefused(reply)) if reply.contains("read-only")),
+            "{refused:?}"
+        );
+        let lost = store_flags_reading(&mut session, "6", "\\Seen", true, each).await;
+        assert!(matches!(lost, Err(CoreError::Imap(_))), "{lost:?}");
+        drop(script.await.unwrap());
+    }
+
+    #[test]
+    fn a_mod_sequence_of_zero_is_none() {
+        use super::mod_sequence;
+        assert_eq!(mod_sequence(0), None);
+        assert_eq!(mod_sequence(715_194_045_007), Some(715_194_045_007));
+        assert_eq!(mod_sequence(u64::MAX), None);
     }
 
     /// An EXPUNGE the server turns down leaves the messages in place, so it

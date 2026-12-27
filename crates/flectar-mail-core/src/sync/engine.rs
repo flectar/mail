@@ -99,6 +99,9 @@ const HISTORY_CHUNK: u32 = 500;
 /// K-9 Mail (Geary: 15 minutes). A folder the server refuses to open has it
 /// read at once.
 const FOLDER_LIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How often every folder is compared with the server although the numbers
+/// say that nothing changed in it, for a server that counts wrongly.
+const COMPARE_ALL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 /// Short retry used only while a new account does not have an Inbox row yet.
 const IDLE_FALLBACK_SECS: u64 = 20;
 /// A connection that waited this long between checks is tried with NOOP
@@ -1529,7 +1532,6 @@ async fn select_folder_for_remote_read(
                         folder_id,
                         remote_uidvalidity,
                         remote_uidnext,
-                        None,
                     )?;
                     // The bodies the reader waits for can't be read by
                     // their old UIDs: it says so (#1116). Each failure holds
@@ -1707,6 +1709,7 @@ async fn run_actor(
                     // assume neither push nor LIST-STATUS.
                     let offered = imap::capabilities(&mut s).await.unwrap_or_default();
                     capabilities = Some(offered);
+                    listing.connected(offered);
                     tracing::info!(
                         account_id,
                         idle = offered.idle,
@@ -2868,17 +2871,27 @@ async fn run_cycle(
             .await?;
     }
 
-    // Every fifth cycle re-checks read state and removals in every folder:
-    // STATUS does not report stars, labels, or a message read while another
-    // was marked unread. In between, a folder is opened only when the server
-    // reports a change, and re-checked for whatever of it new mail does not
-    // explain. A manual check opens the Inbox, so it needs no report.
-    let full_pass = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
-    let reported = if foreground_only {
+    // Every fifth cycle re-checks read state and removals in every folder but
+    // those whose mod-sequence stands: without one, STATUS does not report
+    // stars, labels, or a message read while another was marked unread. In
+    // between, a folder is opened only when the server reports a change, and
+    // re-checked for whatever of it new mail does not explain. A manual check
+    // opens the Inbox, so it needs no report.
+    let full = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
+    let pass = Pass {
+        full,
+        complete: full && listing.compare_all_due(tokio::time::Instant::now()),
+    };
+    let mut reported = if foreground_only {
         HashMap::new()
     } else {
-        report_folders(session, &ordered, list_status, listing.subscribed_only).await
+        report_folders(session, &ordered, list_status, listing).await
     };
+    if !pass.full && one_number_for_all(&reported) {
+        for status in reported.values_mut() {
+            status.mod_sequence = None;
+        }
+    }
     let check = |folder: &Folder, known: &HashMap<i64, repo::folders::ServerStatus>, full: bool| {
         FolderCheck {
             flags: full,
@@ -2904,10 +2917,9 @@ async fn run_cycle(
     let plan = AfterInbox {
         account_id,
         inbox: None,
-        in_full: full_pass,
+        pass,
         opens: foreground_only
             || action_slice.due_remaining
-            || full_pass
             || others.iter().any(|folder| opened(folder)),
         // A foreground pass opens none of them.
         others: others
@@ -2929,8 +2941,9 @@ async fn run_cycle(
         // Reload must also reconcile existing Inbox messages, even when the
         // next full pass is several cycles away, and so must changes the
         // server pushed during IDLE.
-        let full = foreground_only || full_pass;
-        let mut inbox_check = check(inbox, &known, full);
+        let mut inbox_check = check(inbox, &known, foreground_only);
+        let full = inbox_check.in_full(pass);
+        (inbox_check.flags, inbox_check.removals) = (full, full);
         inbox_check.flags |= inbox_pushed.flags;
         inbox_check.removals |= inbox_pushed.removals;
         let selected = imap::select(session, &inbox.path).await?;
@@ -3017,12 +3030,15 @@ async fn run_cycle(
     let mut folders_remaining = false;
     let mut refused = Vec::new();
     for folder in others {
-        let opened = opened(folder);
+        let plain = check(folder, &known, opened(folder));
+        let full = plain.in_full(pass);
         let folder_check = FolderCheck {
+            flags: full,
+            removals: full,
             highest: highest.get(&folder.id).copied(),
-            ..check(folder, &known, full_pass || opened)
+            ..plain
         };
-        if !full_pass && !opened && folder_check.unchanged() {
+        if !plain.opens(pass) {
             // The older mail of the folder can still be on the server, for
             // example after a new worker starts. The history worker waits
             // only for a wake-up or its next tick.
@@ -3071,6 +3087,9 @@ async fn run_cycle(
             }
         }
         left_inbox = true;
+    }
+    if pass.complete {
+        listing.compared_at = Some(tokio::time::Instant::now());
     }
     if rest.is_some() {
         return Ok(CycleEnd { more: false, rest });
@@ -3153,6 +3172,8 @@ struct QuietInbox {
     known: Option<repo::folders::ServerStatus>,
     /// Its counts, if the server reported any.
     reported: Option<imap::MailboxStatus>,
+    /// Its mod-sequence, if that still stands.
+    mod_sequence: Option<i64>,
 }
 
 impl QuietInbox {
@@ -3173,6 +3194,7 @@ impl QuietInbox {
                 last_seen_uid: inbox.last_seen_uid,
                 known: check.known,
                 reported: check.reported,
+                mod_sequence: check.mod_sequence(false),
             })
     }
 
@@ -3193,8 +3215,7 @@ struct AfterInbox {
     inbox: Option<CaughtUp>,
     /// Whether the cycle goes on in any case.
     opens: bool,
-    /// Whether it compares every folder in full.
-    in_full: bool,
+    pass: Pass,
     /// The other folders it syncs, which it opens if they changed.
     others: Vec<(i64, FolderCheck)>,
     /// All it syncs.
@@ -3300,19 +3321,15 @@ impl AfterInbox {
                 return Ok(None);
             };
             history_waits = !row.backfill_done;
-            tells = repo::folders::set_uid_state(
-                conn,
-                folder_id,
-                quiet.uid_validity,
-                quiet.uid_next,
-                None,
-            )?;
+            tells =
+                repo::folders::set_uid_state(conn, folder_id, quiet.uid_validity, quiet.uid_next)?;
             if let Some(now) = quiet.reported {
                 counted = repo::folders::set_server_counts(
                     conn,
                     folder_id,
                     Some(i64::from(now.messages)),
                     now.unseen.map(i64::from),
+                    quiet.mod_sequence,
                 )?;
                 tells |= counted;
             }
@@ -3337,7 +3354,7 @@ impl AfterInbox {
         let mut highest = HashMap::new();
         for (folder_id, check) in &self.others {
             let known = known.get(folder_id).copied();
-            if self.in_full || check.flags || !(FolderCheck { known, ..*check }).unchanged() {
+            if (FolderCheck { known, ..*check }).opens(self.pass) {
                 let uid = repo::messages::max_uid_in_folder(conn, *folder_id)?;
                 highest.insert(*folder_id, uid);
             }
@@ -3511,7 +3528,7 @@ async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Re
     let (Some(uid_validity), Some(uid_next)) = synced else {
         return Ok(());
     };
-    let status = match imap::status(session, &inbox.path).await {
+    let status = match imap::status(session, &inbox.path, false).await {
         Ok(status) => status,
         Err(error) => {
             tracing::debug!(folder = %inbox.path, %error, "Inbox STATUS failed");
@@ -3523,7 +3540,7 @@ async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Re
     {
         return Ok(());
     }
-    note_counts(ctx, inbox, status).await
+    note_counts(ctx, inbox, status, None).await
 }
 
 /// The STATUS the server reports for each folder, by path. LIST-STATUS
@@ -3537,16 +3554,22 @@ async fn report_folders(
     session: &mut Session,
     folders: &[&Folder],
     list_status: bool,
-    subscribed_only: bool,
+    listing: &mut FolderListing,
 ) -> HashMap<String, imap::MailboxStatus> {
     if list_status {
-        let paths = subscribed_only.then(|| {
+        let paths = listing.subscribed_only.then(|| {
             folders
                 .iter()
                 .map(|folder| folder.path.as_str())
                 .collect::<Vec<_>>()
         });
-        match imap::list_status(session, paths.as_deref()).await {
+        let mut reported = imap::list_status(session, paths.as_deref(), listing.numbered).await;
+        if listing.numbered && reported.as_ref().is_err_and(is_refusal) {
+            reported = imap::list_status(session, paths.as_deref(), false).await;
+            listing.numbered = reported.is_err();
+        }
+        listing.note_numbers(&reported);
+        match reported {
             Ok(reported) => return reported,
             Err(error) => tracing::warn!(%error, "LIST-STATUS failed; asking each folder"),
         }
@@ -3556,7 +3579,14 @@ async fn report_folders(
         if matches!(folder.role.as_deref(), Some(roles::INBOX | roles::ALL)) {
             continue;
         }
-        match imap::status(session, &folder.path).await {
+        let mut status = imap::status(session, &folder.path, listing.numbered).await;
+        if listing.numbered && status.as_ref().is_err_and(is_refusal) {
+            status = imap::status(session, &folder.path, false).await;
+            // Otherwise it's the folder that the server turns down.
+            listing.numbered = status.is_err();
+        }
+        listing.note_numbers(&status);
+        match status {
             Ok(status) => {
                 reported.insert(folder.path.clone(), status);
             }
@@ -3565,6 +3595,32 @@ async fn report_folders(
         }
     }
     reported
+}
+
+/// Whether all folders have the same mod-sequence. It can be the account's
+/// then rather than each folder's own, and any change would seem to be in
+/// every folder. A check in full still goes by it: while it stands, nothing
+/// changed anywhere.
+fn one_number_for_all(reported: &HashMap<String, imap::MailboxStatus>) -> bool {
+    let mut numbers = reported
+        .values()
+        .filter(|status| status.messages > 0)
+        .map(|status| status.mod_sequence);
+    let first = numbers.next().flatten();
+    first.is_some() && numbers.clone().count() >= 2 && numbers.all(|number| number == first)
+}
+
+/// Which folders a cycle compares with the server.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pass {
+    /// All but those whose mod-sequence stands.
+    full: bool,
+    /// Those as well.
+    complete: bool,
+}
+
+fn is_refusal(error: &CoreError) -> bool {
+    matches!(error, CoreError::ImapRefused(_))
 }
 
 /// What a folder sync re-checks besides new mail.
@@ -3583,6 +3639,33 @@ struct FolderCheck {
 }
 
 impl FolderCheck {
+    /// Whether the mod-sequence is the one the folder was compared at. `None`
+    /// if either isn't known. A folder with a new UIDVALIDITY counts anew.
+    fn numbered_as_before(&self) -> Option<bool> {
+        let (now, known) = (self.reported?, self.known?);
+        let same = now.mod_sequence? == known.highestmodseq?;
+        Some(same && known.uidvalidity == now.uid_validity.map(i64::from))
+    }
+
+    /// Whether the folder is compared in full in `pass`.
+    fn in_full(&self, pass: Pass) -> bool {
+        let stands = self.unchanged() && self.numbered_as_before() == Some(true);
+        self.flags || pass.complete || (pass.full && !stands)
+    }
+
+    /// Whether the folder is opened in `pass`.
+    fn opens(&self, pass: Pass) -> bool {
+        self.in_full(pass) || !self.unchanged()
+    }
+
+    /// The mod-sequence to keep. One stands for everything in the folder, so
+    /// only once its flags and removals were both `compared` with the server,
+    /// or if they had been at the very same.
+    fn mod_sequence(&self, compared: bool) -> Option<i64> {
+        let settled = compared || self.numbered_as_before() == Some(true);
+        self.reported?.mod_sequence.filter(|_| settled)
+    }
+
     /// Whether the server reports exactly what it did at the last sync:
     /// nothing arrived, left, or was read or marked unread elsewhere.
     fn unchanged(&self) -> bool {
@@ -3596,12 +3679,16 @@ impl FolderCheck {
             && known.messages == Some(i64::from(now.messages))
             && known.unseen.is_some()
             && known.unseen == now.unseen.map(i64::from)
+            && self.numbered_as_before() != Some(false)
     }
 
     /// Which of read state and removals to re-check once `arrivals` new
     /// messages, `unseen_arrivals` of them unread, were fetched: those asked
     /// for, and whatever part of a reported change the arrivals don't
-    /// explain. A folder still catching up is compared once it has.
+    /// explain. A folder still catching up is compared once it has. Without
+    /// arrivals, a new mod-sequence stands for a star, a label or a message
+    /// marked as deleted. New mail raises it too, and then the next full pass
+    /// compares.
     fn reconcile(&self, arrivals: u32, unseen_arrivals: u32, caught_up: bool) -> (bool, bool) {
         let baseline = self
             .known
@@ -3614,14 +3701,16 @@ impl FolderCheck {
             .unseen
             .is_some_and(|now| unseen + i64::from(unseen_arrivals) == i64::from(now));
         let messages_explained = messages + i64::from(arrivals) == i64::from(now.messages);
+        let other = arrivals == 0 && self.numbered_as_before() == Some(false);
         (
-            self.flags || !unseen_explained,
-            self.removals || !messages_explained,
+            self.flags || other || !unseen_explained,
+            self.removals || other || !messages_explained,
         )
     }
 }
 
-/// When the receive actor reads the server's folder list (LIST) again.
+/// When the receive actor reads the server's folder list (LIST) again, and
+/// what it knows of the numbers the server reports for its folders.
 #[derive(Debug, Default)]
 struct FolderListing {
     /// When the folders were last listed.
@@ -3632,6 +3721,15 @@ struct FolderListing {
     /// Whether the account lists only subscribed folders
     /// ([`AccountSettings::subscribed_folders_only`]).
     subscribed_only: bool,
+    /// Whether to ask for mod-sequences on this connection.
+    numbered: bool,
+    /// The server answered a question for them before.
+    numbers_came: bool,
+    /// How many connections broke at such a question before that. After two
+    /// it isn't asked again, or no check would ever get further.
+    numbers_lost: u8,
+    /// When every folder was last compared whatever its numbers said.
+    compared_at: Option<tokio::time::Instant>,
 }
 
 impl FolderListing {
@@ -3642,6 +3740,32 @@ impl FolderListing {
         self.listed_at.is_none_or(|listed_at| {
             now.saturating_duration_since(listed_at) >= FOLDER_LIST_INTERVAL
         })
+    }
+
+    /// Whether every folder is due to be compared, whatever its numbers say.
+    fn compare_all_due(&self, now: tokio::time::Instant) -> bool {
+        self.compared_at.is_none_or(|compared_at| {
+            now.saturating_duration_since(compared_at) >= COMPARE_ALL_INTERVAL
+        })
+    }
+
+    /// Follow what the server of a new connection offers.
+    fn connected(&mut self, offered: imap::ServerCapabilities) {
+        self.numbered = offered.condstore && (self.numbers_came || self.numbers_lost < 2);
+    }
+
+    /// Note how a question for mod-sequences went, if it was one.
+    fn note_numbers<T>(&mut self, answer: &Result<T>) {
+        match answer {
+            _ if !self.numbered => {}
+            Ok(_) => self.numbers_came = true,
+            // The connection stands.
+            Err(CoreError::ImapRefused(_) | CoreError::RateLimited { .. }) => {}
+            Err(_) => {
+                self.numbers_lost = self.numbers_lost.saturating_add(1);
+                self.numbered = false;
+            }
+        }
     }
 
     /// Follow the account's choice to list only subscribed folders. Changing
@@ -3883,6 +4007,8 @@ async fn compare_folder(
         None
     };
     let (before, counts) = (folder.clone(), check.reported);
+    // While older mail comes, its flags can be from before a change.
+    let mod_sequence = check.mod_sequence(flags && removals && folder.backfill_done);
     let uid_next = selected.uid_next;
     let compared = ctx
         .db
@@ -3903,14 +4029,16 @@ async fn compare_folder(
             }
             let changes = tx.total_changes();
             let mut threads = Vec::new();
-            store_flags(&tx, folder_id, &remote_flags, &mut threads)?;
-            let missing = match remote_uids {
-                Some(uids) => remove_gone(&tx, &before, uids, &mut threads)?,
-                None => Vec::new(),
-            };
+            let mut left = store_flags(&tx, folder_id, &remote_flags, &mut threads)?;
+            let mut missing = Vec::new();
+            if let Some(uids) = remote_uids {
+                let compared = remove_gone(&tx, &before, uids, &mut threads)?;
+                left |= compared.left;
+                missing = compared.missing;
+            }
+            let mod_sequence = mod_sequence.filter(|_| !left);
             let mut tells = tx.total_changes() != changes;
-            tells |=
-                repo::folders::set_uid_state(&tx, folder_id, before.uidvalidity, uid_next, None)?;
+            tells |= repo::folders::set_uid_state(&tx, folder_id, before.uidvalidity, uid_next)?;
             // What is missing has to come before the counts can stand.
             let mut counted = false;
             if let Some(now) = counts.filter(|_| missing.is_empty()) {
@@ -3919,14 +4047,16 @@ async fn compare_folder(
                     folder_id,
                     Some(i64::from(now.messages)),
                     now.unseen.map(i64::from),
+                    mod_sequence,
                 )?;
                 tells |= counted;
             }
             tx.commit()?;
-            Ok((Some((threads, missing, counted, row.backfill_done)), tells))
+            let stored = (threads, missing, counted, row.backfill_done, mod_sequence);
+            Ok((Some(stored), tells))
         })
         .await?;
-    let Some((thread_ids, missing, counted, backfill_done)) = compared else {
+    let Some((thread_ids, missing, counted, backfill_done, mod_sequence)) = compared else {
         return Ok(false);
     };
     if !thread_ids.is_empty() {
@@ -3939,7 +4069,7 @@ async fn compare_folder(
     if !missing.is_empty() {
         fetch_missing(ctx, config, session, folder, &missing).await?;
         if let Some(now) = check.reported {
-            note_counts(ctx, folder, now).await?;
+            note_counts(ctx, folder, now, mod_sequence).await?;
         }
     }
     if let Some(baseline) = baseline.as_mut() {
@@ -3951,8 +4081,14 @@ async fn compare_folder(
     Ok(true)
 }
 
-/// Stores what the server counted in a folder that a sync brought up to date.
-async fn note_counts(ctx: &SyncCtx, folder: &Folder, now: imap::MailboxStatus) -> Result<()> {
+/// Stores what the server counted in a folder that a sync brought up to date,
+/// with the mod-sequence that stands for it, if one does.
+async fn note_counts(
+    ctx: &SyncCtx,
+    folder: &Folder,
+    now: imap::MailboxStatus,
+    mod_sequence: Option<i64>,
+) -> Result<()> {
     let folder_id = folder.id;
     let changed = ctx
         .db
@@ -3962,6 +4098,7 @@ async fn note_counts(ctx: &SyncCtx, folder: &Folder, now: imap::MailboxStatus) -
                 folder_id,
                 Some(i64::from(now.messages)),
                 now.unseen.map(i64::from),
+                mod_sequence,
             )?;
             Ok((changed, changed))
         })
@@ -4055,7 +4192,7 @@ async fn sync_selected(
         let (fid, uv, un) = (folder.id, selected.uid_validity, selected.uid_next);
         ctx.db
             .write_telling(move |conn| {
-                let changed = repo::folders::set_uid_state(conn, fid, uv, un, None)?;
+                let changed = repo::folders::set_uid_state(conn, fid, uv, un)?;
                 Ok((repo::folders::get(conn, fid)?, changed))
             })
             .await?
@@ -4085,6 +4222,7 @@ async fn sync_selected(
     }
 
     let mut forward_remaining = false;
+    let mut compared = false;
     let (mut arrivals, mut unseen_arrivals) = (0_u32, 0_u32);
     if initialize_history {
         // Snapshot the server high-water immediately. The dedicated history
@@ -4240,11 +4378,12 @@ async fn sync_selected(
             baseline.removals_due = removals;
             removals &= !forward_remaining;
         }
+        compared = flags && removals && fresh_folder.backfill_done;
         if flags {
-            reconcile_flags(ctx, session, &fresh_folder).await?;
+            compared &= reconcile_flags(ctx, session, &fresh_folder).await?;
         }
         if removals {
-            reconcile_mailbox(ctx, config, session, &fresh_folder).await?;
+            compared &= reconcile_mailbox(ctx, config, session, &fresh_folder).await?;
             if is_inbox && let Some(baseline) = inbox_baseline.as_mut() {
                 baseline.removals_due = false;
             }
@@ -4258,7 +4397,7 @@ async fn sync_selected(
     // The server's counts become the folder's baseline once the sync has
     // caught up with them, so a later cycle can tell they have not changed.
     if let Some(now) = check.reported.filter(|_| !forward_remaining) {
-        note_counts(ctx, folder, now).await?;
+        note_counts(ctx, folder, now, check.mod_sequence(compared)).await?;
     }
     Ok(forward_remaining)
 }
@@ -4272,9 +4411,9 @@ async fn sync_selected(
 /// section 2.3.1.1). It may be left out, and it says nothing of whether the
 /// message is still there, so SEARCH decides. That one was removed shows in
 /// EXISTS, as SELECT reports it, with what came in taken off. UIDVALIDITY
-/// tells whether the UIDs are still the same. HIGHESTMODSEQ isn't asked for:
-/// a server has to report it only once CONDSTORE is enabled, and it rises
-/// with every flag too (RFC 7162 section 3.1.2).
+/// tells whether the UIDs are still the same. HIGHESTMODSEQ isn't looked at:
+/// not every server has it, and it rises with every flag too, also with the
+/// app's own changes (RFC 7162 section 3.1.2).
 ///
 /// A sync that leaves the very difference it was made for, `synced_for`,
 /// can't settle it, and isn't made again.
@@ -5523,8 +5662,9 @@ async fn store_headers(
     Ok(stored)
 }
 
-/// Reconcile read/star flags for the most recent window of UIDs.
-async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) -> Result<()> {
+/// Reconcile read/star flags for the most recent window of UIDs. Returns
+/// whether that settled all of them.
+async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) -> Result<bool> {
     let folder_id = folder.id;
     let max_uid = ctx
         .db
@@ -5532,17 +5672,17 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
         .await?;
     let remote_flags = fetch_recent_flags(session, max_uid).await?;
     if remote_flags.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
 
-    let changed = ctx
+    let (changed, left) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = Vec::new();
-            store_flags(&tx, folder_id, &remote_flags, &mut changed_threads)?;
+            let left = store_flags(&tx, folder_id, &remote_flags, &mut changed_threads)?;
             tx.commit()?;
-            Ok(changed_threads)
+            Ok((changed_threads, left))
         })
         .await?;
 
@@ -5551,7 +5691,7 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
             thread_ids: changed,
         });
     }
-    Ok(())
+    Ok(!left)
 }
 
 /// The flags of the most recent window of UIDs, up to `highest`.
@@ -5566,19 +5706,23 @@ async fn fetch_recent_flags(
     imap::fetch_flags(session, &format!("{lo}:{highest}")).await
 }
 
-/// Stores the server's flags, and adds the threads they changed.
+/// Stores the server's flags, and adds the threads they changed. Returns
+/// whether it left any for a change made here that is still on its way, which
+/// may be taken back.
 fn store_flags(
     conn: &Connection,
     folder_id: i64,
     remote_flags: &[(u32, FetchedFlags)],
     changed_threads: &mut Vec<i64>,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut left = false;
     for (uid, flags) in remote_flags {
         let Some(row) = repo::messages::by_folder_uid(conn, folder_id, i64::from(*uid))? else {
             continue;
         };
         // Local pending intent wins over remote state.
         if repo::actions::has_pending_for_message(conn, row.id)? {
+            left = true;
             continue;
         }
         let flags_changed = row.is_read != flags.seen || row.is_starred != flags.flagged;
@@ -5600,7 +5744,7 @@ fn store_flags(
             }
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 /// Remove local messages that vanished or are marked `\\Deleted` on the
@@ -5608,22 +5752,23 @@ fn store_flags(
 /// repairs cached messages outside the recent flag-reconciliation window.
 /// Re-import missing visible UIDs in that window as well: another client can
 /// clear `\\Deleted` without assigning a new UID or advancing UIDNEXT.
+/// Returns whether that settled all of them.
 async fn reconcile_mailbox(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
-) -> Result<()> {
+) -> Result<bool> {
     let remote_uids = imap::uid_search_undeleted(session).await?;
     let compared = folder.clone();
-    let (changed, missing) = ctx
+    let (changed, Compared { missing, left }) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = Vec::new();
-            let missing = remove_gone(&tx, &compared, remote_uids, &mut changed_threads)?;
+            let compared = remove_gone(&tx, &compared, remote_uids, &mut changed_threads)?;
             tx.commit()?;
-            Ok((changed_threads, missing))
+            Ok((changed_threads, compared))
         })
         .await?;
 
@@ -5632,17 +5777,27 @@ async fn reconcile_mailbox(
             thread_ids: changed,
         });
     }
-    fetch_missing(ctx, config, session, folder, &missing).await
+    fetch_missing(ctx, config, session, folder, &missing).await?;
+    Ok(!left)
+}
+
+/// What [`remove_gone`] found.
+struct Compared {
+    /// The server's messages that are missing here, a batch of them at most.
+    missing: Vec<u32>,
+    /// Whether some were left: more that are missing, or one that a change
+    /// made here is still on its way for.
+    left: bool,
 }
 
 /// Removes the messages of `folder` that aren't among the server's, and adds
-/// the threads they were in. Returns the server's that are missing here.
+/// the threads they were in.
 fn remove_gone(
     conn: &Connection,
     folder: &Folder,
     remote_uids: Vec<u32>,
     changed_threads: &mut Vec<i64>,
-) -> Result<Vec<u32>> {
+) -> Result<Compared> {
     let folder_id = folder.id;
     let cursor = folder.backfill_cursor.unwrap_or(i64::MAX);
     let remote: HashSet<i64> = remote_uids.iter().map(|uid| i64::from(*uid)).collect();
@@ -5652,7 +5807,7 @@ fn remove_gone(
     // Bound recovery to already-scanned history and one batch per pass. The
     // live and history workers own everything outside it, and the failure
     // ledger the UIDs it tries again by itself.
-    let missing = remote_uids
+    let missing: Vec<u32> = remote_uids
         .into_iter()
         .filter(|uid| {
             let uid = i64::from(*uid);
@@ -5663,6 +5818,7 @@ fn remove_gone(
         })
         .take(HEADER_CHUNK)
         .collect();
+    let mut waits = missing.len() == HEADER_CHUNK;
     repo::sync_failures::forget_copies(conn, folder_id, |uid| remote.contains(&uid))?;
     let mut left: Vec<String> = Vec::new();
     for (id, uid) in local {
@@ -5673,6 +5829,7 @@ fn remove_gone(
             // Skip if a pending action is mid-flight for it (a local move
             // produces exactly this state).
             if repo::actions::has_pending_for_message(conn, id)? {
+                waits = true;
                 continue;
             }
             if !repo::messages::detach_edited_draft(conn, id)? {
@@ -5690,7 +5847,10 @@ fn remove_gone(
     // Mail that is elsewhere on the server too, or here under a new UID, is
     // fetched from there at the end of the cycle.
     repo::sync_failures::want_copies(conn, folder.account_id, &left)?;
-    Ok(missing)
+    Ok(Compared {
+        missing,
+        left: waits,
+    })
 }
 
 /// Fetches mail of `folder` that a comparison missed here. It is a list

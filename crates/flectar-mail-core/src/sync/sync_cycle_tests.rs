@@ -264,10 +264,10 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 Some("/"),
                 Some(roles::ARCHIVE),
             )?;
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), None, None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), None)?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 42)?;
             repo::folders::set_backfill(conn, inbox_id, Some(43), true)?;
-            repo::folders::set_uid_state(conn, archive_id, Some(7), None, None)?;
+            repo::folders::set_uid_state(conn, archive_id, Some(7), None)?;
             repo::folders::set_backfill(conn, archive_id, Some(1), true)?;
 
             let thread_id = repo::threads::create(conn, account_id, None, "archived message")?;
@@ -479,16 +479,16 @@ async fn count_inbox_without_list_status(inbox_uid_next: u32) -> (Vec<String>, O
     let inbox_id = inbox.id;
     ctx.db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             crate::db::testutil::seed_message(conn, "sender@example.test", "Kept", false);
             // Lists' history is still downloading, so only the Inbox's
             // count can become known.
             let lists = repo::folders::upsert(conn, account_id, "Lists", Some("/"), None)?;
-            repo::folders::set_uid_state(conn, lists, Some(7), Some(51), None)?;
+            repo::folders::set_uid_state(conn, lists, Some(7), Some(51))?;
             repo::folders::set_last_seen_uid(conn, lists, 50)?;
             repo::folders::set_backfill(conn, lists, Some(1), false)?;
-            repo::folders::set_server_counts(conn, lists, Some(50), Some(5))?;
+            repo::folders::set_server_counts(conn, lists, Some(50), Some(5), None)?;
             Ok(())
         })
         .await
@@ -2460,7 +2460,7 @@ async fn a_rule_on_the_body_holds_mail_the_ledger_fetches_again(retry: Retry) {
             )?;
             // The scan synced the Inbox and left both, which arrived while
             // the account was followed.
-            repo::folders::set_uid_state(conn, inbox, Some(7), Some(46), None)?;
+            repo::folders::set_uid_state(conn, inbox, Some(7), Some(46))?;
             for uid in [44, 45] {
                 repo::sync_failures::record_header(conn, inbox, uid, Some(0), "NO", Some(43))?;
             }
@@ -3130,12 +3130,14 @@ fn reported_changes_are_rechecked_only_where_new_mail_does_not_explain_them() {
         uidnext: Some(51),
         messages: Some(50),
         unseen: Some(5),
+        highestmodseq: None,
     };
     let now = |messages, uid_next, unseen| imap::MailboxStatus {
         messages,
         uid_next: Some(uid_next),
         unseen: Some(unseen),
         uid_validity: Some(7),
+        mod_sequence: None,
     };
     let check = |reported| FolderCheck {
         reported: Some(reported),
@@ -3246,7 +3248,7 @@ async fn list_status_opens_only_the_folders_that_changed() {
     let (archive_id, lists_id, message_id) = ctx
         .db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             let archive_id = synced_folder(conn, account_id, "Archive", 21, 20, 0)?;
             let lists_id = synced_folder(conn, account_id, "Lists", 51, 50, 5)?;
@@ -3364,9 +3366,9 @@ async fn an_unchanged_folder_with_older_mail_to_download_wakes_the_history_worke
     let inbox_id = inbox.id;
     ctx.db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
-            repo::folders::set_server_counts(conn, inbox_id, Some(3), Some(1))?;
+            repo::folders::set_server_counts(conn, inbox_id, Some(3), Some(1), None)?;
             // The Archive has its new mail, and its older mail is still to
             // download below UID 5.
             let archive_id = synced_folder(conn, account_id, "Archive", 21, 20, 0)?;
@@ -3462,10 +3464,10 @@ fn synced_folder(
     unseen: i64,
 ) -> crate::Result<i64> {
     let id = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
-    repo::folders::set_uid_state(conn, id, Some(7), Some(uid_next), None)?;
+    repo::folders::set_uid_state(conn, id, Some(7), Some(uid_next))?;
     repo::folders::set_last_seen_uid(conn, id, uid_next - 1)?;
     repo::folders::set_backfill(conn, id, Some(1), true)?;
-    repo::folders::set_server_counts(conn, id, Some(messages), Some(unseen))?;
+    repo::folders::set_server_counts(conn, id, Some(messages), Some(unseen), None)?;
     Ok(id)
 }
 
@@ -3628,7 +3630,7 @@ async fn a_folder_the_server_no_longer_has_does_not_stop_the_cycle() {
     let (gone_id, message_id) = ctx
         .db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             // Synced before Projects: the old name comes first.
             let gone_id = synced_folder(conn, account_id, "Gone", 21, 20, 0)?;
@@ -3749,7 +3751,7 @@ async fn a_refused_folder_the_server_still_lists_is_not_listed_again() {
     let locked_id = ctx
         .db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             synced_folder(conn, account_id, "Locked", 21, 20, 0)
         })
@@ -3865,7 +3867,7 @@ async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
     let locked_id = ctx
         .db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             synced_folder(conn, account_id, "Locked", 21, 20, 0)
         })
@@ -4001,7 +4003,7 @@ async fn body_batch_selects(batches: &[&str]) -> Vec<String> {
             for name in ["Lists", "Gone", "Reset"] {
                 folders.insert(name, synced_folder(conn, account_id, name, 10, 3, 0)?);
             }
-            repo::folders::set_uid_state(conn, folders["Reset"], Some(8), Some(10), None)?;
+            repo::folders::set_uid_state(conn, folders["Reset"], Some(8), Some(10))?;
             Ok(folders)
         })
         .await
@@ -4633,7 +4635,11 @@ async fn subscribed_folders_only_lists_and_syncs_just_those() {
         .iter()
         .filter(|folder| folder.selectable)
         .collect::<Vec<_>>();
-    let reported = report_folders(&mut session, &synced, true, true).await;
+    let mut listing = FolderListing {
+        subscribed_only: true,
+        ..listed_now()
+    };
+    let reported = report_folders(&mut session, &synced, true, &mut listing).await;
     assert!(reported.contains_key("INBOX"));
 
     // Showing every folder again lists the others anew.
@@ -5112,7 +5118,7 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
         let lists_id = ctx
             .db
             .write(move |conn| {
-                repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+                repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
                 repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
                 synced_folder(conn, account_id, "Lists", 1, 0, 0)
             })
@@ -5309,7 +5315,7 @@ async fn folders_left_out_of_sync_wait_until_they_are_opened() {
     let (groups_mail, lists_id, lists_mail) = ctx
         .db
         .write(move |conn| {
-            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10))?;
             repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
             let groups_id = synced_folder(conn, account_id, "Groups", 51, 50, 5)?;
             let lists_id = synced_folder(conn, account_id, "Lists", 51, 50, 5)?;
@@ -5402,7 +5408,27 @@ struct Shelves {
     refused: Option<&'static str>,
     /// What happens before the answer to a command that holds this.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// What another program changes before the answer to a command that
+    /// holds this.
+    elsewhere: Option<Elsewhere>,
     commands: Vec<String>,
+    numbers: Numbers,
+    /// Each folder's mod-sequence, with the mail it stands for.
+    numbered: HashMap<&'static str, (u64, String)>,
+}
+
+/// Whether [`Shelves`] have CONDSTORE.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Numbers {
+    #[default]
+    None,
+    Right,
+    /// Only by name: every mailbox has 0.
+    Zero,
+    /// Changes don't raise them.
+    Stuck,
+    /// A change raises that of every folder.
+    Shared,
 }
 
 impl Shelves {
@@ -5411,6 +5437,48 @@ impl Shelves {
             .iter_mut()
             .find(|folder| folder.0 == path)
             .unwrap()
+    }
+
+    /// Changes the flags of a message.
+    fn mark(&mut self, path: &str, name: &str, flags: &'static str) {
+        let mail = &mut self.folder(path).3;
+        let mail = mail.iter_mut().find(|mail| mail.name == name).unwrap();
+        mail.flags = flags;
+    }
+
+    /// The folder's mod-sequence, which rises with any change to its mail.
+    fn number(&mut self, path: &'static str) -> u64 {
+        let shared = self.numbers == Numbers::Shared;
+        let mail: String = self
+            .folders
+            .iter()
+            .filter(|folder| shared || folder.0 == path)
+            .flat_map(|folder| &folder.3)
+            .map(|mail| format!("{} {};", mail.uid, mail.flags))
+            .collect();
+        let (number, stands_for) = self.numbered.entry(path).or_default();
+        match self.numbers {
+            Numbers::None => panic!("asked for a mod-sequence"),
+            Numbers::Zero => return 0,
+            Numbers::Stuck if *number > 0 => {}
+            _ if *number > 0 && *stands_for == mail => {}
+            _ => (*number, *stands_for) = (*number + 3, mail),
+        }
+        *number
+    }
+
+    /// The folders opened to compare them since the last call.
+    fn compared(&mut self) -> Vec<String> {
+        let mut selected = String::new();
+        let mut compared = Vec::new();
+        for command in std::mem::take(&mut self.commands) {
+            if let Some((_, path)) = command.split_once("SELECT ") {
+                selected = path.trim().trim_matches('"').to_owned();
+            } else if command.contains("SEARCH UNDELETED") {
+                compared.push(selected.clone());
+            }
+        }
+        compared
     }
 
     fn put(&mut self, path: &str, name: &str, flags: &'static str) {
@@ -5474,20 +5542,33 @@ impl Shelves {
         match (fields[1], fields.get(2).copied()) {
             ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
             ("CAPABILITY", _) => {
+                let condstore = match self.numbers {
+                    Numbers::None => "",
+                    _ => " CONDSTORE",
+                };
                 format!(
-                    "* CAPABILITY IMAP4rev1 LIST-STATUS MOVE UIDPLUS\r\n{tag} OK capability\r\n"
+                    "* CAPABILITY IMAP4rev1 LIST-STATUS MOVE UIDPLUS{condstore}\r\n\
+                     {tag} OK capability\r\n"
                 )
             }
             ("LIST", _) => {
                 let mut reply = String::new();
+                let mut numbers = HashMap::new();
+                if command.contains("HIGHESTMODSEQ") {
+                    let paths: Vec<_> = self.folders.iter().map(|folder| folder.0).collect();
+                    for path in paths {
+                        numbers.insert(path, format!(" HIGHESTMODSEQ {}", self.number(path)));
+                    }
+                }
                 for (path, validity, next, mail) in &self.folders {
+                    let number = numbers.get(path).map_or("", String::as_str);
                     let unseen = mail
                         .iter()
                         .filter(|mail| !mail.flags.contains("Seen"))
                         .count();
                     reply.push_str(&format!(
                         "* LIST () \"/\" {path}\r\n* STATUS {path} (MESSAGES {} UIDNEXT {next} \
-                         UNSEEN {unseen} UIDVALIDITY {validity})\r\n",
+                         UNSEEN {unseen} UIDVALIDITY {validity}{number})\r\n",
                         mail.len()
                     ));
                 }
@@ -5560,7 +5641,12 @@ impl Shelves {
                 let uid: u32 = fields[3].parse().unwrap();
                 let mail = &mut self.folder(selected).3;
                 mail.iter_mut().find(|mail| mail.uid == uid).unwrap().flags = "\\Seen";
-                format!("{tag} OK stored\r\n")
+                // What a session that asked for mod-sequences is told.
+                let report = match self.numbers {
+                    Numbers::None => String::new(),
+                    _ => format!("* 1 FETCH (UID {uid} MODSEQ (900))\r\n"),
+                };
+                format!("{report}{tag} OK stored\r\n")
             }
             // The app's own moves, one message at a time.
             ("UID", Some("MOVE")) => {
@@ -5595,6 +5681,7 @@ struct ShelvedAccount {
     shelves: Arc<Mutex<Shelves>>,
     baseline: Option<InboxBaseline>,
     session: Option<Session>,
+    listing: FolderListing,
     cycle: u64,
     unsynced: std::collections::BTreeSet<String>,
 }
@@ -5623,6 +5710,11 @@ impl ShelvedAccount {
                             shelves.meanwhile.take_if(|(at, _)| command.contains(*at))
                         {
                             happen();
+                        }
+                        if let Some((_, change)) =
+                            shelves.elsewhere.take_if(|(at, _)| command.contains(*at))
+                        {
+                            change(&mut shelves);
                         }
                         if let Some((at, left)) = shelves.cut_at
                             && command.contains(at)
@@ -5668,6 +5760,7 @@ impl ShelvedAccount {
             shelves,
             baseline: None,
             session: None,
+            listing: listed_now(),
             cycle: 1,
             unsynced: Default::default(),
         }
@@ -5682,7 +5775,10 @@ impl ShelvedAccount {
         let mut follow_up = false;
         for _ in 0..20 {
             if self.session.is_none() {
-                self.session = Some(connect(&self.ctx, &self.config).await?);
+                let mut session = connect(&self.ctx, &self.config).await?;
+                self.listing
+                    .connected(imap::capabilities(&mut session).await?);
+                self.session = Some(session);
             }
             let (hist_tx, _hist_rx) = mpsc::channel(1);
             let done = run_cycle(
@@ -5691,7 +5787,7 @@ impl ShelvedAccount {
                 self.session.as_mut().unwrap(),
                 &hist_tx,
                 &mut self.baseline,
-                &mut listed_now(),
+                &mut self.listing,
                 CycleMode {
                     started: now_ms(),
                     cycle: self.cycle,
@@ -5746,6 +5842,7 @@ impl ShelvedAccount {
     fn restart(&mut self) {
         self.session = None;
         self.baseline = None;
+        self.listing = listed_now();
     }
 
     /// Each message the app has, as its folder, UID and name, in order.
@@ -6731,13 +6828,17 @@ async fn a_check_in_full_takes_one_job_of_the_store_for_each_folder() {
 /// never comes.
 #[tokio::test]
 async fn a_check_in_full_that_was_cut_short_leaves_nothing_out() {
-    for (command, time) in [
+    for ((command, time), numbers) in [
         ("(UID FLAGS", 1),
         ("(UID FLAGS", 2),
         ("SEARCH UNDELETED", 1),
         ("SEARCH UNDELETED", 2),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|at| [(at, Numbers::None), (at, Numbers::Right)])
+    {
         let mut account = ShelvedAccount::new(&[LISTS]).await;
+        account.server().numbers = numbers;
         for path in ["INBOX", "Lists"] {
             for name in ["stays", "goes"] {
                 account.server().put(path, &format!("{name} in {path}"), "");
@@ -6745,13 +6846,17 @@ async fn a_check_in_full_that_was_cut_short_leaves_nothing_out() {
         }
         account.check().await.unwrap();
         account.check().await.unwrap();
+        check_all(&mut account).await;
         for path in ["INBOX", "Lists"] {
             account.server().folder(path).3[0].flags = "\\Seen";
             account.server().remove(path, &format!("goes in {path}"));
         }
         account.server().cut_at = Some((command, time));
         account.cycle = 5;
-        assert!(account.check().await.is_err(), "{command} {time}");
+        assert!(
+            account.check().await.is_err(),
+            "{command} {time} {numbers:?}"
+        );
         account.server().cut_at = None;
         // An ordinary check, which goes by the counts alone.
         account.cycle = 6;
@@ -6764,46 +6869,311 @@ async fn a_check_in_full_that_was_cut_short_leaves_nothing_out() {
 /// their folder. Its answers are from before that.
 #[tokio::test]
 async fn what_changed_here_during_a_check_in_full_stays() {
-    let mut account = ShelvedAccount::new(&[LISTS]).await;
-    for name in ["first", "second", "third"] {
-        account.server().put("INBOX", name, "");
-    }
-    account.check().await.unwrap();
-    account.check().await.unwrap();
-    let (db, account_id) = (account.ctx.db.clone(), account.config.id);
-    let (read, filed) = (account.row("first").await, account.row("second").await);
-    account.server().meanwhile = Some((
-        "SEARCH UNDELETED",
-        Box::new(move || {
-            meanwhile(&db, move |conn| {
-                let folders = repo::folders::list(conn, Some(account_id))?;
-                let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
-                let (from, to) = (folder("INBOX").id, folder("Lists").id);
-                repo::messages::set_flags(conn, read.id, true, false)?;
-                repo::threads::recompute(conn, read.thread_id.unwrap())?;
-                repo::messages::set_uid_and_folder(conn, filed.id, to, None)?;
-                let payload = serde_json::json!({
-                    "srcFolderId": from,
-                    "srcUid": filed.uid,
-                    "targetFolderId": to,
+    for numbers in [Numbers::None, Numbers::Right] {
+        let mut account = ShelvedAccount::new(&[LISTS]).await;
+        account.server().numbers = numbers;
+        for name in ["first", "second", "third"] {
+            account.server().put("INBOX", name, "");
+        }
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        let (db, account_id) = (account.ctx.db.clone(), account.config.id);
+        let (read, filed) = (account.row("first").await, account.row("second").await);
+        account.server().meanwhile = Some((
+            "SEARCH UNDELETED",
+            Box::new(move || {
+                meanwhile(&db, move |conn| {
+                    let folders = repo::folders::list(conn, Some(account_id))?;
+                    let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
+                    let (from, to) = (folder("INBOX").id, folder("Lists").id);
+                    repo::messages::set_flags(conn, read.id, true, false)?;
+                    repo::threads::recompute(conn, read.thread_id.unwrap())?;
+                    repo::messages::set_uid_and_folder(conn, filed.id, to, None)?;
+                    let payload = serde_json::json!({
+                        "srcFolderId": from,
+                        "srcUid": filed.uid,
+                        "targetFolderId": to,
+                    });
+                    for (kind, row, payload) in [
+                        ("mark_read", &read, serde_json::json!({})),
+                        ("move", &filed, payload),
+                    ] {
+                        let (id, thread) = (Some(row.id), row.thread_id);
+                        repo::actions::enqueue(conn, account_id, kind, id, thread, &payload, None)?;
+                    }
+                    Ok(())
                 });
-                for (kind, row, payload) in [
-                    ("mark_read", &read, serde_json::json!({})),
-                    ("move", &filed, payload),
-                ] {
-                    let (id, thread) = (Some(row.id), row.thread_id);
-                    repo::actions::enqueue(conn, account_id, kind, id, thread, &payload, None)?;
-                }
-                Ok(())
-            });
-        }),
-    ));
+            }),
+        ));
+        check_all(&mut account).await;
+        assert!(account.row("first").await.is_read);
+        assert_eq!(account.server().folder("INBOX").3[0].flags, "\\Seen");
+        assert_eq!(account.server().folder("Lists").3.len(), 1);
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+    }
+}
+
+/// A name or a command, and what another program does then.
+type Elsewhere = (&'static str, fn(&mut Shelves));
+
+const ELSEWHERE: [Elsewhere; 4] = [
+    ("star", |server| {
+        server.mark("Lists", "one", "\\Seen \\Flagged")
+    }),
+    ("label", |server| server.mark("Lists", "one", "\\Seen work")),
+    // As many are unread as before.
+    ("read", |server| {
+        server.mark("Lists", "one", "");
+        server.mark("Lists", "two", "\\Seen");
+    }),
+    ("replaced", |server| {
+        server.remove("Lists", "one");
+        server.put("Lists", "three", "\\Seen");
+    }),
+];
+
+/// An account whose folders were just compared with the server.
+async fn compared_account(numbers: Numbers) -> ShelvedAccount {
+    let mut account = ShelvedAccount::new(&[LISTS, ("More", None), ("Other", None)]).await;
+    account.server().numbers = numbers;
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO labels (id, name, keyword, scope, owner_account_id)
+                 VALUES (900, 'Work', 'work', 'account', ?1)",
+                [account_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.server().put("INBOX", "first", "\\Seen");
+    account.server().put("Lists", "one", "\\Seen");
+    account.server().put("Lists", "two", "");
+    account.server().put("More", "third", "\\Seen");
+    account.server().put("Other", "fourth", "\\Seen");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
     check_all(&mut account).await;
-    assert!(account.row("first").await.is_read);
-    assert_eq!(account.server().folder("INBOX").3[0].flags, "\\Seen");
-    assert_eq!(account.server().folder("Lists").3.len(), 1);
+    account.assert_in_step().await;
+    account.server().compared();
+    account
+}
+
+/// The app has every message, with its read state, star and label.
+async fn assert_same_flags(account: &ShelvedAccount, about: &str) {
+    account.assert_in_step().await;
+    let mail: Vec<(String, &str)> = account
+        .server()
+        .folders
+        .iter()
+        .flat_map(|folder| &folder.3)
+        .map(|mail| (mail.name.clone(), mail.flags))
+        .collect();
+    for (name, flags) in mail {
+        let row = account.row(&name).await;
+        let id = row.id;
+        let labelled = account.ctx.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM message_labels WHERE message_id = ?1 AND label_id = 900",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        });
+        assert_eq!(
+            (row.is_read, row.is_starred, labelled.await.unwrap() == 1),
+            (
+                flags.contains("Seen"),
+                flags.contains("Flagged"),
+                flags.contains("work")
+            ),
+            "{name}, {about}"
+        );
+    }
+}
+
+/// With mod-sequences, a change made elsewhere shows with the next check, and
+/// a check in full opens only the folder it was made in. Without them, or
+/// with a server that has none for its mailboxes or turns the question down,
+/// the check in full opens every folder and finds it.
+#[tokio::test]
+async fn a_check_in_full_opens_the_folders_whose_number_changed() {
+    let every = ["INBOX", "Lists", "More", "Other"];
+    for (what, change) in ELSEWHERE {
+        for (numbers, refused) in [
+            (Numbers::Right, false),
+            (Numbers::None, false),
+            (Numbers::Zero, false),
+            (Numbers::Right, true),
+        ] {
+            let about = format!("{what} {numbers:?} {refused}");
+            let mut account = compared_account(numbers).await;
+            if refused {
+                // The rest of the session goes without.
+                account.server().denied = Some(("HIGHESTMODSEQ", 1));
+                account.check().await.unwrap();
+                account.server().commands.clear();
+            }
+            let useful = numbers == Numbers::Right && !refused;
+
+            check_all(&mut account).await;
+            let asked = account
+                .server()
+                .commands
+                .iter()
+                .any(|command| command.contains("HIGHESTMODSEQ"));
+            assert_eq!(asked, numbers != Numbers::None && !refused, "{about}");
+            let compared = account.server().compared();
+            assert_eq!(compared, if useful { &[] } else { &every[..] }, "{about}");
+
+            change(&mut account.server());
+            account.check().await.unwrap();
+            if useful && what != "replaced" {
+                assert_eq!(account.server().compared(), ["Lists"], "{about}");
+                assert_same_flags(&account, &about).await;
+            }
+            account.server().commands.clear();
+            check_all(&mut account).await;
+            assert_same_flags(&account, &about).await;
+            if useful {
+                // New mail that explains the counts leaves the rest to the
+                // check in full.
+                let compared = account.server().compared();
+                assert!(!compared.contains(&"More".to_owned()), "{about}");
+                check_all(&mut account).await;
+                assert!(account.server().compared().is_empty(), "{about}");
+            }
+        }
+    }
+}
+
+/// Another change comes while the app compares the folder, or the connection
+/// drops then. The number from before that isn't kept as if all was here.
+#[tokio::test]
+async fn a_number_never_stands_for_more_than_was_compared() {
+    for at in ["SELECT \"Lists\"", "(UID FLAGS", "SEARCH UNDELETED"] {
+        for cut in [false, true] {
+            for full in [false, true] {
+                let about = format!("{at} {cut} {full}");
+                let mut account = compared_account(Numbers::Right).await;
+                account.server().mark("Lists", "one", "\\Seen \\Flagged");
+                if cut {
+                    account.server().cut_at = Some((at, 1));
+                } else {
+                    account.server().elsewhere = Some((at, |server| {
+                        server.mark("Lists", "one", "\\Seen work");
+                    }));
+                }
+                account.cycle = if full { 5 } else { 6 };
+                assert_eq!(account.check().await.is_err(), cut, "{about}");
+                account.cycle = 6;
+                account.check().await.unwrap();
+                assert_same_flags(&account, &about).await;
+                account.server().compared();
+                check_all(&mut account).await;
+                assert!(account.server().compared().is_empty(), "{about}");
+            }
+        }
+    }
+}
+
+/// A server that loses the connection at the question for the numbers is
+/// asked twice, and then never again, so that mail still comes.
+#[tokio::test]
+async fn a_server_that_breaks_at_the_question_still_brings_mail() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().numbers = Numbers::Right;
+    account.server().put("Lists", "one", "");
+    for _ in 0..2 {
+        account.server().cut_at = Some(("HIGHESTMODSEQ", 1));
+        assert!(account.check().await.is_err());
+    }
+    account.server().cut_at = Some(("HIGHESTMODSEQ", 1));
     account.check().await.unwrap();
     account.assert_in_step().await;
+}
+
+/// Where every folder has the number of the account, any change raises all of
+/// them. An ordinary check goes by the counts then, and a check in full by
+/// the numbers.
+#[tokio::test]
+async fn one_number_for_all_folders_opens_none_in_an_ordinary_check() {
+    let mut account = compared_account(Numbers::Shared).await;
+    account.server().mark("Lists", "one", "\\Seen \\Flagged");
+    account.check().await.unwrap();
+    assert!(account.server().compared().is_empty());
+    assert!(!account.row("one").await.is_starred);
+
+    check_all(&mut account).await;
+    assert_eq!(
+        account.server().compared(),
+        ["INBOX", "Lists", "More", "Other"]
+    );
+    assert_same_flags(&account, "shared").await;
+    check_all(&mut account).await;
+    assert!(account.server().compared().is_empty());
+}
+
+/// Every few hours all folders are compared, for a server whose numbers stand
+/// although something changed.
+#[tokio::test]
+async fn a_server_that_counts_wrongly_is_compared_all_the_same() {
+    let mut account = compared_account(Numbers::Stuck).await;
+    account.server().mark("Lists", "one", "\\Seen \\Flagged");
+    check_all(&mut account).await;
+    assert!(!account.row("one").await.is_starred);
+
+    let now = tokio::time::Instant::now();
+    let compared_at = account.listing.compared_at.unwrap();
+    assert!(!account.listing.compare_all_due(now));
+    assert!(
+        account
+            .listing
+            .compare_all_due(compared_at + COMPARE_ALL_INTERVAL)
+    );
+    account.listing.compared_at = None;
+    check_all(&mut account).await;
+    assert_same_flags(&account, "stuck").await;
+    assert!(!account.listing.compare_all_due(now));
+}
+
+/// A mailbox made anew counts from the start, and can arrive at the number
+/// that the one before it had.
+#[test]
+fn a_number_counts_only_with_the_uidvalidity_it_came_with() {
+    let known = repo::folders::ServerStatus {
+        uidvalidity: Some(7),
+        uidnext: Some(51),
+        messages: Some(50),
+        unseen: Some(5),
+        highestmodseq: Some(12),
+    };
+    let check = |uid_validity, mod_sequence| FolderCheck {
+        reported: Some(imap::MailboxStatus {
+            messages: 50,
+            uid_next: Some(51),
+            unseen: Some(5),
+            uid_validity: Some(uid_validity),
+            mod_sequence,
+        }),
+        known: Some(known),
+        ..FolderCheck::default()
+    };
+    let pass = Pass {
+        full: true,
+        complete: false,
+    };
+    assert!(!check(7, Some(12)).opens(pass));
+    assert_eq!(check(7, Some(12)).mod_sequence(false), Some(12));
+    for other in [check(8, Some(12)), check(7, Some(13)), check(7, None)] {
+        assert!(other.opens(pass));
+        assert_eq!(other.mod_sequence(false), None);
+    }
+    assert!(check(7, None).unchanged() && !check(7, Some(13)).unchanged());
 }
 
 /// What another program does with `$muted` counts here, but not what merely
