@@ -206,6 +206,54 @@ impl MouseEvent {
         }
     }
 
+    /// Count the position from the other edge of an item of this width. A position on an edge is
+    /// in what is to the right of it on the screen, which ends there now, so the position goes
+    /// just before that end.
+    fn mirror(&mut self, width: Coord) {
+        #[cfg(not(slint_int_coord))]
+        let before = Coord::next_down;
+        #[cfg(slint_int_coord)]
+        let before = |x: Coord| x - 1;
+        let flip = |position: &mut LogicalPoint| position.x = before(width - position.x);
+        match self {
+            MouseEvent::Pressed { position, .. }
+            | MouseEvent::Released { position, .. }
+            | MouseEvent::PinchGesture { position, .. }
+            | MouseEvent::RotationGesture { position, .. } => flip(position),
+            MouseEvent::Moved { position, history, .. } => {
+                history.history.iter_mut().for_each(|(position, _)| flip(position));
+                flip(position);
+            }
+            MouseEvent::Wheel { position, delta_x, .. } => {
+                flip(position);
+                *delta_x = -*delta_x;
+            }
+            MouseEvent::DragMove { event: e, .. } | MouseEvent::Drop { event: e, .. } => {
+                let mut position = crate::lengths::logical_point_from_api(e.position);
+                flip(&mut position);
+                e.position = crate::api::LogicalPosition::from_euclid(position);
+            }
+            MouseEvent::Exit => (),
+        }
+    }
+
+    /// The event as `item` gets it. Its position is relative to the item's place on the screen,
+    /// and `.slint` code counts from the leading edge. A text input and a styled text ask their
+    /// laid out text what is at a position, so they need the one on the screen.
+    fn for_item(&self, item: &ItemRc) -> alloc::borrow::Cow<'_, Self> {
+        if !crate::mirroring::is_right_to_left()
+            || self.position().is_none()
+            || item.downcast::<crate::items::TextInput>().is_some()
+            || item.downcast::<crate::items::StyledTextItem>().is_some()
+            || !item.is_mirrored()
+        {
+            return alloc::borrow::Cow::Borrowed(self);
+        }
+        let mut event = self.clone();
+        event.mirror(item.own_size().width);
+        alloc::borrow::Cow::Owned(event)
+    }
+
     /// Set the click count of the pressed or released event
     fn set_click_count(&mut self, count: u8) {
         match self {
@@ -1224,10 +1272,10 @@ impl InternalKeyEvent {
         if move_mod {
             match keycode {
                 key_codes::LeftArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::BackwardByWord));
+                    return Some(TextShortcut::Move(TextCursorDirection::LeftByWord));
                 }
                 key_codes::RightArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::ForwardByWord));
+                    return Some(TextShortcut::Move(TextCursorDirection::RightByWord));
                 }
                 key_codes::UpArrow => {
                     return Some(TextShortcut::Move(TextCursorDirection::StartOfParagraph));
@@ -1263,10 +1311,10 @@ impl InternalKeyEvent {
         if is_apple && ke.modifiers.control {
             match keycode {
                 key_codes::LeftArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::StartOfLine));
+                    return Some(TextShortcut::Move(TextCursorDirection::LeftEndOfLine));
                 }
                 key_codes::RightArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::EndOfLine));
+                    return Some(TextShortcut::Move(TextCursorDirection::RightEndOfLine));
                 }
                 key_codes::UpArrow => {
                     return Some(TextShortcut::Move(TextCursorDirection::StartOfText));
@@ -1665,7 +1713,7 @@ pub(crate) fn handle_mouse_grab(
             continue;
         }
         match item.borrow().as_ref().input_event_filter_before_children(
-            &event,
+            &event.for_item(&item),
             window_adapter,
             &item,
             &mut mouse_input_state.cursor,
@@ -1701,7 +1749,7 @@ pub(crate) fn handle_mouse_grab(
         return MouseGrabResult { event: Some(mouse_event.clone()), accepted: false };
     };
     let input_result = grabber.borrow().as_ref().input_event(
-        &event,
+        &event.for_item(&grabber),
         window_adapter,
         &grabber,
         &mut mouse_input_state.cursor,
@@ -2037,7 +2085,7 @@ pub(crate) fn resolve_delayed_event_on_move(
 
     let mut taker = DragTaker::default();
     match holder.borrow().as_ref().input_event_filter_before_children(
-        &event,
+        &event.for_item(&holder),
         window_adapter,
         &holder,
         &mut mouse_input_state.cursor,
@@ -2127,9 +2175,10 @@ fn find_drag_taker(
     let claim = if !contains {
         InputEventFilterResult::ForwardAndIgnore
     } else if let Some(flickable) = item_rc.downcast::<crate::items::Flickable>() {
-        flickable.as_pin_ref().filter_drag(press, to - from, &item_rc)
+        let way = item_rc.mirror_point(to) - item_rc.mirror_point(from);
+        flickable.as_pin_ref().filter_drag(press, way, &item_rc)
     } else if let Some(handler) = item_rc.downcast::<crate::items::SwipeGestureHandler>() {
-        handler.as_pin_ref().filter_drag(to - from)
+        handler.as_pin_ref().filter_drag(item_rc.mirror_point(to) - item_rc.mirror_point(from))
     } else {
         InputEventFilterResult::ForwardAndIgnore
     };
@@ -2292,7 +2341,7 @@ fn send_mouse_event_to_item(
         || item.as_ref().clips_children()
     {
         item.as_ref().input_event_filter_before_children(
-            &event_for_children,
+            &event_for_children.for_item(&item_rc),
             window_adapter,
             &item_rc,
             &mut result.cursor,
@@ -2395,6 +2444,7 @@ fn send_mouse_event_to_item(
         if last_top_item.is_none_or(|x| *x != item_rc) {
             event.set_click_count(0);
         }
+        let event = event.for_item(&item_rc);
         item.as_ref().input_event(&event, window_adapter, &item_rc, &mut result.cursor)
     };
     match r {

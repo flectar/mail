@@ -1,5 +1,5 @@
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AccountListCard } from "components/account-list-card.slint";
 import { Badge } from "components/badge.slint";
@@ -86,13 +86,13 @@ export component AddressBooksDialog inherits Rectangle {
     }
 
     card := AccountListCard {
-        name: @tr("Address books of {}", root.account.email);
+        name: @tr("Address books of {}", UiDirection.address-label(root.account.email));
         // Hidden, not removed, while one is named, as the Move dialog's list
         // is: Cancel comes back to the list as it was.
         visible: !root.step-open || AddressBooksUi.step == "delete";
         compact: root.compact;
         title: @tr("Address books");
-        email: root.account.email;
+        email: UiDirection.address-label(root.account.email);
         about: root.account.opened-with != ""
             ? @tr("The address books shared along with this mailbox. Contacts only in address books that don't sync stay on the server.")
             : @tr("The address books on this account's server. New contacts go to the default one, and contacts only in address books that don't sync stay on the server.");

@@ -60,7 +60,7 @@ pub(crate) fn connect(mail: &Rc<RefCell<InboxState>>) {
     }
 }
 
-/// Show the titles in the language the app has now.
+/// Show the titles in the language the app has now, the way it reads.
 pub(crate) fn reload() {
     if let Some(bar) = bar() {
         for (item, word) in bar.items.iter().zip(words().filter(has_item)) {
@@ -225,6 +225,7 @@ impl Item {
         self.native.setTitle(&titles[0]);
         if let Some(menu) = self.native.submenu() {
             menu.setTitle(&titles[0]);
+            menu.setUserInterfaceLayoutDirection(crate::direction::appkit());
         }
         self.titles.replace(titles);
     }

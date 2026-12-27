@@ -10,7 +10,7 @@ use objc2_foundation::NSString;
 use objc2_ui_kit::{
     UIGraphicsPopContext, UIGraphicsPushContext, UIImage, UIImageSymbolConfiguration,
     UIImageSymbolScale, UIImageSymbolWeight, UIMutableTraits, UITraitCollection,
-    UIUserInterfaceStyle,
+    UITraitEnvironmentLayoutDirection, UIUserInterfaceStyle,
 };
 use std::ptr::NonNull;
 
@@ -22,21 +22,30 @@ pub(super) fn exists(name: &str) -> bool {
 /// What the system is told of where a symbol shows.
 ///
 /// UIKit makes an image for a screen: of that screen's pixels to the point,
-/// and in its light or its dark style, for which it has a second drawing of
-/// a few symbols, the printer for one. Both are settled as the image is
-/// made. A symbol is drawn into a bitmap in which a point is a pixel, and
-/// an image keeps what was drawn, so the system is told of one pixel to the
-/// point and of the light style, whatever the screen is. Its drawing is then
-/// pixel for pixel what UIKit shows on a screen. Made for a screen of three
-/// pixels to the point, its box lies between this bitmap's pixels and its
-/// lines are softer.
-fn shown_in() -> Retained<UITraitCollection> {
-    let traits = RcBlock::new(|traits: NonNull<ProtocolObject<dyn UIMutableTraits>>| {
-        // SAFETY: UIKit hands the block its traits for the length of the call.
-        let traits = unsafe { traits.as_ref() };
-        traits.setDisplayScale(1.0);
-        traits.setUserInterfaceStyle(UIUserInterfaceStyle::Light);
-    });
+/// in its light or its dark style, for which it has a second drawing of a few
+/// symbols, the printer for one, and for the way it reads, for which it turns
+/// some around, a list for one. All of it is settled as the image is made. A
+/// symbol is drawn into a bitmap in which a point is a pixel, and an image
+/// keeps what was drawn, so the system is told of one pixel to the point and
+/// of the light style, whatever the screen is, and of the app's direction,
+/// which can be another than the system's. Its drawing is then pixel for pixel
+/// what UIKit shows on a screen. Made for a screen of three pixels to the
+/// point, its box lies between this bitmap's pixels and its lines are softer.
+fn shown_in(right_to_left: bool) -> Retained<UITraitCollection> {
+    let direction = if right_to_left {
+        UITraitEnvironmentLayoutDirection::RightToLeft
+    } else {
+        UITraitEnvironmentLayoutDirection::LeftToRight
+    };
+    let traits = RcBlock::new(
+        move |traits: NonNull<ProtocolObject<dyn UIMutableTraits>>| {
+            // SAFETY: UIKit hands the block its traits for the length of the call.
+            let traits = unsafe { traits.as_ref() };
+            traits.setDisplayScale(1.0);
+            traits.setUserInterfaceStyle(UIUserInterfaceStyle::Light);
+            traits.setLayoutDirection(direction);
+        },
+    );
     // SAFETY: the block is a valid one, which UIKit calls before it returns.
     unsafe { UITraitCollection::traitCollectionWithTraits(RcBlock::as_ptr(&traits)) }
 }
@@ -47,13 +56,14 @@ pub(super) struct Symbol(Retained<UIImage>);
 impl Symbol {
     /// The symbol of that name at regular weight. `None` when this system
     /// has none.
-    pub(super) fn new(name: &str, point_size: f64) -> Option<Self> {
+    pub(super) fn new(name: &str, point_size: f64, right_to_left: bool) -> Option<Self> {
         let configuration = UIImageSymbolConfiguration::configurationWithPointSize_weight_scale(
             point_size,
             UIImageSymbolWeight::Regular,
             UIImageSymbolScale::Medium,
         );
-        let configuration = configuration.configurationWithTraitCollection(Some(&shown_in()));
+        let configuration =
+            configuration.configurationWithTraitCollection(Some(&shown_in(right_to_left)));
         UIImage::systemImageNamed_withConfiguration(&NSString::from_str(name), Some(&configuration))
             .map(Self)
     }

@@ -24,6 +24,11 @@ default look has only a filled icon, as with `filled/draft.svg` and
 stays marks a state, such as a starred message or the rail's current
 destination, a kind of file, or the floating button's icon.
 
+The files in `rtl` show in a language that reads from right to left
+(docs/design-system.md, Right to left). They are reflections of the files here,
+which `scripts/check-looks.py --fix` writes. Only the list with numbers is a
+Material Symbol of its own, as a reflection would turn its numbers around.
+
 ## Adding an icon
 
 When the default look gains an icon, add the Material Symbol of the same thing
