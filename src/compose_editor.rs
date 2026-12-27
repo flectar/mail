@@ -112,7 +112,10 @@ struct LayoutKey {
 /// remains focused for native IME and clipboard behavior, but all visible text,
 /// selection highlighting, hit-testing, and caret geometry come from here.
 pub struct CosmicComposeEditor {
+    /// The app's font alone until a text takes another, and all fonts from then on.
     font_system: FontSystem,
+    /// Reads all fonts, as long as `font_system` holds the app's alone.
+    all_fonts: Option<fn() -> FontSystem>,
     glyphs: GlyphImages,
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
@@ -209,35 +212,100 @@ impl DrawnText for EditorText {
 
 impl Default for CosmicComposeEditor {
     fn default() -> Self {
-        // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
-        // which picks a single family by the system language.
-        let mut db = crate::installed_fonts::system_fonts();
-        db.set_monospace_family("Noto Sans Mono");
-        db.set_sans_serif_family("Open Sans");
-        db.set_serif_family("DejaVu Serif");
-        let locale = crate::platform::system_language().unwrap_or_else(|| "en-US".to_owned());
-        let fallback = crate::han_fallback::ComposeFallback::new(&locale);
-        let mut font_system = FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback);
-        // The composer is rasterized by cosmic-text rather than Slint, so it
-        // must register the same bundled UI font independently. System fonts
-        // remain available as fallbacks for glyphs outside the font's coverage.
-        // The bytes already live in the executable for Slint. Share them with
-        // fontdb instead of copying the 4 MiB font into the heap.
-        font_system
-            .db_mut()
-            .load_font_source(Source::Binary(Arc::new(UI_FONT_DATA)));
-        // The fonts the composer offers by name, without loading them again.
-        crate::installed_fonts::remember(font_system.db());
-        // On a phone, which offers no fonts by name, serif and fixed-width text
-        // shows in the UI font.
-        if crate::platform::composer_fonts().is_none() {
-            choose_generic_families(font_system.db_mut());
-        }
-        Self::with_fonts(font_system)
+        Self::with_ui_font(all_fonts)
     }
 }
 
+/// The app's own font, for a text that takes no other. The bytes already live in the executable
+/// for Slint. Share them with fontdb instead of copying the 4 MiB font into the heap.
+fn ui_font() -> Source {
+    Source::Binary(Arc::new(UI_FONT_DATA))
+}
+
+/// The app's font and all installed ones. Reading them takes time that grows with their number.
+fn all_fonts() -> FontSystem {
+    // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
+    // which picks a single family by the system language.
+    let mut db = crate::installed_fonts::system_fonts();
+    db.set_monospace_family("Noto Sans Mono");
+    db.set_sans_serif_family("Open Sans");
+    db.set_serif_family("DejaVu Serif");
+    let locale = crate::platform::system_language().unwrap_or_else(|| "en-US".to_owned());
+    let fallback = crate::han_fallback::ComposeFallback::new(&locale);
+    let mut font_system = FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback);
+    // The composer is rasterized by cosmic-text rather than Slint, so it
+    // must register the same bundled UI font independently. System fonts
+    // remain available as fallbacks for glyphs outside the font's coverage.
+    font_system.db_mut().load_font_source(ui_font());
+    // The fonts the composer offers by name, without loading them again.
+    crate::installed_fonts::remember(font_system.db());
+    remove_installed_ui_font(font_system.db_mut());
+    // On a phone, which offers no fonts by name, serif and fixed-width text
+    // shows in the UI font.
+    if crate::platform::composer_fonts().is_none() {
+        choose_generic_families(font_system.db_mut());
+    }
+    font_system
+}
+
+/// Leaves the app's own file as the only one of its font. An installed one can be another version,
+/// and a text would change its look as soon as it takes any other font.
+fn remove_installed_ui_font(db: &mut cosmic_text::fontdb::Database) {
+    let installed = db
+        .faces()
+        .filter(|face| !matches!(face.source, Source::Binary(_)))
+        .filter(|face| face.families.iter().any(|(name, _)| name == UI_FONT_FAMILY))
+        .map(|face| face.id)
+        .collect::<Vec<_>>();
+    for face in installed {
+        db.remove_face(face);
+    }
+}
+
+/// Whether `line` shows in the app's font alone: it names no other, and the font has its
+/// characters.
+fn shows_in_ui_font(line: &BufferLine) -> bool {
+    use cosmic_text::skrifa::{FontRef, GlyphId, MetadataProvider};
+    let text = line.text();
+    if text.is_empty() {
+        return true;
+    }
+    let attrs = line.attrs_list();
+    let ui_font = Family::Name(UI_FONT_FAMILY);
+    if attrs.defaults().family != ui_font
+        || attrs
+            .spans_iter()
+            .any(|(_, span)| span.as_attrs().family != ui_font)
+    {
+        return false;
+    }
+    // cosmic-text shows a tab as a space.
+    let plain = |byte: u8| matches!(byte, b'\t' | b' '..=b'~');
+    text.bytes().all(plain)
+        || FontRef::new(UI_FONT_DATA).is_ok_and(|font| {
+            let glyphs = font.charmap();
+            text.chars().all(|character| {
+                u8::try_from(character).is_ok_and(plain)
+                    || glyphs
+                        .map(character)
+                        .is_some_and(|glyph| glyph != GlyphId::NOTDEF)
+            })
+        })
+}
+
 impl CosmicComposeEditor {
+    /// Starts with the app's font, and reads the others with `all_fonts` when a text takes them.
+    fn with_ui_font(all_fonts: fn() -> FontSystem) -> Self {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_source(ui_font());
+        let fonts = FontSystem::new_with_locale_and_db("en-US".to_owned(), db);
+        Self {
+            all_fonts: Some(all_fonts),
+            ..Self::with_fonts(fonts)
+        }
+    }
+
+    /// With all the fonts it takes in `font_system`.
     fn with_fonts(mut font_system: FontSystem) -> Self {
         let buffer = Buffer::new(
             &mut font_system,
@@ -245,6 +313,7 @@ impl CosmicComposeEditor {
         );
         Self {
             font_system,
+            all_fonts: None,
             glyphs: GlyphImages::default(),
             editor: Editor::new(buffer),
             layout_key: None,
@@ -810,18 +879,32 @@ impl CosmicComposeEditor {
             |start| document.paragraph_style(start),
             |start| document.line_is_rtl(start),
         );
-        let font_system = &mut self.font_system;
         self.editor.with_buffer_mut(|buffer| {
             buffer.set_metrics_and_size(metrics, Some(physical_width as f32), None);
             buffer.set_wrap(Wrap::WordOrGlyph);
             // Shaping costs grow with the whole draft, including a reply's
             // quoted text, so only the paragraphs an edit changed are replaced.
-            let replaced = replace_changed_lines(buffer, lines);
+            let mut replaced = replace_changed_lines(buffer, lines);
+            // The other lines have shown in the app's font already.
+            if let Some(all_fonts) = self
+                .all_fonts
+                .take_if(|_| !buffer.lines[replaced.clone()].iter().all(shows_in_ui_font))
+            {
+                self.font_system = all_fonts();
+                // The same number stands for another font there, so nothing
+                // laid out or drawn with the app's font alone can stay.
+                self.glyphs = GlyphImages::default();
+                self.tiles.clear();
+                for line in &mut buffer.lines {
+                    line.reset();
+                }
+                replaced = 0..buffer.lines.len();
+            }
             buffer.set_scroll(Scroll::default());
             // cosmic-text does not count a new line as out of date, so its
             // lazy pass would skip it: lay the replaced lines out here.
             for line in replaced {
-                buffer.line_layout(font_system, line);
+                buffer.line_layout(&mut self.font_system, line);
             }
             buffer.set_redraw(true);
         });
@@ -2812,13 +2895,15 @@ mod tests {
     #[test]
     fn bundled_ui_font_is_registered_for_the_compose_renderer() {
         let surface = CosmicComposeEditor::default();
-        let has_ui_font = surface.font_system.db().faces().any(|face| {
-            face.families
-                .iter()
-                .any(|(family, _)| family == UI_FONT_FAMILY)
-        });
+        for fonts in [surface.font_system, all_fonts()] {
+            let has_ui_font = fonts.db().faces().any(|face| {
+                face.families
+                    .iter()
+                    .any(|(family, _)| family == UI_FONT_FAMILY)
+            });
 
-        assert!(has_ui_font, "{UI_FONT_FAMILY} is missing from cosmic-text");
+            assert!(has_ui_font, "{UI_FONT_FAMILY} is missing from cosmic-text");
+        }
     }
 
     /// The tiles as one picture, premultiplied RGBA.
@@ -2840,6 +2925,132 @@ mod tests {
             .iter()
             .filter(|tile| !before.tiles.iter().any(|old| old.image == tile.image))
             .count()
+    }
+
+    /// Fonts to find in place of the installed ones, before the app's as those are.
+    fn test_fonts() -> FontSystem {
+        let mut db = cosmic_text::fontdb::Database::new();
+        for font in [
+            include_bytes!("../resources/test-fonts/ComposerFallback.ttc").as_slice(),
+            include_bytes!("../resources/test-fonts/NotoColorEmoji-COLRv1.ttf"),
+            UI_FONT_DATA,
+        ] {
+            db.load_font_source(Source::Binary(Arc::new(font)));
+        }
+        crate::installed_fonts::remove_bitmap_only_monospace_fonts(&mut db);
+        db.set_monospace_family("Flectar Mono Test");
+        FontSystem::new_with_locale_and_db("en-US".into(), db)
+    }
+
+    #[test]
+    fn a_text_in_the_apps_letters_reads_no_other_font() {
+        let mut editor = CosmicComposeEditor::with_ui_font(|| panic!("read the fonts"));
+        let mut document = RichComposeDocument::default();
+        let text = "Bold, italic\n\n\t„Łódź“ – 5 €\u{a0}…\nViệt Nam • plain";
+        document.format("bold", text, 0, 4);
+        document.format("italic", text, 6, 12);
+        document.set_link("https://example.com", text, 2, 9);
+        painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+        assert_eq!(editor.font_system.db().len(), 1);
+        // Nor does an empty text, whatever font it's for.
+        let fixed = ComposeEditorStyle {
+            fixed_width: true,
+            ..spelling_style()
+        };
+        painted(
+            &mut editor,
+            &RichComposeDocument::default(),
+            320.0,
+            1.0,
+            fixed,
+        );
+        assert_eq!(editor.font_system.db().len(), 1);
+    }
+
+    #[test]
+    fn the_apps_own_file_stands_in_for_an_installed_one() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let mut db = cosmic_text::fontdb::Database::new();
+        for file in [
+            "fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf",
+            "test-fonts/ComposerFallback.ttc",
+        ] {
+            db.load_font_file(folder.join(file)).unwrap();
+        }
+        let others = db.len() - 1;
+        let own = db.load_font_source(ui_font())[0];
+        remove_installed_ui_font(&mut db);
+        let mut faces = db.faces().filter(|face| {
+            let mut names = face.families.iter();
+            names.any(|(name, _)| name == UI_FONT_FAMILY)
+        });
+        assert_eq!(faces.next().map(|face| face.id), Some(own));
+        assert!(faces.next().is_none());
+        assert_eq!(db.len(), others + 1);
+    }
+
+    /// Whichever text brings the other fonts in, everything looks and answers as if they had
+    /// been there from the start.
+    #[test]
+    fn fonts_read_later_show_the_same_text() {
+        let first = "Hello there\n\nŁódź and more";
+        let last = first.len() as i32;
+        let typed = |text: &str| {
+            let mut document = RichComposeDocument::default();
+            document.load(first, last, last);
+            document.insert_text(text);
+            document
+        };
+        let named = |family: &str| {
+            let mut document = RichComposeDocument::default();
+            document.format(family, first, 0, 5);
+            document
+        };
+        let plain = spelling_style();
+        let fixed = ComposeEditorStyle {
+            fixed_width: true,
+            ..plain
+        };
+        let cases = [
+            (typed(" 漢"), plain, ""),
+            (typed(" 😀"), plain, ""),
+            (typed(""), plain, "漢"),
+            (named("family:Flectar Outline Test"), plain, ""),
+            (named("family:monospace"), plain, ""),
+            (typed(""), fixed, ""),
+        ];
+        for (index, (document, style, preedit)) in cases.into_iter().enumerate() {
+            for scale in [1.0, 1.5] {
+                let mut before = RichComposeDocument::default();
+                before.load(first, 0, 0);
+                let mut late = CosmicComposeEditor::with_ui_font(test_fonts);
+                painted(&mut late, &before, 320.0, scale, plain);
+                assert_eq!(late.font_system.db().len(), 1);
+                let mut full = CosmicComposeEditor::with_fonts(test_fonts());
+                let [late_shown, full_shown] = [&mut late, &mut full].map(|editor| {
+                    let selection = document.selection();
+                    let mut draw = |selection| {
+                        let shown = editor.render(
+                            &document, selection, 320.0, 200.0, 0.0, scale, style, preedit,
+                        );
+                        let caret = [shown.caret_x, shown.caret_y, shown.caret_height];
+                        (picture(&shown), caret, shown.content_height)
+                    };
+                    let drawn = draw(selection);
+                    let selected = draw(ComposeSelection { start: 2, end: 9 });
+                    let clicked = [(3.0, 5.0), (60.0, 5.0), (40.0, 45.0)].map(|(x, y)| {
+                        editor.handle_pointer(
+                            &document, selection, 320.0, scale, style, preedit, x, y, "down",
+                            false, false,
+                        )
+                    });
+                    assert_ne!(drawn.0, selected.0);
+                    (drawn, selected, clicked)
+                });
+                assert!(late_shown == full_shown, "text {index} at {scale}");
+                assert_eq!(late.font_system.db().len(), full.font_system.db().len());
+            }
+        }
     }
 
     /// Check both the IME preedit and the committed text in a fixed-width reply.
@@ -4635,8 +4846,8 @@ mod tests {
 
     #[test]
     fn serif_and_monospace_text_use_installed_fonts() {
-        let editor = CosmicComposeEditor::default();
-        let db = editor.font_system.db();
+        let fonts = all_fonts();
+        let db = fonts.db();
         for family in [Family::Serif, Family::Monospace] {
             let query = cosmic_text::fontdb::Query {
                 families: &[family],
