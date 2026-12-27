@@ -12,6 +12,7 @@ Write and organize
 • Rules, blocked senders and unsubscribe links
 • Search across all your mail, with saved searches
 • New-mail notifications
+• Translate messages with a service you choose, such as Google Translate through the Cloud Translation API (https://cloud.google.com/translate)
 
 Private by design
 • Remote images stay blocked until you allow them, so tracking pixels can't tell when you read a message

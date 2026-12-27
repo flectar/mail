@@ -80,6 +80,9 @@ Email lets users exchange messages and content, so answer yes there.
 > Remote images are blocked until you allow them, so tracking pixels can't
 > report when you read a message.
 >
+> You can translate messages with a service you choose, such as Google
+> Translate through the Cloud Translation API.
+>
 > Email is never opened in a web view. A Rust-native pipeline renders its HTML
 > and CSS without running email scripts. Rendering email without a browser
 > engine is new territory, so complex messages may not render correctly yet
