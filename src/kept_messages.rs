@@ -13,6 +13,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
 const BODY_PADDING: f32 = 12.0;
+/// The room for Google's badge and the space under it.
+const BADGE: f32 = 16.0 + 12.0;
 
 struct KeptMessage {
     id: i32,
@@ -22,6 +24,8 @@ struct KeptMessage {
     region: (f32, f32),
     /// The height it was shown at when it was last painted.
     shown_height: f32,
+    /// Its body is a translation by Google Translate.
+    by_google: bool,
 }
 
 impl KeptMessage {
@@ -122,9 +126,13 @@ impl KeptMessages {
         self.get(id).map_or((0.0, 0.0), |message| {
             (
                 message.renderer.displayed_height() / viewport_width.max(1.0),
-                BODY_PADDING,
+                BODY_PADDING + if message.by_google { BADGE } else { 0.0 },
             )
         })
+    }
+
+    fn by_google(&self, id: i32) -> bool {
+        self.get(id).is_some_and(|message| message.by_google)
     }
 
     fn width_ratio(&self, id: i32, viewport_width: f32) -> f32 {
@@ -269,12 +277,14 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
                     tiles: Rc::new(VecModel::default()),
                     region: (0.0, 0.0),
                     shown_height: 0.0,
+                    by_google: false,
                 });
                 state.kept.kept.len() - 1
             }
         };
         let kept = &mut state.kept.kept[position];
         kept.renderer.set_appearance(appearance);
+        kept.by_google = crate::translation::by_google(i64::from(message.id));
         if kept.renderer.loaded_key == Some(key) {
             continue;
         }
@@ -303,6 +313,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
 pub(crate) struct KeptRow {
     pub(crate) layout: KeptOpenRow,
     pub(crate) width_ratio: f32,
+    pub(crate) by_google: bool,
     pub(crate) tiles: ModelRc<EmailTile>,
 }
 
@@ -319,6 +330,7 @@ pub(super) fn rows(state: &InboxState, viewport_width: f32) -> Vec<KeptRow> {
         .zip(&thread)
         .map(|(layout, &id)| KeptRow {
             width_ratio: kept.width_ratio(id, viewport_width),
+            by_google: layout.open && kept.by_google(id),
             tiles: if layout.open {
                 kept.tiles(id)
             } else {

@@ -311,7 +311,7 @@ impl Controller {
                     crate::undo::gesture(reader.app(), action_ids, batch);
                 }
                 Ok(Acted::Done { .. }) => {}
-                Ok(acted @ (Acted::NotAllowed | Acted::NoArchive(_))) => {
+                Ok(acted @ (Acted::NotAllowed | Acted::NoArchive(_) | Acted::Gone)) => {
                     crate::undo::tell_refusals(reader.app(), &acted)
                 }
                 Err(error) => reader

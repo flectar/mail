@@ -153,6 +153,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/122_ignored_mail.sql")),
     Migration::Plain(include_str!("migrations/123_list_post.sql")),
     Migration::Plain(include_str!("migrations/124_text_readings.sql")),
+    Migration::Plain(include_str!("migrations/125_read_only_here.sql")),
+    Migration::Plain(include_str!("migrations/126_role_since.sql")),
+    Migration::Plain(include_str!("migrations/127_list_columns.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -793,6 +796,7 @@ mod tests {
             "jmap_sync_state",
             "labels",
             "link_services",
+            "list_columns",
             "mail_rules",
             "mail_transfers",
             "message_bodies",
@@ -813,6 +817,7 @@ mod tests {
             "pending_actions",
             "pop3_sync_state",
             "pop3_uidls",
+            "read_only_here",
             "reply_reminders",
             "returned_receipts",
             "route_cache",
@@ -2979,6 +2984,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(temporary, 0);
+    }
+
+    /// Only a role that a folder gets after the update has a time.
+    #[test]
+    fn folders_keep_the_roles_they_have_without_a_time() {
+        let mut conn = staged(125);
+        crate::db::testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Junk', 'spam'), (3, 1, 'Lists', NULL)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, LATEST_VERSION).unwrap();
+        let since = |conn: &Connection| -> Vec<Option<i64>> {
+            let mut statement = conn
+                .prepare("SELECT role_since FROM folders ORDER BY id")
+                .unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        conn.execute("UPDATE folders SET role = 'trash' WHERE id = 3", [])
+            .unwrap();
+        crate::db::repo::folders::note_roles(&conn).unwrap();
+        assert!(matches!(since(&conn)[..], [None, None, Some(_)]));
     }
 
     #[test]

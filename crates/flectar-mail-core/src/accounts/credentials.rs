@@ -54,6 +54,10 @@ pub enum Slot {
     /// The app password of the CalDAV connection with this id. Google and
     /// Microsoft connections ride the account's OAuth tokens instead.
     CaldavPassword(i64),
+    /// The address of the calendar subscription with this `address_key`,
+    /// under account id 0 as it belongs to no account. Whoever has the
+    /// address can read the calendar.
+    CalendarSubscription(i64),
     /// CardDAV app password. Kept separate because a user may configure
     /// different DAV providers for calendars and contacts.
     CarddavPassword,
@@ -72,6 +76,7 @@ pub enum Slot {
     /// uses the AI server's key.
     DeeplKey,
     MicrosoftTranslateKey,
+    GoogleTranslateKey,
     LibreTranslateKey,
     /// The password of a proxy (#250): the app's under account id 0, and an
     /// account's own proxy under the account.
@@ -96,6 +101,9 @@ impl Slot {
             Slot::CaldavPassword(connection_id) => {
                 format!("caldav_password:{connection_id}").into()
             }
+            Slot::CalendarSubscription(address_key) => {
+                format!("calendar_subscription:{address_key}").into()
+            }
             Slot::CarddavPassword => "carddav_password".into(),
             Slot::DeviceSync => "device_sync".into(),
             Slot::SyncTrial => "sync_trial".into(),
@@ -104,6 +112,7 @@ impl Slot {
             }
             Slot::DeeplKey => "deepl_key".into(),
             Slot::MicrosoftTranslateKey => "microsoft_translate_key".into(),
+            Slot::GoogleTranslateKey => "google_translate_key".into(),
             Slot::LibreTranslateKey => "libretranslate_key".into(),
             Slot::ProxyPassword => "proxy_password".into(),
             Slot::SmtpPassword => "smtp_password".into(),
@@ -115,7 +124,7 @@ impl Slot {
 /// `delete_all` deletes in a store that can't list its entries, as the desktops'
 /// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
 /// own are noted and deleted by [`crate::removal_notes`].
-pub const WITHOUT_ID: [Slot; 16] = [
+pub const WITHOUT_ID: [Slot; 17] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -129,6 +138,7 @@ pub const WITHOUT_ID: [Slot; 16] = [
     Slot::SyncTrial,
     Slot::DeeplKey,
     Slot::MicrosoftTranslateKey,
+    Slot::GoogleTranslateKey,
     Slot::LibreTranslateKey,
     Slot::ProxyPassword,
     Slot::SmtpPassword,
@@ -142,7 +152,8 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()>;
     /// Remove the account's secrets. A backend that cannot enumerate its
     /// entries removes the fixed slots; callers delete each
-    /// [`Slot::CaldavPassword`] and [`Slot::LinkServicePassword`] by its id.
+    /// [`Slot::CaldavPassword`], [`Slot::CalendarSubscription`] and
+    /// [`Slot::LinkServicePassword`] by its id.
     fn delete_all(&self, account_id: i64) -> Result<()>;
 
     /// The user did something that needs a credential, so a prompt they

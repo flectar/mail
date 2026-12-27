@@ -1,9 +1,9 @@
 //! Translating messages through a service the user sets up (#240): DeepL,
-//! Microsoft Translator, LibreTranslate or any server that speaks the OpenAI
-//! chat API, local models included. Nothing leaves the device until the user
-//! picks a service and asks for a translation, or asks for a language to be
-//! translated always. Translations stay on the device for some days and out
-//! of search.
+//! Microsoft Translator, Google Translate, LibreTranslate or any server that
+//! speaks the OpenAI chat API, local models included. Nothing leaves the
+//! device until the user picks a service and asks for a translation, or asks
+//! for a language to be translated always. Translations stay on the device for
+//! some days and out of search.
 //!
 //! The reader offers to translate a message whose language, found on the
 //! device, isn't one the user reads, as Gmail, Outlook and Firefox do, and
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
-pub(crate) use detect::own_text;
+pub(crate) use detect::{WROTE, own_text, starts_quote};
 mod languages;
 mod parts;
 mod service;
@@ -36,6 +36,7 @@ mod text;
 /// The services, as `TranslationSettings::service` names them.
 pub const DEEPL: &str = "deepl";
 pub const MICROSOFT: &str = "microsoft";
+pub const GOOGLE: &str = "google";
 pub const LIBRETRANSLATE: &str = "libretranslate";
 pub const MODEL: &str = "model";
 
@@ -152,7 +153,7 @@ pub struct TranslationOffer {
 
 /// A message's translation, of its HTML body or, when it has none, its text
 /// body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageTranslation {
     pub html: Option<String>,
     pub text: Option<String>,
@@ -165,6 +166,9 @@ pub struct MessageTranslation {
     pub right_to_left: bool,
     /// The service left out parts, which are as they were in the message.
     pub partial: bool,
+    /// The service that produced the translation, as `TranslationSettings::service`
+    /// names it.
+    pub service: String,
 }
 
 /// A language the set-up service translates into.
@@ -189,6 +193,7 @@ fn key_slot(service: &str) -> Result<KeySlot> {
     match service {
         DEEPL => Ok(KeySlot::DeeplKey),
         MICROSOFT => Ok(KeySlot::MicrosoftTranslateKey),
+        GOOGLE => Ok(KeySlot::GoogleTranslateKey),
         LIBRETRANSLATE => Ok(KeySlot::LibreTranslateKey),
         // A model is the AI server's, with its key.
         MODEL => Ok(KeySlot::AiApiKey),
@@ -255,7 +260,8 @@ fn parts(tag: &str) -> (String, Option<String>, Option<String>) {
 /// language and script or region, else the language. DeepL needs a variant
 /// of English and Portuguese, LibreTranslate and DeepL a script of Chinese.
 /// Microsoft's "ku" is Central Kurdish, in Arabic letters, and "kmr" the
-/// Northern one, in Latin letters.
+/// Northern one, in Latin letters. Google's "ku" is the Northern one, and its
+/// Central one "ckb".
 fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String {
     let (primary, script, region) = parts(wanted);
     let traditional =
@@ -282,7 +288,7 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
                 "pt-BR".to_owned()
             }
         }
-        (Service::Microsoft { .. }, "pt") => {
+        (Service::Microsoft { .. } | Service::Google { .. }, "pt") => {
             if matches!(
                 region.as_deref(),
                 Some("PT" | "AO" | "MZ" | "CV" | "GW" | "ST" | "TL" | "MO")
@@ -293,11 +299,20 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
             }
         }
         (Service::Microsoft { .. }, "ckb") => "ku".to_owned(),
-        (Service::Microsoft { .. }, "ku") => {
+        (Service::Microsoft { .. } | Service::Google { .. }, "ku") => {
             let central = script.as_deref() == Some("arab")
                 || (script.is_none() && matches!(region.as_deref(), Some("IQ" | "IR")));
-            if central { "ku" } else { "kmr" }.to_owned()
+            match (service, central) {
+                (Service::Google { .. }, true) => "ckb",
+                (Service::Google { .. }, false) | (_, true) => "ku",
+                _ => "kmr",
+            }
+            .to_owned()
         }
+        (Service::Google { .. }, "kmr") => "ku".to_owned(),
+        (Service::Google { .. }, "nb") => "no".to_owned(),
+        (Service::Google { .. }, "zh") if traditional => "zh-TW".to_owned(),
+        (Service::Google { .. }, "zh") => "zh-CN".to_owned(),
         (Service::LibreTranslate { .. }, "pt") if region.as_deref() == Some("BR") => {
             "pt-BR".to_owned()
         }
@@ -566,11 +581,17 @@ type Body = (String, Option<String>, Option<String>);
 fn body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     Ok(conn
         .query_row(
-            "SELECT m.subject, b.text_body, b.html_body FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.id = ?1",
+            &format!(
+                "SELECT b.text_body, b.html_body, {}, m.subject FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.id = ?1",
+                repo::messages::READ_WHOLE
+            ),
             params![message_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                let (text, html) = repo::messages::kept_body(row)?;
+                Ok((row.get(3)?, text, html))
+            },
         )
         .optional()?)
 }
@@ -745,6 +766,13 @@ impl Core {
                 }
                 Ok(Service::microsoft(key, settings.microsoft_region.clone()))
             }
+            GOOGLE => {
+                let key = key(KeySlot::GoogleTranslateKey).await?;
+                if key.trim().is_empty() {
+                    return Err(not_set_up());
+                }
+                Ok(Service::google(key))
+            }
             LIBRETRANSLATE if !settings.libretranslate_url.trim().is_empty() => {
                 Ok(Service::LibreTranslate {
                     url: settings.libretranslate_url.trim().to_owned(),
@@ -843,6 +871,7 @@ impl Core {
                 target,
                 right_to_left,
                 partial: false,
+                service: settings.service,
             });
         }
         let (subject, text_body, html_body) = self
@@ -910,6 +939,7 @@ impl Core {
                 target,
                 right_to_left,
                 partial,
+                service: settings.service,
             });
         }
         let stored = (target.clone(), source.clone(), html.clone(), text.clone());
@@ -935,6 +965,7 @@ impl Core {
             target,
             right_to_left,
             partial,
+            service: settings.service,
         })
     }
 

@@ -19,6 +19,9 @@ use std::{io, path::PathBuf};
 
 /// Marks a launch from the sign-in entry.
 pub(crate) const BACKGROUND_ARGUMENT: &str = "--background";
+/// Marks the start after an upgrade that ended the app in the tray. It goes
+/// back there, whatever a sign-in launch does (platform/windows/installer.iss).
+pub(crate) const TRAY_ARGUMENT: &str = "--in-tray";
 
 /// Whether this installation can register a sign-in entry.
 pub(crate) fn supported() -> bool {
@@ -36,12 +39,31 @@ pub(crate) enum Applied {
     NeedsApproval,
 }
 
-pub(crate) fn launched_in_background() -> bool {
-    is_background_launch(std::env::args_os().skip(1))
+/// How the app was started without the user opening it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackgroundLaunch {
+    /// From the sign-in entry. The settings say whether the window shows.
+    SignIn,
+    /// After an upgrade that found the app in the tray.
+    Upgrade,
 }
 
-fn is_background_launch(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> bool {
-    arguments.any(|argument| argument == BACKGROUND_ARGUMENT)
+pub(crate) fn launched_in_background() -> Option<BackgroundLaunch> {
+    background_launch(std::env::args_os().skip(1))
+}
+
+fn background_launch(
+    mut arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<BackgroundLaunch> {
+    arguments.find_map(|argument| {
+        if argument == TRAY_ARGUMENT {
+            Some(BackgroundLaunch::Upgrade)
+        } else if argument == BACKGROUND_ARGUMENT {
+            Some(BackgroundLaunch::SignIn)
+        } else {
+            None
+        }
+    })
 }
 
 /// A sign-in entry as the operating system currently records it.
@@ -893,13 +915,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_exact_background_argument_requests_a_hidden_start() {
-        let launch = |arguments: &[&str]| {
-            is_background_launch(arguments.iter().map(std::ffi::OsString::from))
-        };
-        assert!(launch(&["--background"]));
-        assert!(launch(&["--verbose", "--background"]));
-        assert!(!launch(&[]));
-        assert!(!launch(&["--background=1", "background"]));
+    fn only_the_exact_arguments_request_a_hidden_start() {
+        let launch =
+            |arguments: &[&str]| background_launch(arguments.iter().map(std::ffi::OsString::from));
+        assert_eq!(launch(&["--background"]), Some(BackgroundLaunch::SignIn));
+        assert_eq!(
+            launch(&["--verbose", "--background"]),
+            Some(BackgroundLaunch::SignIn)
+        );
+        assert_eq!(launch(&["--in-tray"]), Some(BackgroundLaunch::Upgrade));
+        assert_eq!(launch(&[]), None);
+        assert_eq!(
+            launch(&["--background=1", "background", "--in-tray=1"]),
+            None
+        );
     }
 }

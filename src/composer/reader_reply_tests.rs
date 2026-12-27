@@ -1247,6 +1247,108 @@ fn a_draft_from_the_server_goes_on_in_the_composer() {
     assert_eq!(main.get_body(), "From the phone");
 }
 
+/// The reader's Continue editing opens the draft that the field under the
+/// message offers, though a newer one answers other mail. Without one that
+/// answers the message it opens the conversation's newest, and one that is
+/// open comes forward.
+#[test]
+fn the_toolbar_goes_on_with_the_draft_the_field_offers() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,is_draft,body_state,snippet)
+         VALUES (9,1,1,3,9,'Re: Quarterly plan','fixture@example.test',9,1,1,'cached','To you'),
+                (10,1,1,3,10,'Re: Quarterly plan','fixture@example.test',10,1,1,'cached','To others');
+         INSERT INTO message_bodies (message_id,text_body) VALUES (9,'To you'), (10,'To others');
+         INSERT INTO message_refs (message_id,ref_message_id,position)
+         VALUES (9,'plan@example.test',0), (10,'other@example.test',0);",
+    );
+    let app = &reading.inbox.app;
+    let main = app.global::<ComposerUi>();
+    let go_on = || {
+        app.invoke_compose_message_action("edit_draft".into());
+        reading.until(|| reading.composers.in_app().is_some());
+        let open = reading.sessions();
+        assert_eq!(open.len(), 1, "it opens once");
+        let draft = open[0].intent.borrow().draft_id;
+        (draft, main.get_body().to_string())
+    };
+    reading.show(2);
+    assert!(!app.global::<crate::ReaderUi>().get_draft_beside());
+    reading.show(1);
+    assert!(app.global::<crate::ReaderUi>().get_draft_beside());
+    reading.until(|| reading.field().get_continues());
+    assert_eq!(reading.field().get_draft(), "To you");
+    assert_eq!(go_on(), (Some(9), "To you".into()));
+    assert_eq!(go_on(), (Some(9), "To you".into()));
+
+    reading.sessions()[0].dispose();
+    windows::write(
+        &reading.inbox,
+        "UPDATE message_refs SET ref_message_id='other@example.test' WHERE message_id=9",
+    );
+    assert_eq!(go_on(), (Some(10), "To others".into()));
+}
+
+/// What is written in the field goes on in the composer from the toolbar too.
+#[test]
+fn the_toolbar_goes_on_with_what_is_written_in_the_field() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,is_draft,body_state,snippet)
+         VALUES (9,1,1,3,9,'Re: Quarterly plan','fixture@example.test',9,1,1,'cached','To others');
+         INSERT INTO message_bodies (message_id,text_body) VALUES (9,'To others');",
+    );
+    reading.show(2);
+    reading.show(1);
+    reading.type_in("Yes, please.");
+    let written = reading.session();
+    let app = &reading.inbox.app;
+    app.invoke_compose_message_action("edit_draft".into());
+    reading.until(|| reading.composers.in_app().is_some());
+    assert_eq!(reading.sessions().len(), 1);
+    assert!(Rc::ptr_eq(&reading.sessions()[0], &written));
+    let body = app.global::<ComposerUi>().get_body();
+    assert!(body.starts_with("Yes, please."), "{body}");
+}
+
+/// Where the user can't send from, a draft someone else left opens nowhere,
+/// so neither the toolbar nor the field offers it.
+#[test]
+fn a_draft_the_user_cant_edit_is_not_offered() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,is_draft,body_state,snippet)
+         VALUES (9,1,1,3,9,'Re: Quarterly plan','fixture@example.test',9,1,1,'cached','To you');
+         INSERT INTO message_bodies (message_id,text_body) VALUES (9,'To you');
+         INSERT INTO message_refs (message_id,ref_message_id,position) VALUES (9,'plan@example.test',0);",
+    );
+    let core = &reading.inbox.core;
+    let answering = || {
+        let look = core.draft_answering(1);
+        reading.inbox.runtime.block_on(look).unwrap()
+    };
+    let beside = || {
+        reading.show(2);
+        reading.show(1);
+        let ui = reading.inbox.app.global::<crate::ReaderUi>();
+        (ui.get_draft_beside(), ui.get_selected_is_draft())
+    };
+    assert_eq!(beside(), (true, false));
+    assert!(answering().is_some());
+
+    windows::write(
+        &reading.inbox,
+        "UPDATE accounts SET mail_protocol='jmap',
+                settings_json=json_set(settings_json,'$.receivesOnly',json('true')) WHERE id=1;
+         UPDATE folders SET jmap_id='folder-' || id WHERE account_id=1;",
+    );
+    assert_eq!(beside(), (false, false));
+    assert_eq!(answering(), None);
+}
+
 #[test]
 fn a_reply_that_goes_on_elsewhere_has_one_button() {
     let reading = reading();
