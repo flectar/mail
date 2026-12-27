@@ -149,10 +149,7 @@ pub fn spawn(
             let mut shown = Vec::new();
             for (thread_id, wake_at) in found.woken {
                 let res = db
-                    .write(move |conn| {
-                        repo::snoozes::clear(conn, thread_id)?;
-                        repo::snoozes::mark_woken(conn, thread_id, wake_at)
-                    })
+                    .write(move |conn| repo::snoozes::wake(conn, thread_id, wake_at))
                     .await;
                 if res.is_ok() {
                     bus.emit(CoreEvent::ThreadWoke { thread_id });

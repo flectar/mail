@@ -398,6 +398,27 @@ pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Resu
     Ok(())
 }
 
+/// The items that `ended` names go from here as their time passed, or a reply
+/// came, and nobody deleted them: `ended` is SQL for their sync ids, with
+/// `params`. Where this version can't read the group's record, that may have
+/// another time by now. Called before they go, this has [`track`] not upload
+/// their deletion, and the record comes back once this device can read it.
+pub(crate) fn leave_unreadable(
+    conn: &Connection,
+    ended: &str,
+    params: impl rusqlite::Params,
+) -> Result<()> {
+    // The hash is `UNREADABLE`.
+    conn.execute(
+        &format!(
+            "DELETE FROM device_sync_local
+             WHERE hash = zeroblob(32) AND lower(hex(record_id)) IN ({ended})"
+        ),
+        params,
+    )?;
+    Ok(())
+}
+
 /// What the server says of a record that was deleted: its collection, and when
 /// which device deleted it.
 pub(crate) fn mirrored_deletion(

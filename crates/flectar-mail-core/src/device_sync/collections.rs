@@ -3720,6 +3720,85 @@ mod tests {
         assert!(snooze_records(&phone).is_empty());
     }
 
+    #[test]
+    fn what_ends_here_by_itself_stays_for_the_group_if_its_record_cant_be_read() {
+        use super::super::store::{load_mirror, load_outbox, track};
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@example.com"), 10);
+        let thread = thread.unwrap();
+        let local = || {
+            let mirror = load_mirror(&conn).unwrap();
+            let own = ([1; 16], json!({}));
+            let mut local = snapshot(&conn, &Names::default(), &mirror, own).unwrap();
+            local.retain(|_, entry| {
+                [SNOOZE, REMINDER, SCHEDULED].contains(&entry.collection.as_str())
+            });
+            local
+        };
+        // A newer version wrote each of them, with a later time.
+        let moved = || {
+            for (id, mut entry) in local() {
+                entry.schema = 99;
+                mirror_row(&conn, &id, &entry);
+                set_local_hash(&conn, &id, Some(UNREADABLE)).unwrap();
+            }
+        };
+        let deleted = || {
+            track(&conn, &local(), &Clock::new([1; 16], None)).unwrap();
+            load_outbox(&conn).unwrap().len()
+        };
+
+        // Two snoozes and two reminders, one of each without its mail, and a
+        // message that another device sent.
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        conn.execute(
+            "INSERT INTO synced_snoozes (sync_id, account_id, anchor, wake_at)
+             VALUES (?1, 1, '{}', 1000)",
+            params!["ab".repeat(16)],
+        )
+        .unwrap();
+        for message in ["plans@example.com", "elsewhere@example.com"] {
+            repo::reply_reminders::set(&conn, 1, message, 1_000).unwrap();
+        }
+        let send = repo::synced_sends::Shared {
+            account_id: 1,
+            message_id: "sent@example.com",
+            send_at: 1_000,
+            origin: &"09".repeat(16),
+            draft_ref: Some("v1"),
+            state: "sent",
+            error: None,
+            claimed_by: None,
+            claim_until: None,
+            sending: None,
+        };
+        repo::synced_sends::put_shared(&conn, &"cd".repeat(16), &send, 0).unwrap();
+        moved();
+        assert_eq!(local().len(), 5);
+
+        repo::snoozes::wake(&conn, thread, 1_000).unwrap();
+        repo::snoozes::drop_expired(&conn, 2_000).unwrap();
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+               from_addr, date, is_read, is_draft, is_outgoing)
+             SELECT thread_id, 1, folder_id, 900, 'reply@example.com', 'Re: Plans',
+                    'client@example.com', date + 1, 0, 0, 0
+             FROM messages WHERE thread_id = ?1",
+            params![thread],
+        )
+        .unwrap();
+        repo::reply_reminders::check(&conn, 2_000).unwrap();
+        repo::reply_reminders::drop_stale(&conn, 2_000).unwrap();
+        repo::synced_sends::prune_finished(&conn, 1).unwrap();
+        assert!(local().is_empty());
+        assert_eq!(deleted(), 0);
+
+        // What the user ends still goes for the group.
+        repo::snoozes::set(&conn, thread, 1, 3_000, None).unwrap();
+        moved();
+        repo::snoozes::clear(&conn, thread).unwrap();
+        assert_eq!(deleted(), 1);
+    }
+
     fn reminder_records(conn: &Connection) -> Vec<(RecordId, Entry)> {
         snapshot(
             conn,

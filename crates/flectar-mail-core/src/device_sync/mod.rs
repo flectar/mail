@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::RecordId;
-pub(crate) use store::forget_sends_of_others;
+pub(crate) use store::{forget_sends_of_others, leave_unreadable};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
