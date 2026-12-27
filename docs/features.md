@@ -1556,8 +1556,10 @@ highlight** takes a color off. New messages, replies and forwards start in the
 font and size set in Settings → General → Composing. **Remove formatting**
 returns the selection to that style and keeps its links and alignment. From
 the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
-left, center and right, and Ctrl+\\ removes formatting (Command instead of
-Ctrl on a Mac).
+left, center and right, and Ctrl+\\ removes formatting. Ctrl+Shift+7 makes a
+numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the same
+keys take them off again. Ctrl+K links the selected text (Command instead of
+Ctrl on a Mac). The description of an event has these four keys too.
 
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and

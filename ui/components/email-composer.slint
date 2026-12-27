@@ -19,6 +19,7 @@ import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { NumberKeys } from "number-keys.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
 import { Icons } from "../look.slint";
@@ -1238,6 +1239,18 @@ export component EmailComposer inherits Rectangle {
                         }
                         if ((event.modifiers.control || event.modifiers.meta) && event.text == "\\") {
                             root.apply-format("clear");
+                            return accept;
+                        }
+                        // A link needs selected text, as its button does.
+                        if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text.to-lowercase() == "k") {
+                            if (!root.plain-text) {
+                                root.apply-format("link");
+                            }
+                            return accept;
+                        }
+                        let block = NumberKeys.format(event);
+                        if (block != "") {
+                            root.apply-format(block);
                             return accept;
                         }
                         if (FindInText.is-asked-by(event)) {

@@ -748,6 +748,9 @@ const FORMAT_KEYS: &[(&str, &str)] = &[
     ("format:align:left", "Control Shift l"),
     ("format:align:center", "Control Shift e"),
     ("format:align:right", "Control Shift r"),
+    ("format:number", "Control Shift 7"),
+    ("format:bullet", "Control Shift 8"),
+    ("format:quote", "Control Shift 9"),
     ("format:link", "Control k"),
     ("send", "Control \n"),
 ];
