@@ -5,7 +5,7 @@
 //! is little, so it is sent as stored blocks, which DEFLATE has for bytes as
 //! they are. That needs no compressor and its memory.
 
-use crate::error::{CoreError, Result};
+use crate::error::CoreError;
 use crate::net::{self, MailStream};
 use async_imap::error::Error;
 use flate2::{Decompress, FlushDecompress, Status};

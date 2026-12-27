@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::Result;
 use crate::imap::{ImapCredentials, Session, Traffic, connect_offered, fetch_full, select};
 use crate::models::{ConnectionSecurity, MailConnectionSettings};
 use flate2::{Compress, Compression, FlushCompress};
@@ -194,7 +195,7 @@ async fn a_long_command_arrives_whole_however_little_the_line_takes() {
 #[tokio::test]
 async fn a_write_that_is_given_up_leaves_the_next_one_whole() {
     let mut line = Line::new([]);
-    line.takes = 8;
+    (line.vectored, line.takes) = (true, 8);
     let mut stream = compressed(line, "given-up.example:143");
     // Eight bytes are the block's head and three of its ten.
     assert_eq!(stream.write(b"0123456789").await.unwrap(), 3);
