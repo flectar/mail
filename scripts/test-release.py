@@ -2204,21 +2204,23 @@ for name in {ios_release.LICENSE_FILES!r}:
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").parent.mkdir()
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").write_text("{}")
             dist = root / "dist"
-            # Without any signing settings both jobs leave their ad-hoc
-            # downloads in place. Only a fork may publish those.
+            # Every release needs both signing records, even if a job
+            # left the original ad-hoc build under the expected file name.
             records = [source / f"flectar-mail-macos-{arch}/macos-signing.txt" for arch in ("arm64", "x64")]
-            for record in records:
-                record.write_text("ad-hoc\n")
-            for repository in ("flectar/mail", "Flectar/Mail"):
-                with self.subTest(repository=repository), self.assertRaisesRegex(ValueError, "Developer ID"):
-                    prepare(source, dist, "0.1.0-beta.1", repository, "2026-11-20T10:00:00Z")
-                self.assertFalse(dist.exists())
-            fork = prepare(source, root / "fork", "0.1.0-beta.1", "example/mail", "2026-11-20T10:00:00Z")
-            self.assertEqual(fork, "ad-hoc")
+            for values in (("ad-hoc", "ad-hoc"), ("developer-id", "ad-hoc"), ("ad-hoc", "developer-id"),
+                           ("throwaway", "throwaway"), (None, "developer-id"), ("developer-id", None)):
+                with self.subTest(records=values):
+                    for record, value in zip(records, values, strict=True):
+                        if value is None:
+                            record.unlink(missing_ok=True)
+                        else:
+                            record.write_text(value + "\n")
+                    with self.assertRaisesRegex(ValueError, "Developer ID"):
+                        prepare(source, dist, "0.1.0-beta.1", "example/mail", "2026-11-20T10:00:00Z")
+                    self.assertFalse(dist.exists())
             for record in records:
                 record.write_text("developer-id\n")
-            signing = prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
-            self.assertEqual(signing, "developer-id")
+            prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
             self.assertEqual(len(list(dist.iterdir())), 20)
             self.assertTrue((dist / "flectar-mail-0.1.0-beta.1-android-arm64.apk").is_file())
             self.assertEqual((dist / ios_release.ipa_name("0.1.0-beta.1")).read_bytes(), ipa.read_bytes())
@@ -2294,52 +2296,59 @@ for name in {ios_release.LICENSE_FILES!r}:
 
     def test_notes_distinguish_android_preview(self):
         for version in ("0.1.0-beta.1", "0.1.0"):
-            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version, "ad-hoc"))
-        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
-        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version))
+        notes = release_assets.release_notes("0.1.0-beta.1")
+        self.assertIn("does not receive Flathub updates", notes)
+        self.assertIn("build-provenance attestations", notes)
+        self.assertIn("Apple silicon and Intel", notes)
+        self.assertIn("Linux and Windows on x64 and arm64", notes)
+        self.assertIn("-linux-arm64.rpm", notes)
+        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", notes)
+        self.assertIn("Sideload it with AltStore", notes)
+        self.assertIn(ios_release.source_address("flectar/mail"), notes)
+        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notes)
+        self.assertIn("macOS requires version 14 or later", notes)
 
-    def test_notes_say_how_macos_downloads_are_signed(self):
-        adhoc = release_assets.release_notes("0.1.0-beta.1", "ad-hoc")
-        self.assertIn("macOS downloads are ad-hoc signed, not Developer ID signed or notarized", adhoc)
-        notarized = release_assets.release_notes("0.1.0-beta.1", "developer-id")
-        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notarized)
-        self.assertNotIn("ad-hoc", notarized)
-        for notes in (adhoc, notarized):
-            self.assertIn("macOS requires version 14 or later", notes)
-        with self.assertRaises(ValueError):
-            release_assets.release_notes("0.1.0-beta.1", "throwaway")
+    def test_tag_requires_the_team_before_checkout_and_every_signing_setting(self):
+        workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
+        preflight = workflow.split("\n  metadata:\n", 1)[1].split("      - uses: actions/checkout@", 1)[0]
+        self.assertIn("if: github.ref_type == 'tag' && vars.FLECTAR_MACOS_TEAM_ID == ''", preflight)
+        self.assertIn("          exit 1\n", preflight)
 
-    def test_macos_signing_comes_from_both_builds(self):
+        # Run the signing step itself, with a stub for the only command
+        # that touches signing material. A dispatch on main can still test
+        # the ad-hoc builds when nothing is configured.
+        step = workflow.split("\n  macos-release:\n", 1)[1].split("        id: sign\n", 1)[1]
+        env, script = step.split("        run: |\n", 1)
+        script = script.split("\n\n", 1)[0].replace("${{ matrix.architecture }}", "arm64")
+        names = re.findall(r"^          (FLECTAR_MACOS_\w+):", env, re.MULTILINE)
+        self.assertEqual(len(names), 6)
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            for architecture in ("arm64", "x64"):
-                (source / f"flectar-mail-macos-{architecture}").mkdir()
-
-            def sign(arm64, x64):
-                for architecture, value in (("arm64", arm64), ("x64", x64)):
-                    path = source / f"flectar-mail-macos-{architecture}/macos-signing.txt"
-                    if value is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        path.write_text(value + "\n")
-
-            sign("ad-hoc", "ad-hoc")
-            self.assertEqual(release_assets.macos_signing(source), "ad-hoc")
-            sign("developer-id", "developer-id")
-            self.assertEqual(release_assets.macos_signing(source), "developer-id")
-            # One notarized build and one ad-hoc build can't share one note,
-            # and a CI test signing or a missing record never ships.
-            for arm64, x64 in (("developer-id", "ad-hoc"), ("throwaway", "throwaway"), ("ad-hoc", None)):
-                with self.subTest(arm64=arm64, x64=x64):
-                    sign(arm64, x64)
-                    with self.assertRaises(ValueError):
-                        release_assets.macos_signing(source)
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "scripts/sign-macos-release.sh").write_text("echo called > signed\n")
+            output = root / "output"
+            signed = root / "signed"
+            for ref in ("tag", "branch"):
+                for missing in ([], names, *([name] for name in names)):
+                    with self.subTest(ref=ref, missing=missing):
+                        signed.unlink(missing_ok=True)
+                        output.write_text("")
+                        settings = {name: "" if name in missing else "configured" for name in names}
+                        result = subprocess.run(
+                            ["bash", "-ec", script], cwd=root, text=True, capture_output=True,
+                            env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output),
+                                 "GITHUB_REF_TYPE": ref, **settings},
+                        )
+                        fallback = ref == "branch" and missing == names
+                        self.assertEqual(result.returncode, 0 if not missing or fallback else 1, result.stderr)
+                        self.assertEqual(signed.exists(), not missing)
+                        self.assertEqual(output.read_text(), "signed=false\n" if fallback else
+                                         "" if missing else "signed=true\n")
+                        if result.returncode:
+                            for name in missing:
+                                self.assertIn(name, result.stdout)
+                            self.assertNotIn("configured", result.stdout)
 
     def test_metadata_rejects_stale_android_lockfile(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -22,13 +22,15 @@ def _ios_release():
 ios_release = _ios_release()
 
 
-def prepare(source: Path, destination: Path, version: str, repository: str, date: str) -> str:
-    """Stage the downloads and return the macOS signing for the release notes."""
-    # Even if the Team ID and every signing secret disappear together, the
-    # two ad-hoc builds must never become Flectar's release downloads.
-    macos = macos_signing(source)
-    if repository.casefold() == "flectar/mail" and macos != "developer-id":
-        raise ValueError("Both macOS builds need Developer ID signing and notarization. See docs/macos-signing.md.")
+def prepare(source: Path, destination: Path, version: str, repository: str, date: str) -> None:
+    """Stage downloads only after both macOS artifacts passed signing."""
+    for artifact in ("flectar-mail-macos-arm64", "flectar-mail-macos-x64"):
+        record = source / artifact / "macos-signing.txt"
+        if not record.is_file() or record.read_text(encoding="utf-8").strip() != "developer-id":
+            raise ValueError(
+                f"{artifact} needs Developer ID signing and notarization. "
+                "See docs/macos-signing.md and rerun the macos-release jobs."
+            )
 
     # build-deb.sh names the package by its Debian version, in which '~' sorts
     # previews before the final release. The download is named like the other
@@ -79,29 +81,9 @@ def prepare(source: Path, destination: Path, version: str, repository: str, date
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         checksums.append(f"{digest}  {output.name}\n")
     (destination / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8")
-    return macos
 
 
-# What each macOS artifact's macos-signing.txt may say: package-macos.sh's
-# ad-hoc build, or sign-macos-release.sh's Developer ID signed and notarized one.
-MACOS_SIGNING = ("ad-hoc", "developer-id")
-
-
-def macos_signing(source: Path) -> str:
-    """How both macOS builds were signed; they must agree."""
-    found = set()
-    for artifact in ("flectar-mail-macos-arm64", "flectar-mail-macos-x64"):
-        path = source / artifact / "macos-signing.txt"
-        value = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-        if value not in MACOS_SIGNING:
-            raise ValueError(f"{artifact}/macos-signing.txt must say one of {', '.join(MACOS_SIGNING)}, not {value!r}")
-        found.add(value)
-    if len(found) != 1:
-        raise ValueError("The macOS builds were signed in different ways: " + ", ".join(sorted(found)))
-    return found.pop()
-
-
-def release_notes(version: str, macos: str) -> str:
+def release_notes(version: str) -> str:
     android = (
         "An Android arm64 APK (Android 8.0+) is included. "
         "Starting with beta 1, previews and stable releases share one signing "
@@ -109,15 +91,6 @@ def release_notes(version: str, macos: str) -> str:
         "Alpha 6 and alpha 7 used different keys and cannot update to this identity. "
         "Android OAuth requires separate registrations tied to the APK signing "
         "identity; desktop keys alone do not enable it.\n"
-    )
-    if macos not in MACOS_SIGNING:
-        raise ValueError(f"Unknown macOS signing: {macos}")
-    signing = (
-        "Windows downloads are unsigned, so Windows security prompts are expected. "
-        "macOS downloads are signed with a Developer ID and notarized by Apple. "
-        if macos == "developer-id" else
-        "Windows downloads are unsigned. macOS downloads are ad-hoc signed, "
-        "not Developer ID signed or notarized; OS security prompts are expected. "
     )
     return (
         "Desktop builds for Linux and Windows on x64 and arm64, and macOS Apple "
@@ -138,7 +111,8 @@ def release_notes(version: str, macos: str) -> str:
         "Gmail and Outlook sign-in require a bundled OAuth registration or your own "
         "keys in **Sign-in settings** on the welcome screen. IMAP/SMTP and JMAP "
         "do not require Google or Microsoft app keys. Provider policies still apply.\n\n"
-        + signing +
+        "Windows downloads are unsigned, so Windows security prompts are expected. "
+        "macOS downloads are signed with a Developer ID and notarized by Apple. "
         "macOS requires version 14 or later. Updates are installed manually.\n\n"
         "Download the installer for your platform, or use a ZIP for manual "
         "installation. The preview Flatpak is a sideloaded bundle and does not "
@@ -157,5 +131,5 @@ def release_notes(version: str, macos: str) -> str:
 if __name__ == "__main__":
     version = os.environ["RELEASE_VERSION"]
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    macos = prepare(Path("release-assets"), Path("dist"), version, os.environ["GITHUB_REPOSITORY"], published)
-    Path("release-notes.md").write_text(release_notes(version, macos), encoding="utf-8")
+    prepare(Path("release-assets"), Path("dist"), version, os.environ["GITHUB_REPOSITORY"], published)
+    Path("release-notes.md").write_text(release_notes(version), encoding="utf-8")
