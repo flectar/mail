@@ -165,8 +165,16 @@ fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
     let ui = host.ui();
     let schedule = || {
         let send_at = chrono::Local::now().timestamp_millis() + 3_600_000;
-        session.send_at.set(Some(send_at));
-        session.save(1, "ben@example.test", "", "", "Plans", "Lunch?", true);
+        session.save_or_send(
+            1,
+            "ben@example.test",
+            "",
+            "",
+            "Plans",
+            "Lunch?",
+            true,
+            Some(send_at),
+        );
     };
     schedule();
     let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
@@ -244,8 +252,16 @@ fn an_imap_draft_keeps_its_message_id_until_it_changes() {
                 ui.invoke_edit_body(body.into(), end, end, "".into());
             }
             let send_at = chrono::Local::now().timestamp_millis() + 3_600_000;
-            session.send_at.set(Some(send_at));
-            session.save(1, "ben@example.test", "", "", "Notes", &ui.get_body(), true);
+            session.save_or_send(
+                1,
+                "ben@example.test",
+                "",
+                "",
+                "Notes",
+                &ui.get_body(),
+                true,
+                Some(send_at),
+            );
             assert!(session.disposed.get(), "{}", ui.get_message().key);
             let row = store.db.read(move |conn| {
                 let sql = "SELECT message_id FROM messages WHERE id = ?1";

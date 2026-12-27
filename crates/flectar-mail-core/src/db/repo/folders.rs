@@ -684,6 +684,20 @@ pub fn apply_chosen_roles(
             params![account_id, role, path],
         )?;
     }
+    note_roles(conn)
+}
+
+/// Notes when folders got the roles they have now, for the cleaning of Trash
+/// and Junk (see [`crate::cleanup`]). A reading of the folder list gives the
+/// server's suggestions back first and then the chosen roles again, so call
+/// this once a transaction has given all of them.
+pub fn note_roles(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE folders SET role_since = CASE noted_role WHEN '' THEN NULL ELSE ?1 END,
+                            noted_role = role
+         WHERE noted_role IS NOT role",
+    )?
+    .execute([now_ms()])?;
     Ok(())
 }
 
@@ -1003,18 +1017,39 @@ fn unique_jmap_name(
     Ok(candidate)
 }
 
+/// Records what a folder's SELECT said; returns whether that changed.
 pub fn set_uid_state(
     conn: &Connection,
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
     highestmodseq: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4 WHERE id = ?1",
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
+         WHERE id = ?1
+           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
         params![id, uidvalidity, uidnext, highestmodseq],
+    )? != 0)
+}
+
+/// Whether UIDs that the server gave under `uid_validity` name mail of the
+/// folder. One that was never read has no UIDVALIDITY here yet and takes this
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
+pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
+        params![id, uid_validity],
     )?;
-    Ok(())
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
+        params![id, uid_validity],
+        |row| row.get(0),
+    )?)
 }
 
 /// Marks the folders of an IMAP account that the server no longer lists,
@@ -1370,6 +1405,33 @@ pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    /// A folder takes a UIDVALIDITY only while it has none, as one that was
+    /// never read or that the server didn't have for a while.
+    #[test]
+    fn a_folder_without_a_uidvalidity_takes_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects')",
+            [],
+        )
+        .unwrap();
+        let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
+
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), None);
+        assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), Some(7));
+        assert_eq!(get(&conn, 1).unwrap().unwrap().uidvalidity, None);
+
+        mark_missing_on_server(&conn, 1, &HashSet::from(["INBOX".to_owned()])).unwrap();
+        assert!(takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert_eq!(stored(), Some(8));
+        assert!(!takes_uids_of(&conn, 3, Some(8)).unwrap());
+    }
 
     #[test]
     fn folders_are_walked_by_their_parent_after_a_first_sync() {

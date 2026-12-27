@@ -111,6 +111,8 @@ enum Outcome {
 struct Plan {
     /// The server has nothing to do for these.
     nothing: Vec<PendingAction>,
+    /// These delete mail that somebody took out of there here since.
+    stays: Vec<PendingAction>,
     /// The server doesn't have the folder that these go to.
     nowhere: Vec<PendingAction>,
     /// The changes to mail sent here, by its id here. Where the server has it
@@ -220,7 +222,11 @@ fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<
         }
         let mut last = None;
         if let Some(action) = actions.pop_if(|last| takes_away(&last.kind)) {
-            if deletes(&action.kind) {
+            // Graph looks as it deletes, and at the server's folder too.
+            let looks_here = !on_graph && action.kind == "delete_permanently";
+            if looks_here && !still_deletes_here(conn, &action)? {
+                plan.stays.push(action);
+            } else if deletes(&action.kind) {
                 let from = action.payload["folderId"].as_i64().filter(|_| on_graph);
                 let transferred = on_graph && action.kind == "remove_transferred";
                 last = Some((Change::Delete { from, transferred }, action));
@@ -284,6 +290,8 @@ impl OnExchange<'_> {
             let plan = plan.await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
             self.turn.done(nothing).await?;
+            let stays = self.turn.claim_each(plan.stays).await?;
+            self.turn.ended(stays).await?;
             let nowhere = self.turn.claim_each(plan.nowhere).await?;
             let error = CoreError::NotFound("the folder to move the message to".into());
             self.failed(nowhere, error).await?;

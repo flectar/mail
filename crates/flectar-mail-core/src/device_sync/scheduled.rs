@@ -1148,6 +1148,7 @@ pub(crate) fn drive(
                 }
                 // Nothing here can send it, long after its time.
                 _ if send.send_at < now - KEEP_STUCK_MS => {
+                    store::leave_unreadable(conn, "?1", params![send.sync_id])?;
                     synced_sends::delete(conn, &send.sync_id)?;
                     driven.upload = true;
                     continue;
@@ -2929,6 +2930,19 @@ mod tests {
                 .upload
         );
         assert!(synced_sends::get(&conn, &sync_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_send_forgotten_here_stays_for_the_group_if_its_record_cant_be_read() {
+        let conn = setup("E1");
+        let sync_id = scheduled_elsewhere(&conn, None);
+        let id = super::super::collections::sync_id_bytes(&sync_id).unwrap();
+        store::set_local_hash(&conn, &id, Some(store::UNREADABLE)).unwrap();
+        drive(&conn, HELPER, AT + KEEP_STUCK_MS + 1, Reach::Usable).unwrap();
+        assert!(synced_sends::get(&conn, &sync_id).unwrap().is_none());
+        // Without a hash it doesn't count as deleted.
+        let hashes = store::load_local_hashes(&conn).unwrap();
+        assert_eq!(hashes.get(&id), None);
     }
 
     #[test]
