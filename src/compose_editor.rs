@@ -27,7 +27,10 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::{Deref, DerefMut, Range, RangeInclusive},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -114,7 +117,7 @@ pub struct CosmicComposeEditor {
     /// The app's font alone until a text takes another, and all fonts from then on.
     font_system: FontSystem,
     /// Reads all fonts, as long as `font_system` holds the app's alone.
-    all_fonts: Option<fn() -> FontSystem>,
+    all_fonts: Option<ReadFonts>,
     glyphs: GlyphImages,
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
@@ -208,10 +211,37 @@ impl DrawnText for EditorText {
     }
 }
 
+type ReadFonts = Box<dyn FnOnce() -> FontSystem>;
+
+/// Whether a text took other fonts than the app's since the app started. Those who write in
+/// Greek, or with emoji, are likely to do so again.
+static OTHER_FONTS_TAKEN: AtomicBool = AtomicBool::new(false);
+
 impl Default for CosmicComposeEditor {
     fn default() -> Self {
-        Self::with_ui_font(all_fonts)
+        Self::with_ui_font(if OTHER_FONTS_TAKEN.load(Ordering::Relaxed) {
+            read_ahead(all_fonts)
+        } else {
+            Box::new(|| {
+                OTHER_FONTS_TAKEN.store(true, Ordering::Relaxed);
+                all_fonts()
+            })
+        })
     }
+}
+
+/// Starts reading fonts on a thread of its own, for the text that takes them to wait for the
+/// rest alone.
+fn read_ahead(read: fn() -> FontSystem) -> ReadFonts {
+    let reading = std::thread::Builder::new()
+        .name("flectar-mail-compose-fonts".into())
+        .spawn(read);
+    Box::new(move || {
+        reading
+            .ok()
+            .and_then(|reading| reading.join().ok())
+            .unwrap_or_else(read)
+    })
 }
 
 /// The app's own font, for a text that takes no other. The bytes already live in the executable
@@ -293,7 +323,7 @@ fn shows_in_ui_font(line: &BufferLine) -> bool {
 
 impl CosmicComposeEditor {
     /// Starts with the app's font, and reads the others with `all_fonts` when a text takes them.
-    fn with_ui_font(all_fonts: fn() -> FontSystem) -> Self {
+    fn with_ui_font(all_fonts: ReadFonts) -> Self {
         let mut db = cosmic_text::fontdb::Database::new();
         db.load_font_source(ui_font());
         let fonts = FontSystem::new_with_locale_and_db("en-US".to_owned(), db);
@@ -2922,7 +2952,7 @@ mod tests {
 
     #[test]
     fn a_text_in_the_apps_letters_reads_no_other_font() {
-        let mut editor = CosmicComposeEditor::with_ui_font(|| panic!("read the fonts"));
+        let mut editor = CosmicComposeEditor::with_ui_font(Box::new(|| panic!("read the fonts")));
         let mut document = RichComposeDocument::default();
         let text = "Bold, italic\n\n\t„Łódź“ – 5 €\u{a0}…\nViệt Nam • plain";
         document.format("bold", text, 0, 4);
@@ -2998,10 +3028,13 @@ mod tests {
             (typed(""), fixed, ""),
         ];
         for (index, (document, style, preedit)) in cases.into_iter().enumerate() {
-            for scale in [1.0, 1.5] {
+            for (scale, read) in [
+                (1.0, Box::new(test_fonts) as ReadFonts),
+                (1.5, read_ahead(test_fonts)),
+            ] {
                 let mut before = RichComposeDocument::default();
                 before.load(first, 0, 0);
-                let mut late = CosmicComposeEditor::with_ui_font(test_fonts);
+                let mut late = CosmicComposeEditor::with_ui_font(read);
                 painted(&mut late, &before, 320.0, scale, plain);
                 assert_eq!(late.font_system.db().len(), 1);
                 let mut full = CosmicComposeEditor::with_fonts(test_fonts());
