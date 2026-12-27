@@ -513,6 +513,8 @@ fn region_line_ranges(
 }
 
 mod kept_fills;
+#[cfg(feature = "std")]
+mod kept_shapes;
 mod target_pixel_buffer;
 
 #[cfg(not(feature = "experimental"))]
@@ -1828,6 +1830,9 @@ fn process_rectangle_impl(
     }
 
     if !radius.is_zero() {
+        if color.alpha == 0 && border_color.alpha == 0 {
+            return;
+        }
         processor.process_rounded_rectangle(
             clipped.round().cast(),
             RoundedRectangle {
@@ -2102,6 +2107,13 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
         }
     }
 
+    /// Whether a shape in `geometry` is small enough to keep it, and no corner cuts it.
+    #[cfg(feature = "std")]
+    fn may_keep_shape(&self, geometry: &PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
+        kept_shapes::is_small(geometry.size, self.scale_factor)
+            && shape_clips(rounded_clips, geometry).next().is_none()
+    }
+
     fn draw_clipped(
         &mut self,
         geometry: PhysicalRect,
@@ -2355,6 +2367,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rounded_clips: &[RoundedClip],
         clip: Option<ShapeClip>,
     ) {
+        #[cfg(feature = "std")]
+        if let Some(clip) = clip
+            && self.may_keep_shape(&geometry, rounded_clips)
+            && !B::TargetPixel::DITHERS
+            && let Some(shape) = kept_shapes::gradient(geometry.size, &g, clip, self.scale_factor)
+        {
+            self.show_below(&geometry);
+            self.foreach_ranges(&geometry, |line, buffer, left, _| {
+                shape.draw_line((line - geometry.min_y()) as usize, left as usize, buffer);
+            });
+            return;
+        }
         self.draw_clipped(geometry, rounded_clips, clip, &g);
     }
     fn process_radial_gradient(
@@ -2381,6 +2405,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         shadow: BoxShadowCommand,
         rounded_clips: &[RoundedClip],
     ) {
+        #[cfg(feature = "std")]
+        if shadow.is_whole
+            && self.may_keep_shape(&geometry, rounded_clips)
+            && let Some(kept) = kept_shapes::shadow(&geometry, &shadow, self.scale_factor)
+        {
+            self.show_below(&geometry);
+            self.foreach_ranges(&geometry, |line, buffer, left, _| {
+                let line = (line - geometry.min_y()) as usize;
+                kept.draw_line(line, left as usize, shadow.color(), buffer);
+            });
+            return;
+        }
         self.draw_clipped(geometry, rounded_clips, None, &shadow);
     }
 

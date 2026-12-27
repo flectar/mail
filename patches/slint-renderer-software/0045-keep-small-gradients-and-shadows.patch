@@ -1,0 +1,929 @@
+diff --git a/crates/i-slint-renderer-software/api.rs b/crates/i-slint-renderer-software/api.rs
+index fc1df2ae3..ed310d319 100644
+--- a/crates/i-slint-renderer-software/api.rs
++++ b/crates/i-slint-renderer-software/api.rs
+@@ -37,6 +37,16 @@ pub fn clear_rendering_caches() {
+     crate::fonts::vectorfont::clear_glyph_cache();
+     #[cfg(feature = "std")]
+     crate::svg_cache::clear();
++    clear_shape_cache();
++}
++
++/// Frees the small gradients and shadows that the renderer keeps for the frames that follow, and
++/// leaves the glyphs and SVG renderings.
++///
++/// Call it on the thread that draws, once its windows rest.
++pub fn clear_shape_cache() {
++    #[cfg(feature = "std")]
++    crate::kept_shapes::clear();
+ }
+ 
+ /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
+diff --git a/crates/i-slint-renderer-software/box_shadow.rs b/crates/i-slint-renderer-software/box_shadow.rs
+index de8ca9dce..d5dad823d 100644
+--- a/crates/i-slint-renderer-software/box_shadow.rs
++++ b/crates/i-slint-renderer-software/box_shadow.rs
+@@ -130,9 +130,8 @@ pub(super) fn process_drop_shadow(
+     else {
+         return;
+     };
+-    let Some(geometry) =
+-        support.round_out().intersection(&clip.cast()).and_then(|r| r.try_cast::<i16>())
+-    else {
++    let whole = support.round_out();
++    let Some(geometry) = whole.intersection(&clip.cast()).and_then(|r| r.try_cast::<i16>()) else {
+         return;
+     };
+     // The shadow is point sampled at pixel centers, which aliases once σ nears a pixel.
+@@ -141,11 +140,9 @@ pub(super) fn process_drop_shadow(
+     for (rect, ..) in shapes.iter_mut() {
+         *rect = rect.translate(-geometry.origin.cast::<f32>().to_vector());
+     }
+-    processor.process_box_shadow(
+-        geometry,
+-        BoxShadowCommand::new(geometry.size, shapes, sigma, color.into()),
+-        rounded_clips,
+-    );
++    let mut shadow = BoxShadowCommand::new(geometry.size, shapes, sigma, color.into());
++    shadow.is_whole = geometry.cast() == whole;
++    processor.process_box_shadow(geometry, shadow, rounded_clips);
+ }
+ 
+ const GAUSSIAN_TAIL_STEPS: usize = 64;
+@@ -277,7 +274,7 @@ impl StraightRowProfile {
+ }
+ 
+ /// A rounded rectangle whose blur adds `weight` times its coverage to a [`BoxShadowCommand`].
+-#[derive(Clone, Copy, Debug, Default)]
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
+ struct ShadowShape {
+     left: Fixed<i32, 8>,
+     top: Fixed<i32, 8>,
+@@ -328,6 +325,8 @@ pub struct BoxShadowCommand {
+     color: PremultipliedRgbaColor,
+     /// Only for a single shape.
+     profile: Option<StraightRowProfile>,
++    /// Whether the clip leaves the shadow whole.
++    pub(super) is_whole: bool,
+ }
+ 
+ impl BoxShadowCommand {
+@@ -359,6 +358,7 @@ impl BoxShadowCommand {
+             sigma,
+             color,
+             profile: None,
++            is_whole: false,
+         };
+         for (shape, &(rect, radius, weight)) in command.shapes.iter_mut().zip(shapes) {
+             let radius = BorderRadius::new(
+@@ -401,6 +401,38 @@ impl BoxShadowCommand {
+     }
+ }
+ 
++/// What a [`BoxShadowCommand`] draws, without its color and place.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct ShadowOutline {
++    shapes: [ShadowShape; MAX_SHADOW_SHAPES],
++    shape_count: u8,
++    sigma: Fixed<i32, 8>,
++    /// The part of the place that the coverage depends on.
++    column: i32,
++}
++
++impl BoxShadowCommand {
++    pub(super) fn color(&self) -> PremultipliedRgbaColor {
++        self.color
++    }
++
++    /// Every how many pixels [`draw_box_shadow_line`] may evaluate the coverage, counted from the
++    /// left edge of the target buffer.
++    fn interpolation_step(&self) -> i32 {
++        self.sigma.truncate() / 4
++    }
++
++    /// `x` is the left edge of the geometry the shadow is drawn in.
++    pub(super) fn outline(&self, x: i16) -> ShadowOutline {
++        ShadowOutline {
++            shapes: self.shapes,
++            shape_count: self.shape_count,
++            sigma: self.sigma,
++            column: (x as i32).rem_euclid(self.interpolation_step().max(1)),
++        }
++    }
++}
++
+ /// `color` scaled by a Q16 `coverage`, or `None` when it rounds to transparent.
+ #[inline(always)]
+ fn scale_color(color: PremultipliedRgbaColor, coverage: u32) -> Option<PremultipliedRgbaColor> {
+@@ -416,15 +448,62 @@ fn scale_color(color: PremultipliedRgbaColor, coverage: u32) -> Option<Premultip
+     })
+ }
+ 
++/// What the pixels of a shadow's line become, given the shadow's coverage there in Q16.
++pub(super) trait ShadowInk<Pixel>: Copy {
++    fn draw(self, pixel: &mut Pixel, coverage: u32);
++    fn fill(self, pixels: &mut [Pixel], coverage: u32);
++}
++
++/// Blends the shadow's color.
++impl<T: TargetPixel> ShadowInk<T> for PremultipliedRgbaColor {
++    #[inline(always)]
++    fn draw(self, pixel: &mut T, coverage: u32) {
++        if let Some(c) = scale_color(self, coverage) {
++            pixel.blend(c);
++        }
++    }
++    #[inline(always)]
++    fn fill(self, pixels: &mut [T], coverage: u32) {
++        if let Some(c) = scale_color(self, coverage) {
++            T::blend_slice(pixels, c);
++        }
++    }
++}
++
++/// Keeps the coverage. Full coverage, 2^16, becomes 2^16 - 1, from which [`scale_color`] makes the
++/// same color: `255 * (2^16 - 1)` rounds to `255 * 2^16`.
++#[derive(Clone, Copy)]
++pub(super) struct KeepCoverage;
++
++impl ShadowInk<u16> for KeepCoverage {
++    fn draw(self, pixel: &mut u16, coverage: u32) {
++        *pixel = coverage.min(u16::MAX as u32) as u16;
++    }
++    fn fill(self, pixels: &mut [u16], coverage: u32) {
++        pixels.fill(coverage.min(u16::MAX as u32) as u16);
++    }
++}
++
++/// Blends a line of a shadow whose coverage was kept.
++pub(super) fn draw_kept_shadow_line(
++    coverage: &[u16],
++    color: PremultipliedRgbaColor,
++    line_buffer: &mut [impl TargetPixel],
++) {
++    for (pixel, coverage) in line_buffer.iter_mut().zip(coverage) {
++        color.draw(pixel, *coverage as u32);
++    }
++}
++
+ /// Draws one line of a shadow row that only reaches the shape's straight sides,
+ /// with `weight` its vertical Gaussian weight in Q15.
+ // Kept out of line, to leave `draw_box_shadow_line` within LLVM's inlining budget.
+ #[inline(never)]
+-fn draw_straight_box_shadow_line(
++fn draw_straight_box_shadow_line<Pixel>(
+     profile: &StraightRowProfile,
+     weight: u32,
+-    color: PremultipliedRgbaColor,
+-    line_buffer: &mut [impl TargetPixel],
++    ink: impl ShadowInk<Pixel>,
++    line_buffer: &mut [Pixel],
+     extra_left_clip: i16,
+ ) {
+     let first_x = extra_left_clip as i32;
+@@ -432,9 +511,7 @@ fn draw_straight_box_shadow_line(
+     let inner = &profile.inner;
+     let index = |x: i32| (x - first_x).clamp(0, len) as usize;
+     let (inner_start, inner_end) = (index(inner.start), index(inner.end));
+-    if let Some(c) = scale_color(color, 2 * weight) {
+-        TargetPixel::blend_slice(&mut line_buffer[inner_start..inner_end], c);
+-    }
++    ink.fill(&mut line_buffer[inner_start..inner_end], 2 * weight);
+     let (before, after) = profile.ramps.split_at(inner.start as usize);
+     let before = &before[(first_x as usize).min(before.len())..];
+     let after = &after[(first_x - inner.end).max(0) as usize..];
+@@ -442,9 +519,7 @@ fn draw_straight_box_shadow_line(
+     let ramps = head[..inner_start].iter_mut().zip(before).chain(tail.iter_mut().zip(after));
+     for (pixel, &coverage) in ramps {
+         // 257 widens the 1/255 coverage to Q16; `weight` is Q15.
+-        if let Some(c) = scale_color(color, (weight * (coverage as u32 * 257) + (1 << 14)) >> 15) {
+-            pixel.blend(c);
+-        }
++        ink.draw(pixel, (weight * (coverage as u32 * 257) + (1 << 14)) >> 15);
+     }
+ }
+ 
+@@ -588,17 +663,18 @@ fn shape_bands(
+ /// both exact.
+ /// Rows of a single shape out of reach of the corner curves are a single band, drawn from the
+ /// precomputed [`StraightRowProfile`].
+-pub(super) fn draw_box_shadow_line(
++pub(super) fn draw_box_shadow_line<Pixel>(
+     span: &PhysicalRect,
+     line: PhysicalLength,
+     shadow: &BoxShadowCommand,
+-    line_buffer: &mut [impl TargetPixel],
++    ink: impl ShadowInk<Pixel>,
++    line_buffer: &mut [Pixel],
+     extra_left_clip: i16,
+ ) {
+     /// The cost of interpolating a pixel, in quarters of a band loop.
+     const INTERPOLATION_COST: i32 = 3;
+ 
+-    let BoxShadowCommand { sigma, color, ref profile, .. } = *shadow;
++    let BoxShadowCommand { sigma, ref profile, .. } = *shadow;
+     let gaussian = Gaussian::new(sigma);
+     let cutoff = gaussian.cutoff();
+ 
+@@ -614,7 +690,7 @@ pub(super) fn draw_box_shadow_line(
+         {
+             let weight =
+                 gaussian.cdf(y_center - window_top) - gaussian.cdf(y_center - window_bottom);
+-            draw_straight_box_shadow_line(profile, weight, color, line_buffer, extra_left_clip);
++            draw_straight_box_shadow_line(profile, weight, ink, line_buffer, extra_left_clip);
+             return;
+         }
+     }
+@@ -635,8 +711,7 @@ pub(super) fn draw_box_shadow_line(
+ 
+     // Coverage is in Q30: weights and horizontal coverages are both Q15, and the weights sum to
+     // at most 1. Negative weights can round it below zero.
+-    let scaled_color =
+-        |coverage: i32| scale_color(color, (coverage.max(0) as u32 + (1 << 13)) >> 14);
++    let q16 = |coverage: i32| (coverage.max(0) as u32 + (1 << 13)) >> 14;
+ 
+     let first_x = extra_left_clip as i32;
+     let len = line_buffer.len() as i32;
+@@ -647,10 +722,8 @@ pub(super) fn draw_box_shadow_line(
+         0..0
+     };
+ 
+-    if let Some(c) = scaled_color(bands.iter().map(|b| b.weight).sum::<i32>() * GAUSSIAN_ONE as i32)
+-    {
+-        TargetPixel::blend_slice(&mut line_buffer[inner.clone()], c);
+-    }
++    let inner_weight = bands.iter().map(|b| b.weight).sum::<i32>();
++    ink.fill(&mut line_buffer[inner.clone()], q16(inner_weight * GAUSSIAN_ONE as i32));
+     // Forced inline, and a loop rather than `Iterator::sum`:
+     // LLVM outlines either on thumbv6m, which costs a call per pixel.
+     #[inline(always)]
+@@ -668,7 +741,7 @@ pub(super) fn draw_box_shadow_line(
+     // Interpolating skips the band loop for all but one pixel in `step`,
+     // but costs more per pixel than a single band's loop.
+     // The samples are anchored to the target buffer's origin, so they don't depend on the clip.
+-    let step = sigma.truncate() / 4;
++    let step = shadow.interpolation_step();
+     let step = if step >= 2 && 4 * band_count as i32 * (step - 1) >= INTERPOLATION_COST * step {
+         step
+     } else {
+@@ -680,9 +753,8 @@ pub(super) fn draw_box_shadow_line(
+     for range in [0..inner.start, inner.end..len as usize] {
+         if step == 1 {
+             for i in range {
+-                if let Some(c) = scaled_color(band_coverage(bands, gaussian, first_x + i as i32)) {
+-                    line_buffer[i].blend(c);
+-                }
++                let coverage = band_coverage(bands, gaussian, first_x + i as i32);
++                ink.draw(&mut line_buffer[i], q16(coverage));
+             }
+             continue;
+         }
+@@ -699,9 +771,7 @@ pub(super) fn draw_box_shadow_line(
+             let segment_end = ((sample_x + step - first_x) as usize).min(range.end);
+             for pixel in &mut line_buffer[i..segment_end] {
+                 // The slope is rounded down, so a falling segment can undershoot zero.
+-                if let Some(c) = scaled_color(value.max(0) << 6) {
+-                    pixel.blend(c);
+-                }
++                ink.draw(pixel, q16(value.max(0) << 6));
+                 value += slope;
+             }
+             i = segment_end;
+@@ -755,6 +825,7 @@ impl BoxShadowCommand {
+             sigma,
+             color,
+             profile,
++            is_whole: true,
+         }
+     }
+ }
+@@ -793,6 +864,7 @@ fn box_shadow_straight_row_is_separable() {
+             &span,
+             PhysicalLength::new(line as i16),
+             &shadow,
++            shadow.color,
+             buffer,
+             extra_left_clip,
+         );
+@@ -867,7 +939,14 @@ fn box_shadow_bands_stay_close_to_the_exact_blur() {
+         // The rows within reach of the corners.
+         for line in (20..80).chain(130..190) {
+             let mut buffer = [PremultipliedRgbaColor::default(); 240];
+-            draw_box_shadow_line(&span, PhysicalLength::new(line), &shadow, &mut buffer, 0);
++            draw_box_shadow_line(
++                &span,
++                PhysicalLength::new(line),
++                &shadow,
++                shadow.color,
++                &mut buffer,
++                0,
++            );
+             let y_center = line as f64 + 0.5;
+             // Rows of 1/16 px, each close to a rectangle.
+             let rows = ((top.max(y_center - 4. * sigma) * 16.).floor() as i32)
+@@ -942,7 +1021,7 @@ fn box_shadow_has_straight_rows_matches_a_row_scan() {
+ 
+ /// `options` with the opaque source of a plain `Rectangle` of its size and radius.
+ #[cfg(test)]
+-fn with_opaque_source(options: BoxShadowOptions) -> BoxShadowOptions {
++pub(super) fn with_opaque_source(options: BoxShadowOptions) -> BoxShadowOptions {
+     let size = euclid::size2(options.width.get(), options.height.get());
+     let rect = euclid::Rect::from_size(size);
+     let layout = i_slint_core::item_rendering::BorderRectLayout {
+diff --git a/crates/i-slint-renderer-software/draw_functions.rs b/crates/i-slint-renderer-software/draw_functions.rs
+index 07d165639..3fa0bfc69 100644
+--- a/crates/i-slint-renderer-software/draw_functions.rs
++++ b/crates/i-slint-renderer-software/draw_functions.rs
+@@ -842,7 +842,7 @@ impl_line_command!(super::ConicGradientCommand, |g, rect, line, buffer, left, ri
+     draw_conic_gradient(rect, line, g, buffer, left, right)
+ });
+ impl_line_command!(super::BoxShadowCommand, |shadow, rect, line, buffer, left, _right| {
+-    super::box_shadow::draw_box_shadow_line(rect, line, shadow, buffer, left)
++    super::box_shadow::draw_box_shadow_line(rect, line, shadow, shadow.color(), buffer, left)
+ });
+ 
+ /// Where the arcs of one [`super::ShapeClip`] cross a line.
+@@ -1519,11 +1519,16 @@ fn dither_rgb565(color: PremultipliedRgbaColor, noise: u8) -> PremultipliedRgbaC
+     }
+ }
+ 
+-fn blend_gradient_slice(
+-    slice: &mut [impl TargetPixel],
++/// Every pixel gets the same color, except for the noise of formats that dither.
++fn blend_gradient_slice<T: TargetPixel>(
++    slice: &mut [T],
+     color: PremultipliedRgbaColor,
+     mut noise: GradientNoise,
+ ) {
++    if !T::DITHERS {
++        T::blend_slice(slice, color);
++        return;
++    }
+     for pix in slice {
+         pix.blend_dithered(color, noise.next(), InternalToken);
+     }
+@@ -1614,8 +1619,12 @@ pub trait TargetPixel: Sized + Copy {
+         Self::from_rgb(0, 0, 0)
+     }
+ 
++    /// Whether `blend_dithered` uses its noise.
++    #[doc(hidden)]
++    const DITHERS: bool = false;
++
+     /// Like `blend`, with `noise` in 0..=255 (a fraction of one quantization step).
+-    /// Formats with less than 8 bits per channel can use it to dither.
++    /// Formats with less than 8 bits per channel can use it to dither, and set `DITHERS`.
+     #[doc(hidden)]
+     #[inline]
+     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, _noise: u8, _: InternalToken) {
+@@ -1686,6 +1695,8 @@ impl TargetPixel for Rgb565Pixel {
+         Rgb565Pixel::from_rgb(r, g, b)
+     }
+ 
++    const DITHERS: bool = true;
++
+     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
+         self.blend(dither_rgb565(color, noise))
+     }
+@@ -1738,6 +1749,8 @@ impl TargetPixel for Rgb565BigEndianPixel {
+         self.0 = native.0.to_be();
+     }
+ 
++    const DITHERS: bool = true;
++
+     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
+         self.blend(dither_rgb565(color, noise))
+     }
+@@ -1945,6 +1958,41 @@ fn linear_gradient<const N: usize>(
+     super::LinearGradientCommand { stops, position, dx, dy }
+ }
+ 
++#[test]
++fn rows_of_one_color_match_single_pixels() {
++    let rect = PhysicalRect::from_size(super::PhysicalSize::new(40, 64));
++    let one = LinearGradientPosition::from_integer(1);
++    for (first, last) in [(255, 255), (180, 180), (128, 0), (0, 90), (255, 0)] {
++        let color = |alpha: u8, red: u8| {
++            PremultipliedRgbaColor::from(Color::from_argb_u8(alpha, red, 200, 30))
++        };
++        let (first, last) = (color(first, 255), color(last, 3));
++        let g = linear_gradient([(first, 0.1), (last, 0.9)], Fixed(0), Fixed(0), one / 64);
++        for line in 0..64 {
++            // The color of the row, as a gradient draws it on nothing.
++            let line = PhysicalLength::new(line);
++            let mut on_nothing = [PremultipliedRgbaColor::default()];
++            draw_linear_gradient(&rect, line, &g, &mut on_nothing, 0);
++            fn check<T: TargetPixel + PartialEq + core::fmt::Debug>(
++                ground: impl Fn(u8) -> T,
++                draw: impl Fn(&mut [T]),
++                color: PremultipliedRgbaColor,
++            ) {
++                let mut row: [T; 40] = core::array::from_fn(|x| ground(x as u8 * 6));
++                let mut expected = row;
++                draw(&mut row);
++                expected.iter_mut().for_each(|pixel| pixel.blend(color));
++                assert_eq!(row, expected);
++            }
++            check(
++                |x| Rgb8Pixel::new(x, 255 - x, 77),
++                |row| draw_linear_gradient(&rect, line, &g, row, 0),
++                on_nothing[0],
++            );
++        }
++    }
++}
++
+ #[test]
+ fn rgb565_gradient_is_dithered() {
+     let rect = PhysicalRect::from_size(super::PhysicalSize::new(256, 64));
+diff --git a/crates/i-slint-renderer-software/kept_shapes.rs b/crates/i-slint-renderer-software/kept_shapes.rs
+new file mode 100644
+index 000000000..e98fff347
+--- /dev/null
++++ b/crates/i-slint-renderer-software/kept_shapes.rs
+@@ -0,0 +1,360 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Small shapes that take long to work out for the few pixels they have: rounded gradients, such
++//! as the circle behind a person's initials, and shadows. They are kept finished, so that drawing
++//! them again, there or elsewhere, only blends them.
++
++use super::draw_functions::{self, PremultipliedRgbaColor, TargetPixel};
++use super::{
++    BoxShadowCommand, LinearGradientCommand, PhysicalLength, PhysicalRect, PhysicalSize, ShapeClip,
++    box_shadow,
++};
++use alloc::rc::Rc;
++use alloc::vec::Vec;
++use i_slint_core::lengths::ScaleFactor;
++use std::cell::RefCell;
++
++/// The longest side of a shape that is kept, at scale 1.
++const LONGEST_SIDE: f32 = 64.;
++/// The bytes kept at scale 1, and at others as many more as a shape has more pixels: a circle of
++/// 38 pixels in each of ten colors.
++const BUDGET: f32 = 64. * 1024.;
++
++enum Key {
++    Gradient(PhysicalSize, ShapeClip, LinearGradientCommand),
++    Shadow(PhysicalSize, box_shadow::ShadowOutline),
++}
++
++#[derive(Clone)]
++enum Pixels {
++    Gradient(Rc<Gradient>),
++    Shadow(Rc<Shadow>),
++}
++
++/// What each pixel is blended with, line by line.
++pub(super) struct Gradient {
++    width: usize,
++    colors: Vec<PremultipliedRgbaColor>,
++    /// The opaque pixels in the middle of each line.
++    opaque: Vec<core::ops::Range<u16>>,
++}
++
++/// The coverage of each pixel in Q16, line by line. The color isn't part of it, because it changes
++/// with every step while a shadow fades.
++pub(super) struct Shadow {
++    width: usize,
++    coverage: Vec<u16>,
++}
++
++struct Entry {
++    key: Key,
++    pixels: Pixels,
++    bytes: usize,
++    last_use: u64,
++}
++
++#[derive(Default)]
++struct Cache {
++    entries: Vec<Entry>,
++    bytes: usize,
++    uses: u64,
++}
++
++std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
++
++/// Drops the shapes of this thread.
++pub(super) fn clear() {
++    CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
++}
++
++pub(super) fn is_small(size: PhysicalSize, scale_factor: ScaleFactor) -> bool {
++    let longest = LONGEST_SIDE * scale_factor.get();
++    !size.is_empty() && size.width as f32 <= longest && size.height as f32 <= longest
++}
++
++/// The `gradient` in a rectangle of `size` with the corners of `clip`, or `None` when it isn't one
++/// to keep: a part of one, cut off at the edge of a list, rarely comes again, and neither does one
++/// that is fading.
++pub(super) fn gradient(
++    size: PhysicalSize,
++    gradient: &LinearGradientCommand,
++    clip: ShapeClip,
++    scale_factor: ScaleFactor,
++) -> Option<Rc<Gradient>> {
++    let cut =
++        [clip.shape.left_clip, clip.shape.right_clip, clip.shape.top_clip, clip.shape.bottom_clip];
++    if cut.iter().any(|cut| cut.get() != 0) || !gradient.covers_line() {
++        return None;
++    }
++    let is_same = |key: &Key| matches!(key, Key::Gradient(s, c, g) if *s == size && *c == clip && g.is_same(gradient));
++    let kept = find_or_keep(is_same, scale_factor, || {
++        let pixels = Gradient::new(size, gradient, clip);
++        let bytes = pixels.colors.len() * size_of::<PremultipliedRgbaColor>()
++            + pixels.opaque.len() * size_of::<core::ops::Range<u16>>();
++        (Key::Gradient(size, clip, gradient.clone()), Pixels::Gradient(Rc::new(pixels)), bytes)
++    });
++    match kept {
++        Pixels::Gradient(gradient) => Some(gradient),
++        Pixels::Shadow(_) => None,
++    }
++}
++
++pub(super) fn shadow(
++    geometry: &PhysicalRect,
++    shadow: &BoxShadowCommand,
++    scale_factor: ScaleFactor,
++) -> Option<Rc<Shadow>> {
++    let size = geometry.size;
++    let outline = shadow.outline(geometry.min_x());
++    let is_same = |key: &Key| matches!(key, Key::Shadow(s, o) if *s == size && *o == outline);
++    let kept = find_or_keep(is_same, scale_factor, || {
++        let pixels = Shadow::new(geometry, shadow);
++        let bytes = pixels.coverage.len() * size_of::<u16>();
++        (Key::Shadow(size, outline), Pixels::Shadow(Rc::new(pixels)), bytes)
++    });
++    match kept {
++        Pixels::Shadow(shadow) => Some(shadow),
++        Pixels::Gradient(_) => None,
++    }
++}
++
++fn find_or_keep(
++    is_same: impl Fn(&Key) -> bool,
++    scale_factor: ScaleFactor,
++    make: impl FnOnce() -> (Key, Pixels, usize),
++) -> Pixels {
++    CACHE.with(|cache| {
++        let mut cache = cache.borrow_mut();
++        cache.uses += 1;
++        let last_use = cache.uses;
++        if let Some(entry) = cache.entries.iter_mut().find(|entry| is_same(&entry.key)) {
++            entry.last_use = last_use;
++            return entry.pixels.clone();
++        }
++        let (key, pixels, bytes) = make();
++        let budget = (BUDGET * scale_factor.get() * scale_factor.get()) as usize;
++        while cache.bytes + bytes > budget
++            && let Some(oldest) =
++                (0..cache.entries.len()).min_by_key(|at| cache.entries[*at].last_use)
++        {
++            cache.bytes -= cache.entries.swap_remove(oldest).bytes;
++        }
++        if bytes <= budget {
++            cache.bytes += bytes;
++            cache.entries.push(Entry { key, pixels: pixels.clone(), bytes, last_use });
++        }
++        pixels
++    })
++}
++
++impl Gradient {
++    fn new(size: PhysicalSize, gradient: &LinearGradientCommand, clip: ShapeClip) -> Self {
++        let rect = PhysicalRect::from_size(size);
++        let width = size.width as usize;
++        // Every pixel is blended once at most, and blending a color with nothing gives the color.
++        let mut colors =
++            alloc::vec![PremultipliedRgbaColor::default(); width * size.height as usize];
++        let opaque = colors
++            .chunks_exact_mut(width)
++            .zip(rect.y_range())
++            .map(|(row, line)| {
++                let line = PhysicalLength::new(line);
++                draw_functions::draw_clipped_line(&rect, line, &[clip], gradient, row, 0, 0);
++                let start = row.iter().position(|c| c.alpha == u8::MAX).unwrap_or(width);
++                let len = row[start..].iter().take_while(|c| c.alpha == u8::MAX).count();
++                start as u16..(start + len) as u16
++            })
++            .collect();
++        Self { width, colors, opaque }
++    }
++
++    /// Draws a line, or the part of it that begins `skipped` pixels from the left.
++    pub(super) fn draw_line<T: TargetPixel>(&self, line: usize, skipped: usize, buffer: &mut [T]) {
++        let colors = &self.colors[line * self.width..][skipped..self.width];
++        let within = |x: u16| (x as usize).saturating_sub(skipped).min(buffer.len());
++        let (start, end) = (within(self.opaque[line].start), within(self.opaque[line].end));
++        let blend = |pixels: &mut [T], colors: &[PremultipliedRgbaColor]| {
++            for (pixel, color) in pixels.iter_mut().zip(colors) {
++                pixel.blend(*color);
++            }
++        };
++        blend(&mut buffer[..start], colors);
++        for (pixel, color) in buffer[start..end].iter_mut().zip(&colors[start..]) {
++            *pixel = T::from_rgb(color.red, color.green, color.blue);
++        }
++        blend(&mut buffer[end..], &colors[end..]);
++    }
++}
++
++impl Shadow {
++    fn new(geometry: &PhysicalRect, shadow: &BoxShadowCommand) -> Self {
++        let width = geometry.width() as usize;
++        let mut coverage = alloc::vec![0; width * geometry.height() as usize];
++        for (row, line) in coverage.chunks_exact_mut(width).zip(geometry.y_range()) {
++            let line = PhysicalLength::new(line);
++            box_shadow::draw_box_shadow_line(
++                geometry,
++                line,
++                shadow,
++                box_shadow::KeepCoverage,
++                row,
++                0,
++            );
++        }
++        Self { width, coverage }
++    }
++
++    /// Draws a line, or the part of it that begins `skipped` pixels from the left.
++    pub(super) fn draw_line(
++        &self,
++        line: usize,
++        skipped: usize,
++        color: PremultipliedRgbaColor,
++        buffer: &mut [impl TargetPixel],
++    ) {
++        let coverage = &self.coverage[line * self.width..][skipped..self.width];
++        box_shadow::draw_kept_shadow_line(coverage, color, buffer);
++    }
++}
++
++/// How many shapes were looked for, and how many are kept.
++#[cfg(test)]
++fn counts() -> (u64, usize) {
++    CACHE.with(|cache| (cache.borrow().uses, cache.borrow().entries.len()))
++}
++
++#[cfg(test)]
++fn draw_shapes(
++    numbers: &mut crate::TestNumbers,
++    screen: PhysicalSize,
++    processor: &mut dyn crate::ProcessScene,
++) {
++    use crate::target_pixel_buffer::DrawRectangleArgs;
++    use crate::{Brush, RenderingRotation, RotationInfo, RoundedClip};
++    use i_slint_core::Color;
++    use i_slint_core::graphics::boxshadow::BoxShadowOptions;
++    use i_slint_core::graphics::{GradientStop, LinearGradientBrush};
++
++    let whole = PhysicalRect::from_size(screen);
++    let ground = Color::from_rgb_u8(numbers.within(0..256) as u8, 90, 200);
++    processor.process_simple_rectangle(whole, ground.into(), &[]);
++    let (rounded_clips, clip) = match numbers.within(0..4) {
++        0 => {
++            let rect = numbers.rect(screen);
++            let radius = numbers.within(0..rect.width().min(rect.height()) / 2 + 1);
++            let radius = crate::PhysicalBorderRadius::new_uniform(radius);
++            (alloc::vec![RoundedClip { rect, radius }], rect)
++        }
++        1 => (Vec::new(), numbers.rect(screen)),
++        _ => (Vec::new(), whole),
++    };
++    let is_shadow = numbers.within(0..2) == 0;
++    let mut choices: [i16; 8] = core::array::from_fn(|_| numbers.within(0..24));
++    // The same one at several places, as the rows of a list have it, or one that differs from it in
++    // a single way.
++    for _ in 0..6 {
++        if numbers.within(0..2) == 0 {
++            choices[numbers.within(0..8) as usize] = numbers.within(0..24);
++        }
++        let [width, height, radius, fraction, blur, angle, border, colors] = choices;
++        let (width, height) = (width as f32 * 2. + 6., height as f32 * 2. + 6.);
++        let radius = [width.min(height) / 2., 3., 5.][radius as usize % 3];
++        let fraction = (fraction % 4) as f32 / 4.;
++        let blur = blur as f32;
++        let angle = [135., 30., 180., 270.][angle as usize % 4];
++        let border = [0., 0., 1., 2.][border as usize % 4];
++        let first = Color::from_rgb_u8([255, 9][colors as usize % 2], 20, 100);
++        let last = Color::from_argb_u8([255, 255, 200][colors as usize % 3], 200, 3, 77);
++        let end = [0.9, 0.7][colors as usize / 12];
++        let x = numbers.within(-5..screen.width) as f32 + fraction;
++        let y = numbers.within(-5..screen.height) as f32 + fraction;
++        if is_shadow {
++            let options = box_shadow::with_opaque_source(BoxShadowOptions {
++                width: euclid::Length::new(width),
++                height: euclid::Length::new(height),
++                blur: euclid::Length::new(blur),
++                radius: crate::BorderRadius::new_uniform(radius),
++                ..Default::default()
++            });
++            let color = Color::from_argb_u8(numbers.within(0..256) as u8, 250, 0, 120);
++            let orientation = RenderingRotation::NoRotation;
++            let rotation = RotationInfo { orientation, screen_size: screen };
++            let origin = euclid::point2(x, y);
++            box_shadow::process_drop_shadow(
++                processor,
++                &options,
++                origin,
++                color,
++                &clip,
++                &rounded_clips,
++                rotation,
++            );
++            continue;
++        }
++        let stops =
++            [(first, 0.1), (last, end)].map(|(color, position)| GradientStop { color, position });
++        let args = DrawRectangleArgs {
++            x,
++            y,
++            width,
++            height,
++            top_left_radius: radius,
++            top_right_radius: radius,
++            bottom_right_radius: radius,
++            bottom_left_radius: radius,
++            border_width: border,
++            background: Brush::LinearGradient(LinearGradientBrush::new(angle, stops)),
++            border: Brush::SolidColor(first),
++            alpha: 255,
++            rotation: RenderingRotation::NoRotation,
++        };
++        processor.process_rectangle(&args, clip, &rounded_clips);
++    }
++}
++
++#[test]
++fn kept_shapes_match_drawn_ones() {
++    let screen = PhysicalSize::new(240, 200);
++    let mut numbers = crate::TestNumbers(3);
++    clear();
++    let mut made = 0;
++    for _ in 0..2000 {
++        let region: Vec<_> = (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
++        let before = counts();
++        // Nothing is small enough to keep it at a scale near 0.
++        let [drawn, kept] = [0.001, 2.].map(|scale_factor| {
++            let mut numbers = crate::TestNumbers(numbers.0);
++            crate::render_region(screen, &region, ScaleFactor::new(scale_factor), |processor| {
++                assert_eq!(counts().0, before.0);
++                draw_shapes(&mut numbers, screen, processor)
++            })
++        });
++        assert_eq!(bytemuck::cast_slice::<_, u8>(&drawn), bytemuck::cast_slice::<_, u8>(&kept));
++        made += counts().1.saturating_sub(before.1);
++        numbers.within(0..2);
++    }
++    let (looked_for, entries) = counts();
++    assert!(looked_for > 1000 && made < looked_for as usize / 2, "{made} for {looked_for}");
++    CACHE.with(|cache| {
++        let cache = cache.borrow();
++        assert!(cache.bytes <= 4 * BUDGET as usize && entries > 10, "{} in {entries}", cache.bytes);
++        assert_eq!(cache.bytes, cache.entries.iter().map(|entry| entry.bytes).sum::<usize>());
++    });
++    crate::api::clear_shape_cache();
++    assert_eq!(counts(), (0, 0));
++}
++
++#[test]
++fn full_coverage_keeps_the_shadows_color() {
++    for value in 0..=255 {
++        let color = PremultipliedRgbaColor { red: value, green: value, blue: value, alpha: value };
++        let mut kept = 0;
++        box_shadow::ShadowInk::draw(box_shadow::KeepCoverage, &mut kept, 1 << 16);
++        let mut pixels = [PremultipliedRgbaColor::default(); 2];
++        box_shadow::ShadowInk::draw(color, &mut pixels[0], 1 << 16);
++        box_shadow::draw_kept_shadow_line(&[kept], color, &mut pixels[1..]);
++        assert_eq!(bytemuck::bytes_of(&pixels[0]), bytemuck::bytes_of(&pixels[1]));
++        assert_eq!(pixels[0].alpha, value);
++    }
++}
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index b98c11b23..1415ae433 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -513,6 +513,8 @@ fn region_line_ranges(
+ }
+ 
+ mod kept_fills;
++#[cfg(feature = "std")]
++mod kept_shapes;
+ mod target_pixel_buffer;
+ 
+ #[cfg(not(feature = "experimental"))]
+@@ -1828,6 +1830,9 @@ fn process_rectangle_impl(
+     }
+ 
+     if !radius.is_zero() {
++        if color.alpha == 0 && border_color.alpha == 0 {
++            return;
++        }
+         processor.process_rounded_rectangle(
+             clipped.round().cast(),
+             RoundedRectangle {
+@@ -2097,6 +2102,13 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+         }
+     }
+ 
++    /// Whether a shape in `geometry` is small enough to keep it, and no corner cuts it.
++    #[cfg(feature = "std")]
++    fn may_keep_shape(&self, geometry: &PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
++        kept_shapes::is_small(geometry.size, self.scale_factor)
++            && shape_clips(rounded_clips, geometry).next().is_none()
++    }
++
+     fn draw_clipped(
+         &mut self,
+         geometry: PhysicalRect,
+@@ -2353,6 +2365,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         rounded_clips: &[RoundedClip],
+         clip: Option<ShapeClip>,
+     ) {
++        #[cfg(feature = "std")]
++        if let Some(clip) = clip
++            && self.may_keep_shape(&geometry, rounded_clips)
++            && !B::TargetPixel::DITHERS
++            && let Some(shape) = kept_shapes::gradient(geometry.size, &g, clip, self.scale_factor)
++        {
++            self.show_below(&geometry);
++            self.foreach_ranges(&geometry, |line, buffer, left, _| {
++                shape.draw_line((line - geometry.min_y()) as usize, left as usize, buffer);
++            });
++            return;
++        }
+         self.draw_clipped(geometry, rounded_clips, clip, &g);
+     }
+     fn process_radial_gradient(
+@@ -2379,6 +2403,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         shadow: BoxShadowCommand,
+         rounded_clips: &[RoundedClip],
+     ) {
++        #[cfg(feature = "std")]
++        if shadow.is_whole
++            && self.may_keep_shape(&geometry, rounded_clips)
++            && let Some(kept) = kept_shapes::shadow(&geometry, &shadow, self.scale_factor)
++        {
++            self.show_below(&geometry);
++            self.foreach_ranges(&geometry, |line, buffer, left, _| {
++                let line = (line - geometry.min_y()) as usize;
++                kept.draw_line(line, left as usize, shadow.color(), buffer);
++            });
++            return;
++        }
+         self.draw_clipped(geometry, rounded_clips, None, &shadow);
+     }
+ 
+diff --git a/crates/i-slint-renderer-software/scene.rs b/crates/i-slint-renderer-software/scene.rs
+index e245a5c5a..d48122ee2 100644
+--- a/crates/i-slint-renderer-software/scene.rs
++++ b/crates/i-slint-renderer-software/scene.rs
+@@ -685,7 +685,7 @@ pub fn compute_range_in_buffer(
+ }
+ 
+ /// The outline of a rounded rectangle relative to the rectangle a command draws in.
+-#[derive(Debug, Default, Clone, Copy)]
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
+ pub struct RoundedShape {
+     pub radius: PhysicalBorderRadius,
+     /// The clips is the amount of pixels of the rounded rectangle that is clipped away.
+@@ -698,7 +698,7 @@ pub struct RoundedShape {
+ }
+ 
+ /// A rounded shape that clips a command.
+-#[derive(Debug, Default, Clone, Copy)]
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
+ pub struct ShapeClip {
+     pub shape: RoundedShape,
+     /// The width of an opaque border drawn over the command, or 0.
+@@ -801,7 +801,7 @@ pub enum AnyGradientCommand {
+ /// A linear gradient, as the gradient position at each pixel center.
+ ///
+ /// Positions are along the gradient line: 0 at its start, 1 at its end.
+-#[derive(Debug)]
++#[derive(Clone, Debug)]
+ pub struct LinearGradientCommand {
+     pub stops: i_slint_core::SharedVector<LinearGradientStop>,
+     /// The position at the center of the rect's top-left pixel.
+@@ -812,6 +812,18 @@ pub struct LinearGradientCommand {
+     pub dy: LinearGradientPosition,
+ }
+ 
++impl LinearGradientCommand {
++    pub fn is_same(&self, other: &Self) -> bool {
++        // The rest of a stop comes from the stops' colors and positions, and from `dx`.
++        let is_same_stop = |(a, b): (&LinearGradientStop, &LinearGradientStop)| {
++            a.position == b.position && bytemuck::bytes_of(&a.color) == bytemuck::bytes_of(&b.color)
++        };
++        (self.position, self.dx, self.dy) == (other.position, other.dx, other.dy)
++            && self.stops.len() == other.stops.len()
++            && self.stops.iter().zip(other.stops.iter()).all(is_same_stop)
++    }
++}
++
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct LinearGradientStop {
+     pub color: PremultipliedRgbaColor,
