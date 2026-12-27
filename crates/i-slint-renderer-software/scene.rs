@@ -406,6 +406,19 @@ impl<'a> SceneTexture<'a> {
         }
     }
 
+    /// Whether every pixel it's drawn in takes the color of the texture alone.
+    pub fn is_opaque(&self) -> bool {
+        let opaque_format = match self.format {
+            TexturePixelFormat::Rgb => true,
+            #[cfg(feature = "image-pixel-format-rgb565")]
+            TexturePixelFormat::Rgb565 => true,
+            #[cfg(feature = "image-pixel-format-gray8")]
+            TexturePixelFormat::Gray8 => true,
+            _ => false,
+        };
+        opaque_format && self.extra.alpha == u8::MAX && self.extra.colorize.alpha() == 0
+    }
+
     pub fn from_target_texture(
         texture: &'a super::target_pixel_buffer::DrawTextureArgs,
         clip: &PhysicalRect,
@@ -728,6 +741,55 @@ pub struct RoundedRectangle {
     pub width: PhysicalLength,
     pub border_color: PremultipliedRgbaColor,
     pub inner_color: PremultipliedRgbaColor,
+}
+
+/// From where to where on a line a color goes.
+pub type Column = (i16, i16, PremultipliedRgbaColor);
+
+impl RoundedRectangle {
+    /// The lines between the corners of an opaque rectangle drawn in `geometry`, and what each of
+    /// them is made of from left to right: the border, the middle and the border again.
+    /// `None` if it isn't opaque or has no such lines.
+    pub fn opaque_middle(
+        &self,
+        geometry: &PhysicalRect,
+    ) -> Option<(core::ops::Range<i16>, [Column; 3])> {
+        let border = self.width.get() as i32;
+        let is_opaque = self.inner_color.alpha == u8::MAX
+            && (border == 0 || self.border_color.alpha == u8::MAX);
+        if !is_opaque {
+            return None;
+        }
+        // The clips can be as far away as an `i16` reaches.
+        let RoundedShape { radius, left_clip, right_clip, top_clip, bottom_clip } = &self.shape;
+        let shape = euclid::Box2D::<i32, PhysicalPx>::new(
+            euclid::point2(
+                geometry.min_x() as i32 - left_clip.get() as i32,
+                geometry.min_y() as i32 - top_clip.get() as i32,
+            ),
+            euclid::point2(
+                geometry.max_x() as i32 + right_clip.get() as i32,
+                geometry.max_y() as i32 + bottom_clip.get() as i32,
+            ),
+        );
+        let top = shape.min.y + border.max(radius.top_left.max(radius.top_right) as i32);
+        let bottom = shape.max.y - border.max(radius.bottom_left.max(radius.bottom_right) as i32);
+        let within = |value: i32, min: i16, max: i16| value.clamp(min as i32, max as i32) as i16;
+        let line = |y| within(y, geometry.min_y(), geometry.max_y());
+        let column = |x| within(x, geometry.min_x(), geometry.max_x());
+        let (from, to) = (shape.min.x + border, shape.max.x - border);
+        if line(top) >= line(bottom) || from > to {
+            return None;
+        }
+        Some((
+            line(top)..line(bottom),
+            [
+                (column(shape.min.x), column(from), self.border_color),
+                (column(from), column(to), self.inner_color),
+                (column(to), column(shape.max.x), self.border_color),
+            ],
+        ))
+    }
 }
 
 pub enum AnyGradientCommand {

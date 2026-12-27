@@ -144,6 +144,16 @@ rounded corner, rotated screens and buffers with their own way to draw pictures
 take the way from before. The font of a run works out its height and the like only
 when it's asked for them, which drawing doesn't do.
 
+`0044-paint-only-backgrounds-that-show.patch` is ours. The renderer painted the
+window's background, a pane's on it, a card's on that and a picture's on top,
+each in full. It now holds back what is opaque and in one color, also between
+the corners of a large card, and paints it once the frame ends, or only its
+lines that something is drawn on. A later opaque fill or picture takes away what
+it covers. Sixteen fills are held back at most, and the smallest is painted when
+there are more. The pixels are the same, which the renderer's own tests check
+with random pictures. A buffer that can draw by itself gets every fill at once,
+as before.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
