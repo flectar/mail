@@ -386,6 +386,14 @@ impl HanFallback {
         Self::install_discovered(fonts, collection)
     }
 
+    /// Install the fallback in the UI's collection, before any text is laid
+    /// out. [`follow_ui_language`] takes it on the UI thread.
+    pub(crate) fn install_ui(collection: &mut Collection) -> Self {
+        let fallback = Self::install(collection);
+        remember_ui_names(collection, &fallback.chain);
+        fallback
+    }
+
     /// Install families [`HanFonts::discover`] found in `collection`.
     pub(crate) fn install_discovered(fonts: HanFonts, collection: &mut Collection) -> Self {
         let generation = GENERATION.load(Ordering::Acquire);
@@ -417,10 +425,9 @@ thread_local! {
     static UI_FALLBACK: RefCell<Option<HanFallback>> = const { RefCell::new(None) };
 }
 
-/// Install the fallback in the UI's collection, before any text is laid out.
-pub(crate) fn install_ui(collection: &mut Collection) {
-    let fallback = HanFallback::install(collection);
-    remember_ui_names(collection, &fallback.chain);
+/// Let the fallback of the UI's collection follow the UI language. Call it on
+/// the UI thread, before [`set_ui_language`].
+pub(crate) fn follow_ui_language(fallback: HanFallback) {
     UI_FALLBACK.with(|ui| *ui.borrow_mut() = Some(fallback));
 }
 

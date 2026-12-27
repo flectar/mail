@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-eight patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-nine patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -472,6 +472,13 @@ that moves the cursor by lines, and a focus that brings a short text into view,
 still lay it out, for as long as they take. The tests are in
 `tests/unseen_input.rs`.
 
+`0049-fonts-prepared-on-the-font-thread.patch` adds
+`font_collection::prefetch_with`. Slint collects the system's fonts on a thread,
+which it starts as the backend is chosen, and then waits for it: Fontconfig
+takes 10 to 20 ms for a few hundred fonts, and creating the event loop a tenth
+of that. The application starts the thread at the very beginning instead, and
+lets it look up the fonts that text falls back to as well.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -537,7 +544,8 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and that of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
 0041, 0043, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory and time, and
-don't have to outlive the others. 0042 only saves memory, but
+don't have to outlive the others. 0049 only saves time too, but the application
+calls its function at its start. 0042 only saves memory, but
 `src/packed_tiles.rs` calls it. When a Slint release counts clicks by when they
 were made, keeps flings with reduced motion, scrolls a `Flickable` for a drag
 near its edge, reports a reliable layer texture limit, places the Android text
