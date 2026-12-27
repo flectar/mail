@@ -2,6 +2,7 @@ import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, MenuButtonFace } from "../look.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 // A button that shows what its menu chose and opens that menu: the choice's
 // name, its dot where it has one, and a chevron. The menu is the app's own
@@ -112,12 +113,12 @@ export component MenuButton inherits Rectangle {
         pointer-event(event) => {
             // The system's own menu opens on the press, so that the pointer
             // can go on to an entry and choose it by letting go.
-            if menu.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            if menu.system-menus && TouchFeedback.opens-at-press(event) {
                 area.open-menu();
             }
         }
         clicked => {
-            if !menu.system-menus {
+            if !(menu.system-menus && TouchFeedback.opened-at-press) {
                 area.open-menu();
             }
         }

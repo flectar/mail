@@ -838,10 +838,12 @@ and the names from a `model-titles` list or beside a `dot` stay as they are. On 
 Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
 field. A select, a menu's button and every button with `opens-menu: true` open on
 the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
-move to an entry and choose it. They leave the cursor in the text it is in, since
-an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
-button in that place, which the app presses. iOS lets it do so since 17.4, and
-before that the look draws its menus.
+move to an entry and choose it. A finger that rests on one in a page that scrolls
+may still want to scroll, so that menu opens as the finger lifts
+(`TouchFeedback.opens-at-press`). These controls leave the cursor in the text it
+is in, since an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of
+a clear button in that place, which the app presses. iOS lets it do so since
+17.4, and before that the look draws its menus.
 
 `src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
 window, or with a `UIAlertController`. A question that has a step before its

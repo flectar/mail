@@ -12,6 +12,18 @@ export global TouchFeedback {
     public function left-to-hold(event: PointerEvent, by-mouse: duration) -> duration {
         return event.touch-finger-id != 0 ? max(0ms, root.hold-time - root.since-press()) : by-mouse;
     }
+    // Whether the last press opened a menu before it was over, as the system's
+    // own do (`ControlMetrics.menus-on-press`). A page that scrolls passes a
+    // finger's press on once that has rested for a tenth of a second. It may
+    // still want to scroll then, so a menu there opens as it lifts.
+    out property <bool> opened-at-press;
+    public function opens-at-press(event: PointerEvent) -> bool {
+        if event.kind != PointerEventKind.down || event.button != PointerEventButton.left {
+            return false;
+        }
+        root.opened-at-press = event.touch-finger-id == 0 || root.since-press() < 100ms;
+        return root.opened-at-press;
+    }
     // A finger has held still for long enough, and what it holds answers.
     callback held();
     // A finger starts a swipe or a pull.
