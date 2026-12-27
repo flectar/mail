@@ -3,6 +3,7 @@
 use super::{ConnectionSettings, FileNode, dav::Contents, jmap::StateMove};
 use crate::{Core, db::Db, error::Result};
 use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
 use std::fmt::Write as _;
 
 #[derive(Clone, Debug)]
@@ -16,6 +17,7 @@ pub struct Operation {
     pub folder: String,
     /// The file or folder it is about.
     pub name: String,
+    pub directory: bool,
 }
 /// Why nobody knows whether a change went through that was cut off.
 pub(super) const CANCELLED: &str = "Cancelled before the server answered.";
@@ -34,7 +36,9 @@ pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
             let (folder,name)=folder_and_name(&payload);
-            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,folder,name})
+            let action=r.get::<_,String>(1)?;
+            let directory=action=="folder"||FileNode::deserialize(&payload["node"]).is_ok_and(|node|node.is_directory());
+            Ok(Operation{id:r.get(0)?,action,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,folder,name,directory})
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }).await

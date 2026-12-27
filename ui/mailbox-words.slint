@@ -1,3 +1,4 @@
+import { UiDirection } from "design-system.slint";
 import { MailboxRole, MailboxTitle, MailLabelRow } from "models.slint";
 
 // Standard mailboxes are named in the interface's language, and so are the
@@ -61,6 +62,6 @@ export global MailboxWords {
             if mailbox.role == MailboxRole.drafts { return @tr("Unified Drafts"); }
         }
         let name = MailboxWords.name(mailbox.role);
-        return mailbox.account == "" ? name : mailbox.account + " / " + name;
+        return UiDirection.join(UiDirection.person-label(mailbox.account), " / ", name);
     }
 }

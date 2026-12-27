@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::calendar::LocalCalendarState;
+use crate::date_fields::FieldText as _;
 use crate::date_format::DateFormats;
 use chrono::{Datelike, NaiveDateTime, Timelike, Utc};
 use flectar_mail_core::models::{InvitationCard, InvitationKind};
@@ -448,7 +449,7 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
             .into(),
     );
     ui.set_tile_day(
-        tile.map(|tile| tile.day().to_string())
+        tile.map(|tile| formats.calendar_number(tile.day() as i32))
             .unwrap_or_default()
             .into(),
     );
@@ -507,16 +508,9 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
         })
         .map(|guest| named(guest.name.as_deref(), &guest.email))
         .collect();
-    ui.set_guest_names(
-        others
-            .iter()
-            .take(NAMED_GUESTS)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into(),
-    );
-    ui.set_more_guests(i32::try_from(others.len().saturating_sub(NAMED_GUESTS)).unwrap_or(0));
+    let shown = &others[..others.len().min(NAMED_GUESTS)];
+    ui.set_guest_names(crate::direction::people(shown.iter().map(String::as_str)));
+    ui.set_more_guests(i32::try_from(others.len() - shown.len()).unwrap_or(0));
     let accepted = card
         .attendees
         .iter()

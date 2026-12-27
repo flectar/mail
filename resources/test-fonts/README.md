@@ -6,8 +6,8 @@ The original font is copyright 2015–2021 Google LLC. Its name and copyright
 records are retained. The [SIL Open Font License 1.1](OFL-NotoSansArabic.txt)
 covers this subset. The app does not ship it.
 
-The [reader and composer tests](../../crates/renderer-probe/tests/arabic_fonts.rs)
-use this face without relying on installed Arabic fonts. Keep the
+The [Slint](../../tests/arabic_ui_fonts.rs) and [reader and composer](../../crates/renderer-probe/tests/arabic_fonts.rs)
+tests use the same face without relying on installed Arabic fonts. Keep the
 OpenType layout tables so the subset preserves joining forms, lam–alef
 and mark positioning. The tests also exercise the effect of a zero-width
 non-joiner between two meem letters.

@@ -31,6 +31,7 @@ slint::slint! {
     import { ComposeContact, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { TypeScale } from "../ui/typography.slint";
     export { RecipientChip, RecipientChips }
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component RecipientHarness inherits Window {
         preferred-width: 520px;
@@ -392,32 +393,46 @@ fn tab_makes_a_chip_and_moves_on_in_one_press() {
 
 #[test]
 fn the_keyboard_reaches_the_chips() {
+    reach_the_chips(false, Key::LeftArrow, Key::RightArrow);
+}
+
+/// The first chip is on the right then, and the arrow keys go where they point.
+#[test]
+fn the_keyboard_reaches_the_chips_from_right_to_left() {
+    reach_the_chips(true, Key::RightArrow, Key::LeftArrow);
+}
+
+fn reach_the_chips(right_to_left: bool, back: Key, ahead: Key) {
     let (window, _) = platform();
     let ui = RecipientHarness::new().unwrap();
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    ui.global::<UiDirection>().set_right_to_left(right_to_left);
     show(&ui, &window);
     ui.set_recipients("ada@example.com, bob@example.com, carol@example.com".into());
     render(&window);
+    let x = |address| window_rect(&chip(&ui, address).unwrap()).min_x();
+    assert_eq!(x("ada@example.com") > x("bob@example.com"), right_to_left);
     ui.invoke_focus_row();
     let chosen = || chosen_chip(&ui);
 
-    press(&ui, &window, Key::LeftArrow);
+    press(&ui, &window, back);
     assert_eq!(chosen().as_deref(), Some("carol@example.com"));
-    press(&ui, &window, Key::LeftArrow);
-    press(&ui, &window, Key::LeftArrow);
-    press(&ui, &window, Key::LeftArrow);
+    press(&ui, &window, back);
+    press(&ui, &window, back);
+    press(&ui, &window, back);
     assert_eq!(
         chosen().as_deref(),
         Some("ada@example.com"),
-        "Left stops at the first chip"
+        "the key stops at the first chip"
     );
-    press(&ui, &window, Key::RightArrow);
-    press(&ui, &window, Key::RightArrow);
+    press(&ui, &window, ahead);
+    press(&ui, &window, ahead);
     assert_eq!(chosen().as_deref(), Some("carol@example.com"));
-    press(&ui, &window, Key::RightArrow);
+    press(&ui, &window, ahead);
     assert_eq!(
         chosen(),
         None,
-        "Right after the last chip goes back to typing"
+        "ahead of the last chip it goes back to typing"
     );
 
     press(&ui, &window, Key::Backspace);
@@ -430,16 +445,16 @@ fn the_keyboard_reaches_the_chips() {
     assert_eq!(ui.get_recipients(), "ada@example.com, bob@example.com");
     assert_eq!(chosen(), None);
 
-    press(&ui, &window, Key::LeftArrow);
+    press(&ui, &window, back);
     press(&ui, &window, Key::Delete);
     assert_eq!(ui.get_recipients(), "ada@example.com");
 
-    press(&ui, &window, Key::LeftArrow);
+    press(&ui, &window, back);
     press(&ui, &window, Key::Escape);
     assert_eq!(chosen(), None, "Escape lets go of the chip");
     assert_eq!(ui.get_recipients(), "ada@example.com");
 
-    press(&ui, &window, Key::LeftArrow);
+    press(&ui, &window, back);
     press(&ui, &window, Key::Return);
     assert!(
         chip(&ui, "ada@example.com").is_none(),

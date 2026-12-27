@@ -25,6 +25,11 @@ workspace or a kind of file.
 The 16 px drawing is used where Fluent has one, since the app shows most
 icons at 16 px, and the next size up where it has none.
 
+The files in `rtl` show in a language that reads from right to left
+(docs/design-system.md, Right to left). They are reflections of the files here,
+which `scripts/check-looks.py --fix` writes. Only the list with numbers is a
+drawing of Fluent's own, as a reflection would turn its numbers around.
+
 ## Adding an icon
 
 When the default look gains an icon, add the Fluent drawing of the same thing

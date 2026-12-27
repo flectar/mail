@@ -1,6 +1,7 @@
 //! What a menu of the system's says, and in what order. Nothing here needs an
 //! Apple system, so tests/system_menus.rs checks it on any.
 
+use crate::direction::person_label;
 use crate::menu_titles;
 use crate::{AccountRow, MenuPlace, MenuRequest, PopupMenuEntry};
 use slint::{Model, SharedString};
@@ -85,9 +86,9 @@ fn entries(request: &MenuRequest) -> Vec<(PopupMenuEntry, i32)> {
 fn address(account: &AccountRow) -> SharedString {
     let AccountRow { name, email, .. } = account;
     if name == email {
-        email.clone()
+        person_label(email)
     } else {
-        format!("{name}  <{email}>").into()
+        person_label(&format!("{name}  <{email}>"))
     }
 }
 

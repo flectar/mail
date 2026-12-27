@@ -190,15 +190,15 @@ fn rows(folders: &[AccountFolder], query: &str, inbox: &str) -> (Vec<FolderShown
         }
         let name = if query.is_empty() {
             match folder.names.as_slice() {
-                [only] if only.eq_ignore_ascii_case("INBOX") => inbox.to_owned(),
-                names => names.last().cloned().unwrap_or_default(),
+                [only] if only.eq_ignore_ascii_case("INBOX") => inbox.into(),
+                names => names.last().map(Into::into).unwrap_or_default(),
             }
         } else {
-            path
+            crate::direction::path(&path)
         };
         rows.push(FolderShownRow {
             id: i32::try_from(folder.id).unwrap_or(-1),
-            name: name.into(),
+            name,
             depth: i32::try_from(folder.names.len().saturating_sub(1)).unwrap_or(0),
             shown: !folder.hidden,
             always_shown: folder.always_shown,

@@ -1,0 +1,16 @@
+mail_list_interactions
+right_to_left
+sidebar_favorites
+calendar_colors
+composer_focus
+google_translate
+reader_open_messages
+contact_form
+calendar_agenda_interactions
+composer_scrolling
+text_cursor_repaint
+selectable_text
+files_transfers
+system_menus
+popup_back
+composer_formatting

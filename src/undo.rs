@@ -16,7 +16,7 @@ pub(super) use saves::{Ended, ended, saving};
 use super::*;
 use crate::{mail_scope::label_category, mail_work::UndoableBatch};
 use flectar_mail_core::{
-    DraftHold, db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+    DraftHold, db::repo, display, error::CoreError, events::ChangeFailure, models::QueueSendResult,
     unshared_drafts::MovedDrafts,
 };
 use i_slint_core::window::WindowInner;
@@ -272,7 +272,7 @@ pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatc
 pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     with_undo(|undo| {
         let shown = flectar_mail_core::link_safety::shown_email(&address);
-        let message = UiMessage::detail("Blocked {}.", shown);
+        let message = UiMessage::detail("Blocked {}.", display::address(&shown));
         undo.show(
             app,
             Shown::Block {
@@ -440,6 +440,7 @@ pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
 
 fn moved_message(moved: &MovedDrafts) -> UiMessage {
     let mailbox = flectar_mail_core::link_safety::shown_email(&moved.mailbox);
+    let mailbox = display::address(&mailbox);
     if moved.may_be_sent {
         UiMessage::detail(
             "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.",
@@ -631,9 +632,11 @@ fn label_names(app: &AppWindow, state: &InboxState, labels: &[i64]) -> Vec<Strin
 
 /// What the notice says of labels put on mail (`added`) or taken off it.
 fn labels_message(added: bool, names: &[String]) -> UiMessage {
-    let mut shown = names[..names.len().min(MAX_LABELS)].join(", ");
+    let shown = &names[..names.len().min(MAX_LABELS)];
+    let shown = shown.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut shown = crate::direction::join(&shown, ", ");
     if names.len() > MAX_LABELS {
-        shown.push('…');
+        shown.push_str("…");
     }
     match (added, names.len()) {
         // The label is gone already.
