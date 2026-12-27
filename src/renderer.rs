@@ -293,17 +293,18 @@ pub struct GpuBuild {
 /// several seconds, by the graphics driver.
 #[cfg(feature = "gpu-renderer")]
 pub fn build_vello(device: &wgpu::Device) -> Result<vello::Renderer, String> {
-    vello::Renderer::new(
+    let threads = std::env::var("FLECTAR_GPU_THREADS").ok().and_then(|n| n.parse().ok());
+    i_slint_core::graphics::wgpu_30::step("painter: all of it", || vello::Renderer::new(
         device,
         vello::RendererOptions {
             use_cpu: false,
             // Area AA is the lowest-memory Vello pipeline and is
             // sufficient for email text and vector decoration.
             antialiasing_support: vello::AaSupport::area_only(),
-            num_init_threads: NonZeroUsize::new(1),
+            num_init_threads: NonZeroUsize::new(threads.unwrap_or(1)),
             pipeline_cache: None,
         },
-    )
+    ))
     .map_err(|error| format!("could not initialize Vello GPU renderer: {error:?}"))
 }
 
