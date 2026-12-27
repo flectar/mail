@@ -1746,6 +1746,7 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "    print(message, file=sys.stderr)\n"
                 "    sys.exit(7)\n"
                 "if sys.argv[1] == 'create':\n"
+                "    assert sys.argv[sys.argv.index('-format') + 1] == 'ULMO', sys.argv\n"
                 "    pathlib.Path(sys.argv[-1]).write_bytes(b'disk image')\n"
             )
             for tool in tools.iterdir():
