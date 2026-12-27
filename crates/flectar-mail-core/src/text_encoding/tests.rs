@@ -307,6 +307,66 @@ async fn a_repair_that_shows_the_same_letters_is_none() {
     }
 }
 
+/// Plain text shows in the reader's own margins and font only while the
+/// message has no HTML, through a repair and back.
+#[tokio::test]
+async fn a_repaired_plain_text_stays_plain_text() {
+    let (_directory, core) = core().await;
+    let raw = message("iso-8859-1");
+    let id = import(&core, &raw).await;
+    assert_eq!(kept_html(&core, id).await, None);
+
+    assert!(core.repair_text_encoding(id).await.unwrap());
+    let repaired = detail(&core, id).await;
+    assert_eq!(repaired.text_body.as_deref().unwrap().trim(), TEXT);
+    assert_eq!(kept_html(&core, id).await, None);
+
+    core.undo_text_encoding_repair(id).await.unwrap();
+    assert_eq!(kept_html(&core, id).await, None);
+}
+
+/// The HTML in the database.
+async fn kept_html(core: &Core, id: i64) -> Option<String> {
+    core.db
+        .read(move |conn| {
+            let sql = "SELECT html_body FROM message_bodies WHERE message_id = ?1";
+            Ok(conn.query_row(sql, [id], |row| row.get(0))?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Plain text kept with the HTML the parser made of it, up to 0.1.0-beta.2,
+/// opens as plain text.
+#[tokio::test]
+async fn plain_text_kept_with_html_made_of_it_opens_without() {
+    let (_directory, core) = core().await;
+    let id = import(&core, &message("windows-1250")).await;
+    let made = format!("<html><head></head><body>{TEXT}<br></body></html>");
+    let written = made.clone();
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE message_bodies SET html_body = ?2 WHERE message_id = ?1",
+                rusqlite::params![id, made],
+            )?;
+            Ok(conn.execute(
+                "INSERT INTO written_bodies (message_id, text_body, html_body)
+                 SELECT message_id, text_body, html_body FROM message_bodies WHERE message_id = ?1",
+                [id],
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept_html(&core, id).await, Some(written));
+    let shown = detail(&core, id).await;
+    assert_eq!(shown.text_body.as_deref().unwrap().trim(), TEXT);
+    assert_eq!(shown.html_body, None);
+    // What a reply quotes.
+    let source = core.get_body_for_compose(id).await.unwrap();
+    assert_eq!(source.html_body, None);
+}
+
 /// The HTML is what shows, also when the plain text beside it is right.
 #[tokio::test]
 async fn a_repair_reads_the_letters_of_the_html_too() {
