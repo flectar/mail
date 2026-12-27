@@ -6,6 +6,12 @@ use super::*;
 use crate::theme::{color_to_hex, parse_hex_color};
 use flectar_mail_core::calendar_colors::{ON_THIS_DEVICE, PALETTE};
 use slint::Color;
+use std::collections::HashSet;
+
+thread_local! {
+    /// The calendars whose choice is on its way to their server.
+    static SAVING: RefCell<HashSet<i32>> = RefCell::default();
+}
 
 /// The color stored for a calendar. One without any yet gets one by its id.
 pub(crate) fn shown(stored: &str, fallback_id: i64) -> Color {
@@ -52,15 +58,15 @@ fn change(
         return;
     };
     let ui = app.global::<CalendarColorChoice>();
-    if ui.get_busy() {
+    let calendar_id = ui.get_calendar_id();
+    if !SAVING.with_borrow_mut(|saving| saving.insert(calendar_id)) {
         return;
     }
-    let calendar_id = ui.get_calendar_id();
     let before = ui.get_color();
     if let Some(color) = color {
         ui.set_color(color);
     }
-    ui.set_busy(true);
+    ui.set_saving(calendar_id);
     let app = app.as_weak();
     runtime.spawn(async move {
         let color = color.map(color_to_hex);
@@ -68,8 +74,12 @@ fn change(
             .set_calendar_color(i64::from(calendar_id), color.as_deref())
             .await;
         let _ = app.upgrade_in_event_loop(move |app| {
+            SAVING.with_borrow_mut(|saving| saving.remove(&calendar_id));
             let ui = app.global::<CalendarColorChoice>();
-            ui.set_busy(false);
+            // Another calendar's may be on its way since.
+            if ui.get_saving() == calendar_id {
+                ui.set_saving(0);
+            }
             let open = ui.get_calendar_id() == calendar_id;
             match saved {
                 Ok(calendar) if open => {

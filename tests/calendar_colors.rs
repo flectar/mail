@@ -424,10 +424,11 @@ fn a_calendars_details_offer_every_color() {
     choose();
     assert_eq!(*chosen.borrow(), [last.value]);
     // One at a time, as the server takes them.
-    choice.set_busy(true);
+    choice.set_saving(7);
     choose();
     assert_eq!(chosen.borrow().len(), 1);
-    choice.set_busy(false);
+    // One of another calendar doesn't keep this one waiting.
+    choice.set_saving(8);
 
     // From a color the arrow keys go to the others, row by row, and the
     // space bar chooses. Tab stops at the picker once.

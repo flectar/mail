@@ -72,8 +72,9 @@ export global CalendarColorChoice {
     in-out property <color> color;
     // The color is one that this device alone has.
     in-out property <bool> here;
-    // A choice is on its way to the calendar's server.
-    in-out property <bool> busy;
+    // The calendar whose choice is on its way to its server, 0 for none.
+    in-out property <int> saving;
+    out property <bool> busy: root.saving != 0 && root.saving == root.calendar-id;
     callback choose(color);
     // Back to the color the calendar has on its server.
     callback reset();

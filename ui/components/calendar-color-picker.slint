@@ -31,8 +31,9 @@ export component CalendarColorPicker inherits Rectangle {
         }
     }
 
+    opacity: root.enabled ? 1 : 0.5;
     height: ceil(root.count / root.columns) * root.pitch - 8px;
-    accessible-role: list;
+    accessible-role: radio-group;
     accessible-label: root.label;
 
     FocusScope {
