@@ -466,10 +466,126 @@ fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
         target: "en".into(),
         right_to_left: false,
         partial: false,
+        service: "libretranslate".into(),
     };
     crate::translation::ended(id, task.id(), Ok(translation));
     assert_eq!(states(), ["", ""]);
     assert_eq!(crate::translation::shown_html(id), None);
+}
+
+/// The buttons that translate name Google while it is the service, in windows that are open
+/// already and in those that open later.
+#[test]
+fn every_reader_hears_that_google_translates() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE};
+
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::translation::install(app, &inbox.state, inbox.runtime.handle());
+    let rows = inbox.state.borrow().messages.clone();
+    let main = ReaderRef::main(app);
+    crate::translation::project(&main, &rows[0]);
+    let named = |reader: &ReaderRef| reader.global::<Translation>().get_with_google();
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main));
+
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let other = reader_window::host(1)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    crate::translation::project(&other, &rows[0]);
+    assert!(!named(&other));
+    crate::translation::chosen_for_test(app, GOOGLE);
+    assert!(named(&main) && named(&other));
+
+    app.global::<ReaderWindows>().invoke_open(rows[1].id);
+    let later = reader_window::host(2)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    assert!(named(&later));
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main) && !named(&other));
+}
+
+/// Settings saves the service that was picked in its list, and shows the saved one in it.
+#[test]
+fn settings_saves_google_when_it_is_picked() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE};
+    use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use slint::platform::{Key, WindowEvent};
+
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::translation::install(app, &inbox.state, inbox.runtime.handle());
+    app.window().set_size(slint::PhysicalSize::new(1320, 1600));
+    app.set_startup_hydrated(true);
+    // Settings has no page before there is an account.
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Translation".into());
+    app.invoke_open_settings();
+    app.show().unwrap();
+    let picker = || {
+        slint::platform::update_timers_and_animations();
+        let window = i_slint_core::window::WindowInner::from_pub(app.window());
+        ItemRc::new_root(window.component())
+            .visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == AccessibleRole::Combobox
+                    && label.as_deref() == Some("Translate with")
+                {
+                    std::ops::ControlFlow::Break(item.clone())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+            .expect("the list of services")
+    };
+    let shown = || {
+        let value = picker().accessible_string_property(AccessibleStringProperty::Value);
+        value.unwrap_or_default().to_string()
+    };
+
+    // The list of a build without AI leaves out the model alone.
+    for offered in [true, false] {
+        app.global::<Ai>().set_offered(offered);
+        let none = flectar_mail_core::models::TranslationSettings::default();
+        let core = inbox.core.file_core();
+        inbox
+            .runtime
+            .block_on(core.set_translation_settings(none))
+            .unwrap();
+        crate::translation::chosen_for_test(app, "");
+        assert_eq!(shown(), "None");
+        picker().accessible_action(&AccessibilityAction::Default);
+        slint::platform::update_timers_and_animations();
+        // Past DeepL and Microsoft Translator.
+        for key in [Key::DownArrow, Key::DownArrow, Key::DownArrow, Key::Return] {
+            let text = slint::SharedString::from(key);
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert_eq!(shown(), "Google Translate");
+        let saved = || {
+            let settings = inbox.core.file_core();
+            inbox.runtime.block_on(async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                settings.translation_settings().await.unwrap().service
+            })
+        };
+        assert!((0..1_000).any(|_| saved() == GOOGLE), "{:?}", saved());
+
+        crate::translation::chosen_for_test(app, DEEPL);
+        assert_eq!(shown(), "DeepL");
+        crate::translation::chosen_for_test(app, GOOGLE);
+        assert_eq!(shown(), "Google Translate");
+    }
 }
 
 #[test]
@@ -1278,6 +1394,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         target: "en".into(),
         right_to_left: false,
         partial: false,
+        service: "libretranslate".into(),
     };
     translation::shown(2, Ok(translated));
     main.email().set_message_id(2);

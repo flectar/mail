@@ -1561,6 +1561,7 @@ pub(super) fn make_thread_rows(
                 body_extra: kept.layout.body_extra,
                 aspect_above: kept.layout.aspect_above,
                 extra_above: kept.layout.extra_above,
+                by_google: kept.by_google,
                 width_ratio: kept.width_ratio,
                 tiles: kept.tiles,
             }

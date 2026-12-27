@@ -14,6 +14,7 @@ import { DiscardQuestion } from "../dialogs/discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
+import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
@@ -167,7 +168,7 @@ export component EmailComposer inherits Rectangle {
     out property <length> editor-scroll-y: max(0px, -body-scroll.content-y);
     out property <string> editor-preedit-text: body-input.preedit-text;
     // Where the original starts below the editor, for the Rust layout.
-    out property <length> quote-top: 14px + root.editor-area-height + 48px;
+    out property <length> quote-top: 14px + root.editor-area-height + root.badge-room + 48px;
     // A message carrying the original, or able to put it back, keeps a few
     // lines for the reply above it rather than the whole viewport.
     private property <length> editor-area-height: root.quote == "" && root.quote-left-out == ""
@@ -208,6 +209,9 @@ export component EmailComposer inherits Rectangle {
     // translate into and the one chosen, and how the translation goes. The
     // app closes the dialog once the translation is in.
     in property <bool> translate-shown: false;
+    in property <bool> translate-with-google: false;
+    // The message has a translation by Google that nobody changed.
+    in property <bool> translated-by-google: false;
     in property <[string]> translate-choices: [];
     in-out property <int> translate-index: 0;
     in-out property <bool> translate-open: false;
@@ -738,6 +742,8 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
     // A phone held sideways with its keyboard open: only what is needed to write shows.
     private property <bool> short: root.compact && root.compact-height < 240px;
+    // Google's badge scrolls with the text there, as it would leave no line of it otherwise.
+    private property <length> badge-room: root.short && root.translated-by-google ? 24px : 0px;
     private property <length> toolbar-height: root.short ? 1px : 44px;
     // What a phone's page leaves the rows and the text, with Send right above the keyboard.
     // On one too low for a row and a line, the text has the room to itself while the cursor
@@ -1068,7 +1074,7 @@ export component EmailComposer inherits Rectangle {
                 height: parent.height;
                 content-width: self.visible-width;
                 content-height: root.quote == "" && root.quote-left-out == ""
-                    ? max(self.visible-height, root.editor-content-height * 1px + 32px)
+                    ? max(self.visible-height, root.editor-content-height * 1px + root.badge-room + 32px)
                     : max(self.visible-height, root.quote-top + (root.quote-expanded ? root.quote-height * 1px + 16px : 0px));
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
@@ -1457,6 +1463,11 @@ export component EmailComposer inherits Rectangle {
                     }
                 }
 
+                if root.badge-room > 0px : GoogleTranslateBadge {
+                    x: 18px;
+                    y: 14px + root.editor-content-height * 1px + 8px;
+                }
+
                 if root.quote != "" : Rectangle {
                     x: 18px;
                     y: root.quote-top - 40px;
@@ -1665,6 +1676,15 @@ export component EmailComposer inherits Rectangle {
         }
 
         notes := VerticalLayout {
+            // Under the text it belongs to.
+            if root.translated-by-google && !root.short : Rectangle {
+                height: google-badge.height + 2 * google-badge.clear-space;
+                google-badge := GoogleTranslateBadge {
+                    x: 18px;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
             if !root.signature-mode && !root.short : ComposerAttachments {
                 compact: root.compact;
                 attachments: root.attachments;
@@ -2010,6 +2030,7 @@ export component EmailComposer inherits Rectangle {
         choices: root.translate-choices;
         choice-index <=> root.translate-index;
         busy: root.translating;
+        with-google: root.translate-with-google;
         failure: root.translate-failure;
         detail: root.translate-detail;
         body-color: root.body-color;
