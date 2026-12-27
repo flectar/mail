@@ -234,6 +234,7 @@ const FORMATTED: &[Row] = &[
     ),
     ("**_a_**", "a", &[("bold", "a"), ("italic", "a")]),
     ("(*a*)", "(a)", &[("italic", "a")]),
+    ("*a _b* c_ ", "a _b c_ ", &[("italic", "a _b")]),
     ("**snake_case**", "snake_case", &[("bold", "snake_case")]),
     ("*שלום* x", "שלום x", &[("italic", "שלום")]),
     ("**é👩‍🚀**", "é👩‍🚀", &[("bold", "é👩‍🚀")]),
@@ -496,6 +497,16 @@ fn marks_can_go_around_text_that_is_there() {
     assert_eq!(document.style_at(24).unwrap().marks, ITALIC);
     assert_eq!(document.style_at(0).unwrap().marks, BOLD);
     assert!(document.style_at(4).unwrap().link.is_some());
+    // One typed behind the cursor still counts after a change in front of it.
+    let mut document = with_text("b", 0);
+    type_markdown(&mut document, "*");
+    document.update_selection(0, 0);
+    type_markdown(&mut document, "_a_ ");
+    assert_eq!(document.text(), "a *b");
+    document.update_selection(4, 4);
+    type_markdown(&mut document, "*");
+    assert_eq!(document.text(), "a b");
+    assert_eq!(document.style_at(2).unwrap().marks, ITALIC);
     // An opening mark that was there before isn't one.
     let mut document = with_text("*milk", 5);
     type_markdown(&mut document, "* ");
