@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
-index 1d008b841..e51ebf3f4 100644
+index 1d008b841..45fc24be1 100644
 --- a/crates/i-slint-compiler/generator/rust.rs
 +++ b/crates/i-slint-compiler/generator/rust.rs
-@@ -2221,29 +2221,46 @@ fn generate_sub_component_body(
+@@ -2221,29 +2221,47 @@ fn generate_sub_component_body(
          )
      });
  
@@ -50,6 +50,7 @@ index 1d008b841..e51ebf3f4 100644
 -                    globals: #default,
 -                    tree_index: #default,
 -                    tree_index_of_first_child: #default,
++            #[allow(unsafe_code)]
 +            pub(super) unsafe fn fill(this: *mut Self) {
 +                // Doesn't compile if a field is missing here.
 +                let _ = |&Self {
@@ -70,20 +71,22 @@ index 1d008b841..e51ebf3f4 100644
                  }
              }
          }
-@@ -2864,7 +2881,7 @@ fn generate_item_tree_body(
+@@ -2864,7 +2882,8 @@ fn generate_item_tree_body(
  
      let new_body = if is_root_component {
          quote!(
 -            let self_rc = sp::VRc::new_with(Self::default);
++            #[allow(unsafe_code)]
 +            let self_rc = unsafe { sp::VRc::new_in_place(|this| Self::fill(this)) };
              let self_dyn_rc = sp::VRc::into_dyn(self_rc.clone());
              let globals = #globals;
              let _ = sp::VRc::map(self_rc.clone(), |x| x).as_pin_ref().globals.set(globals.clone());
-@@ -2876,7 +2893,9 @@ fn generate_item_tree_body(
+@@ -2876,7 +2895,10 @@ fn generate_item_tree_body(
      } else {
          quote!(
              let globals = #globals;
 -            let self_rc = sp::VRc::<sp::ItemTreeVTable, Self>::new_with(Self::default);
++            #[allow(unsafe_code)]
 +            let self_rc = unsafe {
 +                sp::VRc::<sp::ItemTreeVTable, Self>::new_in_place(|this| Self::fill(this))
 +            };

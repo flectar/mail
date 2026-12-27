@@ -2244,6 +2244,7 @@ fn generate_sub_component_body(
             /// `this` must be valid for writes and aligned.
             /// All of it is initialized when this returns.
             #[inline(never)]
+            #[allow(unsafe_code)]
             pub(super) unsafe fn fill(this: *mut Self) {
                 // Doesn't compile if a field is missing here.
                 let _ = |&Self {
@@ -2881,6 +2882,7 @@ fn generate_item_tree_body(
 
     let new_body = if is_root_component {
         quote!(
+            #[allow(unsafe_code)]
             let self_rc = unsafe { sp::VRc::new_in_place(|this| Self::fill(this)) };
             let self_dyn_rc = sp::VRc::into_dyn(self_rc.clone());
             let globals = #globals;
@@ -2893,6 +2895,7 @@ fn generate_item_tree_body(
     } else {
         quote!(
             let globals = #globals;
+            #[allow(unsafe_code)]
             let self_rc = unsafe {
                 sp::VRc::<sp::ItemTreeVTable, Self>::new_in_place(|this| Self::fill(this))
             };
