@@ -644,6 +644,20 @@ pub fn apply_chosen_roles(
             params![account_id, role, path],
         )?;
     }
+    note_roles(conn)
+}
+
+/// Notes when folders got the roles they have now, for the cleaning of Trash
+/// and Junk (see [`crate::cleanup`]). A reading of the folder list gives the
+/// server's suggestions back first and then the chosen roles again, so call
+/// this once a transaction has given all of them.
+pub fn note_roles(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE folders SET role_since = CASE noted_role WHEN '' THEN NULL ELSE ?1 END,
+                            noted_role = role
+         WHERE noted_role IS NOT role",
+    )?
+    .execute([now_ms()])?;
     Ok(())
 }
 

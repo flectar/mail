@@ -178,6 +178,85 @@ async fn start_core(directory: &std::path::Path) -> Core {
         .unwrap()
 }
 
+/// Old mail in a folder that somebody makes the Junk folder has the whole
+/// time there, however often the folder list is read meanwhile.
+#[tokio::test]
+async fn mail_in_a_folder_made_junk_counts_from_then() {
+    const LISTS: &str = "Lists";
+    async fn read_folder_list(core: &Core) {
+        let read = core.db.write(|conn| {
+            let tx = conn.transaction()?;
+            repo::folders::upsert(&tx, 1, LISTS, Some("/"), None)?;
+            repo::folders::upsert(&tx, 1, "Junk", Some("/"), Some(roles::SPAM))?;
+            let config = repo::accounts::get_config(&tx, 1)?.unwrap();
+            repo::folders::apply_chosen_roles(&tx, 1, &config.settings.folder_roles)?;
+            tx.commit()?;
+            Ok(())
+        });
+        read.await.unwrap();
+    }
+    async fn junk_since(core: &Core) -> Option<i64> {
+        let since = core.db.read(|conn| {
+            let sql = "SELECT role_since FROM folders WHERE path = ?1 AND role = 'spam'";
+            Ok(conn.query_row(sql, [LISTS], |row| row.get(0))?)
+        });
+        since.await.unwrap()
+    }
+    async fn chosen_for(core: &Core, days: i64) -> i64 {
+        let since = now_ms() - days * DAY;
+        let write = core.db.write(move |conn| {
+            let sql = "UPDATE folders SET role_since = ?2 WHERE path = ?1";
+            conn.execute(sql, params![LISTS, since])?;
+            Ok(())
+        });
+        write.await.unwrap();
+        since
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let core = start_core(directory.path()).await;
+    let seeded = core.db.write(|conn| {
+        testutil::seed_account(conn);
+        Ok(())
+    });
+    seeded.await.unwrap();
+    read_folder_list(&core).await;
+    let lists = core.db.write(|conn| {
+        let lists = repo::folders::upsert(conn, 1, LISTS, Some("/"), None)?;
+        let (_, message) = testutil::seed_message(conn, "a@example.com", "Old", false);
+        conn.execute(
+            "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+            params![message, lists],
+        )?;
+        age(conn, message, 1000);
+        Ok(lists)
+    });
+    let lists = lists.await.unwrap();
+    core.set_folder_cleanup(0, 30).await.unwrap();
+    let choose = |folder| core.set_account_folder_role(1, roles::SPAM.into(), folder);
+
+    choose(Some(lists)).await.unwrap();
+    assert!(junk_since(&core).await.is_some());
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+    let since = chosen_for(&core, 29).await;
+    for _ in 0..10 {
+        read_folder_list(&core).await;
+    }
+    assert_eq!(junk_since(&core).await, Some(since));
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+
+    // Taken back and made again, the choice begins anew.
+    let since = chosen_for(&core, 31).await;
+    choose(None).await.unwrap();
+    choose(Some(lists)).await.unwrap();
+    assert!(junk_since(&core).await.unwrap() > since);
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+
+    chosen_for(&core, 31).await;
+    read_folder_list(&core).await;
+    assert_eq!(core.empty_old_mail().await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
     let directory = tempfile::tempdir().unwrap();
