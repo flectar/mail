@@ -357,8 +357,9 @@ fn account_body(
 /// the protocol asks: a newer version's fields survive this device's
 /// rewrite instead of bouncing between versions. Every body this version
 /// writes holds all the fields it knows, null when empty, so a field
-/// missing from it is one this version doesn't know. Each device writes
-/// all of its own record.
+/// missing from it is one this version doesn't know. Only an account setting
+/// that the server's copy lacks too can be one that nobody has chosen yet (see
+/// [`leave_out_defaults`]). Each device writes all of its own record.
 fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
     if entry.collection == DEVICE || entry.collection != mirrored.collection || !readable(mirrored)
     {
@@ -372,6 +373,30 @@ fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
         )
     {
         carry_unknown(settings, theirs, PER_DEVICE_ACCOUNT_SETTINGS);
+        leave_out_defaults(settings, theirs);
+    }
+}
+
+/// Take out of an account's `settings` those that the server's copy lacks and
+/// that are still as they start: a device that updates would otherwise send
+/// them as if somebody had chosen them, over a choice made elsewhere that it
+/// hasn't heard of. One that is chosen goes up, and from then on the server's
+/// copy has it, so that going back to the default goes up as well.
+fn leave_out_defaults(settings: &mut Value, theirs: &Value) {
+    let (Some(settings), Some(theirs)) = (settings.as_object_mut(), theirs.as_object()) else {
+        return;
+    };
+    if settings.keys().all(|key| theirs.contains_key(key)) {
+        return;
+    }
+    // Read without the new ones, they come out as the defaults.
+    let known = settings
+        .iter()
+        .filter(|(key, _)| theirs.contains_key(*key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(defaults) = all_account_settings(&known) {
+        settings.retain(|key, value| theirs.contains_key(key) || defaults.get(key) != Some(value));
     }
 }
 
@@ -459,51 +484,6 @@ fn all_account_settings(stored: &Map<String, Value>) -> Option<Map<String, Value
     match serde_json::to_value(settings).ok()? {
         Value::Object(settings) => Some(settings),
         _ => None,
-    }
-}
-
-/// In a merge of two versions of an account, let what was chosen for a
-/// setting win over its default, whichever is newer, where the version both
-/// started from doesn't have the setting: a device that updates writes the
-/// default without anybody having chosen it.
-pub(super) fn choices_over_defaults(
-    base: Option<&Value>,
-    local: &Value,
-    remote: &Value,
-    merged: &mut Value,
-) {
-    let settings = |body: &Value| body.get("settings").and_then(Value::as_object).cloned();
-    let (Some(base), Some(local), Some(remote)) =
-        (base.and_then(settings), settings(local), settings(remote))
-    else {
-        return;
-    };
-    let new: Vec<&String> = local
-        .keys()
-        .filter(|key| !base.contains_key(*key) && remote.contains_key(*key))
-        .collect();
-    if new.is_empty() {
-        return;
-    }
-    // Read without the new ones, they come out as the defaults.
-    let known = local
-        .iter()
-        .filter(|(key, _)| base.contains_key(*key))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    let (Some(defaults), Some(merged)) = (
-        all_account_settings(&known),
-        merged.get_mut("settings").and_then(Value::as_object_mut),
-    ) else {
-        return;
-    };
-    for key in new {
-        let chosen = match defaults.get(key) {
-            Some(default) if *default == local[key] => &remote[key],
-            Some(default) if *default == remote[key] => &local[key],
-            _ => continue,
-        };
-        merged.insert(key.clone(), chosen.clone());
     }
 }
 
@@ -2642,46 +2622,67 @@ mod tests {
         assert_eq!(outbox[&id].content.entry(), Some(&waiting));
     }
 
-    /// One device chose, the other only updated. Neither had the other's
-    /// record before.
+    /// The group's record lacks a setting that is new to this device, too:
+    /// nobody has chosen, or this device hasn't heard of it yet.
     #[test]
-    fn a_choice_wins_over_the_default_of_a_device_that_updated() {
-        let conn = testutil::conn();
-        let (_, _, chosen) = updated_device(&conn);
-        let with = |archive_by: Option<&str>, archived: bool| {
-            let mut entry = chosen.clone();
-            let settings = entry.body["settings"].as_object_mut().unwrap();
-            settings.remove("archiveBy");
-            settings.remove("archivedByDate");
-            if let Some(archive_by) = archive_by {
-                settings.insert("archiveBy".into(), json!(archive_by));
-                settings.insert("archivedByDate".into(), json!(archived));
-            }
-            entry
-        };
-        let merged = |base: &Entry, local: &Entry, remote: &Entry, remote_newer: bool| {
-            super::super::merge::body(Some(&base.body), local, remote, remote_newer)
-        };
-        let (before, default) = (with(None, false), with(Some("oneFolder"), false));
-        for remote_newer in [false, true] {
-            assert_eq!(
-                merged(&before, &default, &chosen, remote_newer),
-                chosen.body
-            );
-            assert_eq!(
-                merged(&before, &chosen, &default, remote_newer),
-                chosen.body
-            );
+    fn an_account_setting_goes_up_once_somebody_chooses() {
+        use crate::archive_by_date::ArchiveBy;
+        let mut conn = testutil::conn();
+        let (local, id, chosen) = updated_device(&conn);
+        let mut before = chosen.clone();
+        let settings = before.body["settings"].as_object_mut().unwrap();
+        settings.remove("archiveBy");
+        settings.remove("archivedByDate");
+        mirror_row(&conn, &id, &before);
+        set_local_hash(&conn, &id, Some(body_hash(&before))).unwrap();
+
+        // An update alone sends nothing.
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        assert_eq!(goes_up(&conn, id), (0, None));
+
+        // With another change here, a choice made elsewhere still counts,
+        // whichever is newer.
+        let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let mut settings = config.settings;
+        settings.sender_name = Some("Ada".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        let ours = own_record(&conn, id, Some(&before));
+        assert_eq!(ours.body["settings"].get("archiveBy"), None);
+        let mut both = chosen.clone();
+        both.body["settings"]["senderName"] = json!("Ada");
+        for newer in [false, true] {
+            let merge = super::super::merge::body;
+            assert_eq!(merge(Some(&before.body), &ours, &chosen, newer), both.body);
+            assert_eq!(merge(Some(&before.body), &chosen, &ours, newer), both.body);
         }
 
-        // Of two choices the newer one counts, and once both devices know the
-        // setting, so does going back to the default.
-        let by_year = with(Some("year"), true);
-        assert_eq!(merged(&before, &chosen, &by_year, true), by_year.body);
-        assert_eq!(merged(&before, &chosen, &by_year, false), chosen.body);
-        let back = with(Some("oneFolder"), true);
-        assert_eq!(merged(&chosen, &back, &chosen, true), back.body);
-        assert_eq!(merged(&chosen, &back, &by_year, false), back.body);
+        settings.archive_by = ArchiveBy::Year;
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("year"))));
+    }
+
+    /// An account that this device keeps its own way, as the group's record
+    /// opens it with another sign-in.
+    #[test]
+    fn an_update_leaves_the_groups_record_of_an_account_kept_another_way() {
+        let mut conn = testutil::conn();
+        let (local, id, _) = updated_device(&conn);
+        let mut ours = own_record(&conn, id, None);
+        let mut theirs = ours.clone();
+        theirs.body["authKind"] = json!("oauth2");
+        for record in [&mut ours, &mut theirs] {
+            let settings = record.body["settings"].as_object_mut().unwrap();
+            settings.remove("archiveBy");
+            settings.remove("archivedByDate");
+        }
+        mirror_row(&conn, &id, &theirs);
+        // What the version before settled on.
+        set_local_hash(&conn, &id, Some(body_hash(&ours))).unwrap();
+
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        assert_eq!(goes_up(&conn, id), (0, None));
+        let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert_eq!(config.auth_kind, AuthKind::Password);
     }
 
     /// The shared accounts a JMAP account declined travel even when none is
