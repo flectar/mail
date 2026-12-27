@@ -2013,6 +2013,21 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
 }
 
+/// Deleted mail and spam can be in the folder itself and in one inside. It
+/// leaves both.
+#[tokio::test]
+async fn a_message_leaves_trash_and_the_folder_inside_together() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[3, 11, 5], &[11, 3]], &[&[12, 13]]]).await;
+    use_mailboxes(&core).await;
+    let (thread, ids) = &seeded[0];
+    move_out(&core, *thread, Some(3), 10).await;
+    assert_eq!(mailboxes_of(&core, ids).await, [vec![5, 10], vec![10]]);
+    let (thread, ids) = &seeded[1];
+    move_out(&core, *thread, Some(12), 10).await;
+    assert_eq!(mailboxes_of(&core, ids).await, [[10]]);
+}
+
 /// Each account has an Archive with folders for years of its own.
 #[tokio::test]
 async fn a_conversation_leaves_the_archive_of_a_second_account() {

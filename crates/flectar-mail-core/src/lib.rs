@@ -20161,6 +20161,8 @@ fn mailboxes_after_move(
 ) -> Result<Vec<i64>> {
     use roles::{INBOX, SPAM, TRASH};
 
+    let thrown_away = repo::folders::trash_and_spam(tx)?;
+
     let folder = repo::folders::get(tx, target)?;
     let archived = match &folder {
         Some(folder) => repo::folders::archived(tx, folder.account_id)?,
@@ -20177,7 +20179,8 @@ fn mailboxes_after_move(
     for (id, role) in repo::messages::filed_in(tx, message_id)? {
         let ruled_out = match (target_role.as_deref(), role.as_deref()) {
             // Mail thrown away is nowhere else (RFC 8621 section 4.6).
-            (Some(TRASH | SPAM), _) | (_, Some(TRASH | SPAM)) => true,
+            (Some(TRASH | SPAM), _) => true,
+            _ if thrown_away.contains(&id) => true,
             // Archiving gets mail out of the Inbox.
             (_, Some(INBOX)) => archived.contains(&target),
             (Some(INBOX), _) => archived.contains(&id),
