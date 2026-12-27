@@ -1127,18 +1127,7 @@ fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
 /// know, such as an edited one, from its `-- ` line. An original in the text stays, with the
 /// signature that a forwarded message has.
 fn without_signature(text: &str, signature: Option<&str>) -> String {
-    let known = signature.and_then(|block| {
-        let start = account_mail_preferences::managed_signature(text, block)?;
-        Some(start..start + block.len())
-    });
-    let range = known.or_else(|| {
-        let original = flectar_mail_core::signatures::insertion_point(text);
-        let forwards = text[original..].trim_start().starts_with("---------- ");
-        let own = if forwards { original } else { text.len() };
-        let start = text[..own].rfind("\n-- \n")?;
-        Some(start..if start < original { original } else { own })
-    });
-    match range {
+    match find::signature_in(text, signature) {
         Some(range) => [text[..range.start].trim_end(), &text[range.end..]].concat(),
         None => text.to_owned(),
     }
@@ -9721,6 +9710,17 @@ mod tests {
                 format!("Hi Pat{forwarded}"),
                 None,
                 format!("Hi Pat{forwarded}"),
+            ),
+            (
+                format!("Hi Pat{forwarded}{block}"),
+                Some(block),
+                format!("Hi Pat{forwarded}{block}"),
+            ),
+            // So is what is quoted below an answer that has one.
+            (
+                format!("Hi Pat{original}\n\nYes{block} R.{original}"),
+                None,
+                format!("Hi Pat{original}\n\nYes{original}"),
             ),
             ("Hi Pat\n\nAlex".into(), None, "Hi Pat\n\nAlex".into()),
         ] {
