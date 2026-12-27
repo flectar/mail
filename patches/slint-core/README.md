@@ -118,12 +118,18 @@ pixels, as with a mouse, and a finger often misses that.
 Slint also counts by when the application gets to a press. A slow phone gets to
 quick clicks late, so three of them could count as one (Mail #1544).
 
+A double click in Slint 1.19 goes by the place of the cursor, which is between
+two characters. Where two words touch, as in Chinese and Japanese, the left half
+of one took the word before it. Between two words it took both of them. In a
+password it took a part, which tells where that has a space or a sign.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
 `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
-the eleventh, the twelfth, the sixteenth, the eighteenth, the twenty-second and
-the thirty-fifth bring Slint's own changes, the others are ours.
+the eleventh, the twelfth, the sixteenth, the eighteenth, the twenty-second, the
+thirty-fifth and the thirty-seventh bring Slint's own changes, the others are
+ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -410,6 +416,18 @@ mouse is from [Slint #15678](https://github.com/slint-ui/slint/pull/15678),
 which Slint 1.20 has, without its part for wheels. An application that counts
 the taps on a text it draws itself can ask for the time of the last press.
 
+`0038-the-word-under-the-pointer.patch` goes by the character that was hit. This
+is [Slint #15497](https://github.com/slint-ui/slint/pull/15497), which Slint
+1.20 has, without its test cases and without its part for renderers that lay out
+no text of their own. The rest is ours. Spaces or a sign between two words are
+selected by themselves, as in the text fields of macOS and GTK, and a finger,
+which isn't as exact, takes the word beside them. Behind the end of a line that
+wraps this is the last one in it, as in Android's own fields. A password is one
+word, as in the fields of phones and computers. On Windows Slint 1.20 also takes
+the spaces after a word
+([Slint #15512](https://github.com/slint-ui/slint/pull/15512)), which isn't
+here.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -425,8 +443,8 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch, and of the thirty-fifth all but how far
-apart two taps may be. The thirteenth and the fourteenth only
+eighteenth and the twenty-second patch, and of the thirty-fifth and the
+thirty-seventh all but our own rules. The thirteenth and the fourteenth only
 save memory and time, and don't have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
@@ -443,8 +461,9 @@ with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
-an emoji, takes a finger's second tap beside the first and counts clicks by when
-they were made, remove the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
-its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
-three lockfiles and `packaging/flatpak/cargo-sources.json`.
+an emoji, takes a finger's second tap beside the first, counts clicks by when
+they were made and selects what is between two words by itself, remove the
+vendored crate, this directory, the three manifest patches, the root workspace
+exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

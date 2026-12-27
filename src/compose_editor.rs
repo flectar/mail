@@ -890,7 +890,14 @@ impl CosmicComposeEditor {
             let paragraph = buffer.lines.get(cursor.line).map_or("", BufferLine::text);
             match by {
                 SelectBy::Characters => cursor.index..cursor.index,
-                SelectBy::Words => word_at(paragraph, cursor.index, cursor.affinity, touch),
+                SelectBy::Words => {
+                    let row = |affinity| {
+                        paragraphs::caret_row(buffer, Cursor { affinity, ..cursor })
+                            .map(|(_, run)| run.line_top)
+                    };
+                    let wraps = touch && row(Affinity::Before) != row(Affinity::After);
+                    word_at(paragraph, cursor.index, cursor.affinity, touch, wraps)
+                }
                 SelectBy::Paragraphs => 0..paragraph.len(),
             }
         });
@@ -1693,16 +1700,38 @@ fn place(cursor: Cursor) -> (usize, usize) {
 /// What a double click takes at `offset`: the word, the spaces or the mark that was pressed, by the
 /// word boundaries of Unicode (UAX #29). Where two of them meet, `affinity` tells which one it was.
 /// A finger isn't as exact as a mouse, so with `touch` a word that `offset` is at an end of comes
-/// before the spaces or the mark beside it.
-fn word_at(paragraph: &str, offset: usize, affinity: Affinity, touch: bool) -> Range<usize> {
-    let mut segments = paragraph
-        .split_word_bound_indices()
-        .map(|(start, segment)| start..start + segment.len())
-        .filter(|segment| (segment.start..=segment.end).contains(&offset));
-    let (pressed, beside) = match (segments.next(), segments.next()) {
-        (Some(before), Some(after)) if affinity.after() => (after, Some(before)),
-        (Some(pressed), beside) => (pressed, beside),
-        (None, _) => return offset..offset,
+/// before the spaces or the mark beside it. Where a line `wraps`, what is on the other side is in
+/// the next line or in the one before, so the word is on the far side of the spaces or the mark.
+fn word_at(
+    paragraph: &str,
+    offset: usize,
+    affinity: Affinity,
+    touch: bool,
+    wraps: bool,
+) -> Range<usize> {
+    let segments = || {
+        paragraph
+            .split_word_bound_indices()
+            .map(|(start, segment)| start..start + segment.len())
+    };
+    let before = |place| segments().find(|segment| segment.start < place && place <= segment.end);
+    let after = |place| segments().find(|segment| segment.contains(&place));
+    let (pressed, beside) = match (affinity.after(), wraps) {
+        (true, false) => (after(offset), before(offset)),
+        (false, false) => (before(offset), after(offset)),
+        (true, true) => {
+            let pressed = after(offset);
+            let beside = pressed.as_ref().and_then(|pressed| after(pressed.end));
+            (pressed, beside)
+        }
+        (false, true) => {
+            let pressed = before(offset);
+            let beside = pressed.as_ref().and_then(|pressed| before(pressed.start));
+            (pressed, beside)
+        }
+    };
+    let Some(pressed) = pressed.or_else(|| beside.clone()) else {
+        return offset..offset;
     };
     let is_word =
         |segment: &Range<usize>| paragraph[segment.clone()].contains(char::is_alphanumeric);
@@ -2458,6 +2487,10 @@ mod tests {
                     })
                     .expect("the letter in the layout")
             });
+            self.point_at(kind, x, y)
+        }
+
+        fn point_at(&mut self, kind: &str, x: f32, y: f32) -> (i32, i32) {
             // The clicks follow each other at once, however busy the machine is.
             if let Some((last, ..)) = &mut self.editor.last_pointer_down {
                 *last = Instant::now();
@@ -2608,6 +2641,35 @@ mod tests {
             text.point("down", offset, along);
             let taken = text.point("down", offset, along);
             assert_eq!(taken, expected, "{along} of byte {offset} of {content:?}");
+        }
+    }
+
+    /// Behind the end of a row, the next word is in the row below.
+    #[test]
+    fn a_double_tap_behind_a_row_takes_its_last_word() {
+        for part in ["Roadmap ", "well-known-", "世界"] {
+            let content = part.repeat(200 / part.len());
+            let mut text = PressedText::with(&content);
+            text.touch = true;
+            text.point("down", 0, 0.2);
+            let rows = text.editor.editor.with_buffer(|buffer| {
+                let rows = buffer.layout_runs().map(|run| {
+                    let start = run.glyphs.first().unwrap().start;
+                    (run.line_top + run.line_height / 2.0, start)
+                });
+                rows.collect::<Vec<_>>()
+            });
+            assert!(rows.len() > 2, "{part:?} wraps");
+            for pair in rows.windows(2) {
+                let ((y, start), (_, next)) = (pair[0], pair[1]);
+                text.point_at("down", 319.0, y);
+                let (from, to) = text.point_at("down", 319.0, y);
+                let about = format!("{from}..{to} of {part:?} in the row from {start} to {next}");
+                assert!((start..next).contains(&(from as usize)), "{about}");
+                assert!(from < to && to as usize <= next, "{about}");
+                let taken = &content[from as usize..to as usize];
+                assert!(taken.contains(char::is_alphanumeric), "{about}: {taken:?}");
+            }
         }
     }
 
@@ -2817,7 +2879,7 @@ mod tests {
             let offset = text.find('|').unwrap();
             let text = text.replace('|', "");
             for (affinity, expected) in [(Affinity::Before, before), (Affinity::After, after)] {
-                let found = &text[word_at(&text, offset, affinity, false)];
+                let found = &text[word_at(&text, offset, affinity, false, false)];
                 assert_eq!(found, expected, "{text:?} at {offset}, {affinity:?}");
             }
         }

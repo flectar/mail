@@ -528,6 +528,15 @@ impl Layout {
         )
     }
 
+    /// Whether a line wraps at `byte_offset`, which is the end of one line then and the start of
+    /// the next.
+    pub(super) fn wraps_at(&self, byte_offset: usize) -> bool {
+        let line = |side| {
+            self.cursor_rect_for_byte_offset(byte_offset, side, PhysicalLength::zero()).origin.y
+        };
+        line(TextCursorAffinity::PreviousCharacter) != line(TextCursorAffinity::NextCharacter)
+    }
+
     /// Decides where `line`, the last line drawn, is cut and where its ellipsis goes.
     /// Returns `None` when the line is drawn whole.
     pub(super) fn line_elision(

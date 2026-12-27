@@ -642,6 +642,26 @@ impl StyledTextItem {
         self.anchor_position_byte_offset.set(self.cursor_position_byte_offset());
     }
 
+    /// Selects whole `unit`s, from the one at the anchor to the one under the pointer.
+    #[cfg(feature = "shared-parley")]
+    fn select_to_pointer(
+        self: Pin<&Self>,
+        (offset, affinity): (usize, TextCursorAffinity),
+        unit: SelectionUnit,
+    ) {
+        let styled = self.text();
+        let clamp = |offset| crate::styled_text::clamp_byte_offset(&styled, offset);
+        let anchor = clamp(self.anchor_position_byte_offset());
+        let cursor = clamp(self.cursor_position_byte_offset());
+        let (anchor, focus) = selection_by_unit(
+            &styled,
+            (anchor, word_affinity_at_anchor(anchor, cursor, affinity)),
+            (clamp(offset as i32), affinity),
+            unit,
+        );
+        self.set_selection_offsets(anchor as i32, focus as i32);
+    }
+
     /// Pressing and dragging selects; a double click selects a word, a triple click a paragraph.
     /// `None` for the events the selection doesn't handle, a click without a drag among them:
     /// `input_event` then follows a link under it, as without `selectable`.
@@ -650,23 +670,29 @@ impl StyledTextItem {
         self: Pin<&Self>,
         event: &MouseEvent,
         find_link: &dyn Fn(&LogicalPoint) -> Option<std::string::String>,
-        offset_at: &dyn Fn(&LogicalPoint) -> Option<usize>,
+        offset_at: &dyn Fn(&LogicalPoint) -> Option<(usize, TextCursorAffinity, bool)>,
         cursor: &mut super::MouseCursorInner,
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> Option<InputEventResult> {
-        let set = |anchor: usize, focus: usize| {
-            self.anchor_position_byte_offset.set(anchor as i32);
-            self.cursor_position_byte_offset.set(focus as i32);
+        let place_at = |position: &LogicalPoint, unit| {
+            let (offset, affinity, wraps) = offset_at(position)?;
+            let styled = self.text();
+            let finds_word = event.is_from_touch() && matches!(unit, SelectionUnit::Word);
+            let paragraph = finds_word.then(|| crate::styled_text::paragraph_at(&styled, offset));
+            let Some((paragraph, range)) = paragraph.flatten() else {
+                return Some((offset, affinity));
+            };
+            let place = (offset - range.start, affinity);
+            let (offset, affinity) = place_of_finger(&paragraph.text, place, wraps);
+            Some((range.start + offset, affinity))
         };
         match event {
             MouseEvent::Pressed {
                 position, button: PointerEventButton::Left, click_count, ..
             } => {
-                let offset = offset_at(position)?;
-                let styled = self.text();
-                let offset = crate::styled_text::clamp_byte_offset(&styled, offset as i32);
                 let unit = SelectionUnit::for_click_count(*click_count);
+                let hit = place_at(position, unit)?;
                 self.mouse_selection.set(Some(unit).into());
                 *cursor = selectable_text_cursor(find_link(position).is_some());
                 // As in a `TextInput`, the press takes the focus, which clears the selection
@@ -676,16 +702,10 @@ impl StyledTextItem {
                     true,
                     FocusReason::PointerClick,
                 );
-                let anchor = if window_adapter.window().0.context().modifiers().get().shift() {
-                    crate::styled_text::clamp_byte_offset(
-                        &styled,
-                        self.anchor_position_byte_offset(),
-                    )
-                } else {
-                    offset
-                };
-                let (anchor, focus) = selection_by_unit(&styled, anchor, offset, unit);
-                set(anchor, focus);
+                if !window_adapter.window().0.context().modifiers().get().shift() {
+                    self.set_selection_offsets(hit.0 as i32, hit.0 as i32);
+                }
+                self.select_to_pointer(hit, unit);
                 Some(InputEventResult::GrabMouse)
             }
             MouseEvent::Moved { position, .. } => {
@@ -694,15 +714,8 @@ impl StyledTextItem {
                     return Some(InputEventResult::EventAccepted);
                 };
                 *cursor = selectable_text_cursor(false);
-                if let Some(offset) = offset_at(position) {
-                    let styled = self.text();
-                    let offset = crate::styled_text::clamp_byte_offset(&styled, offset as i32);
-                    let anchor = crate::styled_text::clamp_byte_offset(
-                        &styled,
-                        self.anchor_position_byte_offset(),
-                    );
-                    let (anchor, focus) = selection_by_unit(&styled, anchor, offset, unit);
-                    set(anchor, focus);
+                if let Some(hit) = place_at(position, unit) {
+                    self.select_to_pointer(hit, unit);
                 }
                 Some(InputEventResult::GrabMouse)
             }
@@ -760,29 +773,24 @@ fn ordered_raw_offsets(
 #[cfg(feature = "shared-parley")]
 fn selection_by_unit(
     styled: &crate::styled_text::StyledText,
-    anchor: usize,
-    focus: usize,
+    (anchor, anchor_affinity): (usize, TextCursorAffinity),
+    (focus, focus_affinity): (usize, TextCursorAffinity),
     unit: SelectionUnit,
 ) -> (usize, usize) {
-    let unit_at = |offset: usize| -> core::ops::Range<usize> {
+    let unit_at = |offset: usize, affinity: TextCursorAffinity| -> core::ops::Range<usize> {
         let Some((paragraph, range)) = crate::styled_text::paragraph_at(styled, offset) else {
             return offset..offset;
         };
         match unit {
             SelectionUnit::Character => offset..offset,
             SelectionUnit::Word => {
-                let word = word_at(&paragraph.text, offset - range.start);
+                let word = word_at(&paragraph.text, offset - range.start, affinity);
                 range.start + word.start..range.start + word.end
             }
             SelectionUnit::Paragraph => range,
         }
     };
-    let (anchor_unit, focus_unit) = (unit_at(anchor), unit_at(focus));
-    if anchor <= focus {
-        (anchor_unit.start, focus_unit.end)
-    } else {
-        (anchor_unit.end, focus_unit.start)
-    }
+    join_units((anchor, unit_at(anchor, anchor_affinity)), (focus, unit_at(focus, focus_affinity)))
 }
 
 /// The implementation of the `Text` element
@@ -1278,28 +1286,26 @@ impl Item for TextInput {
                 let (clicked_offset, clicked_affinity) =
                     self.byte_offset_for_position(*position, window_adapter, self_rc);
                 let clicked_offset = clicked_offset as i32;
-                self.as_ref().pressed.set((click_count % 3) + 1);
+
+                let pressed = (click_count % 3) + 1;
+                self.as_ref().pressed.set(pressed);
 
                 if !window_adapter.window().0.context().modifiers().get().shift() {
                     self.as_ref().anchor_position_byte_offset.set(clicked_offset);
+                    self.as_ref().cursor_position_byte_offset.set(clicked_offset);
                 }
 
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 self.ensure_focus_and_ime(window_adapter, self_rc);
 
-                match click_count % 3 {
-                    0 => self.set_cursor_position_with_affinity(
-                        clicked_offset,
-                        clicked_affinity,
-                        true,
-                        TextChangeNotify::TriggerCallbacks,
-                        window_adapter,
-                        self_rc,
-                    ),
-                    1 => self.select_word(window_adapter, self_rc),
-                    2 => self.select_paragraph(window_adapter, self_rc),
-                    _ => unreachable!(),
-                };
+                self.select_to_pointer(
+                    pressed,
+                    clicked_offset,
+                    clicked_affinity,
+                    event.is_from_touch(),
+                    window_adapter,
+                    self_rc,
+                );
                 self.tell_press(window_adapter);
 
                 return InputEventResult::GrabMouse;
@@ -1350,30 +1356,21 @@ impl Item for TextInput {
                 if pressed > 0 {
                     let (clicked_offset, clicked_affinity) =
                         self.byte_offset_for_position(*position, window_adapter, self_rc);
+                    let clicked_offset = clicked_offset as i32;
                     // Like Android's native text fields, dragging a finger after a single tap moves
                     // the cursor instead of selecting.
                     #[cfg(target_os = "android")]
                     if pressed == 1 && event.is_from_touch() {
-                        self.as_ref().anchor_position_byte_offset.set(clicked_offset as i32);
+                        self.as_ref().anchor_position_byte_offset.set(clicked_offset);
                     }
-                    self.set_cursor_position_with_affinity(
-                        clicked_offset as i32,
+                    self.select_to_pointer(
+                        pressed,
+                        clicked_offset,
                         clicked_affinity,
-                        true,
-                        if (pressed - 1).is_multiple_of(3) {
-                            TextChangeNotify::TriggerCallbacks
-                        } else {
-                            TextChangeNotify::SkipCallbacks
-                        },
+                        event.is_from_touch(),
                         window_adapter,
                         self_rc,
                     );
-                    match (pressed - 1) % 3 {
-                        0 => (),
-                        1 => self.select_word(window_adapter, self_rc),
-                        2 => self.select_paragraph(window_adapter, self_rc),
-                        _ => unreachable!(),
-                    }
                     return InputEventResult::GrabMouse;
                 }
             }
@@ -1782,8 +1779,8 @@ impl core::convert::TryFrom<char> for TextCursorDirection {
     }
 }
 
-/// Which visual position a cursor byte offset means when it sits at a soft line break: the same
-/// offset is both the end of the wrapped line and the start of the following one.
+/// Which side of a cursor byte offset is meant. At a soft line break, it tells the visual position:
+/// the same offset is both the end of the wrapped line and the start of the following one.
 #[repr(u8)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum TextCursorAffinity {
@@ -2443,10 +2440,65 @@ impl TextInput {
         self.as_ref().anchor_position_byte_offset.set(self.as_ref().cursor_position_byte_offset());
     }
 
-    pub fn select_word(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
+    /// Moves the cursor to the position under the pointer,
+    /// selecting by words when `pressed` is 2, and by paragraphs when it is 3.
+    fn select_to_pointer(
+        self: Pin<&Self>,
+        pressed: u8,
+        offset: i32,
+        affinity: TextCursorAffinity,
+        is_finger: bool,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) {
+        match pressed {
+            2 => self.select_word(offset, affinity, is_finger, window_adapter, self_rc),
+            3 => self.select_paragraph(offset, window_adapter, self_rc),
+            _ => self.set_cursor_position_with_affinity(
+                offset,
+                affinity,
+                true,
+                TextChangeNotify::TriggerCallbacks,
+                window_adapter,
+                self_rc,
+            ),
+        }
+    }
+
+    /// Selects whole words, from the one at the anchor to the one at `cursor`.
+    /// `cursor_affinity` tells which side of `cursor` was hit. A password is all one word, as in
+    /// the fields of phones and computers, so nobody learns where it has a space or a sign.
+    fn select_word(
+        self: Pin<&Self>,
+        cursor: i32,
+        cursor_affinity: TextCursorAffinity,
+        is_finger: bool,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) {
         let text = self.text();
-        let (new_a, new_c) =
-            word_selection(&text, self.anchor_position(&text), self.cursor_position(&text));
+        let hit = (safe_byte_offset(cursor, &text), cursor_affinity);
+        let cursor = match is_finger {
+            true => {
+                let line =
+                    |side| self.cursor_rect_for_byte_offset(hit.0, side, window_adapter, self_rc);
+                let wraps = line(TextCursorAffinity::PreviousCharacter).origin.y
+                    != line(TextCursorAffinity::NextCharacter).origin.y;
+                place_of_finger(&text, hit, wraps)
+            }
+            false => hit,
+        };
+        let anchor = self.anchor_position(&text);
+        // Where the pointer has only just come down, the word is the same on both ends.
+        let anchor = if anchor == hit.0 && anchor == self.cursor_position(&text) {
+            cursor
+        } else {
+            (anchor, word_affinity_at_anchor(anchor, self.cursor_position(&text), cursor.1))
+        };
+        let (new_a, new_c) = match self.is_password() {
+            true => (0, text.len()),
+            false => word_selection(&text, anchor, cursor),
+        };
         self.as_ref().anchor_position_byte_offset.set(new_a as i32);
         self.set_cursor_position(
             new_c as i32,
@@ -2478,17 +2530,25 @@ impl TextInput {
             // Drag by words, as after a double click.
             self.pressed.set(2);
         }
-        self.select_word(window_adapter, self_rc);
+        self.select_word(
+            self.cursor_position_byte_offset(),
+            self.cursor_affinity.get(),
+            true,
+            window_adapter,
+            self_rc,
+        );
     }
 
+    /// Selects whole paragraphs, from the one at the anchor to the one at `cursor`.
     fn select_paragraph(
         self: Pin<&Self>,
+        cursor: i32,
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) {
         let text = self.text();
-        let (new_a, new_c) =
-            paragraph_selection(&text, self.anchor_position(&text), self.cursor_position(&text));
+        let cursor = safe_byte_offset(cursor, &text);
+        let (new_a, new_c) = paragraph_selection(&text, self.anchor_position(&text), cursor);
         self.as_ref().anchor_position_byte_offset.set(new_a as i32);
         self.set_cursor_position(
             new_c as i32,
@@ -2656,10 +2716,22 @@ impl TextInput {
         )
     }
 
+    /// Where the input method has the cursor in what is being composed, in bytes from its start. An
+    /// application that draws the text itself can show it there.
+    pub fn cursor_in_preedit(self: Pin<&Self>) -> Option<usize> {
+        let selection = self.preedit_selection().as_option()?;
+        (!self.preedit_text().is_empty()).then(|| selection.end.max(0) as usize)
+    }
+
     /// Says what shows in place of this input's own text, whose letters are elsewhere. The input
     /// method hears where the cursor and the selection show, and Android's handles hang there.
     pub fn set_drawn_text(self: Pin<&Self>, text: Rc<dyn DrawnText>) {
         self.drawn_text.replace(Some(text));
+    }
+
+    /// Whether the letters show somewhere else than in this input, see [`Self::set_drawn_text`].
+    pub fn is_drawn_elsewhere(self: Pin<&Self>) -> bool {
+        self.drawn_text.borrow().is_some()
     }
 
     /// The rectangles of the cursor and of the other end of the selection, where they show.
@@ -3017,25 +3089,81 @@ fn next_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
         .map_or(text.len(), |(offset, slice)| offset + slice.len())
 }
 
-/// The word at `offset`: the first one ending at or after it when that one has begun,
-/// else the stretch from the word before to the word after.
-/// Words that touch, as in a CJK run, each get their own range.
-fn word_at(text: &str, offset: usize) -> core::ops::Range<usize> {
-    let mut words = text.unicode_word_indices().map(|(start, word)| start..start + word.len());
-    match words.find(|word| word.end >= offset) {
-        Some(word) if word.start <= offset => word,
-        _ => prev_word_boundary(text, offset)..next_word_boundary(text, offset),
+/// The word with the character on the side of `offset` that `affinity` tells. Spaces or a sign
+/// between two words are selected by themselves, as in the text fields of macOS and GTK.
+fn word_at(text: &str, offset: usize, affinity: TextCursorAffinity) -> core::ops::Range<usize> {
+    let line_start = prev_paragraph_boundary(text, offset);
+    let line = &text[line_start..next_paragraph_boundary(text, offset)];
+    let at = offset - line_start;
+    let is_before =
+        at == line.len() || (affinity == TextCursorAffinity::PreviousCharacter && at > 0);
+    line.split_word_bound_indices()
+        .map(|(start, word)| start..start + word.len())
+        .find(|word| match is_before {
+            true => word.start < at && at <= word.end,
+            false => word.contains(&at),
+        })
+        .map_or(offset..offset, |word| line_start + word.start..line_start + word.end)
+}
+
+/// The place that a finger means, which isn't as exact as a mouse: a word on either side of
+/// `offset`, rather than the space or the sign that was hit. Where a line `wraps`, what is on the
+/// other side is in the next line or in the one before, so the word is on the far side of the
+/// space or the sign.
+fn place_of_finger(
+    text: &str,
+    (offset, affinity): (usize, TextCursorAffinity),
+    wraps: bool,
+) -> (usize, TextCursorAffinity) {
+    use TextCursorAffinity::{NextCharacter, PreviousCharacter};
+    let is_word =
+        |(offset, side)| text[word_at(text, offset, side)].contains(char::is_alphanumeric);
+    let hit = word_at(text, offset, affinity);
+    let beside = match (affinity, wraps) {
+        (NextCharacter, false) => (offset, PreviousCharacter),
+        (PreviousCharacter, false) => (offset, NextCharacter),
+        (NextCharacter, true) => (hit.end, NextCharacter),
+        (PreviousCharacter, true) => (hit.start, PreviousCharacter),
+    };
+    if !is_word((offset, affinity)) && is_word(beside) { beside } else { (offset, affinity) }
+}
+
+/// The side of `anchor` that its word lies on in a selection made of whole words,
+/// or `pointer` when nothing is selected.
+fn word_affinity_at_anchor(
+    anchor: usize,
+    cursor: usize,
+    pointer: TextCursorAffinity,
+) -> TextCursorAffinity {
+    match anchor.cmp(&cursor) {
+        core::cmp::Ordering::Less => TextCursorAffinity::NextCharacter,
+        core::cmp::Ordering::Equal => pointer,
+        core::cmp::Ordering::Greater => TextCursorAffinity::PreviousCharacter,
+    }
+}
+
+/// The selection that covers the unit at `anchor` and the one at `cursor`, either way round.
+fn join_units(
+    (anchor, anchor_unit): (usize, core::ops::Range<usize>),
+    (cursor, cursor_unit): (usize, core::ops::Range<usize>),
+) -> (usize, usize) {
+    if (anchor, anchor_unit.start) <= (cursor, cursor_unit.start) {
+        (anchor_unit.start, cursor_unit.end)
+    } else {
+        (anchor_unit.end, cursor_unit.start)
     }
 }
 
 /// `anchor..cursor`, either way round, widened to whole words.
-fn word_selection(text: &str, anchor: usize, cursor: usize) -> (usize, usize) {
-    let (anchor_word, cursor_word) = (word_at(text, anchor), word_at(text, cursor));
-    if anchor <= cursor {
-        (anchor_word.start, cursor_word.end)
-    } else {
-        (anchor_word.end, cursor_word.start)
-    }
+fn word_selection(
+    text: &str,
+    (anchor, anchor_affinity): (usize, TextCursorAffinity),
+    (cursor, cursor_affinity): (usize, TextCursorAffinity),
+) -> (usize, usize) {
+    join_units(
+        (anchor, word_at(text, anchor, anchor_affinity)),
+        (cursor, word_at(text, cursor, cursor_affinity)),
+    )
 }
 
 /// `anchor..cursor`, either way round, widened to whole paragraphs.
@@ -3065,25 +3193,90 @@ pub fn text_item_font_metrics(
 
 #[cfg(test)]
 mod selection_tests {
+    use super::TextCursorAffinity::{NextCharacter, PreviousCharacter};
     use super::*;
 
     #[test]
     fn words_that_touch_each_get_their_own_selection() {
         // Each ideograph is a word; `prev`/`next` boundaries alone would meet at 3.
-        assert_eq!(word_selection("日本語", 3, 3), (0, 3));
-        assert_eq!(word_selection("日本語", 6, 6), (3, 6));
-        assert_eq!(word_selection("日本語", 0, 6), (0, 6));
-        assert_eq!(word_selection("日本語", 6, 0), (6, 0));
+        let select = |anchor, cursor| word_selection("日本語", anchor, cursor);
+        assert_eq!(select((3, PreviousCharacter), (3, PreviousCharacter)), (0, 3));
+        assert_eq!(select((3, NextCharacter), (3, NextCharacter)), (3, 6));
+        assert_eq!(select((6, PreviousCharacter), (6, PreviousCharacter)), (3, 6));
+        assert_eq!(select((9, NextCharacter), (9, NextCharacter)), (6, 9));
+        assert_eq!(select((0, NextCharacter), (6, PreviousCharacter)), (0, 6));
+        assert_eq!(select((6, PreviousCharacter), (0, NextCharacter)), (6, 0));
+        // Dragging back over the anchor keeps the word the drag started on.
+        assert_eq!(select((3, NextCharacter), (0, NextCharacter)), (6, 0));
+        assert_eq!(select((3, NextCharacter), (3, PreviousCharacter)), (6, 0));
+        assert_eq!(select((6, PreviousCharacter), (6, NextCharacter)), (3, 9));
     }
 
     #[test]
-    fn word_selection_keeps_the_text_input_semantics() {
-        assert_eq!(word_selection("foo bar", 1, 1), (0, 3));
-        assert_eq!(word_selection("foo bar", 3, 3), (0, 3));
-        assert_eq!(word_selection("foo bar", 4, 4), (4, 7));
-        assert_eq!(word_selection("foo   bar", 5, 5), (0, 9));
-        assert_eq!(word_selection("foo ", 4, 4), (0, 4));
-        assert_eq!(word_selection("foo bar", 6, 1), (7, 0));
+    fn a_double_click_takes_what_is_under_the_pointer() {
+        let word = |text: &str, offset, affinity| text[word_at(text, offset, affinity)].to_owned();
+        for (text, offset, before, after) in [
+            ("foo bar", 1, "foo", "foo"),
+            ("foo bar", 3, "foo", " "),
+            ("foo bar", 4, " ", "bar"),
+            ("foo   bar", 5, "   ", "   "),
+            ("foo, bar", 4, ",", " "),
+            ("foo 👋 bar", 4, " ", "👋"),
+            ("don't", 3, "don't", "don't"),
+            // At the ends of a line, what is in it.
+            ("foo bar", 0, "foo", "foo"),
+            ("foo bar", 7, "bar", "bar"),
+            ("foo \nbar", 4, " ", " "),
+            ("foo\nbar", 4, "bar", "bar"),
+            ("foo\n\nbar", 4, "", ""),
+            ("", 0, "", ""),
+        ] {
+            assert_eq!(word(text, offset, PreviousCharacter), before, "{text:?} before {offset}");
+            assert_eq!(word(text, offset, NextCharacter), after, "{text:?} after {offset}");
+        }
+        assert_eq!(word_selection("foo bar", (6, PreviousCharacter), (1, NextCharacter)), (7, 0));
+        // Spaces that were hit first stay selected on their own as well.
+        assert_eq!(word_selection("foo   bar", (3, NextCharacter), (7, NextCharacter)), (3, 9));
+    }
+
+    #[test]
+    fn a_finger_beside_a_word_takes_that() {
+        for affinity in [NextCharacter, PreviousCharacter] {
+            let word = |text: &str, offset| {
+                let (offset, affinity) = place_of_finger(text, (offset, affinity), false);
+                text[word_at(text, offset, affinity)].to_owned()
+            };
+            assert_eq!(word("foo bar", 3), "foo");
+            assert_eq!(word("foo bar", 4), "bar");
+            assert_eq!(word("foo, bar", 3), "foo");
+            assert_eq!(word("foo   bar", 5), "   ");
+            assert_eq!(word("foo, bar", 4), if affinity == NextCharacter { " " } else { "," });
+        }
+        for place in [(3, NextCharacter), (3, PreviousCharacter)] {
+            assert_eq!(place_of_finger("日本語", place, false), place);
+        }
+    }
+
+    #[test]
+    fn a_finger_at_the_end_of_a_line_stays_in_it() {
+        // Each text wraps at the offset: first the end of the one line, then the start of the next.
+        for (text, offset, before, after) in [
+            ("foo bar baz", 8, "bar", "baz"),
+            ("foo bar  baz", 9, "bar", "baz"),
+            ("well-known", 5, "well", "known"),
+            ("say (now", 4, "say", "now"),
+            ("日本語", 3, "日", "本"),
+            // There is no word beside these.
+            ("foo, bar", 5, " ", "bar"),
+            ("foo - (bar", 4, "foo", "-"),
+        ] {
+            let word = |affinity| {
+                let (offset, affinity) = place_of_finger(text, (offset, affinity), true);
+                text[word_at(text, offset, affinity)].to_owned()
+            };
+            assert_eq!(word(PreviousCharacter), before, "{text:?} before {offset}");
+            assert_eq!(word(NextCharacter), after, "{text:?} after {offset}");
+        }
     }
 
     #[test]
