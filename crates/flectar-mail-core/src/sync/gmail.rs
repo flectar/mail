@@ -39,6 +39,8 @@ mod changes;
 mod filing;
 mod history;
 mod idle;
+#[cfg(test)]
+mod pass_tests;
 mod prefetch;
 #[cfg(test)]
 mod stand_in;
@@ -481,11 +483,11 @@ impl GmailApi {
     }
 
     /// How many unread messages carry a label: only labels.get counts them.
-    async fn unread_in_label(&self, label_id: &str) -> Result<i64> {
+    async fn unread_in_label(&self, base: &str, label_id: &str) -> Result<i64> {
         let label = self
             .get_json(
                 &format!(
-                    "{GMAIL_API}/labels/{}?fields=messagesUnread",
+                    "{base}/labels/{}?fields=messagesUnread",
                     urlencode(label_id)
                 ),
                 cost::LABELS_GET,
@@ -497,9 +499,9 @@ impl GmailApi {
             .unwrap_or(0))
     }
 
-    async fn sender_identities(&self) -> Result<Vec<crate::models::SenderIdentity>> {
+    async fn sender_identities(&self, base: &str) -> Result<Vec<crate::models::SenderIdentity>> {
         let value = self
-            .get_json(&format!("{GMAIL_API}/settings/sendAs"), cost::SEND_AS_LIST)
+            .get_json(&format!("{base}/settings/sendAs"), cost::SEND_AS_LIST)
             .await?;
         crate::sender_identities::parse_gmail_identities_value(&self.account, value)
     }
@@ -2178,15 +2180,39 @@ impl Filters {
     }
 }
 
+/// Reads the addresses the account can send from and its automatic replies,
+/// both at once, from the mailbox API at `base`.
+async fn sync_settings(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    base: &str,
+) -> Result<()> {
+    let (senders, reply) = tokio::join!(
+        sync_sender_identities(ctx, config, api, base),
+        sync_auto_reply(ctx, config, api, base),
+    );
+    // Replies set in webmail show too. Reading them never fails a sync.
+    if let Err(error) = reply {
+        tracing::warn!(account_id = config.id, %error, "Gmail automatic replies failed");
+    }
+    senders
+}
+
 /// Reads the account's automatic replies back, so that replies set in
 /// webmail show in the app too.
-async fn sync_auto_reply(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> Result<()> {
+async fn sync_auto_reply(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    base: &str,
+) -> Result<()> {
     let account_id = config.id;
     let saved_at = ctx
         .db
         .read(move |conn| repo::auto_replies::saved_at(conn, account_id))
         .await?;
-    let reply = read_vacation(api, GMAIL_API).await?;
+    let reply = read_vacation(api, base).await?;
     let changed = ctx
         .db
         .write(move |conn| {
@@ -2204,8 +2230,9 @@ async fn sync_sender_identities(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
+    base: &str,
 ) -> Result<()> {
-    let identities = api.sender_identities().await?;
+    let identities = api.sender_identities(base).await?;
     let account_id = config.id;
     ctx.db
         .write(move |conn| {
@@ -3239,6 +3266,7 @@ async fn remove_unlisted(
                         live_since,
                         &state,
                         now_ms(),
+                        None,
                     )
                     .await?;
                     match reached {
@@ -4260,7 +4288,8 @@ enum Reached {
 /// `live_since` is the receipt time from which new mail counts as arriving
 /// live (see [`crate::sync::ingest::live_since`]); only that notifies. The
 /// mailbox API and the batch endpoint are at `endpoints`. `started` is from
-/// before the pass read the account's settings.
+/// before the pass read the account's settings. `asked` is the history when
+/// the pass asked for it already.
 #[allow(clippy::too_many_arguments)]
 async fn sync_once(
     ctx: &SyncCtx,
@@ -4271,6 +4300,7 @@ async fn sync_once(
     mail_history: MailHistory,
     live_since: i64,
     started: i64,
+    asked: Option<AskedHistory>,
 ) -> Result<Reached> {
     let account_id = config.id;
     let (base, _) = endpoints;
@@ -4407,8 +4437,38 @@ async fn sync_once(
         live_since,
         &state,
         started,
+        asked,
     )
     .await
+}
+
+/// Gmail's history, asked for from where an account's state left it.
+struct AskedHistory {
+    history_id: String,
+    page_token: Option<String>,
+    read: Result<History>,
+}
+
+impl AskedHistory {
+    async fn read(
+        api: &GmailApi,
+        base: &str,
+        history_id: String,
+        page_token: Option<String>,
+    ) -> Self {
+        let read = History::read(api, base, &history_id, page_token.as_deref()).await;
+        Self {
+            history_id,
+            page_token,
+            read,
+        }
+    }
+
+    /// Whether it goes on where `state` is.
+    fn is_from(&self, state: &repo::gmail::SyncState) -> bool {
+        state.history_id.as_ref() == Some(&self.history_id)
+            && state.history_page_token == self.page_token
+    }
 }
 
 /// A pass through Gmail's history, from where the last one left it, with
@@ -4422,6 +4482,8 @@ async fn sync_once(
 /// conversation listed leaves the list unread, and a list that can't be
 /// read still reaches the history: once its start ages out, the rescan
 /// that follows clears the list.
+///
+/// `asked` is the history when it was read already.
 #[allow(clippy::too_many_arguments)]
 async fn catch_up_at(
     ctx: &SyncCtx,
@@ -4433,6 +4495,7 @@ async fn catch_up_at(
     live_since: i64,
     state: &repo::gmail::SyncState,
     started: i64,
+    asked: Option<AskedHistory>,
 ) -> Result<Reached> {
     let account_id = config.id;
     let Some(history_id) = state.history_id.as_deref() else {
@@ -4442,7 +4505,11 @@ async fn catch_up_at(
         return Ok(Reached::OlderMail);
     };
     let page_token = state.history_page_token.as_deref();
-    let mut history = match History::read(api, base, history_id, page_token).await {
+    let read = match asked.filter(|asked| asked.is_from(state)) {
+        Some(asked) => asked.read,
+        None => History::read(api, base, history_id, page_token).await,
+    };
+    let mut history = match read {
         Ok(history) => history,
         Err(CoreError::NotFound(_)) => {
             tracing::info!(
@@ -4667,7 +4734,12 @@ async fn read_history_threads_at(
 /// Reads the Inbox's unread count from Gmail when `inbox_count_due` says
 /// so. It is read after the history it is compared with, so mail arriving
 /// in between changes the history id and is counted again next time.
-async fn sync_inbox_count(ctx: &SyncCtx, account_id: i64, api: &GmailApi) -> Result<()> {
+async fn sync_inbox_count(
+    ctx: &SyncCtx,
+    account_id: i64,
+    api: &GmailApi,
+    base: &str,
+) -> Result<()> {
     let Some((inbox, history_id)) = ctx
         .db
         .read(move |conn| repo::gmail::inbox_count_due(conn, account_id))
@@ -4675,7 +4747,7 @@ async fn sync_inbox_count(ctx: &SyncCtx, account_id: i64, api: &GmailApi) -> Res
     else {
         return Ok(());
     };
-    let unread = api.unread_in_label("INBOX").await?;
+    let unread = api.unread_in_label(base, "INBOX").await?;
     let changed = ctx
         .db
         .write(move |conn| {
@@ -6401,6 +6473,116 @@ async fn history_point(ctx: &SyncCtx, account_id: i64) -> Option<String> {
         .and_then(|state| state.history_id)
 }
 
+/// One pass: what waits here goes to Gmail, and what changed there comes
+/// here. The senders and the automatic reply are read too when `settings` says
+/// so. The mailbox API and the batch endpoint are at `endpoints`. Returns
+/// whether more changes wait to go out, and how far the pass came.
+#[allow(clippy::too_many_arguments)]
+async fn sync_pass(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    endpoints: (&str, &str),
+    send_rx: &mut mpsc::Receiver<()>,
+    settings: bool,
+    mail_history: MailHistory,
+    live_since: i64,
+    started: i64,
+) -> Result<(bool, Reached)> {
+    let account_id = config.id;
+    let (base, _) = endpoints;
+    // Where the history goes on, when new mail can be the first question:
+    // the labels are known and nothing waits that has to go out before.
+    let goes_on = ctx
+        .db
+        .read(move |conn| {
+            let state = repo::gmail::state(conn, account_id)?;
+            let Some(history_id) = state.history_id.filter(|_| state.backfill_done) else {
+                return Ok(None);
+            };
+            let ready = repo::gmail::has_labels(conn, account_id)?
+                && !repo::actions::has_due(conn, account_id, now_ms())?;
+            Ok(ready.then_some((history_id, state.history_page_token)))
+        })
+        .await?;
+    let mail_first = goes_on.is_some();
+    if settings && !mail_first {
+        // A new account's own mail is told by its senders, and mail that
+        // waits only goes out from an address the account still has.
+        sync_settings(ctx, config, api, base).await?;
+    }
+    let mail = async {
+        // Labels list again on every pass, for a quota unit: Gmail's
+        // history tells of no change to a label itself, such as a rename
+        // or how its label list shows it (#253).
+        let (labels, asked) = match goes_on {
+            Some((history_id, page_token)) => {
+                let (labels, asked) = tokio::join!(
+                    api.labels_at(base),
+                    AskedHistory::read(api, base, history_id, page_token),
+                );
+                (labels, Some(asked))
+            }
+            None => (api.labels_at(base).await, None),
+        };
+        // The labels come first, as new mail can have a new one.
+        store_labels(ctx, account_id, labels?).await?;
+        // With the history here, nothing goes out before it is filed: it
+        // tells of the mail as it was before that change.
+        let mut actions_remaining = match asked {
+            Some(_) => false,
+            None => execute_actions_at(api, base, send_rx).await?,
+        };
+        // New mail's metadata brings the headers rules test.
+        api.set_rule_headers(
+            ctx.db
+                .read(move |conn| crate::rules::header_names(conn, account_id))
+                .await?,
+        );
+        let reached = sync_once(
+            ctx,
+            config,
+            api,
+            endpoints,
+            send_rx,
+            mail_history,
+            live_since,
+            started,
+            asked,
+        )
+        .await?;
+        super::engine::settle_waiting_rules(ctx, account_id).await;
+        // Rules and blocked senders file away mail that just arrived.
+        // Change it on Gmail in this pass, not after the next wait.
+        if !actions_remaining {
+            actions_remaining = execute_actions_at(api, base, send_rx).await?;
+        }
+        // The count only explains the Inbox's end, so it never fails a sync.
+        if let Err(error) = sync_inbox_count(ctx, account_id, api, base).await {
+            tracing::warn!(account_id, %error, "Gmail Inbox count failed");
+        }
+        Ok::<_, CoreError>((actions_remaining, reached))
+    }
+    .await;
+    // Without an answer or a sign-in the settings would get none either. The
+    // next pass asks for them.
+    let unanswered = matches!(
+        mail,
+        Err(CoreError::Offline
+            | CoreError::RateLimited { .. }
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_))
+    );
+    if settings && mail_first && !unanswered {
+        let read = sync_settings(ctx, config, api, base).await;
+        // What went wrong with the mail says more.
+        if mail.is_ok() {
+            read?;
+        }
+    }
+    mail
+}
+
 async fn run_actor(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -6474,49 +6656,18 @@ async fn run_actor(
         let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         let mail_history = settings.mail_history;
         let result = large_step(async {
-            // Provider definitions must exist before replaying actions. This is
-            // important on a new account where the user can compose before the
-            // first metadata page creates Sent, Drafts and All Mail locally.
-            if refresh_settings {
-                sync_sender_identities(&ctx, &config, &api).await?;
-                // Replies set in webmail show too. Reading them never fails a sync.
-                if let Err(error) = sync_auto_reply(&ctx, &config, &api).await {
-                    tracing::warn!(account_id, %error, "Gmail automatic replies failed");
-                }
-            }
-            // Labels list again on every pass, for a quota unit: Gmail's
-            // history tells of no change to a label itself, such as a rename
-            // or how its label list shows it (#253).
-            sync_labels(&ctx, &config, &api).await?;
-            let mut actions_remaining = execute_actions(&api, &mut wakes.send).await?;
-            // New mail's metadata brings the headers rules test.
-            api.set_rule_headers(
-                ctx.db
-                    .read(move |conn| crate::rules::header_names(conn, account_id))
-                    .await?,
-            );
-            let reached = sync_once(
+            sync_pass(
                 &ctx,
                 &config,
                 &api,
                 (GMAIL_API, GMAIL_BATCH_API),
                 &mut wakes.send,
+                refresh_settings,
                 mail_history,
                 live_since,
                 started,
             )
-            .await?;
-            super::engine::settle_waiting_rules(&ctx, account_id).await;
-            // Rules and blocked senders file away mail that just arrived.
-            // Change it on Gmail in this pass, not after the next wait.
-            if !actions_remaining {
-                actions_remaining = execute_actions(&api, &mut wakes.send).await?;
-            }
-            // The count only explains the Inbox's end, so it never fails a sync.
-            if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
-                tracing::warn!(account_id, %error, "Gmail Inbox count failed");
-            }
-            Ok::<_, CoreError>((actions_remaining, reached))
+            .await
         })
         .await;
         // Sender identities and automatic replies refresh on the first pass
@@ -9219,14 +9370,24 @@ mod search_tests {
     pub(in crate::sync::gmail) async fn stand_in_answering(
         answer: impl Fn(&Request) -> (u16, String, String) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<Request>>>) {
+        stand_in_holding(answer, |_| None).await
+    }
+
+    /// [`stand_in_answering`], which keeps an answer back until as many
+    /// requests wait for the barrier `together` gives for a target.
+    pub(in crate::sync::gmail) async fn stand_in_holding(
+        answer: impl Fn(&Request) -> (u16, String, String) + Send + Sync + 'static,
+        together: impl Fn(&str) -> Option<Arc<tokio::sync::Barrier>> + Send + Sync + 'static,
+    ) -> (String, Arc<Mutex<Vec<Request>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
-        let answer = Arc::new(answer);
+        let (answer, together) = (Arc::new(answer), Arc::new(together));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (requests, answer) = (Arc::clone(&kept), Arc::clone(&answer));
+                let together = Arc::clone(&together);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut line = String::new();
@@ -9251,7 +9412,11 @@ mod search_tests {
                     stream.read_exact(&mut body).await.unwrap();
                     let request = (method, target, String::from_utf8(body).unwrap());
                     let (status, content_type, body) = answer(&request);
+                    let together = together(&request.1);
                     requests.lock().unwrap().push(request);
+                    if let Some(together) = together {
+                        together.wait().await;
+                    }
                     let reason = StatusCode::from_u16(status)
                         .ok()
                         .and_then(|status| status.canonical_reason())
@@ -9676,6 +9841,7 @@ mod catch_up_tests {
                 MailHistory::All,
                 0,
                 now_ms(),
+                None,
             )
             .await
         }
@@ -10139,6 +10305,7 @@ mod catch_up_tests {
             0,
             &state().await,
             now_ms(),
+            None,
         )
         .await;
         let error = first.expect_err("the quota ran out");
@@ -10185,6 +10352,7 @@ mod catch_up_tests {
             0,
             &state,
             now_ms(),
+            None,
         )
         .await
         .unwrap();
@@ -10233,6 +10401,7 @@ mod catch_up_tests {
             0,
             &state,
             now_ms(),
+            None,
         )
         .await
     }

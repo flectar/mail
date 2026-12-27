@@ -34,6 +34,15 @@ pub fn state(conn: &Connection, account_id: i64) -> Result<SyncState> {
         .unwrap_or_default())
 }
 
+/// Whether the account's labels were read before.
+pub fn has_labels(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM gmail_labels WHERE account_id = ?1)",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The number of the last full sync that found any of the messages here.
 const NEWEST_GENERATION: &str = "SELECT MAX(gmail_sync_generation) FROM messages
      WHERE account_id = ?1 AND gm_msgid IS NOT NULL";
