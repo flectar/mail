@@ -1249,6 +1249,7 @@ fn apply_account(
         )
         .optional()?;
     let mut rejoins = false;
+    let mut adopted = false;
     let mut outcome = Outcome::Applied;
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
@@ -1295,6 +1296,7 @@ fn apply_account(
                 params![sync_id, existing.id],
             )?;
             local = Some(existing.id);
+            adopted = true;
         }
     }
     let local_id = match local {
@@ -1317,7 +1319,20 @@ fn apply_account(
             if synced != config.settings {
                 outcome = Outcome::Joined;
             }
-            let settings_json = merged_account_settings(&current.settings, &synced);
+            let mut settings_json = merged_account_settings(&current.settings, &synced);
+            if adopted {
+                // An account set up again on another device comes without
+                // favorites. The ones here stay with it.
+                for (path, place) in &current.settings.favorite_folders {
+                    settings_json
+                        .favorite_folders
+                        .entry(path.clone())
+                        .or_insert_with(|| {
+                            outcome = Outcome::Joined;
+                            *place
+                        });
+                }
+            }
             let elsewhere = current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
@@ -1362,8 +1377,10 @@ fn apply_account(
                 repo::folders::apply_chosen_roles(conn, local_id, &settings_json.folder_roles)?;
                 applied.folders_changed = true;
             }
-            // So do the folders hidden there (#253).
-            if settings_json.hidden_folders != current.settings.hidden_folders {
+            // So do the folders hidden there (#253), and the favorites.
+            if settings_json.hidden_folders != current.settings.hidden_folders
+                || settings_json.favorite_folders != current.settings.favorite_folders
+            {
                 applied.folders_changed = true;
             }
             local_id
@@ -2200,7 +2217,7 @@ pub(crate) fn device_records(
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::models::{AuthKind, Provider};
+    use crate::models::{AuthKind, Favorite, Provider};
     use flectar_mail_sync_client::{Clock, Content};
 
     fn account(conn: &Connection, email: &str, sync_id: &str) -> i64 {
@@ -3194,6 +3211,98 @@ mod tests {
             repo::folders::hidden_ids(&conn, Some(local))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// Two devices that each add a favorite both get both, and one that
+    /// takes a favorite off leaves the other's (#1486).
+    #[test]
+    fn favorites_from_two_devices_join() {
+        let conn = testutil::conn();
+        let sync_id = "ab".repeat(16);
+        let local = account(&conn, "me@example.com", &sync_id);
+        for path in ["Notes", "Travel", "Work"] {
+            repo::folders::upsert(&conn, local, path, Some("/"), None).unwrap();
+        }
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let before = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let with = |favorites: &[(&str, i64)]| {
+            let mut config = before.clone();
+            config.settings.favorite_folders = favorites
+                .iter()
+                .map(|(path, place)| ((*path).to_owned(), *place))
+                .collect();
+            entry(
+                ACCOUNT,
+                account_body(&config, &Settings::default(), 0).unwrap(),
+            )
+        };
+        assert_eq!(with(&[]).body["settings"]["favoriteFolders"], json!({}));
+
+        let base = with(&[("Notes", 5)]);
+        let here = with(&[("Notes", 5), ("Travel", 10)]);
+        let there = with(&[("Work", 10)]);
+        for newer in [false, true] {
+            let merged = crate::device_sync::merge::body(Some(&base.body), &here, &there, newer);
+            let applied = apply_incoming(
+                &conn,
+                id,
+                Incoming {
+                    previous: Some(base.clone()),
+                    next: Some(entry(ACCOUNT, merged)),
+                },
+            );
+            assert_eq!(applied.folders_changed, !newer);
+            let shown = repo::favorite_folders::list(&conn)
+                .unwrap()
+                .into_iter()
+                .map(|favorite| match favorite {
+                    Favorite::Folder(id) => repo::folders::get(&conn, id).unwrap().unwrap().path,
+                    Favorite::Label(_) => unreachable!("no Gmail account here"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(shown, ["Travel", "Work"]);
+        }
+    }
+
+    /// An account set up again on another device comes without favorites.
+    /// The ones here stay, and go up with the next run (#1486).
+    #[test]
+    fn an_account_set_up_again_elsewhere_keeps_the_favorites_here() {
+        let conn = testutil::conn();
+        let local = account(&conn, "me@example.com", &"ab".repeat(16));
+        conn.execute("UPDATE accounts SET sync_id = NULL", [])
+            .unwrap();
+        let fresh = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let mut config = fresh.clone();
+        config.settings.favorite_folders = BTreeMap::from([("Notes".to_owned(), 5)]);
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let id = sync_id_bytes(&"cd".repeat(16)).unwrap();
+        let record = entry(
+            ACCOUNT,
+            account_body(&fresh, &Settings::default(), 0).unwrap(),
+        );
+
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: None,
+                next: Some(record.clone()),
+            },
+        );
+
+        let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert_eq!(
+            kept.settings.favorite_folders,
+            config.settings.favorite_folders
+        );
+        assert!(!applied.settled.contains(&id));
+        assert_eq!(
+            super::super::store::load_local_hashes(&conn)
+                .unwrap()
+                .get(&id),
+            Some(&body_hash(&record))
         );
     }
 
