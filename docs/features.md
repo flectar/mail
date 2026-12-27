@@ -1582,8 +1582,9 @@ the last character:
 | ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
 
 A mark counts only where you typed it yourself, so pasted text stays as it is.
-Marks with spaces inside them, in names such as `snake_case`, in sums such as
-`2*3*4`, in addresses and in code stay too, and so do marks behind a backslash.
+Marks with a space right inside them, as in `** this **`, in names such as
+`snake_case`, in sums such as `2*3*4`, in addresses and in code stay too, and so
+do marks behind a backslash.
 Backspace right after a change, or one undo, brings back what you typed, and it
 isn't changed again. The description of an event takes the marks for bold, italic,
 struck text, links and quotes.
