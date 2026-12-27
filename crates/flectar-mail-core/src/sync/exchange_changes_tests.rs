@@ -448,7 +448,7 @@ impl Fixture {
         sent.unwrap()
     }
 
-    /// A sync that read `folder` a while ago gets to it.
+    /// A sync that read `folder` a while ago gets to it, with no time left.
     async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
         let place = (folder.id, folder.role.clone());
         let places = HashMap::from([(folder.ews_id.clone(), place)]);
@@ -457,10 +457,36 @@ impl Fixture {
         let mut round = Round::default();
         let since = self.live_since;
         let read = sync_items(
-            ctx, config, client, &places, folder, &mut round, None, since,
+            ctx,
+            config,
+            client,
+            &places,
+            folder,
+            &mut round,
+            None,
+            since,
+            Turn::Sure,
+            tokio::time::Instant::now(),
         );
         read.await.unwrap()
     }
+}
+
+/// Nothing brings new mail ahead of a listing there, so it goes by pages alone.
+#[tokio::test]
+async fn a_listing_goes_on_for_all_its_pages_whatever_time_they_take() {
+    let mailbox = Mailbox::new();
+    mailbox.set_page(1);
+    for n in 0..3 * PAGES_PER_PASS {
+        mailbox.add_item(in_sent(&format!("s-{n}"), &format!("Sent {n}"), 1));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(fixture.messages().await.len(), PAGES_PER_PASS);
+    let sent = fixture.sent_items().await;
+    assert!(fixture.goes_on_with(sent).await.more);
+    let here = fixture.messages().await.len();
+    assert_eq!(here, 2 * PAGES_PER_PASS, "the listing was cut short");
 }
 
 /// The listing of a folder starts over while a sync is at that folder. What
