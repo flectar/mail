@@ -4930,6 +4930,8 @@ mod tests {
                     "can_set_keywords",
                     "moved_to_at",
                     "detected_role",
+                    "role_since",
+                    "noted_role",
                 ],
             ),
         ];
