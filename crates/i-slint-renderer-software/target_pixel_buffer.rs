@@ -262,4 +262,9 @@ pub trait TargetPixelBuffer {
     fn may_draw(&self) -> bool {
         true
     }
+
+    /// Called before `region` is drawn. A buffer that holds an older picture than the one on
+    /// screen now takes over what changed since and isn't in `region`.
+    #[doc(hidden)]
+    fn catch_up(&mut self, _region: &PhysicalRegion) {}
 }

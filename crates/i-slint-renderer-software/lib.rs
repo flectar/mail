@@ -523,6 +523,15 @@ use target_pixel_buffer::TexturePixelFormat;
 struct TargetPixelSlice<'a, T> {
     data: &'a mut [T],
     pixel_stride: usize,
+    /// The picture on screen, where `data` holds an older one.
+    shown: Option<ShownPicture<'a, T>>,
+}
+
+struct ShownPicture<'a, T> {
+    data: &'a [T],
+    pixel_stride: usize,
+    /// Where the older picture differs, each as x, y, width and height.
+    changed: &'a [[usize; 4]],
 }
 
 impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelSlice<'a, T> {
@@ -539,6 +548,35 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
 
     fn may_draw(&self) -> bool {
         false
+    }
+
+    fn catch_up(&mut self, region: &PhysicalRegion) {
+        let Some(shown) = self.shown.take() else { return };
+        let mut drawn = Vec::new();
+        for &[x, y, width, height] in shown.changed {
+            let (right, bottom) = (x + width, y + height);
+            let mut line = y;
+            while line < bottom {
+                let end = region_line_ranges(region, line as i16, &mut drawn)
+                    .map_or(bottom, |end| bottom.min(end as usize));
+                for line in line..end {
+                    let to = &mut self.data[line * self.pixel_stride..][..right];
+                    let from = &shown.data[line * shown.pixel_stride..][..right];
+                    let mut start = x;
+                    for range in &drawn {
+                        let next = right.min(range.start as usize);
+                        if start < next {
+                            to[start..next].copy_from_slice(&from[start..next]);
+                        }
+                        start = start.max(range.end as usize);
+                    }
+                    if start < right {
+                        to[start..].copy_from_slice(&from[start..]);
+                    }
+                }
+                line = end;
+            }
+        }
     }
 }
 
@@ -622,6 +660,7 @@ impl SoftwareRenderer {
                     size,
                 );
 
+                renderer.actual_renderer.processor.buffer.catch_up(&dirty_region);
                 renderer.actual_renderer.processor.dirty_region = dirty_region.clone();
                 if !renderer
                     .actual_renderer
@@ -4302,7 +4341,8 @@ fn render_region_keeping(
 ) -> Vec<PremultipliedRgbaColor> {
     let pixel_count = screen_size.width as usize * screen_size.height as usize;
     let mut data = alloc::vec![PremultipliedRgbaColor::default(); pixel_count];
-    let mut buffer = TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize };
+    let mut buffer =
+        TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize, shown: None };
     let mut rectangles = [euclid::Box2D::default(); PHYSICAL_REGION_MAX_SIZE];
     for (r, dst) in region.iter().zip(rectangles.iter_mut()) {
         *dst = r.to_box2d();

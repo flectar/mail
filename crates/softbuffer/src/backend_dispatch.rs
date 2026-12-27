@@ -195,6 +195,16 @@ macro_rules! make_dispatch {
                 }
             }
 
+            #[inline]
+            fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
+                match self {
+                    $(
+                        $(#[$attr])*
+                        Self::$name(inner) => inner.pixels_and_last_frame(),
+                    )*
+                }
+            }
+
             fn age(&self) -> u8 {
                 match self {
                     $(

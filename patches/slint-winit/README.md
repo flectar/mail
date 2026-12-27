@@ -493,6 +493,11 @@ pixel type its own `blend_coverage_slice()`, which patch 0043 of
 blends four pixels at a time with SSE2 or NEON, which every x86-64 and 64-bit
 Arm processor has, and the pixels are the same.
 
+`0052-take-over-what-the-last-frame-drew.patch` draws with `render_after()`, patch
+0047 of `patches/slint-renderer-software`, where softbuffer hands out the last
+frame's pixels, which patch 0045 of `patches/softbuffer` adds. The compositor is
+told only of what the frame changes.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 

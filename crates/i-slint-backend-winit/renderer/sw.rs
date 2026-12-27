@@ -4,7 +4,6 @@
 //! Delegate the rendering to the [`i_slint_renderer_software::SoftwareRenderer`]
 
 use core::num::NonZeroU32;
-use core::ops::DerefMut;
 use i_slint_core::graphics::Rgb8Pixel;
 use i_slint_core::lengths::{LogicalRect, logical_size_from_api};
 use i_slint_core::platform::PlatformError;
@@ -32,6 +31,8 @@ pub struct WinitSoftwareRenderer {
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
     >,
     kept: RefCell<kept_picture::KeptPicture>,
+    /// What the last frame presented through softbuffer changed, each as x, y, width and height.
+    changed: RefCell<Vec<[usize; 4]>>,
     /// Presents instead of softbuffer, whose GDI blits can tear.
     #[cfg(target_os = "windows")]
     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
@@ -139,6 +140,7 @@ impl WinitSoftwareRenderer {
             _context: RefCell::new(None),
             surface: RefCell::new(None),
             kept: RefCell::new(kept_picture::KeptPicture::new()),
+            changed: RefCell::default(),
             #[cfg(target_os = "windows")]
             swap_chain: RefCell::new(None),
             #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
@@ -310,9 +312,20 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         });
 
         let region = if std::env::var_os("SLINT_LINE_BY_LINE").is_none() {
-            let buffer: &mut [SoftBufferPixel] =
-                bytemuck::cast_slice_mut(target_buffer.deref_mut());
-            self.renderer.render(buffer, width.get() as usize)
+            let width = width.get() as usize;
+            let (buffer, last_frame) = target_buffer.pixels_and_last_frame();
+            let buffer: &mut [SoftBufferPixel] = bytemuck::cast_slice_mut(buffer);
+            if let Some(last_frame) = last_frame {
+                self.renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+                self.renderer.render_after(
+                    (bytemuck::cast_slice(last_frame), width),
+                    &self.changed.borrow(),
+                    buffer,
+                    width,
+                )
+            } else {
+                self.renderer.render(buffer, width)
+            }
         } else {
             // SLINT_LINE_BY_LINE is set and this is a debug mode where we also render in a Rgb565Pixel
             struct FrameBuffer<'a> {
@@ -362,6 +375,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                 .collect::<Vec<_>>()
         };
         if !damage.is_empty() {
+            *self.changed.borrow_mut() = region
+                .iter()
+                .map(|(pos, size)| [pos.x, pos.y, size.width as i32, size.height as i32])
+                .map(|rect| rect.map(|value| value as usize))
+                .collect();
             winit_window.pre_present_notify();
             target_buffer
                 .present_with_damage(&damage)

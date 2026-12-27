@@ -98,16 +98,6 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
         self.surface.as_ref().unwrap()
     }
 
-    /// The buffer that the next frame is drawn into.
-    fn next_buffer(&mut self) -> &mut WaylandBuffer {
-        let (front, back) = self.buffers.as_mut().unwrap();
-        if self.in_front {
-            front
-        } else {
-            back
-        }
-    }
-
     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
         let _ = self
             .display
@@ -272,15 +262,10 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             ));
         };
 
-        let buffer = self.next_buffer();
-        let (width, height, age) = (buffer.width, buffer.height, buffer.age);
+        let in_front = self.in_front;
         Ok(BufferImpl {
-            stack: util::BorrowStack::new(self, |surface| {
-                Ok(unsafe { surface.next_buffer().mapped_mut() })
-            })?,
-            width,
-            height,
-            age,
+            stack: util::BorrowStack::new(self, |surface| Ok(surface.buffers.as_mut().unwrap()))?,
+            in_front,
         })
     }
 
@@ -312,33 +297,55 @@ impl<D: ?Sized, W: ?Sized> Drop for WaylandImpl<D, W> {
 
 #[derive(Debug)]
 pub struct BufferImpl<'a, D: ?Sized, W> {
-    stack: util::BorrowStack<'a, WaylandImpl<D, W>, [u32]>,
-    width: i32,
-    height: i32,
-    age: u8,
+    /// The front and the back buffer.
+    stack: util::BorrowStack<'a, WaylandImpl<D, W>, (WaylandBuffer, WaylandBuffer)>,
+    /// Whether the frame is drawn into the front one.
+    in_front: bool,
+}
+
+impl<D: ?Sized, W> BufferImpl<'_, D, W> {
+    /// The buffer that the frame is drawn into.
+    fn buffer(&self) -> &WaylandBuffer {
+        let (front, back) = self.stack.member();
+        if self.in_front {
+            front
+        } else {
+            back
+        }
+    }
 }
 
 impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> BufferInterface for BufferImpl<'_, D, W> {
     fn width(&self) -> NonZeroU32 {
-        NonZeroU32::new(self.width as u32).unwrap()
+        NonZeroU32::new(self.buffer().width as u32).unwrap()
     }
 
     fn height(&self) -> NonZeroU32 {
-        NonZeroU32::new(self.height as usize as u32).unwrap()
+        NonZeroU32::new(self.buffer().height as u32).unwrap()
     }
 
     #[inline]
     fn pixels(&self) -> &[u32] {
-        self.stack.member()
+        self.buffer().mapped()
     }
 
     #[inline]
     fn pixels_mut(&mut self) -> &mut [u32] {
-        self.stack.member_mut()
+        let (front, back) = self.stack.member_mut();
+        if self.in_front { front } else { back }.mapped_mut()
+    }
+
+    fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
+        if self.in_front {
+            return (self.pixels_mut(), None);
+        }
+        let (front, back) = self.stack.member_mut();
+        let last = back.age == 2 && front.has_last_frame(back.width, back.height);
+        (back.mapped_mut(), last.then(|| front.mapped()))
     }
 
     fn age(&self) -> u8 {
-        self.age
+        self.buffer().age
     }
 
     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
