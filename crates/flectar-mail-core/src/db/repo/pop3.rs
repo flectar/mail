@@ -385,6 +385,17 @@ pub fn record_quit(conn: &Connection, account_id: i64, session: i64) -> Result<(
     Ok(())
 }
 
+/// Whether a message that couldn't be downloaded is to be tried again by
+/// `now`.
+pub fn retry_due(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pop3_uidls
+         WHERE account_id = ?1 AND state = 'failed' AND retry_at <= ?2)",
+        params![account_id, now],
+        |row| row.get(0),
+    )?)
+}
+
 /// A message older than the account's mail history.
 pub fn record_skipped(
     conn: &Connection,
