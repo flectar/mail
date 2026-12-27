@@ -41,9 +41,13 @@ slint::slint! {
         preferred-height: 640px;
         in-out property <string> body;
         in-out property <int> caret;
+        // How many letters before the caret are selected.
+        in property <int> selected;
         in-out property <float> caret-y;
         // The pointer events the composer handed to the editor.
         in-out property <string> pointer-events;
+        // From where to where the text was that the composer copied last.
+        out property <string> copied;
         out property <length> scroll-y: composer.editor-scroll-y;
         // Where the message was scrolled to when the editor last drew its text.
         in-out property <length> drawn-at;
@@ -52,7 +56,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             body <=> root.body;
-            selection-start: root.caret;
+            selection-start: root.caret - root.selected;
             selection-end: root.caret;
             // As the app lays out a long message: the caret sits on its last line.
             editor-content-height: 2000;
@@ -61,6 +65,11 @@ slint::slint! {
             editor-layout-changed => { root.drawn-at = composer.editor-scroll-y; }
             editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
                 root.pointer-events += kind + " ";
+            }
+            // The app has put the text on the clipboard with its formatting.
+            copy-requested(cut, text, anchor, cursor) => {
+                root.copied = anchor + " to " + cursor;
+                true
             }
         }
     }
@@ -152,24 +161,26 @@ impl<T: ComponentHandle> Harness<T> {
     }
 
     fn press(&self, x: f32, y: f32) {
+        self.press_with(PointerEventButton::Left, x, y);
+    }
+
+    fn press_with(&self, button: PointerEventButton, x: f32, y: f32) {
         let position = slint::LogicalPosition::new(x, y);
         self.ui
             .window()
-            .dispatch_event(WindowEvent::PointerPressed {
-                position,
-                button: PointerEventButton::Left,
-            });
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
         self.settle();
     }
 
     fn release(&self, x: f32, y: f32) {
+        self.release_with(PointerEventButton::Left, x, y);
+    }
+
+    fn release_with(&self, button: PointerEventButton, x: f32, y: f32) {
         let position = slint::LogicalPosition::new(x, y);
         self.ui
             .window()
-            .dispatch_event(WindowEvent::PointerReleased {
-                position,
-                button: PointerEventButton::Left,
-            });
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
         self.settle();
     }
 
@@ -280,7 +291,9 @@ impl Harness<PhoneHarness> {
             "Send is at {at:?} and the keyboard at {edge}"
         );
     }
+}
 
+impl<T: ComponentHandle> Harness<T> {
     #[track_caller]
     fn assert_cursor_in(&self, label: &str) {
         let focused = WindowInner::from_pub(self.ui.window())
@@ -412,6 +425,80 @@ fn the_wheel_scrolls_the_message_under_the_pointer_away_from_the_caret() {
         scrolled,
         "moving the pointer over the text took the message back to the caret"
     );
+}
+
+/// Neither copying nor a right click moves the cursor, so a message that is scrolled away
+/// from it stays where it is, also when the cursor was in another field.
+#[test]
+fn copying_or_a_right_click_does_not_scroll_the_message() {
+    let harness = Harness::new();
+    harness
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let body = "A line of a long message\n".repeat(90);
+    let end = body.len() as i32;
+    harness.ui.set_caret(end);
+    harness.ui.set_body(body.into());
+    harness.ui.set_caret_y(1960.0);
+    harness.settle();
+    let (x, y) = (450.0, 560.0);
+    harness.move_to(x, y);
+    harness.press(x, y);
+    harness.release(x, y);
+    let bottom = harness.ui.get_scroll_y();
+    harness.wheel(x, y, 300.0);
+    let there = harness.ui.get_scroll_y();
+    assert!(
+        there < bottom - 100.0,
+        "it scrolled from {bottom} to {there}"
+    );
+
+    let right_click = || {
+        harness.press_with(PointerEventButton::Right, x, y);
+        harness.release_with(PointerEventButton::Right, x, y);
+        harness.assert_cursor_in(TEXT);
+        harness.ui.get_scroll_y()
+    };
+    assert_eq!(right_click(), there, "after a right click");
+    // The text shows what is selected in it while the cursor is elsewhere too.
+    for selected in [0, 4] {
+        harness.ui.set_selected(selected);
+        let subject = place(&harness.item("Subject"));
+        let middle = (subject.start + subject.end) / 2.0;
+        harness.press(x, middle);
+        harness.release(x, middle);
+        harness.assert_cursor_in("Subject");
+        assert_eq!(right_click(), there, "with {selected} letters selected");
+    }
+
+    for key in ["c", "x"] {
+        let key = slint::SharedString::from(key);
+        let control = slint::SharedString::from(slint::platform::Key::Control);
+        for event in [
+            WindowEvent::KeyPressed {
+                text: control.clone(),
+            },
+            WindowEvent::KeyPressed { text: key.clone() },
+            WindowEvent::KeyReleased { text: key.clone() },
+            WindowEvent::KeyReleased { text: control },
+        ] {
+            harness.ui.window().dispatch_event(event);
+        }
+        harness.settle();
+        let copied = format!("{} to {end}", end - 4);
+        assert_eq!(harness.ui.get_copied(), copied);
+        let now = harness.ui.get_scroll_y();
+        if key == "c" {
+            assert_eq!(now, there, "after copying");
+        } else {
+            // Cutting takes the text away at the cursor, which has to show then.
+            assert!(
+                now > bottom - 30.0,
+                "after cutting it is at {now} of {bottom}"
+            );
+        }
+    }
 }
 
 #[test]

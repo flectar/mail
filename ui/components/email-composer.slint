@@ -365,7 +365,11 @@ export component EmailComposer inherits Rectangle {
     // takes only that.
     function copy-formatted(cut: bool) {
         if (root.copy-requested(cut, root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
-            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            // The message scrolls to its cursor each time the field is told of that,
+            // and a copy leaves it where it was.
+            if (cut) {
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            }
         } else if (cut) {
             body-input.cut();
         } else {
@@ -1365,8 +1369,16 @@ export component EmailComposer inherits Rectangle {
                             root.editor-menu-keys = false;
                             root.editor-menu-position = at;
                             root.editor-menu-requested(at.x / 1px, at.y / 1px);
-                            // A right click on an image selects it.
-                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                            // A right click on an image selects it. Any other one leaves the
+                            // cursor alone, but the field let go of what is selected when its
+                            // focus left. The message scrolls to its cursor as the field is
+                            // told of that, and goes back to where it was.
+                            if (body-input.anchor-position-byte-offset != root.selection-start
+                                || body-input.cursor-position-byte-offset != root.selection-end) {
+                                let view = body-scroll.content-y;
+                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                                body-scroll.content-y = view;
+                            }
                         }
                         pointed(kind, at, event) => {
                             root.editor-pointer-event(
