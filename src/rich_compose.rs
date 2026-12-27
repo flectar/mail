@@ -1913,23 +1913,25 @@ impl RichComposeDocument {
         plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
+    /// Whether the text has formatting that [`Self::make_plain`] takes out.
+    pub(crate) fn has_formatting(&self) -> bool {
+        self.text
+            .split('\n')
+            .any(|line| line.starts_with(QUOTE_MARKER))
+            || self
+                .empty_paragraph
+                .is_some_and(|style| style != ParagraphStyle::default())
+            || self
+                .styles
+                .iter()
+                .any(|run| !is_plain_style(&run.style, &self.base))
+    }
+
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
     /// place: links keep their addresses after their text, and pictures leave their alt text.
     /// `None` when the text has no formatting to take out.
     pub(crate) fn make_plain(&mut self) -> Option<ComposeSelection> {
-        let quotes = self
-            .text
-            .split('\n')
-            .any(|line| line.starts_with(QUOTE_MARKER));
-        if !quotes
-            && self
-                .empty_paragraph
-                .is_none_or(|style| style == ParagraphStyle::default())
-            && self
-                .styles
-                .iter()
-                .all(|run| is_plain_style(&run.style, &self.base))
-        {
+        if !self.has_formatting() {
             return None;
         }
         let caret = valid_offset(&self.text, self.selection.1);

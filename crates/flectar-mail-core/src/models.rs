@@ -3579,10 +3579,34 @@ pub struct MissingFile {
     pub attachment_id: Option<i64>,
     pub filename: Option<String>,
     pub size: Option<i64>,
+    /// It is no file but the message's text, which a reply or forward shows
+    /// below what was written: the names of its files as known without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_beside: Option<Vec<String>>,
 }
 
 impl MissingFile {
+    /// The text of message `message_id`, of which `files` are known.
+    pub fn text_of(message_id: i64, files: Vec<String>) -> Self {
+        Self {
+            message_id,
+            header_id: None,
+            attachment_id: None,
+            filename: None,
+            size: None,
+            text_beside: Some(files),
+        }
+    }
+
+    /// Whether the text of a message is missing, and not a file.
+    pub fn is_text(&self) -> bool {
+        self.text_beside.is_some()
+    }
+
     pub fn name(&self) -> String {
+        if self.is_text() {
+            return "the text of the original message".into();
+        }
         self.filename.clone().unwrap_or_else(|| "attachment".into())
     }
 }
