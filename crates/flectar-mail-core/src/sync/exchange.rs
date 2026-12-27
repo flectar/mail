@@ -938,9 +938,12 @@ async fn sync_mail(
                 folder.listing || folder.item_state.is_none()
             })
             .collect::<Vec<_>>();
-        if !listed.is_empty() {
-            first = Some(listed[rand::random::<u32>() as usize % listed.len()]);
-        }
+        let unbegun = listed
+            .iter()
+            .copied()
+            .filter(|at| folders[*at].0.item_state.is_none())
+            .collect::<Vec<_>>();
+        first = first_to_list(&unbegun, &listed, rand::random());
     }
     let others = usize::from(folders.first().is_some_and(|(folder, ..)| is_inbox(folder)));
     let before = first.map_or(0, |at| at - others);
@@ -1018,6 +1021,18 @@ async fn sync_mail(
         }
     }
     Ok(pass)
+}
+
+/// The one of the `listed` folders that a session's first pass begins with.
+/// Half of the time it is one of the `unbegun`, which have no mail yet. Not
+/// always, so that one the server keeps failing on doesn't hold up the rest.
+fn first_to_list(unbegun: &[usize], listed: &[usize], random: u32) -> Option<usize> {
+    let from = if unbegun.is_empty() || random % 2 == 1 {
+        listed
+    } else {
+        unbegun
+    };
+    (!from.is_empty()).then(|| from[(random / 2) as usize % from.len()])
 }
 
 /// The ids of the account's well-known folders, which a session asks its

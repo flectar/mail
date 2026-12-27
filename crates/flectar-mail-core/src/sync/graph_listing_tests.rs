@@ -1235,6 +1235,18 @@ async fn an_opened_folder_waits_for_no_turn() {
     }
 }
 
+#[test]
+fn a_session_begins_more_often_with_a_folder_without_mail() {
+    let picked = |unbegun: &[usize]| {
+        (0..8)
+            .map(|random| first_to_list(unbegun, &[1, 2, 3, 4], random).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(picked(&[3]), [3, 1, 3, 2, 3, 3, 3, 4], "3 has no mail");
+    assert_eq!(picked(&[]), [1, 1, 2, 2, 3, 3, 4, 4]);
+    assert_eq!(first_to_list(&[], &[], 5), None);
+}
+
 /// Nothing keeps whose turn it was, so sessions of a single pass still bring
 /// all the mail.
 #[tokio::test]
