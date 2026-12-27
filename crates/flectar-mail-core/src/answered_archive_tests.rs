@@ -830,6 +830,42 @@ async fn a_message_taken_back_while_it_waits_for_a_permission_archives_nothing()
     assert_eq!(answer.changes().await, [change("archive", "cancelled")]);
 }
 
+/// Only a message whose conversation is archived and that is still to go out
+/// has the app look at the clock, and that once.
+#[tokio::test]
+async fn the_clock_counts_only_while_a_conversation_is_ahead_of_its_answer() {
+    let answer = Answer::begin().await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    let since = answer.core.answered_archives.since;
+    let next = move |conn: &Connection, now: i64| -> Result<Option<i64>> {
+        let found = look(conn, &BTreeSet::from([send]), now, since)?;
+        assert!(found.open.contains(&send));
+        Ok(found.next)
+    };
+    answer
+        .write(move |conn| {
+            let mut waiting = carried(conn, send)?.unwrap();
+            let late = waiting.due + LATE_MS;
+            assert_eq!(next(conn, waiting.due)?, Some(late));
+            assert_eq!(next(conn, late - 1)?, Some(late));
+
+            // Another message holds it up, and the end of that is an event.
+            let (_, other) = testutil::seed_message(conn, "me@test.dev", "Long", false);
+            let empty = serde_json::json!({});
+            let first = repo::actions::enqueue(conn, 1, "send", Some(other), None, &empty, None)?;
+            repo::actions::set_state(conn, first, "inflight", None)?;
+            assert_eq!(next(conn, late + 1)?, None);
+            repo::actions::set_state(conn, first, "done", None)?;
+
+            // Its conversation is back, as it waits for the user.
+            waiting.actions = None;
+            write_carried(conn, send, &waiting)?;
+            assert_eq!(next(conn, waiting.due)?, None);
+            Ok(())
+        })
+        .await;
+}
+
 /// Without a network after a restart nobody waits for the message. Its
 /// conversation comes back, and goes again once the message is out.
 #[tokio::test]
