@@ -3,6 +3,7 @@
 //! draft saved until then remembers which it lacks and gets them when it opens again.
 
 use super::*;
+use crate::email_document::take_pictures;
 use flectar_mail_core::missing_files::FetchedFile;
 use flectar_mail_core::models::MissingFile;
 
@@ -32,7 +33,8 @@ pub(super) fn files_of(
 
 /// Those of `pictures`, which the original's `html` shows, that neither `document`, a copy of
 /// it to edit, nor the `quote` below that could take: of a type or size the composer can't
-/// show, or in HTML that it couldn't read.
+/// show, or in HTML that it couldn't read. The local copy of a sent message holds its pictures
+/// in its HTML, and their files may not be here to compare. There, their number tells.
 pub(super) async fn pictures_left_out(
     core: &CoreMailSource,
     pictures: &[AttachmentMeta],
@@ -40,17 +42,23 @@ pub(super) async fn pictures_left_out(
     document: &RichComposeDocument,
     quote: Option<&ComposeQuote>,
 ) -> Vec<AttachmentMeta> {
-    let quoted = quote.map_or("", |quote| quote.html.as_str());
-    let drawn_in = |html: &str| html.matches("data:image/").count();
-    if pictures.is_empty()
-        || !html.contains("cid:") && document.images().count() + drawn_in(quoted) == drawn_in(html)
-    {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    // A layout block and the quote hold theirs in their HTML.
+    let kept_html = || {
+        let blocks = document.layouts().map(|block| &*block.html);
+        blocks.chain(quote.map(|quote| quote.html.as_str()))
+    };
+    let drawn_in = |html: &str| take_pictures(html).1.addresses().count();
+    let shown = document.images().count() + kept_html().map(drawn_in).sum::<usize>();
+    if !html.contains("cid:") && shown == drawn_in(html) {
         return Vec::new();
     }
     let held = document
         .images()
         .map(|image| Arc::clone(&image.data))
-        .chain(crate::compose_paste::picture_files(quoted))
+        .chain(kept_html().flat_map(crate::compose_paste::picture_files))
         .collect();
     core.file_core()
         .pictures_left_out(pictures.to_vec(), held)

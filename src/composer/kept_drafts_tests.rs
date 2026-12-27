@@ -1178,22 +1178,38 @@ fn edited_with_pictures(
     text: &str,
     pictures: &[(&'static str, &'static str, Vec<u8>)],
 ) -> (Setup, CoreMailSource, Rc<ComposeSession>) {
+    let mut html = format!("<p>Hi <b>Ben</b></p>{text}");
+    for (name, ..) in pictures {
+        html.push_str(&format!("<p><img src=\"cid:{name}@x\"></p>"));
+    }
+    edited(html, "Bring the plan".into(), pictures, false)
+}
+
+/// Opens a message with `html` and `plain` text and `pictures` as its parts to edit as new:
+/// one that was received, or the local copy of a sent one, whose parts have no files here.
+fn edited(
+    html: String,
+    plain: String,
+    pictures: &[(&'static str, &'static str, Vec<u8>)],
+    sent: bool,
+) -> (Setup, CoreMailSource, Rc<ComposeSession>) {
     let (setup, core) = setup_with_core();
     a_sent_message(&setup, &core);
-    let mut html = format!("<p>Hi <b>Ben</b></p>{text}");
     let mut parts = Vec::new();
     for (name, mime_type, file) in pictures {
         let path = setup._dir.path().join(name);
         std::fs::write(&path, file).unwrap();
-        html.push_str(&format!("<p><img src=\"cid:{name}@x\"></p>"));
-        let path = path.to_string_lossy().into_owned();
+        let path = (!sent).then(|| path.to_string_lossy().into_owned());
         parts.push((*name, *mime_type, file.len() as i64, path));
     }
     setup
         ._runtime
         .block_on(core.file_core().db.write(move |conn| {
-            conn.execute("UPDATE messages SET is_outgoing = 0", [])?;
-            conn.execute("UPDATE message_bodies SET html_body = ?1", [html])?;
+            conn.execute("UPDATE messages SET is_outgoing = ?1", [sent])?;
+            conn.execute(
+                "UPDATE message_bodies SET html_body = ?1, text_body = ?2",
+                [html, plain],
+            )?;
             conn.execute("DELETE FROM attachments", [])?;
             for (index, (name, mime_type, size, path)) in parts.into_iter().enumerate() {
                 conn.execute(
@@ -1251,6 +1267,49 @@ fn an_edited_copy_attaches_the_pictures_it_cannot_show() {
     let mut files = missing_names(&session);
     files.sort();
     assert_eq!(files, ["large.png", "phone.heic"]);
+}
+
+/// A logo in a signature laid out in a table stays there and doesn't come as a file as well.
+#[test]
+fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
+    use base64::Engine;
+    let logo = photo(0);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&logo);
+    let address = format!("data:image/png;base64,{encoded}");
+    let signature = format!(
+        "<table><tr><td><img src=\"{address}\" alt=\"Logo\"></td><td><b>Ana</b></td></tr></table>"
+    );
+    let mut document = RichComposeDocument::default();
+    document.load("Thanks", 6, 6);
+    document.replace_signature(None, 6, Some(&signature), false, true);
+    let html = document.body_html().unwrap();
+    let plain = crate::rich_compose::with_plain_text_quotes(&document.plain_text());
+    assert!(html.contains(&address));
+    let keeps_the_logo = |session: &ComposeSession| {
+        let document = session.document.borrow();
+        assert_eq!(document.text(), "Thanks\n\n-- \n\u{fffc}");
+        assert!(document.layouts().next().unwrap().html.contains(&address));
+    };
+
+    let picture = ("image1.png", "image/png", logo.clone());
+    let (_setup, _core, session) = edited(html.clone(), plain.clone(), &[picture], true);
+    keeps_the_logo(&session);
+    assert!(missing_names(&session).is_empty());
+
+    // The block can't hold the other picture.
+    let html = html.replace(&address, "cid:logo.png@x").replacen(
+        "<td>",
+        "<td><img src=\"cid:phone.heic@x\">",
+        1,
+    );
+    assert!(html.contains("phone.heic"));
+    let pictures = [
+        ("logo.png", "image/png", logo),
+        ("phone.heic", "image/heic", b"\0\0\0\x18ftypheic".to_vec()),
+    ];
+    let (_setup, _core, session) = edited(html, plain, &pictures, false);
+    keeps_the_logo(&session);
+    assert_eq!(missing_names(&session), ["phone.heic"]);
 }
 
 /// Its HTML can hold more than a message may send, which it says as it opens.
