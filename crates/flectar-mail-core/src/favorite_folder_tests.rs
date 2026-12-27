@@ -135,6 +135,45 @@ async fn moving_a_favorite_leaves_the_places_of_the_others() {
     assert_eq!(shown(&core).await, [a, c, b]);
 }
 
+/// Favorites of several accounts without room between them all get new
+/// places, and keep their order.
+#[tokio::test]
+async fn favorites_of_several_accounts_make_room_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = core(&temp).await;
+    let [notes, work] = folders(&core, ["Notes", "Work"]).await;
+    let exchange = exchange_folder(&core).await;
+    core.db
+        .write(|conn| {
+            for (account, places) in [
+                (1, vec![("Notes", 7), ("Work", 9)]),
+                (2, vec![("Projects", 8)]),
+            ] {
+                let mut config = repo::accounts::get_config(conn, account)?.unwrap();
+                config.settings.favorite_folders = places
+                    .into_iter()
+                    .map(|(path, place)| (path.to_owned(), place))
+                    .collect();
+                repo::accounts::set_settings(conn, account, &config.settings)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(shown(&core).await, [notes, exchange, work]);
+    core.place_favorite(Folder(work), Some(Folder(exchange)))
+        .await
+        .unwrap();
+    assert_eq!(shown(&core).await, [notes, work, exchange]);
+    // There is room again, so the next move changes one place alone.
+    let before = kept(&core).await;
+    core.place_favorite(Folder(exchange), Some(Folder(work)))
+        .await
+        .unwrap();
+    assert_eq!(shown(&core).await, [notes, exchange, work]);
+    assert_eq!(kept(&core).await, before);
+}
+
 /// A folder the server left out of its list, and one whose account this
 /// device hasn't read yet, keep their place until they are here (#1486).
 #[tokio::test]
