@@ -336,7 +336,7 @@ fn change_columns(
         }
     }
     if saves {
-        state.borrow().queue_warm_start_update();
+        crate::startup::warm_start_changed(state);
         save(&app.as_weak(), runtime, async move {
             core.save_columns(scope).await
         });

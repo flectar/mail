@@ -329,9 +329,9 @@ use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sid
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
     PendingCoreUpdates, SavedList, SettingsChange, StartupCalendarSnapshot, StartupSnapshot,
-    StartupUpdate, WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot,
-    apply_settings, apply_warm_start_snapshot, load_startup_calendar_snapshot,
-    load_startup_mail_metadata, load_startup_snapshot, spawn_core_event_listener,
+    StartupUpdate, WarmStartCacheWriter, WarmStartSnapshot, apply_settings,
+    apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
+    load_startup_snapshot, spawn_core_event_listener,
 };
 use startup_metrics::StartupMetrics;
 use std::{
@@ -873,6 +873,7 @@ struct InboxState {
     /// The order of `messages`, which their date sections follow.
     list_order: ListOrder,
     warm_start_cache: WarmStartCacheWriter,
+    warm_start_change: startup::WarmStartChange,
 }
 
 #[derive(Debug)]
@@ -1910,6 +1911,7 @@ impl InboxState {
             changing_send: false,
             list_order: ListOrder::NewestFirst,
             warm_start_cache,
+            warm_start_change: Default::default(),
         }
     }
 
@@ -2140,43 +2142,6 @@ impl InboxState {
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
-    }
-
-    fn queue_warm_start_update(&self) {
-        // A warm projection loaded before Core exists is not authoritative and
-        // must never overwrite a newer cache if startup subsequently fails.
-        let Some(core) = &self.core else {
-            return;
-        };
-        if self.connected_accounts.is_empty() {
-            self.warm_start_cache.clear();
-            return;
-        }
-        // Search results and temporary filters are intentionally session-only;
-        // keep the last ordinary mailbox page as the repeat-launch surface.
-        // A list opened further down starts at its start next time.
-        if !self.query.trim().is_empty()
-            || self.search_filter != "All mail"
-            || self.window_start.is_some()
-        {
-            return;
-        }
-        self.warm_start_cache
-            .save(WarmStartSnapshot::capture(WarmStartProjection {
-                scope: self.scope,
-                inbox_count: self.inbox_count,
-                grouping: self.grouping,
-                order: self.list_order,
-                columns: core.columns(self.scope).to_string(),
-                next_cursor: self.next_cursor.and_then(WarmStartCursor::of),
-                accounts: &self.connected_accounts,
-                profile_accounts: self.profile_accounts.as_deref(),
-                messages: &self.messages,
-                mailboxes: &self.mailboxes,
-                unified_mailboxes: &self.unified_mailboxes,
-                non_empty_views: &self.non_empty_views,
-                favorites: &self.favorites,
-            }));
     }
 }
 
@@ -2927,7 +2892,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
-    let warm_start_cache = WarmStartCacheWriter::spawn(&runtime, platform.paths.warm_start_file());
+    let warm_start_cache = WarmStartCacheWriter::new(&runtime, platform.paths.warm_start_file());
     let mut initial_state = InboxState::empty(
         None,
         favicon_tx,
@@ -10433,6 +10398,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         app.set_render_suspended(suspended);
+        // A hidden app may end without closing, as one the system ends.
+        if suspended
+            && let Some(state) = visibility_state.upgrade()
+            && let Ok(state) = state.try_borrow()
+        {
+            state.save_warm_start(false);
+        }
         visibility_renderer.borrow_mut().set_suspended(suspended);
         // Messages kept open give their pixels back too, and paint again on
         // the way back (#435).
@@ -10588,6 +10560,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Timers stop with the event loop, so a pending tab save is written
         // now.
         app.global::<TabsUi>().invoke_flush();
+        // So is the list for the next start.
+        state.borrow().save_warm_start(true);
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
@@ -10792,7 +10766,7 @@ mod calendar_tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let core = runtime.block_on(crate::test_support::start_core(

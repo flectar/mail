@@ -48,7 +48,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.messages = mail::fixture_messages();
     state.messages.truncate(2);
@@ -1119,7 +1119,7 @@ impl SoftwareReader {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), cache.path().join("warm.json")),
         );
         state.messages = messages;
         state.mailboxes = fixture_mailboxes(&state.messages);
