@@ -1777,6 +1777,55 @@ fn a_draft_thrown_away_opens_from_trash_alone() {
     assert!(crate::body_prefetch::take(&row).is_none());
 }
 
+/// Delete in a window of its own is for what it is in the main window: from
+/// Trash the part of the conversation in there, and elsewhere the rest.
+#[test]
+fn delete_in_a_window_is_for_what_its_list_shows() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_answer(&inbox);
+    add_trash_and_undo(&inbox);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=5");
+    let for_good = |reader: &ReaderRef| {
+        let limits = reader.global::<MailLimitsUi>().get_selected();
+        limits.deletes_for_good
+    };
+    for (scope, expected) in [
+        (Scope::UNIFIED_INBOX, false),
+        (Scope::Unified(StandardMailbox::Trash), true),
+    ] {
+        let row = list(&inbox, scope);
+        open_in_main(&inbox, &row);
+        assert_eq!(for_good(&ReaderRef::main(&inbox.app)), expected);
+        reader_window::close_all();
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        let key = (1..10)
+            .find(|id| reader_window::host(*id).is_some())
+            .unwrap();
+        reader_window::load_now(key, &inbox.runtime);
+        let own = reader_window::host(key).unwrap().upgrade().unwrap();
+        assert_eq!(for_good(&own), expected, "in a window of its own");
+        if expected {
+            window(key).invoke_message_action("delete_permanently".into());
+        }
+    }
+    let deleted = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.read(|conn| {
+                let mut deleted = conn.prepare(
+                    "SELECT message_id FROM pending_actions WHERE kind = 'delete_permanently'",
+                )?;
+                Ok(deleted
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    until(&inbox, &events, || !deleted().is_empty());
+    assert_eq!(deleted(), [5]);
+}
+
 /// A conversation of drafts alone has nothing else to open on.
 #[test]
 fn a_conversation_of_drafts_alone_opens_on_the_newest() {

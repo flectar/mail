@@ -2212,8 +2212,9 @@ impl CoreMailSource {
             (None, None) => None,
         };
         Ok(current.map(|mut current| {
-            // Only its list says these: when it comes back, what Archive
-            // takes, and when it is sent.
+            // Only its list says these: whether it shows what is in Trash, what
+            // Archive takes, when it comes back, and when it is sent.
+            current.from_trash = row.from_trash;
             current.archive_list = row.archive_list;
             current.snoozed_until = row.snoozed_until;
             current.send_at = row.send_at;
