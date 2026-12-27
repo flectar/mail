@@ -281,6 +281,26 @@ fn a_conversation_moved_back_by_hand_is_left_alone() {
     assert_eq!(state.selected_id, Some(row.id));
 }
 
+/// Another device archived the conversation first, so the notice tells of the
+/// message alone.
+#[test]
+fn nothing_is_said_of_a_conversation_that_was_archived_already() {
+    let reading = offered();
+    reading.type_in("Yes, please.");
+    reading.session();
+    windows::write(
+        &reading.inbox,
+        "UPDATE messages SET folder_id = 6 WHERE id = 1;
+         DELETE FROM message_folders WHERE message_id = 1;
+         INSERT INTO message_folders (message_id, folder_id) VALUES (1, 6);",
+    );
+    reading.field().invoke_send_and_archive();
+    reading.until(|| reading.sessions().is_empty());
+    assert_eq!((reading.sends(), reading.folder().as_str()), (1, ARCHIVE));
+    assert_eq!(reading.notice().get_message().key, "Sending message…");
+    assert_eq!(reading.notice().get_note_message().key, "");
+}
+
 #[test]
 fn mail_that_came_in_meanwhile_keeps_the_conversation() {
     let reading = offered();
