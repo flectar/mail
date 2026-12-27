@@ -1,7 +1,7 @@
 import { FormCard } from "../components/form-card.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -168,7 +168,7 @@ global ImportText {
         if code == "provider-sync-replaces-pop3" { return @tr("This account syncs with {} instead of downloading mail with POP3.", detail); }
         if code == "removes-server-mail" && detail == "untilDownloaded" { return @tr("Mail is removed from the server once it's on this device."); }
         if code == "removes-server-mail" && detail == "untilDeleted" { return @tr("Mail you delete here is removed from the server too."); }
-        if code == "removes-server-mail" { return @tr("Mail is removed from the server {} days after it's downloaded, or once deleted here.", detail == "sevenDays" ? 7 : detail == "fourteenDays" ? 14 : 30); }
+        if code == "removes-server-mail" { return @tr("Mail is removed from the server {} days after it's downloaded, or once deleted here.", Numbers.count(detail == "sevenDays" ? 7 : detail == "fourteenDays" ? 14 : 30)); }
         if code == "server-mail-rule-approximated" { return @tr("No choice here matches how long the account kept mail on the server, so the closest one is used."); }
         if code == "aliases-managed-by-provider" { return @tr("One other address is managed by Gmail and appears after you sign in." | "{n} other addresses are managed by Gmail and appear after you sign in." % count); }
         if code == "aliases-skipped" { return @tr("One sending address was not imported because it is invalid or uses another outgoing server." | "{n} sending addresses were not imported because they are invalid or use another outgoing server." % count); }
@@ -178,7 +178,7 @@ global ImportText {
     }
 
     public pure function error(code: string, detail: string) -> string {
-        if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
+        if code == "too-many-files" { return @tr("Add at most {} files at a time.", Numbers.digits(detail)); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
@@ -630,7 +630,7 @@ export component ImportDialog inherits Rectangle {
                                     height: 32px;
                                     checked: account.selected;
                                     enabled: account.status == "ready";
-                                    accessible-label: @tr("Import {}", account.email);
+                                    accessible-label: @tr("Import {}", UiDirection.address-label(account.email));
                                     toggled(checked) => { AccountImport.toggle(index, checked); }
                                 }
                                 VerticalLayout {
@@ -638,7 +638,7 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: account.email != "" ? account.email : account.label;
+                                        text: account.email != "" ? UiDirection.address-label(account.email) : account.label;
                                         color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
@@ -649,7 +649,7 @@ export component ImportDialog inherits Rectangle {
                                             : account.status == "unsupported" ? @tr("Cannot be imported")
                                             : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                             : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
-                                            : @tr("{} · enter your password after import", account.server);
+                                            : @tr("{} · enter your password after import", UiDirection.address-label(account.server));
                                         color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
                                         font-size: TypeScale.caption;
                                         wrap: word-wrap;
@@ -767,7 +767,7 @@ export component ImportDialog inherits Rectangle {
                         alignment: start;
                         spacing: 6px;
                         for failure in AccountImport.failures : Text {
-                            text: @tr("{} could not be imported: {}", failure.email, failure.error);
+                            text: @tr("{} could not be imported: {}", UiDirection.address-label(failure.email), failure.error);
                             color: AppTheme.destructive-text;
                             font-size: TypeScale.secondary;
                             wrap: word-wrap;
@@ -849,7 +849,7 @@ export component ImportActivity inherits Rectangle {
     private property <bool> running: AccountImport.stage == "importing";
     private property <bool> shown: AccountImport.in-background && !AccountImport.open;
     private property <string> title: root.running
-        ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Math.round(AccountImport.mail-progress * 100)))
+        ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Numbers.count(Math.round(AccountImport.mail-progress * 100))))
         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
         : AccountImport.mail-stopped ? @tr("Import stopped")
         : @tr("Import complete");

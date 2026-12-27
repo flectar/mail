@@ -21,7 +21,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { AppTheme } from "../ui/design-system.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
     import { MailView } from "../ui/views/mail-view.slint";
     export { EmailReader, ReaderQuote } from "../ui/models.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
@@ -83,19 +83,51 @@ impl Platform for Headless {
     }
 }
 
-fn button(window: &slint::Window) -> Option<ItemRc> {
+/// A window with a message in the reader, and what lets it lay itself out.
+fn reader() -> (
+    ReaderQuoteButtonHarness,
+    Rc<MinimalSoftwareWindow>,
+    impl Fn(),
+) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Headless {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = ReaderQuoteButtonHarness::new().unwrap();
+    ui.show().unwrap();
+    ui.global::<EmailReader>().set_available(true);
+    let shown = window.clone();
+    let settle = move || {
+        for _ in 0..5 {
+            clock.set(clock.get() + Duration::from_millis(100));
+            slint::platform::update_timers_and_animations();
+            shown.draw_if_needed(|_| {});
+        }
+    };
+    (ui, window, settle)
+}
+
+/// The button, also when a wide message has moved it out of view.
+fn find(window: &slint::Window) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(window);
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
         let named = item
             .accessible_string_property(AccessibleStringProperty::Label)
             .as_deref()
             == Some(NAME);
-        if named && item.is_visible() {
+        if named {
             ControlFlow::Break(item.clone())
         } else {
             ControlFlow::Continue(())
         }
     })
+}
+
+fn button(window: &slint::Window) -> Option<ItemRc> {
+    find(window).filter(ItemRc::is_visible)
 }
 
 /// The name of what has the keyboard focus.
@@ -115,27 +147,11 @@ fn press(window: &slint::Window, key: impl Into<SharedString>) {
 
 #[test]
 fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let clock = Rc::new(Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(Headless {
-        window: window.clone(),
-        clock: clock.clone(),
-    }))
-    .unwrap();
-    let ui = ReaderQuoteButtonHarness::new().unwrap();
-    ui.show().unwrap();
-    let settle = || {
-        for _ in 0..5 {
-            clock.set(clock.get() + Duration::from_millis(100));
-            slint::platform::update_timers_and_animations();
-            window.draw_if_needed(|_| {});
-        }
-    };
+    let (ui, window, settle) = reader();
     let toggled = Rc::new(RefCell::new(Vec::new()));
     let reader = ui.global::<EmailReader>();
     let seen = toggled.clone();
     reader.on_toggle_section(move |section| seen.borrow_mut().push(section));
-    reader.set_available(true);
 
     for (phone, size, least) in [
         (false, slint::PhysicalSize::new(1200, 800), 24.0),
@@ -227,5 +243,83 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
         );
         item.accessible_action(&AccessibilityAction::Expand);
         assert!(toggled.take().is_empty(), "it is open already");
+    }
+}
+
+/// An email keeps its sides in every language. One that is wider than its card
+/// starts at its left end, moves the way a key or a finger points, and stays
+/// where it is when it grows. The button shows where that is.
+#[test]
+fn a_wide_email_moves_the_same_way_from_either_side() {
+    let (ui, window, settle) = reader();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<EmailReader>();
+    reader.set_quote(ReaderQuote {
+        shown: true,
+        x: 32.0,
+        y: 60.0,
+        width: 36.0,
+        height: 18.0,
+        ..Default::default()
+    });
+    for (phone, size) in [
+        (false, slint::PhysicalSize::new(1200, 800)),
+        (true, slint::PhysicalSize::new(390, 844)),
+    ] {
+        window.set_size(size);
+        ui.set_phone(phone);
+        let [from_the_left, from_the_right] = [false, true].map(|right_to_left| {
+            i_slint_core::mirroring::set_right_to_left(right_to_left);
+            ui.global::<UiDirection>().set_right_to_left(right_to_left);
+            let place = || {
+                settle();
+                let item = find(&window).unwrap();
+                item.map_to_window(item.geometry().origin)
+            };
+            reader.set_width_ratio(1.0);
+            place();
+            reader.set_width_ratio(2.0);
+            let start = place();
+            let moved = || (place().x - start.x).round();
+            let on_the_email = LogicalPosition::new(start.x + 60.0, start.y + 60.0);
+            let left = PointerEventButton::Left;
+            for event in [
+                WindowEvent::PointerPressed {
+                    position: on_the_email,
+                    button: left,
+                },
+                WindowEvent::PointerReleased {
+                    position: on_the_email,
+                    button: left,
+                },
+            ] {
+                window.dispatch_event(event);
+            }
+
+            let mut places = Vec::new();
+            press(&window, Key::LeftArrow);
+            places.push(moved());
+            press(&window, Key::RightArrow);
+            places.push(moved());
+            reader.set_width_ratio(3.0);
+            places.push(moved());
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: on_the_email,
+                delta_x: -30.0,
+                delta_y: 0.0,
+            });
+            places.push(moved());
+            for _ in 0..80 {
+                press(&window, Key::RightArrow);
+            }
+            places.push(moved());
+            reader.set_width_ratio(1.0);
+            places.push(moved());
+            places
+        });
+        assert_eq!(from_the_left, from_the_right, "phone {phone}");
+        assert_eq!(from_the_left[..4], [0.0, -40.0, -40.0, -70.0]);
+        assert!(from_the_left[4] < -500.0, "phone {phone}: its right end");
+        assert_eq!(from_the_left[5], 0.0, "phone {phone}: all of it shows");
     }
 }

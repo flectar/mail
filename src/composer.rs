@@ -10,6 +10,7 @@ use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
     SenderIdentity, Settings, Signature,
 };
+use i_slint_core::mirroring::is_right_to_left;
 use slint::SharedString;
 #[cfg(desktop)]
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -474,6 +475,28 @@ pub(super) fn install(
         }
     });
     composers
+}
+
+/// Shows the senders to choose from by name and address, the way the
+/// interface reads now.
+fn name_senders(preferences: &AccountMailPreferences<'_>) {
+    let names = preferences
+        .get_composer_sender_identities()
+        .iter()
+        .map(|identity| crate::direction::person_label(&identity.label))
+        .collect::<Vec<_>>();
+    preferences.set_composer_sender_names(ModelRc::new(VecModel::from(names)));
+}
+
+/// The interface reads the other way now: the senders in each From do too.
+pub(super) fn direction_changed() {
+    with_composers(|composers| {
+        for session in composers.sessions.borrow().iter() {
+            if let Some(host) = session.host() {
+                name_senders(&host.preferences());
+            }
+        }
+    });
 }
 
 /// The main window's look changed: composer windows follow it.
@@ -956,10 +979,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         .global::<crate::KeyboardKeys>()
         .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
-    {
-        crate::look::apple::show(&window);
-        crate::look::apple::serve(&window);
-    }
+    crate::look::apple::serve(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
@@ -1105,9 +1125,12 @@ fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
     #[cfg(system_material)]
     crate::look::windows::settings::copy(app, window);
     #[cfg(appkit_look)]
-    crate::look::apple::settings::copy(window);
+    {
+        crate::look::apple::show(window);
+        crate::look::apple::settings::copy(window);
+    }
     #[cfg(target_os = "windows")]
-    crate::window_chrome::follow_theme(window.window());
+    crate::window_chrome::follow_app(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
 }
@@ -1607,7 +1630,7 @@ impl Composers {
             .unwrap_or_default();
         let prepared =
             match prepare_message_compose(&source, action, shown_text.as_str(), |message| {
-                translated(app, &message).into()
+                translated_unmarked(app, &message)
             }) {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -4568,6 +4591,12 @@ impl ComposeSession {
             return;
         };
         apply_compose_editor_surface(&view, &document, document.selection(), &mut editor);
+        // Which side it starts at can change with the interface.
+        if document.text().is_empty() {
+            let marks = document.active_marks();
+            view.ui
+                .set_auto_align_right(marks.auto_aligns_right(is_right_to_left()));
+        }
         drop((document, editor));
         self.render_quote(&host);
     }
@@ -4595,7 +4624,7 @@ impl ComposeSession {
         let text =
             attachment_reminder::own_text(own_subject, body, self.signature.borrow().as_deref());
         let keywords = attachment_reminder::keywords();
-        let local = translated(app, &keywords);
+        let local = translated_unmarked(app, &keywords);
         attachment_reminder::mentioned(&text, &[keywords.key(), local.as_str()])
             .map(|keyword| ("attachment", keyword))
     }
@@ -5747,10 +5776,13 @@ impl ComposeSession {
         placeholders::PlaceholderValues {
             recipient,
             sender: placeholders::Person::new(sender_name.as_deref(), Some(&sender_email)),
-            date: crate::date_format::current().date(
-                crate::date_format::DateStyle::Medium,
-                chrono::Local::now().date_naive(),
-            ),
+            date: flectar_mail_core::mime::without_bidi_controls(
+                &crate::date_format::current().date(
+                    crate::date_format::DateStyle::Medium,
+                    chrono::Local::now().date_naive(),
+                ),
+            )
+            .into_owned(),
         }
     }
 
@@ -5901,13 +5933,8 @@ impl ComposeSession {
                 label: account_mail_preferences::identity_label(identity).into(),
             })
             .collect::<Vec<_>>();
-        preferences.set_composer_sender_names(ModelRc::new(VecModel::from(
-            sender_choices
-                .iter()
-                .map(|identity| identity.label.clone())
-                .collect::<Vec<_>>(),
-        )));
         preferences.set_composer_sender_identities(ModelRc::new(VecModel::from(sender_choices)));
+        name_senders(&preferences);
         let sender_index = account_mail_preferences::sender_index(
             &identities,
             &requested,
@@ -7057,6 +7084,43 @@ mod tests {
     }
 
     #[test]
+    fn a_detached_draft_keeps_its_text_and_selection_across_interface_direction_changes() {
+        let setup = setup();
+        let app = &setup.app;
+        theme::follow_appearance(app);
+        register_settings_preference_callbacks(
+            app,
+            &setup.composers.state,
+            &setup.composers.runtime,
+        );
+        crate::direction::apply(&app.global(), true);
+        slint::platform::update_timers_and_animations();
+        let session = setup.composers.open_new_window(app).unwrap();
+        let Some(HostRef::Window(window)) = session.host() else {
+            panic!("expected a detached composer");
+        };
+        assert!(window.global::<UiDirection>().get_right_to_left());
+        let ui = window.global::<ComposerUi>();
+        let text = "Ada موعد";
+        let end = text.len() as i32;
+        ui.invoke_edit_body(text.into(), end, 0, "".into());
+        ui.invoke_format("direction:rtl".into(), text.into(), end, 0);
+
+        app.invoke_save_language("it".into());
+        slint::platform::update_timers_and_animations();
+        assert!(!window.global::<UiDirection>().get_right_to_left());
+        crate::direction::apply(&app.global(), true);
+        slint::platform::update_timers_and_animations();
+        assert!(window.global::<UiDirection>().get_right_to_left());
+        app.invoke_save_language("en".into());
+        slint::platform::update_timers_and_animations();
+        assert!(!window.global::<UiDirection>().get_right_to_left());
+        assert_eq!(ui.get_body(), text);
+        assert_eq!((ui.get_selection_start(), ui.get_selection_end()), (end, 0));
+        assert_eq!(ui.get_active_direction(), "rtl");
+    }
+
+    #[test]
     fn message_windows_follow_the_text_size_motion_and_blinking() {
         let Setup {
             app,
@@ -7714,7 +7778,8 @@ mod tests {
         };
         let files = |count: usize| {
             let file = crate::ComposeAttachment {
-                name: "Plan.pdf".into(),
+                stem: "Plan".into(),
+                extension: ".pdf".into(),
                 ..Default::default()
             };
             ui.set_attachments(ModelRc::new(VecModel::from(vec![file; count])));

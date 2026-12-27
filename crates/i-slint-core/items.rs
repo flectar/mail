@@ -427,7 +427,7 @@ impl Item for Rectangle {
 
 impl RenderRectangle for Rectangle {
     fn background(self: Pin<&Self>) -> Brush {
-        self.background()
+        crate::mirroring::drawn_brush(self.background())
     }
 }
 
@@ -542,7 +542,7 @@ impl Item for BasicBorderRectangle {
 
 impl RenderBorderRectangle for BasicBorderRectangle {
     fn background(self: Pin<&Self>) -> Brush {
-        self.background()
+        crate::mirroring::drawn_brush(self.background())
     }
     fn border_width(self: Pin<&Self>) -> LogicalLength {
         self.border_width()
@@ -551,7 +551,7 @@ impl RenderBorderRectangle for BasicBorderRectangle {
         LogicalBorderRadius::from_length(self.border_radius()).max(Default::default())
     }
     fn border_color(self: Pin<&Self>) -> Brush {
-        self.border_color()
+        crate::mirroring::drawn_brush(self.border_color())
     }
 }
 
@@ -670,22 +670,24 @@ impl Item for BorderRectangle {
 
 impl RenderBorderRectangle for BorderRectangle {
     fn background(self: Pin<&Self>) -> Brush {
-        self.background()
+        crate::mirroring::drawn_brush(self.background())
     }
     fn border_width(self: Pin<&Self>) -> LogicalLength {
         self.border_width()
     }
     fn border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
-        LogicalBorderRadius::from_lengths(
-            self.border_top_left_radius(),
-            self.border_top_right_radius(),
-            self.border_bottom_right_radius(),
-            self.border_bottom_left_radius(),
+        crate::mirroring::drawn_corners(
+            LogicalBorderRadius::from_lengths(
+                self.border_top_left_radius(),
+                self.border_top_right_radius(),
+                self.border_bottom_right_radius(),
+                self.border_bottom_left_radius(),
+            )
+            .max(Default::default()),
         )
-        .max(Default::default())
     }
     fn border_color(self: Pin<&Self>) -> Brush {
-        self.border_color()
+        crate::mirroring::drawn_brush(self.border_color())
     }
 }
 
@@ -833,13 +835,15 @@ impl Item for Clip {
 
 impl Clip {
     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
-        LogicalBorderRadius::from_lengths(
-            self.border_top_left_radius(),
-            self.border_top_right_radius(),
-            self.border_bottom_right_radius(),
-            self.border_bottom_left_radius(),
+        crate::mirroring::drawn_corners(
+            LogicalBorderRadius::from_lengths(
+                self.border_top_left_radius(),
+                self.border_top_right_radius(),
+                self.border_bottom_right_radius(),
+                self.border_bottom_left_radius(),
+            )
+            .max(Default::default()),
         )
-        .max(Default::default())
     }
 }
 
@@ -1077,7 +1081,12 @@ impl Item for Layer {
         _self_rc: &ItemRc,
         geometry: LogicalRect,
     ) -> LogicalRect {
-        geometry
+        // One that caches nothing shows nothing of its own, so moving it repaints only what's inside
+        if self.cache_rendering_hint() {
+            geometry
+        } else {
+            LogicalRect::new(geometry.origin, Default::default())
+        }
     }
 
     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
@@ -1387,7 +1396,7 @@ impl Item for WindowItem {
 
 impl RenderRectangle for WindowItem {
     fn background(self: Pin<&Self>) -> Brush {
-        self.background()
+        crate::mirroring::drawn_brush(self.background())
     }
 }
 
@@ -1592,7 +1601,11 @@ impl Item for ContextMenu {
         match event {
             MouseEvent::Pressed { position, button: PointerEventButton::Right, .. }
                 if self.enabled()
-                    && !enabled_context_menu_at(self_rc, *position, window_adapter) =>
+                    && !enabled_context_menu_at(
+                        self_rc,
+                        self_rc.mirror_point(*position),
+                        window_adapter,
+                    ) =>
             {
                 InputEventFilterResult::Intercept
             }
@@ -1793,19 +1806,21 @@ pub struct BoxShadow {
 
 impl BoxShadow {
     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
-        LogicalBorderRadius::from_lengths(
-            self.border_top_left_radius(),
-            self.border_top_right_radius(),
-            self.border_bottom_right_radius(),
-            self.border_bottom_left_radius(),
+        crate::mirroring::drawn_corners(
+            LogicalBorderRadius::from_lengths(
+                self.border_top_left_radius(),
+                self.border_top_right_radius(),
+                self.border_bottom_right_radius(),
+                self.border_bottom_left_radius(),
+            )
+            .max(Default::default()),
         )
-        .max(Default::default())
     }
 }
 
 impl RenderBorderRectangle for BoxShadow {
     fn background(self: Pin<&Self>) -> Brush {
-        self.background()
+        crate::mirroring::drawn_brush(self.background())
     }
     fn border_width(self: Pin<&Self>) -> LogicalLength {
         self.border_width()
@@ -1814,7 +1829,7 @@ impl RenderBorderRectangle for BoxShadow {
         self.logical_border_radius()
     }
     fn border_color(self: Pin<&Self>) -> Brush {
-        self.border_color()
+        crate::mirroring::drawn_brush(self.border_color())
     }
 }
 
@@ -1938,13 +1953,15 @@ pub struct BackdropBlur {
 
 impl BackdropBlur {
     pub fn logical_border_radius(self: Pin<&Self>) -> LogicalBorderRadius {
-        LogicalBorderRadius::from_lengths(
-            self.border_top_left_radius(),
-            self.border_top_right_radius(),
-            self.border_bottom_right_radius(),
-            self.border_bottom_left_radius(),
+        crate::mirroring::drawn_corners(
+            LogicalBorderRadius::from_lengths(
+                self.border_top_left_radius(),
+                self.border_top_right_radius(),
+                self.border_bottom_right_radius(),
+                self.border_bottom_left_radius(),
+            )
+            .max(Default::default()),
         )
-        .max(Default::default())
     }
 }
 

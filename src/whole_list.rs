@@ -995,7 +995,9 @@ fn labeled(all: bool, add: bool, labels: &[i64], names: &dyn Fn(Scope) -> String
         (false, 0 | 1) => "unlabel",
         (false, _) => "unlabels",
     };
-    let mut destination = named[..named.len().min(MAX_LABELS)].join(", ");
+    let shown = &named[..named.len().min(MAX_LABELS)];
+    let shown = shown.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut destination = crate::direction::join(&shown, ", ").to_string();
     if named.len() > MAX_LABELS {
         destination.push('…');
     }

@@ -20,6 +20,7 @@ pub mod connectivity;
 pub mod contact_name;
 pub mod db;
 pub mod device_sync;
+pub mod display;
 mod draft_files;
 pub mod embed;
 mod emptied_tables;

@@ -347,7 +347,8 @@ export component DatePickerPanel inherits Rectangle {
         y: root.inset;
         width: min(self.content-width, root.beside ? DatePickerSize.aside : root.width - 2 * root.inset - 2 * previous.width - 4px);
         height: root.beside ? max(root.cell, self.content-height) : root.cell;
-        text: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        text: root.months-view ? DateTimeFields.year-title(root.year, DateTimeFields.revision)
+            : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
         wraps: root.beside;
         expanded: root.months-view;
         description: root.months-view ? @tr("Show the days") : @tr("Choose a month");
@@ -399,7 +400,8 @@ export component DatePickerPanel inherits Rectangle {
         width: 7 * root.cell;
         height: root.body-height;
         accessible-role: list;
-        accessible-label: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        accessible-label: root.months-view ? DateTimeFields.year-title(root.year, DateTimeFields.revision)
+            : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
         accessible-item-count: root.months-view ? 12 : root.days.length;
         accessible-delegate-focus: root.months-view ? root.month-focus : root.focused-index;
 

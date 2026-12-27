@@ -976,6 +976,7 @@ msgstr ""
 msgid "(No subject)"
 msgstr ""
 
+#. {n} counts the new messages of one notification.
 #: ui/app.slint
 msgid "{n} new message"
 msgid_plural "{n} new messages"
@@ -5319,6 +5320,11 @@ msgstr ""
 
 #: ui/certificate-trust.slint
 msgid "New"
+msgstr ""
+
+#. Only for languages written from right to left. {} is a server and its port.
+#: ui/certificate-trust.slint
+msgid "The certificate of {} changed"
 msgstr ""
 
 #: ui/certificate-trust.slint
@@ -9786,6 +9792,10 @@ msgid "Close other tabs"
 msgstr ""
 
 #: ui/components/workspace-navigation.slint
+msgid "Close tabs to the left"
+msgstr ""
+
+#: ui/components/workspace-navigation.slint
 msgid "Close tabs to the right"
 msgstr ""
 
@@ -13646,6 +13656,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add profile"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show account color at the right edge of each message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

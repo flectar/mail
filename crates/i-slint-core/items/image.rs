@@ -355,7 +355,7 @@ impl RenderImage for ClippedImage {
     }
 
     fn alignment(self: Pin<&Self>) -> (ImageHorizontalAlignment, ImageVerticalAlignment) {
-        (self.horizontal_alignment(), self.vertical_alignment())
+        (crate::mirroring::drawn_image_side(self.horizontal_alignment()), self.vertical_alignment())
     }
 
     fn tiling(self: Pin<&Self>) -> (ImageTiling, ImageTiling) {

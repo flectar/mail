@@ -5,7 +5,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Numbers } from "../numbers.slint";
 import { ActionButtons } from "../components/action-buttons.slint";
@@ -25,6 +25,7 @@ import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-
 import { InputShield } from "../components/input-shield.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { FormCard } from "../components/form-card.slint";
+import { FileName } from "../components/file-name.slint";
 import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
@@ -33,11 +34,14 @@ import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 
 export struct FileRow {
     identity: string, name: string, size: string, directory: bool,
+    // The same name in the parts that a row shows, as for ListAttachment. A
+    // folder's has no extension.
+    stem: string, extension: string,
     // The bytes `size` writes out, kept to write them again in another
     // language. Empty for a folder, or a file whose storage doesn't say.
     bytes: string,
     // Who sent a file from mail, and under which subject.
-    detail: string,
+    sender: string, subject: string,
     // A stored file says what it is and when it last changed instead, in
     // FileWords' words: its kind and its format's own name, then which day
     // that was and the day written out.
@@ -192,7 +196,7 @@ component FilesNavigation inherits Rectangle {
                                 private property <bool> storage-shown: !FilesUi.attachments && FilesUi.selected-account-id == account.id;
                                 SidebarSectionHeader {
                                     row-height: root.touch-row;
-                                    label: account.name; detail: account.email;
+                                    label: UiDirection.person-label(account.name); detail: UiDirection.address-label(account.email);
                                     avatar: account.initials; avatar-image: account.avatar-small;
                                     has-avatar: true; has-avatar-image: account.has-avatar;
                                     avatar-tone: account.avatar-tone;
@@ -412,7 +416,8 @@ export component FilesView inherits Rectangle {
     }
     // The line under a file's name.
     pure function row-detail(row: FileRow) -> string {
-        return row.attachment ? row.detail : FileWords.summary(row.kind, row.format, row.day, row.date);
+        return row.attachment ? UiDirection.join(UiDirection.person-label(row.sender), " · ", row.subject)
+            : FileWords.summary(row.kind, row.format, row.day, row.date);
     }
     pagination := InfiniteScrollController {
         active: root.active && root.list-visible && !root.setup && !root.search-pending;
@@ -504,6 +509,8 @@ export component FilesView inherits Rectangle {
     private property <bool> executable;
     private property <bool> subscribed;
     private property <FileRow> selected-row: FilesUi.selected >= 0 && FilesUi.selected < FilesUi.rows.length ? FilesUi.rows[FilesUi.selected] : {name: ""};
+    // Its name for a sentence, without what could turn the words around.
+    private property <string> selected-name: root.selected-row.stem + root.selected-row.extension;
     // What a look has behind the workspaces shows in the sidebar
     // (SidebarMetrics.see-through), and a layer of its own under the strip
     // (TabStripMetrics.layered) in the list's bars and around what the detail
@@ -761,7 +768,15 @@ export component FilesView inherits Rectangle {
                                 // its lock. The line below runs under them.
                                 HorizontalBox {
                                     padding: 0px; spacing: 12px;
-                                    Text { text: row.name; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                    FileName {
+                                        horizontal-stretch: 1;
+                                        stem: row.stem;
+                                        extension: row.extension;
+                                        color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : AppTheme.heading;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        vertical-alignment: top;
+                                    }
                                     Text { text: row.size; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
                                     // As tall as the line, so the lock's own
                                     // height doesn't hold the line to it.
@@ -897,7 +912,8 @@ export component FilesView inherits Rectangle {
                 padding-top: root.compact ? 12px
                     : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
                 if FilesUi.preview-open : WorkspaceTitleRow {
-                    title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.name;
+                    title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.stem;
+                    title-extension: FilesUi.activity-open ? "" : root.selected-row.extension;
                     show-leading: root.single-surface;
                     grouped: !root.compact;
                     leading-icon: Icons.arrow-left;
@@ -954,7 +970,7 @@ export component FilesView inherits Rectangle {
             background: AppTheme.sidebar-bg;
             opacity: root.navigation-open ? 1 : 0.92;
             drop-shadow-blur: root.navigation-open ? 24px : 0px;
-            drop-shadow-offset-x: 6px;
+            drop-shadow-offset-x: DrawerMetrics.shadow-x;
             drop-shadow-color: #00000035;
             animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
             animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
@@ -983,10 +999,10 @@ export component FilesView inherits Rectangle {
         open: true;
         // OneDrive keeps what is deleted in its recycle bin.
         title: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently?");
-        description: root.selected-row.shortcut ? @tr("This deletes the shortcut “{}”. What it leads to stays.", root.selected-row.name)
-            : root.selected-row.foreign ? @tr("This deletes “{}” from a folder shared with you. Only its owner may be able to restore it.", root.selected-row.name)
-            : FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-row.name)
-            : @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
+        description: root.selected-row.shortcut ? @tr("This deletes the shortcut “{}”. What it leads to stays.", root.selected-name)
+            : root.selected-row.foreign ? @tr("This deletes “{}” from a folder shared with you. Only its owner may be able to restore it.", root.selected-name)
+            : FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-name)
+            : @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-name);
         detail: "";
         confirm-label: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently");
         can-confirm: !FilesUi.busy;
@@ -1169,7 +1185,7 @@ export component FilesView inherits Rectangle {
                 alignment: start; padding: 0px; spacing: 10px;
                 Text { text: @tr("Account"); color: AppTheme.secondary; }
                 for account in root.account-model : FilesSidebarItem {
-                    label: account.email; selected: FilesUi.selected-account-id == account.id;
+                    label: UiDirection.address-label(account.email); selected: FilesUi.selected-account-id == account.id;
                     clicked(scope) => { root.disconnecting = false; root.navigate("account-id", "" + account.id, "attachments"); }
                 }
                 if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }

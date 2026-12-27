@@ -17,7 +17,7 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_align_right(symbol(&["text.alignright"]));
     icons.set_archive(symbol(&["archivebox"]));
     icons.set_archive_filled(symbol(&["archivebox"]));
-    icons.set_arrow_left(symbol(&["arrow.left"]));
+    icons.set_arrow_left(symbol(&["arrow.backward"]));
     icons.set_ban(symbol(&["nosign"]));
     icons.set_bell(symbol(&["bell"]));
     icons.set_bell_filled(symbol(&["bell.fill"]));
@@ -35,8 +35,8 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_check(symbol(&["checkmark"]));
     icons.set_check_circle(symbol(&["checkmark.circle"]));
     icons.set_chevron_down(symbol(&["chevron.down"]));
-    icons.set_chevron_left(symbol(&["chevron.left"]));
-    icons.set_chevron_right(symbol(&["chevron.right"]));
+    icons.set_chevron_left(symbol(&["chevron.backward"]));
+    icons.set_chevron_right(symbol(&["chevron.forward"]));
     icons.set_chevron_up(symbol(&["chevron.up"]));
     icons.set_clock(symbol(&["clock"]));
     icons.set_clock_filled(symbol(&["clock"]));
@@ -80,7 +80,7 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_folder_open_filled(symbol(&["folder"]));
     icons.set_folders_filled(symbol(&["folder"]));
     icons.set_font(symbol(&["textformat"]));
-    icons.set_forward(symbol(&["arrowshape.turn.up.right"]));
+    icons.set_forward(symbol(&["arrowshape.turn.up.forward"]));
     icons.set_gear(symbol(&["gearshape"]));
     icons.set_gear_filled(symbol(&["gearshape"]));
     icons.set_globe(symbol(&["globe"]));
@@ -137,8 +137,8 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_quote(symbol(&["text.quote"]));
     icons.set_redo(symbol(&["arrow.uturn.forward"]));
     icons.set_remove_formatting(symbol(&["eraser"]));
-    icons.set_reply(symbol(&["arrowshape.turn.up.left"]));
-    icons.set_reply_all(symbol(&["arrowshape.turn.up.left.2"]));
+    icons.set_reply(symbol(&["arrowshape.turn.up.backward"]));
+    icons.set_reply_all(symbol(&["arrowshape.turn.up.backward.2"]));
     icons.set_scan_qr(symbol(&["qrcode.viewfinder"]));
     icons.set_screen_full(symbol(&["arrow.up.left.and.arrow.down.right"]));
     icons.set_screen_full_filled(symbol(&["arrow.up.left.and.arrow.down.right"]));
@@ -147,8 +147,8 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_search_filled(symbol(&["magnifyingglass"]));
     icons.set_share(symbol(&["square.and.arrow.up"]));
     icons.set_shield(symbol(&["shield"]));
-    icons.set_sidebar_collapse(symbol(&["sidebar.left"]));
-    icons.set_sidebar_expand(symbol(&["sidebar.left"]));
+    icons.set_sidebar_collapse(symbol(&["sidebar.leading"]));
+    icons.set_sidebar_expand(symbol(&["sidebar.leading"]));
     icons.set_sign_in(symbol(&["person.badge.key"]));
     icons.set_sliders_filled(symbol(&["slider.horizontal.3"]));
     icons.set_sparkles(symbol(&["sparkles"]));

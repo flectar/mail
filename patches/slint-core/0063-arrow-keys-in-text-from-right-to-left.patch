@@ -1,0 +1,873 @@
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 155d1270..ade10035 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -1286,10 +1286,10 @@ impl InternalKeyEvent {
+         if move_mod {
+             match keycode {
+                 key_codes::LeftArrow => {
+-                    return Some(TextShortcut::Move(TextCursorDirection::BackwardByWord));
++                    return Some(TextShortcut::Move(TextCursorDirection::LeftByWord));
+                 }
+                 key_codes::RightArrow => {
+-                    return Some(TextShortcut::Move(TextCursorDirection::ForwardByWord));
++                    return Some(TextShortcut::Move(TextCursorDirection::RightByWord));
+                 }
+                 key_codes::UpArrow => {
+                     return Some(TextShortcut::Move(TextCursorDirection::StartOfParagraph));
+@@ -1325,10 +1325,10 @@ impl InternalKeyEvent {
+         if is_apple && ke.modifiers.control {
+             match keycode {
+                 key_codes::LeftArrow => {
+-                    return Some(TextShortcut::Move(TextCursorDirection::StartOfLine));
++                    return Some(TextShortcut::Move(TextCursorDirection::LeftEndOfLine));
+                 }
+                 key_codes::RightArrow => {
+-                    return Some(TextShortcut::Move(TextCursorDirection::EndOfLine));
++                    return Some(TextShortcut::Move(TextCursorDirection::RightEndOfLine));
+                 }
+                 key_codes::UpArrow => {
+                     return Some(TextShortcut::Move(TextCursorDirection::StartOfText));
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index a9b5e6cf..77df0511 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1742,6 +1742,13 @@ pub enum TextCursorDirection {
+     Backward,
+     ForwardByWord,
+     BackwardByWord,
++    /// The arrow keys, where the side of the next letter depends on the text
++    Left,
++    Right,
++    LeftByWord,
++    RightByWord,
++    LeftEndOfLine,
++    RightEndOfLine,
+     NextLine,
+     PreviousLine,
+     /// breaks grapheme boundaries, so only used by delete-previous-char
+@@ -1762,8 +1769,8 @@ impl core::convert::TryFrom<char> for TextCursorDirection {
+ 
+     fn try_from(value: char) -> Result<Self, Self::Error> {
+         Ok(match value {
+-            key_codes::LeftArrow => Self::Backward,
+-            key_codes::RightArrow => Self::Forward,
++            key_codes::LeftArrow => Self::Left,
++            key_codes::RightArrow => Self::Right,
+             key_codes::UpArrow => Self::PreviousLine,
+             key_codes::DownArrow => Self::NextLine,
+             key_codes::PageUp => Self::PageUp,
+@@ -1789,6 +1796,23 @@ pub enum TextCursorAffinity {
+     /// The end of the wrapped line. Produced by hit-testing past a wrapped line's end and by
+     /// vertical movement onto it.
+     PreviousCharacter,
++    /// The end of the line at which it starts, where the first letter goes the other way and so
++    /// starts at its other side.
++    LineStart,
++    /// The end of the line at which it ends, where the last letter goes the other way.
++    LineEnd,
++}
++
++impl TextCursorAffinity {
++    /// Whether the cursor belongs to what is before it in the text.
++    pub(crate) fn is_before(self) -> bool {
++        matches!(self, Self::PreviousCharacter | Self::LineEnd)
++    }
++
++    /// The side of the letter there, also at the end of a line.
++    fn beside_a_letter(self) -> Self {
++        if self.is_before() { Self::PreviousCharacter } else { Self::NextCharacter }
++    }
+ }
+ 
+ #[derive(PartialEq)]
+@@ -1976,7 +2000,7 @@ impl TextInput {
+         let logical_move = |offset: usize| (offset, TextCursorAffinity::NextCharacter);
+ 
+         let (new_cursor_pos, new_affinity) = match direction {
+-            TextCursorDirection::Forward => {
++            TextCursorDirection::Forward | TextCursorDirection::Right => {
+                 logical_move(if anchor == cursor || anchor_mode == AnchorMode::KeepAnchor {
+                     grapheme_cursor
+                         .next_boundary(&text, 0)
+@@ -1987,7 +2011,7 @@ impl TextInput {
+                     cursor
+                 })
+             }
+-            TextCursorDirection::Backward => {
++            TextCursorDirection::Backward | TextCursorDirection::Left => {
+                 logical_move(if anchor == cursor || anchor_mode == AnchorMode::KeepAnchor {
+                     grapheme_cursor.prev_boundary(&text, 0).ok().flatten().unwrap_or(0)
+                 } else {
+@@ -2012,14 +2036,18 @@ impl TextInput {
+                 }
+             }),
+             // Currently moving by word behaves like macos: next end of word(forward) or previous beginning of word(backward)
+-            TextCursorDirection::ForwardByWord => {
++            TextCursorDirection::ForwardByWord | TextCursorDirection::RightByWord => {
+                 logical_move(next_word_boundary(&text, last_cursor_pos + 1))
+             }
+-            TextCursorDirection::BackwardByWord => {
++            TextCursorDirection::BackwardByWord | TextCursorDirection::LeftByWord => {
+                 logical_move(prev_word_boundary(&text, last_cursor_pos.saturating_sub(1)))
+             }
+-            TextCursorDirection::StartOfLine => visual_move(0 as Coord, 0 as Coord),
+-            TextCursorDirection::EndOfLine => visual_move(Coord::MAX, 0 as Coord),
++            TextCursorDirection::StartOfLine | TextCursorDirection::LeftEndOfLine => {
++                visual_move(0 as Coord, 0 as Coord)
++            }
++            TextCursorDirection::EndOfLine | TextCursorDirection::RightEndOfLine => {
++                visual_move(Coord::MAX, 0 as Coord)
++            }
+             TextCursorDirection::StartOfParagraph => {
+                 logical_move(prev_paragraph_boundary(&text, last_cursor_pos.saturating_sub(1)))
+             }
+@@ -2045,6 +2073,14 @@ impl TextInput {
+                 visual_move(self.preferred_x_pos.get(), offset)
+             }
+         };
++        #[cfg(feature = "shared-parley")]
++        let (new_cursor_pos, new_affinity) = self.place_in_bidi_text(
++            &direction,
++            &anchor_mode,
++            (new_cursor_pos, new_affinity),
++            window_adapter,
++            self_rc,
++        );
+ 
+         let moved = new_cursor_pos != last_cursor_pos || new_affinity != self.cursor_affinity.get();
+ 
+@@ -2070,6 +2106,31 @@ impl TextInput {
+         moved
+     }
+ 
++    /// Where `direction` leads in a paragraph with letters that go from right to left, and `next`
++    /// in any other.
++    #[cfg(feature = "shared-parley")]
++    fn place_in_bidi_text(
++        self: Pin<&Self>,
++        direction: &TextCursorDirection,
++        anchor_mode: &AnchorMode,
++        next: (usize, TextCursorAffinity),
++        window_adapter: &Rc<dyn WindowAdapter>,
++        self_rc: &ItemRc,
++    ) -> (usize, TextCursorAffinity) {
++        // What shows then isn't `text`
++        if self.is_password() || !self.preedit_text().is_empty() {
++            return next;
++        }
++        crate::textlayout::sharedparley::text_input_cursor_after_key(
++            window_adapter.renderer(),
++            self,
++            self_rc,
++            direction,
++            *anchor_mode == AnchorMode::KeepAnchor,
++            next,
++        )
++    }
++
+     /// Set `text` from an internal edit, keeping the `internal_text` mirror in sync so the
+     /// change handler doesn't mistake this edit for an external assignment.
+     fn set_text_internal(self: Pin<&Self>, text: SharedString) {
+@@ -2574,7 +2635,9 @@ impl TextInput {
+     pub fn visual_representation(self: Pin<&Self>) -> TextInputVisualRepresentation {
+         let (text, composition) = self.text_with_preedit();
+ 
++        let mut cursor_affinity = self.cursor_affinity.get();
+         let (preedit_range, selection_range, cursor_position) = if !composition.is_empty() {
++            cursor_affinity = cursor_affinity.beside_a_letter();
+             // Where the composition was inserted, i.e. the cursor within the pre-composition text.
+             let cursor_position = composition.start;
+ 
+@@ -2617,7 +2680,7 @@ impl TextInput {
+             preedit_range,
+             selection_range,
+             cursor_position,
+-            cursor_affinity: self.cursor_affinity.get(),
++            cursor_affinity,
+             text_without_password: None,
+             text_color,
+             cursor_color,
+@@ -2996,7 +3059,7 @@ fn prev_paragraph_boundary(text: &str, last_cursor_pos: usize) -> usize {
+         .unwrap_or(0)
+ }
+ 
+-fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
++pub(crate) fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+     let mut word_offset = 0;
+ 
+     for (current_word_offset, _) in text.unicode_word_indices() {
+@@ -3010,7 +3073,7 @@ fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+     word_offset
+ }
+ 
+-fn next_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
++pub(crate) fn next_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+     text.unicode_word_indices()
+         .find(|(offset, slice)| *offset + slice.len() >= last_cursor_pos)
+         .map_or(text.len(), |(offset, slice)| offset + slice.len())
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 59740839..38a080cd 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -137,6 +137,7 @@ type PhysicalPoint = euclid::Point2D<f32, PhysicalPx>;
+ 
+ pub use super::DEFAULT_FONT_SIZE;
+ 
++mod bidi_cursor;
+ mod cache;
+ mod draw;
+ mod layout;
+@@ -900,6 +901,29 @@ fn text_input_cursor_rect_for_byte_offset_impl(
+     .unwrap_or_default()
+ }
+ 
++/// Where a key takes the cursor in a paragraph with letters that go from right to left. An arrow
++/// leads to the letter on its own side there, which can be the next one or the one before, and a
++/// line can start at its right end. An arrow leaves a selection at the end on its side. If it
++/// `extends` the selection it goes on in the order of the text, one letter at a time.
++///
++/// Anywhere else this is `next`, which is where the key leads in the order of the text.
++pub(crate) fn text_input_cursor_after_key(
++    renderer: &(impl RendererSealed + ?Sized),
++    text_input: Pin<&crate::items::TextInput>,
++    item_rc: &crate::item_tree::ItemRc,
++    direction: &crate::items::TextCursorDirection,
++    extends: bool,
++    next: (usize, crate::items::TextCursorAffinity),
++) -> (usize, crate::items::TextCursorAffinity) {
++    let size = LogicalSize::from_lengths(text_input.width(), text_input.height());
++    let (start, end) = text_input.selection_anchor_and_cursor();
++    with_text_input_layout(renderer, text_input, item_rc, size, |text| {
++        let cursor = (text_input.cursor_position(text.text), text_input.cursor_position_affinity());
++        text.layout.cursor_after_key(text.text, cursor, start..end, direction, extends, next)
++    })
++    .unwrap_or(next)
++}
++
+ /// A `TextInput`'s laid-out text, lent to [`with_text_input_layout`]'s callback for one call.
+ #[allow(dead_code)]
+ pub struct TextInputLayout<'a> {
+diff --git a/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs b/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs
+new file mode 100644
+index 00000000..88cbf8d6
+--- /dev/null
++++ b/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs
+@@ -0,0 +1,299 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! The cursor in a paragraph with letters from right to left.
++//!
++//! Where these meet other letters in a line, the gap between the two is beside two places in the
++//! text, and each of the places is beside a second gap. An arrow key would go back and forth between
++//! them. So every gap has one place here and every place one gap. The first and the last gap have
++//! the start and the end of the line. Where two directions meet, one text is set into the other, and
++//! the gap has the place in the outer one. Android moves the cursor like this too.
++
++use super::layout::Layout;
++use super::shaping::{Brush, TextParagraph};
++use super::*;
++use crate::items::{
++    TextCursorAffinity, TextCursorDirection, next_word_boundary, prev_word_boundary,
++};
++use alloc::vec;
++use parley::layout::{BreakReason, Cluster};
++use unicode_segmentation::GraphemeCursor;
++
++/// A place in the text, and the side of it the cursor shows on.
++type TextCursor = (usize, TextCursorAffinity);
++
++struct Letter<'a> {
++    cluster: Cluster<'a, Brush>,
++    /// Counts from the start of the whole text, as every place here.
++    range: Range<usize>,
++}
++
++/// A line of a paragraph. Its gaps count from the left, from 0 up to the number of its letters.
++pub(super) struct BidiLine<'a> {
++    line: parley::Line<'a, Brush>,
++    /// From the left, without a line break.
++    letters: Vec<Letter<'a>>,
++    /// The place that each gap has.
++    places: Vec<usize>,
++    start: usize,
++    end: usize,
++}
++
++impl<'a> BidiLine<'a> {
++    pub(super) fn new(line: parley::Line<'a, Brush>, paragraph: &TextParagraph) -> Self {
++        let in_text = |range: Range<usize>| {
++            paragraph.range.start + range.start..paragraph.range.start + range.end
++        };
++        let mut range = in_text(line.text_range());
++        let mut letters: Vec<_> = line
++            .runs()
++            .flat_map(|run| run.visual_clusters())
++            .map(|cluster| Letter { cluster, range: in_text(cluster.text_range()) })
++            .collect();
++        if let Some(index) = letters.iter().position(|letter| letter.cluster.is_hard_line_break()) {
++            range.end = letters.remove(index).range.start;
++        }
++        let (start, end) =
++            if paragraph.goes_left { (letters.len(), 0) } else { (0, letters.len()) };
++        let places = vec![range.start; letters.len() + 1];
++        let mut line = Self { line, letters, places, start, end };
++        line.places[end] = range.end;
++
++        let mut in_order: Vec<_> = (0..line.letters.len()).collect();
++        in_order.sort_unstable_by_key(|index| line.letters[*index].range.start);
++        for &[before, after] in in_order.array_windows() {
++            let place = line.letters[after].range.start;
++            // The text after the place is set into the one before it, if it begins where that goes on
++            let gap = line.gap_beside(before, true);
++            let beyond = if line.letters[before].cluster.is_rtl() {
++                line.letters[..gap].last()
++            } else {
++                line.letters[gap..].first()
++            };
++            let is_there = (before < after) != line.letters[before].cluster.is_rtl();
++            let is_set_in = is_there && beyond.is_some_and(|letter| letter.range.start >= place);
++            let gap = if is_set_in { gap } else { line.gap_beside(after, false) };
++            line.places[gap] = place;
++        }
++        line
++    }
++
++    /// The gap at the end of a letter, or at its start.
++    fn gap_beside(&self, letter: usize, at_its_end: bool) -> usize {
++        letter + usize::from(self.letters[letter].cluster.is_rtl() != at_its_end)
++    }
++
++    /// The next gap on that side.
++    fn next_gap(&self, gap: usize, left: bool) -> Option<usize> {
++        if left { gap.checked_sub(1) } else { (gap < self.letters.len()).then_some(gap + 1) }
++    }
++
++    /// The gap a cursor shows in.
++    pub(super) fn gap(&self, (place, affinity): TextCursor) -> usize {
++        let find = |is_there: &dyn Fn(&Range<usize>) -> bool, at_its_end| {
++            let letter = self.letters.iter().position(|letter| is_there(&letter.range))?;
++            Some(self.gap_beside(letter, at_its_end))
++        };
++        let before = find(&|range| range.start < place && place <= range.end, true);
++        let after = find(&|range| range.contains(&place), false);
++        match affinity {
++            TextCursorAffinity::LineStart if before.is_none() => Some(self.start),
++            TextCursorAffinity::LineEnd if after.is_none() => Some(self.end),
++            TextCursorAffinity::NextCharacter | TextCursorAffinity::LineStart => after.or(before),
++            TextCursorAffinity::PreviousCharacter | TextCursorAffinity::LineEnd => before.or(after),
++        }
++        .unwrap_or_default()
++    }
++
++    /// The cursor at the place that a gap has.
++    pub(super) fn cursor(&self, gap: usize) -> TextCursor {
++        let place = self.places[gap];
++        let affinities = if gap == self.end {
++            [TextCursorAffinity::PreviousCharacter, TextCursorAffinity::LineEnd]
++        } else if gap == self.start {
++            [TextCursorAffinity::NextCharacter, TextCursorAffinity::LineStart]
++        } else {
++            [TextCursorAffinity::NextCharacter, TextCursorAffinity::PreviousCharacter]
++        };
++        let [usual, other] = affinities.map(|affinity| (place, affinity));
++        if self.gap(usual) == gap { usual } else { other }
++    }
++
++    /// How far a gap is from the left edge of the paragraph.
++    pub(super) fn x(&self, gap: usize) -> f32 {
++        let left = |letter: &Letter<'_>| letter.cluster.visual_offset().unwrap_or_default();
++        match self.letters[..gap].last() {
++            Some(letter) => left(letter) + letter.cluster.advance(),
++            None => self.letters.first().map_or(self.line.metrics().offset, left),
++        }
++    }
++
++    /// From the top to the bottom of a cursor, in the paragraph.
++    pub(super) fn y(&self) -> Range<f32> {
++        let metrics = self.line.metrics();
++        metrics.block_min_coord.min(metrics.content_block_min_coord)
++            ..metrics.block_max_coord.max(metrics.content_block_max_coord)
++    }
++
++    /// The gap at the end of the line that `x` is beyond, if it is.
++    pub(super) fn gap_beyond(&self, x: f32) -> Option<usize> {
++        let last = self.letters.len();
++        if x < self.x(0) { Some(0) } else { (x > self.x(last)).then_some(last) }
++    }
++}
++
++impl TextParagraph {
++    /// Whether letters from right to left are in it, or decide which way it goes.
++    pub(super) fn is_bidi(&self) -> bool {
++        self.goes_left || self.layout.lines().any(|line| line.runs().any(|run| run.is_rtl()))
++    }
++
++    /// The line the cursor shows in and its number, if the paragraph has letters from right to left.
++    pub(super) fn bidi_line(&self, (place, affinity): TextCursor) -> Option<(usize, BidiLine<'_>)> {
++        if self.range.is_empty() || !self.is_bidi() {
++            return None;
++        }
++        let place = place - self.range.start;
++        let is_before = affinity.is_before();
++        let number = self.layout.lines().position(|line| {
++            let end = line.text_range().end;
++            // After a line break the cursor is on the next line
++            place < end || is_before && place == end && line.break_reason() != BreakReason::Explicit
++        });
++        let number = number.unwrap_or(self.layout.len() - 1);
++        Some((number, BidiLine::new(self.layout.get(number)?, self)))
++    }
++}
++
++impl Layout {
++    /// The paragraph with that place in the text.
++    fn paragraph_at(&self, place: usize) -> Option<usize> {
++        self.paragraphs.iter().rposition(|paragraph| paragraph.range.start <= place)
++    }
++
++    /// The cursor in the gap that has that place in the text.
++    fn cursor_at(&self, place: usize) -> TextCursor {
++        let cursor = (place, TextCursorAffinity::NextCharacter);
++        let paragraph = self.paragraph_at(place).map(|index| &self.paragraphs[index]);
++        let line = paragraph.and_then(|paragraph| paragraph.bidi_line(cursor));
++        let gap = line.and_then(|(_, line)| {
++            let gap = line.places.iter().position(|other| *other == place)?;
++            Some(line.cursor(gap))
++        });
++        gap.unwrap_or(cursor)
++    }
++
++    /// The cursor in the gap that is next on that side.
++    fn cursor_beside(&self, cursor: TextCursor, left: bool) -> Option<TextCursor> {
++        let index = self.paragraph_at(cursor.0)?;
++        let paragraph = &self.paragraphs[index];
++        let forward = left == paragraph.goes_left;
++        if let Some((number, line)) = paragraph.bidi_line(cursor) {
++            let gap = line.gap(cursor);
++            if let Some(next) = line.next_gap(gap, left) {
++                return Some(line.cursor(next));
++            }
++            let next = if forward { Some(number + 1) } else { number.checked_sub(1) };
++            if let Some(next) = next.and_then(|number| paragraph.layout.get(number)) {
++                let next = BidiLine::new(next, paragraph);
++                let first = if left { next.letters.len() } else { 0 };
++                // The end of a wrapped line and the start of the next one are the same place
++                let is_same = next.places[first] == line.places[gap];
++                let second = next.next_gap(first, left).filter(|_| is_same);
++                return Some(next.cursor(second.unwrap_or(first)));
++            }
++        }
++        let place = if forward {
++            self.paragraphs.get(index + 1)?.range.start
++        } else {
++            self.paragraphs[index.checked_sub(1)?].range.end
++        };
++        Some(self.cursor_at(place))
++    }
++
++    /// The cursor at the end of the selection that shows on that side.
++    fn cursor_beside_selection(&self, selection: Range<usize>, left: bool) -> Option<TextCursor> {
++        // Each end shows beside the letter that is selected there
++        let ends = [
++            (selection.start, TextCursorAffinity::NextCharacter),
++            (selection.end, TextCursorAffinity::PreviousCharacter),
++        ];
++        let start = self.paragraph_at(selection.start)?;
++        let shown = ends.map(|end| {
++            let index = self.paragraph_at(end.0)?;
++            let (number, line) = self.paragraphs[index].bidi_line(end)?;
++            let gap = line.gap(end);
++            Some(((index, number), gap, line.cursor(gap)))
++        });
++        let starts_on_the_left = match &shown {
++            [Some((line, first, _)), Some((other, last, _))] if line == other => first <= last,
++            _ => !self.paragraphs[start].goes_left,
++        };
++        let end = usize::from(left != starts_on_the_left);
++        let [first, last] = shown;
++        let shown = if end == 0 { first } else { last };
++        Some(shown.map_or_else(|| self.cursor_at(ends[end].0), |(.., cursor)| cursor))
++    }
++
++    /// See [`super::text_input_cursor_after_key`].
++    pub(super) fn cursor_after_key(
++        &self,
++        text: &str,
++        cursor: TextCursor,
++        selection: Range<usize>,
++        direction: &TextCursorDirection,
++        extends: bool,
++        next: TextCursor,
++    ) -> TextCursor {
++        let Some(paragraph) = self.paragraph_at(cursor.0).map(|index| &self.paragraphs[index])
++        else {
++            return next;
++        };
++        match direction {
++            TextCursorDirection::Left | TextCursorDirection::Right if paragraph.is_bidi() => {
++                let left = matches!(direction, TextCursorDirection::Left);
++                let next = if extends {
++                    // By sight the letters that are selected would jump about
++                    let mut letters = GraphemeCursor::new(cursor.0, text.len(), true);
++                    let place = if left == paragraph.goes_left {
++                        letters.next_boundary(text, 0)
++                    } else {
++                        letters.prev_boundary(text, 0)
++                    };
++                    place.ok().flatten().map(|place| self.cursor_at(place))
++                } else if selection.is_empty() {
++                    self.cursor_beside(cursor, left)
++                } else {
++                    self.cursor_beside_selection(selection, left)
++                };
++                next.unwrap_or(cursor)
++            }
++            TextCursorDirection::LeftByWord if paragraph.goes_left => {
++                self.cursor_at(next_word_boundary(text, cursor.0 + 1))
++            }
++            TextCursorDirection::RightByWord if paragraph.goes_left => {
++                self.cursor_at(prev_word_boundary(text, cursor.0.saturating_sub(1)))
++            }
++            TextCursorDirection::StartOfLine
++            | TextCursorDirection::EndOfLine
++            | TextCursorDirection::LeftEndOfLine
++            | TextCursorDirection::RightEndOfLine => {
++                paragraph.bidi_line(cursor).map_or(next, |(_, line)| {
++                    line.cursor(match direction {
++                        TextCursorDirection::StartOfLine => line.start,
++                        TextCursorDirection::EndOfLine => line.end,
++                        TextCursorDirection::LeftEndOfLine => 0,
++                        _ => line.letters.len(),
++                    })
++                })
++            }
++            // These go to what shows on another line
++            TextCursorDirection::NextLine
++            | TextCursorDirection::PreviousLine
++            | TextCursorDirection::PageUp
++            | TextCursorDirection::PageDown => next,
++            // The others go on in the order of the text
++            _ => self.cursor_at(next.0),
++        }
++    }
++}
+diff --git a/crates/i-slint-core/textlayout/sharedparley/layout.rs b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+index c8f421a0..f169e17e 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/layout.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+@@ -4,6 +4,7 @@
+ //! From shaped paragraphs to a [`Layout`]: line breaking, alignment, and the elision and
+ //! `max-lines` cuts, plus the queries the entry points ask of the result.
+ 
++use super::bidi_cursor::BidiLine;
+ use super::shaping::{Brush, TextParagraph};
+ use super::*;
+ use crate::item_rendering::RenderString;
+@@ -11,10 +12,7 @@ use crate::items::TextCursorAffinity;
+ 
+ impl From<TextCursorAffinity> for parley::layout::Affinity {
+     fn from(affinity: TextCursorAffinity) -> Self {
+-        match affinity {
+-            TextCursorAffinity::NextCharacter => Self::Downstream,
+-            TextCursorAffinity::PreviousCharacter => Self::Upstream,
+-        }
++        if affinity.is_before() { Self::Upstream } else { Self::Downstream }
+     }
+ }
+ 
+@@ -202,6 +200,7 @@ pub(super) fn layout(
+     let mut para_y = 0.0;
+     for para in paragraphs.iter_mut() {
+         goes_left = own_way(para).or(goes_left);
++        para.goes_left = goes_left == Some(true);
+         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
+         if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
+             // parley lays an empty text out as a space. It takes no room beside the cursor.
+@@ -549,11 +548,17 @@ impl Layout {
+             });
+             return (end.unwrap_or(0), crate::items::TextCursorAffinity::PreviousCharacter);
+         };
+-        let cursor = parley::editing::Cursor::from_point(
+-            &paragraph.layout,
+-            pos.x,
+-            (pos.y_length() - self.y_offset - paragraph.y).get(),
+-        );
++        let y = (pos.y_length() - self.y_offset - paragraph.y).get();
++        // Beside the line is its start or its end, and not a side of the letter there
++        if paragraph.is_bidi()
++            && let Some((letter, _)) = parley::Cluster::from_point(&paragraph.layout, pos.x, y)
++        {
++            let line = BidiLine::new(letter.line(), paragraph);
++            if let Some(gap) = line.gap_beyond(pos.x) {
++                return line.cursor(gap);
++            }
++        }
++        let cursor = parley::editing::Cursor::from_point(&paragraph.layout, pos.x, y);
+         (paragraph.range.start + cursor.index(), cursor.affinity().into())
+     }
+ 
+@@ -567,6 +572,14 @@ impl Layout {
+             return PhysicalRect::new(PhysicalPoint::default(), PhysicalSize::new(1.0, 1.0));
+         };
+ 
++        let cursor = (byte_offset.min(paragraph.range.end), affinity);
++        if let Some((_, line)) = paragraph.bidi_line(cursor) {
++            let (x, y) = (line.x(line.gap(cursor)), line.y());
++            return PhysicalRect::new(
++                PhysicalPoint::new(x, y.start + (self.y_offset + paragraph.y).get()),
++                PhysicalSize::new(cursor_width.get(), y.end - y.start),
++            );
++        }
+         let local_offset = (byte_offset - paragraph.range.start).min(paragraph.range.len());
+         let cursor = parley::editing::Cursor::from_byte_index(
+             &paragraph.layout,
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index 14903095..ce82ee4b 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -346,6 +346,7 @@ pub(super) fn create_text_paragraphs(
+                 code_ranges,
+                 control_characters,
+                 has_letters,
++                goes_left: false,
+             }
+         };
+ 
+@@ -472,4 +473,7 @@ pub(super) struct TextParagraph {
+     pub(super) control_characters: std::vec::Vec<usize>,
+     /// Whether the layout takes its direction from the text. It's from left to right otherwise.
+     pub(super) has_letters: bool,
++    /// Whether the text goes on at the left. For one without letters `layout` finds it out from
++    /// the paragraphs around it.
++    pub(super) goes_left: bool,
+ }
+diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+index eeb621d3..35f7a467 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+@@ -5,6 +5,8 @@
+ 
+ use super::shaping::{TextParagraph, paragraph_ranges};
+ use super::*;
++use crate::items::{TextCursorAffinity, TextCursorDirection};
++use alloc::{format, string::String, vec};
+ 
+ fn paragraphs(text: &str) -> Vec<&str> {
+     paragraph_ranges(text).map(|r| &text[r]).collect()
+@@ -204,6 +206,214 @@ fn test_cursor_affinity_at_soft_line_break() {
+     assert!(upstream.origin.x > downstream.origin.x);
+ }
+ 
++/// A place in the text, and the side of it the cursor shows on.
++type TextCursor = (usize, TextCursorAffinity);
++
++/// Where a key goes on in the order of the text, which is for the caller to find out.
++const IN_ORDER: TextCursor = (usize::MAX, TextCursorAffinity::NextCharacter);
++
++fn after_key(
++    layout: &Layout,
++    text: &str,
++    cursor: TextCursor,
++    direction: &TextCursorDirection,
++) -> TextCursor {
++    layout.cursor_after_key(text, cursor, 0..0, direction, false, IN_ORDER)
++}
++
++/// Where the cursor comes by while a key is held down, until it stays where it is.
++fn way(
++    layout: &Layout,
++    text: &str,
++    mut cursor: TextCursor,
++    direction: TextCursorDirection,
++) -> Vec<TextCursor> {
++    let mut way = vec![];
++    while way.len() <= text.len() {
++        let next = after_key(layout, text, cursor, &direction);
++        if next == cursor || next == IN_ORDER {
++            break;
++        }
++        way.push(next);
++        cursor = next;
++    }
++    way
++}
++
++fn places(way: Vec<TextCursor>) -> Vec<usize> {
++    way.into_iter().map(|(place, _)| place).collect()
++}
++
++fn layout_wrapped_text(text: &str, max_width: PhysicalLength) -> Layout {
++    layout_text_with_builder(
++        text,
++        super::shaping::wrap_builder_for_tests(),
++        LayoutOptions {
++            max_width: Some(LogicalLength::new(max_width.get())),
++            ..Default::default()
++        },
++    )
++}
++
++/// Where the cursor is drawn, by its left edge and its top.
++fn drawn_at(layout: &Layout, (place, affinity): TextCursor) -> PhysicalPoint {
++    layout.cursor_rect_for_byte_offset(place, affinity, PhysicalLength::new(1.)).origin
++}
++
++const START: TextCursor = (0, TextCursorAffinity::NextCharacter);
++
++#[test]
++fn an_arrow_key_moves_the_cursor_to_its_own_side() {
++    let end = |text: &str| (text.len(), TextCursorAffinity::PreviousCharacter);
++    let way = |layout: &Layout, text: &str, cursor, direction| {
++        places(way(layout, text, cursor, direction))
++    };
++
++    // The two letters in the middle go from right to left
++    let text = "ab \u{5d0}\u{5d1} c";
++    let layout = layout_text(text);
++    assert_eq!(way(&layout, text, START, TextCursorDirection::Right), [1, 2, 3, 5, 7, 8, 9]);
++    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Left), [8, 7, 5, 3, 2, 1, 0]);
++    // A selection is left at the end that is on the arrow's side
++    let from_selection =
++        |direction| layout.cursor_after_key(text, end(text), 3..7, &direction, false, START).0;
++    assert_eq!(from_selection(TextCursorDirection::Left), 3);
++    assert_eq!(from_selection(TextCursorDirection::Right), 7);
++
++    // The last place is at the end of the line, not beside the last letter
++    let text = "Hi \u{5de}\u{5e9}\u{5d4}";
++    let layout = layout_text(text);
++    assert_eq!(way(&layout, text, START, TextCursorDirection::Right), [1, 2, 3, 7, 5, 9]);
++    let last = after_key(&layout, text, START, &TextCursorDirection::EndOfLine);
++    assert_eq!(last, (9, TextCursorAffinity::LineEnd));
++    assert_eq!(way(&layout, text, last, TextCursorDirection::Left), [5, 7, 3, 2, 1, 0]);
++    // A letter that was typed there has the cursor beside it
++    assert!(drawn_at(&layout, end(text)).x < drawn_at(&layout, last).x);
++
++    // With Shift each arrow selects one letter more, or one less
++    for (text, goes_left) in [(text, false), ("\u{5de}\u{5e9}\u{5d4} Hi", true)] {
++        let layout = layout_text(text);
++        let select = |place, left| {
++            let cursor = (place, TextCursorAffinity::NextCharacter);
++            let direction =
++                if left { TextCursorDirection::Left } else { TextCursorDirection::Right };
++            layout.cursor_after_key(text, cursor, 0..0, &direction, true, IN_ORDER).0
++        };
++        let places: Vec<_> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
++        for &[place, next] in places.array_windows() {
++            assert_eq!(select(place, goes_left), next);
++            assert_eq!(select(next, !goes_left), place);
++        }
++    }
++
++    // The second word of the first paragraph is on a line of its own, below
++    let text = "\u{5d0}\u{5d1} \u{5d2}\u{5d3}\nab";
++    let word = PhysicalLength::new(layout_text("\u{5d0}\u{5d1}").paragraphs[0].layout.width());
++    let layout = layout_wrapped_text(text, word * 1.5);
++    assert_eq!(layout.paragraphs[0].layout.len(), 2);
++    assert_eq!(way(&layout, text, START, TextCursorDirection::Left), [2, 4, 5, 7, 9, 10]);
++    let last_letter = (9, TextCursorAffinity::PreviousCharacter);
++    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::Right), [7, 5, 4, 2, 0]);
++
++    // By word, down over the end of the line and back up
++    assert_eq!(way(&layout, text, START, TextCursorDirection::LeftByWord), [4, 9, 12]);
++    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::RightByWord), [5, 0]);
++
++    // An empty line and one of digits go the way of the letters above them, or else below
++    let text = "\n\u{5d0}\n\n12\n\u{5d1}";
++    let layout = layout_text(text);
++    assert_eq!(way(&layout, text, START, TextCursorDirection::Left), [1, 3, 4, 5, 6, 7, 8, 10]);
++    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Right), [8, 7, 6, 5, 4, 3, 1, 0]);
++
++    // Text from left to right goes its old way
++    for (text, place) in [("ab", 0), ("ab\n\n12\n\u{5d0}", 3), ("12", 1)] {
++        let next = (place + 1, TextCursorAffinity::NextCharacter);
++        let layout = layout_text(text);
++        for direction in [TextCursorDirection::Right, TextCursorDirection::EndOfLine] {
++            let cursor = (place, TextCursorAffinity::NextCharacter);
++            let after = layout.cursor_after_key(text, cursor, 0..0, &direction, false, next);
++            assert_eq!(after, next);
++        }
++    }
++}
++
++#[test]
++fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
++    let mut texts = vec![String::new()];
++    let mut longest = 0..1;
++    for _ in 0..5 {
++        for index in longest.clone() {
++            let text = texts[index].clone();
++            texts.extend(['a', '1', ' ', '\u{5d0}'].map(|letter| format!("{text}{letter}")));
++        }
++        longest = longest.end..texts.len();
++    }
++    let narrow = PhysicalLength::new(layout_text("aaa").paragraphs[0].layout.width());
++    for text in texts.iter().filter(|text| text.contains('\u{5d0}')) {
++        for layout in [layout_text(text), layout_wrapped_text(text, narrow)] {
++            let goes_left = layout.paragraphs[0].goes_left;
++            let (forward, back) = if goes_left {
++                (TextCursorDirection::Left, TextCursorDirection::Right)
++            } else {
++                (TextCursorDirection::Right, TextCursorDirection::Left)
++            };
++            let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
++            let mut there = vec![start];
++            there.extend(way(&layout, text, start, forward));
++            for [from, to] in there.array_windows() {
++                let [from, to] = [from, to].map(|cursor| drawn_at(&layout, *cursor));
++                let is_beside =
++                    from.y == to.y && if goes_left { to.x < from.x } else { from.x < to.x };
++                assert!(is_beside || from.y < to.y, "{text:?} comes by {there:?}");
++            }
++            let end = *there.last().unwrap();
++            assert_eq!(after_key(&layout, text, end, &TextCursorDirection::EndOfLine), end);
++
++            let there = places(there);
++            let mut back = places(way(&layout, text, end, back));
++            back.reverse();
++            back.push(end.0);
++            assert_eq!(there, back, "{text:?}");
++            let mut in_order = there;
++            in_order.sort_unstable();
++            let all = text.char_indices().map(|(place, _)| place).chain([text.len()]);
++            assert_eq!(in_order, all.collect::<Vec<_>>(), "{text:?}");
++        }
++    }
++}
++
++#[test]
++fn a_line_has_its_ends_where_another_direction_begins() {
++    // Only the last word goes below. The first line starts with digits, whose letters begin at
++    // the other side than the line does
++    let text = "12 \u{5d0}\u{5d1} \u{5d2}\u{5d3}";
++    let line = PhysicalLength::new(layout_text("12 \u{5d0}\u{5d1}").paragraphs[0].layout.width());
++    let layout = layout_wrapped_text(text, line * 1.2);
++    let lines: Vec<_> = layout.paragraphs[0].layout.lines().collect();
++    assert_eq!(lines.len(), 2);
++    let word = text.find('\u{5d2}').unwrap();
++    let below = lines[1].metrics().block_min_coord;
++    let cursor = (word, TextCursorAffinity::NextCharacter);
++    assert!(drawn_at(&layout, cursor).y >= below);
++    for (key, place) in [
++        (TextCursorDirection::StartOfLine, word),
++        (TextCursorDirection::EndOfLine, text.len()),
++        (TextCursorDirection::RightEndOfLine, word),
++        (TextCursorDirection::LeftEndOfLine, text.len()),
++    ] {
++        assert_eq!(after_key(&layout, text, cursor, &key).0, place);
++    }
++
++    // The start of the first line is on the right of its digits
++    let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
++    assert_eq!(start, (0, TextCursorAffinity::LineStart));
++    assert!(drawn_at(&layout, START).x < drawn_at(&layout, start).x);
++    // A press beside a line goes to its ends as well
++    let pressed = |x| layout.byte_offset_from_point(PhysicalPoint::new(x, 1.));
++    assert_eq!(pressed(1000.), start);
++    assert_eq!(pressed(-1000.), (word, TextCursorAffinity::PreviousCharacter));
++}
++
+ #[test]
+ fn a_paragraph_is_on_the_side_its_letters_start_from() {
+     let sides = |text: &str, horizontal_align, follows_letters, digits_from_left| {
