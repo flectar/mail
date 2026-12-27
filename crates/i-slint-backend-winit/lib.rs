@@ -48,6 +48,7 @@ mod macos_click;
 #[cfg(target_os = "macos")]
 mod macos_ime;
 mod surrounding_deletion;
+mod swipe_clock;
 mod touch_finger_id;
 #[cfg(any(target_os = "windows", xdg_desktop_settings))]
 mod wheel_step;
