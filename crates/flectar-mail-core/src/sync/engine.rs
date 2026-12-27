@@ -4665,6 +4665,7 @@ async fn run_history_backfill(
                     break 'work;
                 };
                 bulk_writes.get_or_insert_with(|| ctx.db.bulk_writes());
+                ctx.db.bulk_turn().await;
                 let step = async {
                     imap::select(s, &folder.path).await?;
                     // Re-read: the sync actor may have advanced this folder.
@@ -7595,6 +7596,7 @@ async fn fetch_body_chunk(
             record_content_failure_details(ctx, batch_failures)
                 .await
                 .map_err(BodyChunkError::Fatal)?;
+            ctx.db.bulk_turn().await;
             cached += persist_selective_batch(
                 ctx,
                 config.id,
