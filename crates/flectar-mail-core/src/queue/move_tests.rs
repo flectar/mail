@@ -1804,6 +1804,41 @@ async fn homes_of(core: &Core, ids: &[i64]) -> Vec<i64> {
     homes
 }
 
+/// Makes the account of [`seed_places`] a JMAP one, whose messages can be in
+/// several mailboxes.
+async fn use_mailboxes(core: &Core) {
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
+                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;
+                 INSERT OR IGNORE INTO message_folders (message_id, folder_id)
+                   SELECT id, folder_id FROM messages WHERE account_id = 1;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The mailboxes that each of these messages is in.
+async fn mailboxes_of(core: &Core, ids: &[i64]) -> Vec<Vec<i64>> {
+    let ids = ids.to_vec();
+    core.db
+        .read(move |conn| {
+            let mut mailboxes = Vec::new();
+            for id in ids {
+                let mut folders = crate::folder_ids(conn, id)?;
+                folders.sort_unstable();
+                mailboxes.push(folders);
+            }
+            Ok(mailboxes)
+        })
+        .await
+        .unwrap()
+}
+
 /// A conversation leaves the folder whose list is open with what that folder
 /// has of it. Its other mail stays, and Undo brings back what went.
 #[tokio::test]
@@ -1949,32 +1984,8 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
     let seeded = seed_places(&core, &[&[&[1, 5], &[1], &[5, 8]]]).await;
     let (thread, ids) = &seeded[0];
-    core.db
-        .write(|conn| {
-            conn.execute_batch(
-                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
-                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
-                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;",
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let filed = async || {
-        let ids = ids.clone();
-        core.db
-            .read(move |conn| {
-                let mut filed = Vec::new();
-                for id in ids {
-                    let mut folders = crate::folder_ids(conn, id)?;
-                    folders.sort_unstable();
-                    filed.push(folders);
-                }
-                Ok(filed)
-            })
-            .await
-            .unwrap()
-    };
+    use_mailboxes(&core).await;
+    let filed = async || mailboxes_of(&core, ids).await;
     let before = filed().await;
     let moved = move_out(&core, *thread, Some(5), 10).await;
     assert_eq!(filed().await, [vec![1, 10], vec![1], vec![8, 10]]);
@@ -1985,6 +1996,64 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
 }
 
+/// Mail thrown away can keep its place in Sent, which doesn't list it there,
+/// so it stays where it is. A folder of the user's own lists such mail.
+#[tokio::test]
+async fn a_conversation_leaves_sent_without_its_deleted_replies() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let places: &[&[&[i64]]] = &[
+        &[&[1], &[6], &[3, 6], &[11, 6], &[12, 6]],
+        &[&[1], &[3, 6]],
+        &[&[1], &[3, 5]],
+    ];
+    let seeded = seed_places(&core, places).await;
+    use_mailboxes(&core).await;
+    let (thread, ids) = &seeded[0];
+    move_out(&core, *thread, Some(6), 10).await;
+    assert_eq!(
+        mailboxes_of(&core, ids).await,
+        [vec![1], vec![10], vec![3, 6], vec![6, 11], vec![6, 12]]
+    );
+    let (thread, ids) = &seeded[1];
+    assert!(move_out(&core, *thread, Some(6), 10).await.gone);
+    let whole = ActionTarget::Threads(vec![*thread]);
+    assert!(!core.folder_lists(whole.clone(), 6).await.unwrap());
+    assert!(core.folder_lists(whole, 3).await.unwrap());
+    move_out(&core, *thread, Some(3), 10).await;
+    assert_eq!(mailboxes_of(&core, ids).await, [vec![1], vec![6, 10]]);
+    let (thread, ids) = &seeded[2];
+    move_out(&core, *thread, Some(5), 10).await;
+    assert_eq!(mailboxes_of(&core, ids).await, [vec![1], vec![10]]);
+}
+
+/// Drafts lists only drafts, and none that was thrown away and kept its place
+/// there.
+#[tokio::test]
+async fn a_conversation_leaves_drafts_with_its_drafts() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[1], &[2], &[2], &[3, 2]]]).await;
+    use_mailboxes(&core).await;
+    let (thread, ids) = &seeded[0];
+    let drafts = [ids[1], ids[3]];
+    core.db
+        .write(move |conn| {
+            let sql = "UPDATE messages SET is_draft = 1 WHERE id IN (?1, ?2)";
+            conn.execute(sql, drafts)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (id, lists) in [(ids[1], true), (ids[2], false), (ids[3], false)] {
+        let message = ActionTarget::Messages(vec![id]);
+        assert_eq!(core.folder_lists(message, 2).await.unwrap(), lists, "{id}");
+    }
+    move_out(&core, *thread, Some(2), 10).await;
+    assert_eq!(
+        mailboxes_of(&core, ids).await,
+        [vec![1], vec![10], vec![2], vec![2, 3]]
+    );
+}
+
 /// A copy takes the same mail of a conversation as a move: neither a sent
 /// reply nor a deleted message gets the folder, but out of their own folders.
 /// Mail that is there already is not gone.
@@ -1993,19 +2062,7 @@ async fn a_copy_takes_the_mail_that_a_move_would() {
     let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
     let places: &[&[&[i64]]] = &[&[&[1], &[6], &[3]], &[&[1], &[6], &[3]]];
     let seeded = seed_places(&core, places).await;
-    core.db
-        .write(|conn| {
-            conn.execute_batch(
-                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
-                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
-                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;
-                 INSERT INTO message_folders (message_id, folder_id)
-                   SELECT id, folder_id FROM messages WHERE account_id = 1;",
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    use_mailboxes(&core).await;
     // Copies conversation `at` to Receipts. Returns which of its messages are
     // there now, how many were copied, and whether none was in the list.
     let copy = async |at: usize, from| {

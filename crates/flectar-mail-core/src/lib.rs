@@ -20513,6 +20513,8 @@ fn filed_mail(
 struct FolderList {
     /// The folders whose mail it has.
     folders: HashSet<i64>,
+    /// Those whose mail it leaves out, although that is in the others as well.
+    left_out: Vec<i64>,
     /// What the folder it is opened from is for.
     role: Option<String>,
 }
@@ -20520,7 +20522,8 @@ struct FolderList {
 impl FolderList {
     /// The list of folder `opened`. Archive lists what is in its folders for
     /// years and months too. A search in Trash or Spam also finds what is in
-    /// the folders inside.
+    /// the folders inside. Sent leaves out what was thrown away, which can
+    /// keep its place there in a Gmail or JMAP account.
     fn of(conn: &rusqlite::Connection, opened: i64) -> Result<Self> {
         let folder = repo::folders::get(conn, opened)?;
         let account_id = folder.as_ref().map(|folder| folder.account_id);
@@ -20532,15 +20535,27 @@ impl FolderList {
             }
             _ => HashSet::from([opened]),
         };
-        Ok(Self { folders, role })
+        let left_out = match role.as_deref() {
+            Some(roles::SENT) => repo::folders::trash_and_spam(conn)?,
+            _ => Vec::new(),
+        };
+        Ok(Self {
+            folders,
+            left_out,
+            role,
+        })
     }
 
     fn is_inbox(&self) -> bool {
         self.role.as_deref() == Some(roles::INBOX)
     }
 
-    /// The messages it has of the conversation.
+    /// The messages it has of the conversation. Drafts has only drafts.
     fn mail(&self, conn: &rusqlite::Connection, thread_id: i64) -> Result<HashSet<i64>> {
+        if self.role.as_deref() == Some(roles::DRAFTS) {
+            let drafts = repo::threads::drafts_of(conn, thread_id)?;
+            return Ok(drafts.into_iter().collect());
+        }
         let messages = conn
             .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
             .query_map([thread_id], |row| row.get(0))?
@@ -20548,7 +20563,9 @@ impl FolderList {
         let mut found = HashSet::new();
         for id in messages {
             let filed = folder_ids(conn, id)?;
-            if filed.iter().any(|folder| self.folders.contains(folder)) {
+            if filed.iter().any(|folder| self.folders.contains(folder))
+                && !filed.iter().any(|folder| self.left_out.contains(folder))
+            {
                 found.insert(id);
             }
         }
