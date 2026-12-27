@@ -133,6 +133,8 @@ export component RecipientRow inherits Rectangle {
     in property <color> chip-bg: AppTheme.control-bg;
     in property <color> chip-border: AppTheme.border;
     in property <bool> suggestions-open: false;
+    // The suggestions don't belong to the text yet, so the keys don't choose among them.
+    in property <bool> suggestions-outdated: false;
     out property <bool> has-focus: field.has-focus;
     out property <bool> composing: field.preedit-text != "";
     callback edited(string);
@@ -404,15 +406,15 @@ export component RecipientRow inherits Rectangle {
                             FindInText.show();
                             return accept;
                         }
-                        if (root.suggestions-open && event.text == Key.DownArrow) {
+                        if (root.suggestions-open && !root.suggestions-outdated && event.text == Key.DownArrow) {
                             root.move-suggestion(1);
                             return accept;
                         }
-                        if (root.suggestions-open && event.text == Key.UpArrow) {
+                        if (root.suggestions-open && !root.suggestions-outdated && event.text == Key.UpArrow) {
                             root.move-suggestion(-1);
                             return accept;
                         }
-                        if (root.suggestions-open && (event.text == Key.Return || event.text == Key.Tab)) {
+                        if (root.suggestions-open && !root.suggestions-outdated && (event.text == Key.Return || event.text == Key.Tab)) {
                             root.accept-suggestion();
                             return accept;
                         }

@@ -61,6 +61,9 @@ export component EmailComposer inherits Rectangle {
     in property <[AccountRow]> accounts: [];
     in-out property <int> selected-account-id: -1;
     in property <[ComposeContact]> contact-suggestions: [];
+    // They were found for what was typed before. They stay on the screen until those for the
+    // text of now are there, but none can be taken.
+    in property <bool> contact-suggestions-outdated: false;
     in property <[ComposeAttachment]> attachments: [];
     in property <[ComposeLink]> links: [];
     in property <ComposeMissing> missing;
@@ -998,6 +1001,7 @@ export component EmailComposer inherits Rectangle {
                     cc <=> root.cc;
                     bcc <=> root.bcc;
                     contacts: root.contact-suggestions;
+                    contacts-outdated: root.contact-suggestions-outdated;
                     active-recipient <=> root.recipient-field;
                     highlighted-contact <=> root.contact-highlighted;
                     suggestions-dismissed <=> root.contact-suggestions-dismissed;
@@ -2140,6 +2144,9 @@ export component EmailComposer inherits Rectangle {
         muted-color: root.muted-color;
         title-color: root.title-color;
         selected(index) => {
+            if root.contact-suggestions-outdated {
+                return;
+            }
             root.complete-recipient(index);
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;

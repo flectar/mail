@@ -1,5 +1,5 @@
-//! Batched updates for virtualized workspace navigation.
-use slint::Model;
+//! Batched updates for virtualized workspace navigation, and rows updated in place.
+use slint::{Model, VecModel};
 use std::cell::RefCell;
 
 /// Keep one model for all responsive presentations. A splice emits range
@@ -68,5 +68,24 @@ impl<T: Clone + 'static> RetainedModel<T> {
                 self.notify.row_changed(index);
             }
         }
+    }
+}
+
+/// Update rows in place, so each keeps its element.
+pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(
+    model: &VecModel<T>,
+    rows: impl Iterator<Item = T>,
+) {
+    let mut count = 0;
+    for (index, row) in rows.enumerate() {
+        count = index + 1;
+        match model.row_data(index) {
+            Some(current) if current == row => {}
+            Some(_) => model.set_row_data(index, row),
+            None => model.push(row),
+        }
+    }
+    while model.row_count() > count {
+        model.remove(model.row_count() - 1);
     }
 }

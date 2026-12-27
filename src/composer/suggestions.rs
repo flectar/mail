@@ -28,12 +28,48 @@ fn append_unique(
     }
 }
 
+/// A field's recipients without the spaces around them, which the field itself leaves out.
+fn trimmed(recipients: &str) -> String {
+    let entries: Vec<_> = recipient_field::recipient_entries(recipients).collect();
+    entries.join(", ")
+}
+
+/// The contacts suggested in a window, and the text of the field they were found for.
+#[derive(Default)]
+pub(super) struct Suggestions {
+    contacts: Vec<Address>,
+    recipients: String,
+}
+
+impl Suggestions {
+    /// Whether they can stay on the screen until those for `recipients` are there. The rest of
+    /// the field has to be the same, and what is typed only longer or shorter. A finished address
+    /// needs no suggestions.
+    fn can_stay_for(&self, recipients: &str, query: &str) -> bool {
+        (recipients.starts_with(&self.recipients) || self.recipients.starts_with(recipients))
+            && recipient_field::parse_address(query).is_err()
+    }
+}
+
 impl ComposeSession {
     pub(super) fn clear_contacts(&self, ui: &ComposerUi<'_>) -> u64 {
         let ticket = self.contact_lookup.cancel();
-        self.contacts.borrow_mut().clear();
-        apply_compose_contacts(ui, &[], 0);
+        self.show_contacts(ui, Suggestions::default(), 0);
         ticket
+    }
+
+    fn show_contacts(&self, ui: &ComposerUi<'_>, found: Suggestions, local_count: usize) {
+        apply_compose_contacts(ui, &found.contacts, local_count);
+        ui.set_contact_suggestions_outdated(false);
+        *self.suggestions.borrow_mut() = found;
+    }
+
+    /// The suggestion at `index`, unless it was found for another text than `recipients`.
+    pub(super) fn suggested_contact(&self, index: usize, recipients: &str) -> Option<Address> {
+        let suggestions = self.suggestions.borrow();
+        (suggestions.recipients == trimmed(recipients))
+            .then(|| suggestions.contacts.get(index).cloned())
+            .flatten()
     }
 
     pub(super) fn search_contacts(self: &Rc<Self>, recipients: &str, account: i32, typed: bool) {
@@ -41,10 +77,18 @@ impl ComposeSession {
             return;
         };
         let ui = host.ui();
-        let ticket = self.clear_contacts(&ui);
         let query = compose_recipient_query(recipients);
         let (false, Some(core)) = (query.is_empty(), composers.core()) else {
+            self.clear_contacts(&ui);
             return;
+        };
+        // An empty list for a moment would close the menu and open it again for each letter.
+        let recipients = trimmed(recipients);
+        let ticket = if typed && self.suggestions.borrow().can_stay_for(&recipients, &query) {
+            ui.set_contact_suggestions_outdated(true);
+            self.contact_lookup.cancel()
+        } else {
+            self.clear_contacts(&ui)
         };
         let mut existing = HashSet::new();
         for field in [ui.get_to(), ui.get_cc(), ui.get_bcc()] {
@@ -77,6 +121,7 @@ impl ComposeSession {
                 let Some(host) = session.host() else { return };
                 let ui = host.ui();
                 if ui.get_account_id() != account {
+                    session.clear_contacts(&ui);
                     return;
                 }
                 match local {
@@ -85,10 +130,16 @@ impl ComposeSession {
                         UiMessage::detail("Could not load contacts: {}", error),
                         true,
                     ),
-                    Err(_) => return,
+                    Err(_) => {
+                        session.clear_contacts(&ui);
+                        return;
+                    }
                 }
-                *session.contacts.borrow_mut() = suggestions.clone();
-                apply_compose_contacts(&ui, &suggestions, suggestions.len());
+                let found = Suggestions {
+                    contacts: suggestions.clone(),
+                    recipients: recipients.clone(),
+                };
+                session.show_contacts(&ui, found, suggestions.len());
                 if !remote || suggestions.len() >= ROWS || !enabled(&ui.get_accounts(), account) {
                     return;
                 }
@@ -123,8 +174,11 @@ impl ComposeSession {
                 matches.people.iter().map(company_directory::address),
             );
             if suggestions.len() > local_count {
-                *session.contacts.borrow_mut() = suggestions;
-                apply_compose_contacts(&ui, &session.contacts.borrow(), local_count);
+                let found = Suggestions {
+                    contacts: suggestions,
+                    recipients,
+                };
+                session.show_contacts(&ui, found, local_count);
             }
         });
     }
@@ -132,7 +186,205 @@ impl ComposeSession {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        kept_drafts_tests::with_core,
+        tests::{
+            Event, Setup, click_button, labelled, on_screen, press_key, settle, setup_with_events,
+        },
+    };
     use super::*;
+    use slint::platform::Key;
+
+    /// A new message with the cursor in To, and a few contacts to suggest. An answer comes only
+    /// when the test asks for it.
+    struct Typing {
+        setup: Setup,
+        events: std::sync::mpsc::Receiver<Event>,
+    }
+
+    impl Typing {
+        fn new() -> Self {
+            let (setup, events) = setup_with_events();
+            let (setup, core) = with_core(setup);
+            let contacts = [("John", "john"), ("Joan", "joan"), ("Jill", "jill")];
+            setup
+                ._runtime
+                .block_on(core.file_core().db.write(move |conn| {
+                    for (name, user) in contacts {
+                        let contact = Address {
+                            name: Some(name.into()),
+                            email: format!("{user}@example.com"),
+                        };
+                        flectar_mail_core::db::repo::contacts::harvest(conn, 1, &contact, true, 1)?;
+                    }
+                    Ok(())
+                }))
+                .unwrap();
+            on_screen(&setup.app);
+            setup.app.invoke_open_compose("".into());
+            settle(setup.app.window());
+            Self { setup, events }
+        }
+
+        fn ui(&self) -> ComposerUi<'_> {
+            self.setup.app.global()
+        }
+
+        fn key(&self, key: impl Into<slint::SharedString>) {
+            press_key(self.setup.app.window(), key);
+            settle(self.setup.app.window());
+        }
+
+        /// Lets the search finish, without the interface hearing of it yet.
+        fn search(&self) {
+            self.setup
+                ._runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
+        }
+
+        fn deliver(&self) {
+            self.events.try_iter().for_each(|event| event());
+            settle(self.setup.app.window());
+        }
+
+        /// Waits for the suggestions for the text of now, of which there have to be some.
+        fn answer(&self) {
+            for _ in 0..100 {
+                self.search();
+                self.deliver();
+                // Nothing is outdated either before the first answer, when nothing is suggested.
+                if !self.ui().get_contact_suggestions_outdated() && !self.suggested().is_empty() {
+                    return;
+                }
+            }
+            panic!("no answer for {:?}", self.ui().get_to());
+        }
+
+        fn suggested(&self) -> Vec<String> {
+            let mut names: Vec<_> = self
+                .ui()
+                .get_contact_suggestions()
+                .iter()
+                .map(|row| row.name.to_string())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn menu_shows(&self, name: &str) -> bool {
+            labelled(self.setup.app.window(), &format!("Select {name}")).is_some()
+        }
+    }
+
+    #[test]
+    fn suggestions_for_an_earlier_text_stay_but_cannot_be_taken() {
+        let typing = Typing::new();
+        typing.key("j");
+        assert!(typing.suggested().is_empty());
+        typing.answer();
+        typing.key("o");
+        assert_eq!(typing.suggested(), ["Jill", "Joan", "John"]);
+        assert!(typing.menu_shows("Jill"), "the menu closed between letters");
+
+        // A click does nothing, and the menu stays for the suggestions to come.
+        click_button(typing.setup.app.window(), "Select Jill");
+        settle(typing.setup.app.window());
+        assert_eq!(typing.ui().get_to(), "jo");
+        assert!(typing.menu_shows("Jill"));
+        for index in 0..3 {
+            assert_eq!(typing.ui().invoke_select_contact(index, "jo".into()), "jo");
+        }
+        typing.answer();
+        assert_eq!(typing.suggested(), ["Joan", "John"]);
+        assert!(!typing.menu_shows("Jill"));
+
+        // Return makes a chip of what is typed, as without suggestions.
+        typing.key("a");
+        assert_eq!(typing.suggested(), ["Joan", "John"]);
+        typing.key(Key::Return);
+        assert_eq!(typing.ui().get_to(), "joa");
+        assert!(typing.suggested().is_empty());
+
+        // Once they fit, Return takes the first.
+        for letter in ["j", "o", "h"] {
+            typing.key(letter);
+        }
+        typing.answer();
+        assert_eq!(typing.suggested(), ["John"]);
+        typing.key(Key::Return);
+        assert_eq!(typing.ui().get_to(), "joa, John <john@example.com>, ");
+        assert!(typing.suggested().is_empty());
+    }
+
+    #[test]
+    fn tab_goes_on_while_the_suggestions_are_for_an_earlier_text() {
+        let typing = Typing::new();
+        typing.key("j");
+        typing.answer();
+        typing.key("o");
+        assert!(typing.menu_shows("John"));
+        typing.key(Key::Tab);
+        assert_eq!(typing.ui().get_to(), "jo");
+        assert!(!typing.menu_shows("John"));
+    }
+
+    #[test]
+    fn an_empty_field_and_a_finished_address_close_the_suggestions_at_once() {
+        let typing = Typing::new();
+        typing.key("j");
+        typing.answer();
+        assert!(typing.menu_shows("John"));
+        typing.key(Key::Backspace);
+        assert!(typing.suggested().is_empty());
+        assert!(!typing.menu_shows("John"));
+
+        for letter in ["j", "o"] {
+            typing.key(letter);
+        }
+        typing.answer();
+        assert!(typing.menu_shows("John"));
+        for letter in ["@", "x", ".", "d", "e"] {
+            typing.key(letter);
+        }
+        assert_eq!(typing.ui().get_to(), "jo@x.de");
+        assert!(typing.suggested().is_empty());
+        assert!(!typing.menu_shows("John"));
+    }
+
+    #[test]
+    fn an_answer_for_an_earlier_text_is_dropped() {
+        let typing = Typing::new();
+        typing.key("j");
+        typing.answer();
+        typing.key("o");
+        typing.search();
+        // The answer for "jo" is there, but the next letter comes first.
+        press_key(typing.setup.app.window(), "a");
+        typing.deliver();
+        assert_eq!(typing.suggested(), ["Jill", "Joan", "John"]);
+        assert!(typing.ui().get_contact_suggestions_outdated());
+        typing.answer();
+        assert_eq!(typing.suggested(), ["Joan"]);
+    }
+
+    #[test]
+    fn suggestions_stay_only_while_the_same_entry_is_typed() {
+        let found = |recipients: &str| Suggestions {
+            contacts: Vec::new(),
+            recipients: trimmed(recipients),
+        };
+        let stay = |before: &str, now: &str| {
+            let query = compose_recipient_query(now);
+            found(before).can_stay_for(&trimmed(now), &query)
+        };
+        assert!(stay("jo", "joh"));
+        assert!(stay("joh", "jo "));
+        assert!(stay("a@example.com, jo", "a@example.com,  joh"));
+        assert!(!stay("jo", "ma"));
+        assert!(!stay("a@example.com, jo", "b@example.com, joh"));
+        assert!(!stay("jo@example.co", "jo@example.com"));
+    }
+
     fn address(email: &str) -> Address {
         Address {
             name: None,

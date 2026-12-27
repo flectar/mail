@@ -198,7 +198,7 @@ pub(super) struct ComposeSession {
     touch_down: Cell<Option<(f32, f32)>>,
     /// Whether the system's magnifier shows the text under a finger.
     magnifying: Cell<bool>,
-    contacts: RefCell<Vec<Address>>,
+    suggestions: RefCell<suggestions::Suggestions>,
     contact_lookup: company_directory::Lookup,
     /// The translation the Translate dialog waits for.
     translation: RefCell<Option<tokio::task::AbortHandle>>,
@@ -1462,7 +1462,7 @@ impl Composers {
             editor: Rc::default(),
             touch_down: Cell::new(None),
             magnifying: Cell::new(false),
-            contacts: RefCell::default(),
+            suggestions: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
             translation: RefCell::default(),
             google_translates: Cell::new(false),
@@ -3401,7 +3401,7 @@ impl ComposeSession {
         self.document.borrow_mut().reset();
         self.editor.borrow_mut().release();
         self.contact_lookup.cancel();
-        self.contacts.borrow_mut().clear();
+        *self.suggestions.borrow_mut() = suggestions::Suggestions::default();
         *self.intent.borrow_mut() = ComposeIntent::default();
         self.answered.take();
         *self.draft_hold.borrow_mut() = None;
@@ -5882,7 +5882,7 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return current_recipients;
         };
-        let Some(contact) = self.contacts.borrow().get(index).cloned() else {
+        let Some(contact) = self.suggested_contact(index, &current_recipients) else {
             return current_recipients;
         };
         let recipients = complete_compose_recipient(current_recipients.as_str(), &contact);
@@ -7263,6 +7263,14 @@ mod tests {
 
     pub(super) fn setup() -> Setup {
         setup_on(current_thread())
+    }
+
+    /// [`setup`], with what wakes the interface handed over for the test to run.
+    pub(super) fn setup_with_events() -> (Setup, std::sync::mpsc::Receiver<Event>) {
+        let (events, received) = std::sync::mpsc::channel();
+        let documents = documents::default_provider();
+        let setup = setup_with(Windows(Some(events)), documents, current_thread());
+        (setup, received)
     }
 
     fn current_thread() -> tokio::runtime::Runtime {
