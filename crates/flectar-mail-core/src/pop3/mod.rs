@@ -428,6 +428,16 @@ impl Session {
         &self.capabilities
     }
 
+    /// How many messages the maildrop has and their size in octets together.
+    /// None if the server doesn't say.
+    pub async fn status(&mut self) -> Result<Option<(u32, u64)>> {
+        self.send_line("STAT").await?;
+        match self.read_status().await? {
+            Status::Ok(text) => Ok(response::parse_maildrop(&text)),
+            Status::Err(..) => Ok(None),
+        }
+    }
+
     /// Message numbers and unique ids of every message (RFC 1939 UIDL).
     pub async fn unique_ids(&mut self) -> Result<Vec<(u32, String)>> {
         self.send_line("UIDL").await?;
@@ -437,6 +447,18 @@ impl Session {
             .iter()
             .map(|line| response::parse_unique_id(line))
             .collect()
+    }
+
+    /// The unique id of one message. None if the server doesn't say.
+    pub async fn unique_id(&mut self, message: u32) -> Result<Option<String>> {
+        self.send_line(&format!("UIDL {message}")).await?;
+        Ok(match self.read_status().await? {
+            Status::Ok(text) => response::parse_unique_id(text.as_bytes())
+                .ok()
+                .filter(|(number, _)| *number == message)
+                .map(|(_, id)| id),
+            Status::Err(..) => None,
+        })
     }
 
     /// Message numbers and sizes in octets of every message.
@@ -482,7 +504,22 @@ impl Session {
     /// The complete message as the server stores it, up to `limit` octets.
     /// A larger message ends the session.
     pub async fn retrieve(&mut self, message: u32, limit: usize) -> Result<Vec<u8>> {
-        self.send_line(&format!("RETR {message}")).await?;
+        self.request(message).await?;
+        self.receive(limit).await
+    }
+
+    /// Ask for a message that [`Self::receive`] then reads. More than one may
+    /// be asked for ahead only of a server that announces PIPELINING. Their
+    /// responses come in the same order, and all have to be read before any
+    /// other command.
+    pub async fn request(&mut self, message: u32) -> Result<()> {
+        self.send_line(&format!("RETR {message}")).await
+    }
+
+    /// The next message asked for with [`Self::request`], up to `limit`
+    /// octets. A larger one ends the session, and one the server refuses
+    /// leaves those after it to be read.
+    pub async fn receive(&mut self, limit: usize) -> Result<Vec<u8>> {
         self.expect_ok("RETR").await?;
         self.read_data(limit).await
     }
