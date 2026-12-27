@@ -598,15 +598,14 @@ pub(crate) fn refresh_calendar_events(
     state: &mut LocalCalendarState,
     accounts: &[Account],
 ) -> Result<(), String> {
-    let (start_ms, end_ms) = calendar_range_millis(state.visible_month)?;
     let (events, calendars, hidden) = runtime.block_on(async {
         tokio::join!(
-            core.load_events(start_ms, end_ms),
+            load_shown_events(core, state.visible_month, state.selected_date),
             core.load_calendars(None),
             core.hidden_calendars(),
         )
     });
-    state.events = events?.into_iter().map(core_calendar_event).collect();
+    state.events = events?;
     state.accounts = calendar_accounts(accounts);
     state.sources = calendar_sources(calendars?);
     state.agenda_hidden = hidden?;
@@ -645,12 +644,51 @@ pub(crate) fn filter_calendar(
     apply_calendar(app, state, Local::now().date_naive());
 }
 
-pub(crate) fn calendar_range_millis(visible_month: NaiveDate) -> Result<(i64, i64), String> {
+/// The events around `visible_month`, and those around `selected_date` where
+/// the small month was turned away from the day or week that shows. Nothing
+/// between the two is read, which can be years.
+pub(crate) async fn load_shown_events(
+    core: &crate::mail::CoreMailSource,
+    visible_month: NaiveDate,
+    selected_date: NaiveDate,
+) -> Result<Vec<LocalCalendarEvent>, String> {
+    let month = calendar_range(visible_month);
+    // The week the day is in, whatever day weeks start on, and a day more.
+    let shown = (
+        selected_date - ChronoDuration::days(7),
+        selected_date + ChronoDuration::days(8),
+    );
+    let (start_ms, end_ms) = range_millis(month)?;
+    let mut events = core.load_events(start_ms, end_ms).await?;
+    if shown.0 < month.0 || shown.1 > month.1 {
+        let (start_ms, end_ms) = range_millis(shown)?;
+        // A long event or one near both is in the first list already.
+        let known: HashSet<_> = events
+            .iter()
+            .map(|event| (event.id, event.recurrence_id, event.starts_at))
+            .collect();
+        events.extend(
+            core.load_events(start_ms, end_ms)
+                .await?
+                .into_iter()
+                .filter(|event| !known.contains(&(event.id, event.recurrence_id, event.starts_at))),
+        );
+        events.sort_by_key(|event| event.starts_at);
+    }
+    Ok(events.into_iter().map(core_calendar_event).collect())
+}
+
+/// The days the events around a month are read for, the last one exclusive.
+fn calendar_range(visible_month: NaiveDate) -> (NaiveDate, NaiveDate) {
     let month_start = first_of_month(visible_month);
     // Eight days before the month grid's first week, whatever day weeks
     // start on: that week starts at most six days before the month.
     let range_start = month_start - ChronoDuration::days(14);
     let range_end = shift_month(month_start, 2) + ChronoDuration::days(8);
+    (range_start, range_end)
+}
+
+fn range_millis((range_start, range_end): (NaiveDate, NaiveDate)) -> Result<(i64, i64), String> {
     let start_ms = Local
         .from_local_datetime(&range_start.and_time(NaiveTime::MIN))
         .earliest()
@@ -2591,6 +2629,7 @@ mod tests {
                     &core,
                     &[],
                     date(1),
+                    date(8),
                 ));
             state.keep_hidden(snapshot.hidden_calendars);
             let opened = std::mem::take(&mut state.agenda_hidden);
@@ -2612,6 +2651,64 @@ mod tests {
         state.agenda_hidden.insert(12);
         state.keep_hidden(None);
         assert_eq!(state.agenda_hidden, HashSet::from([12]));
+    }
+
+    /// The day on screen keeps its events, each once, as the small month beside
+    /// it is turned, and what lies between the two isn't read.
+    #[test]
+    fn the_shown_day_keeps_its_events_as_the_small_month_turns() {
+        let inbox = crate::reader_window_tests::inbox();
+        let core = inbox.state.borrow().core.clone().unwrap();
+        let runtime = &inbox.runtime;
+        let at = |date: NaiveDate| {
+            let noon = date.and_hms_opt(12, 0, 0).unwrap();
+            Local
+                .from_local_datetime(&noon)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
+        };
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        for (summary, start, end) in [
+            ("Review", day(3, 10), day(3, 10)),
+            ("Between", day(6, 10), day(6, 10)),
+            ("Later", day(10, 10), day(10, 10)),
+            ("Exhibition", day(3, 1), day(12, 1)),
+        ] {
+            runtime
+                .block_on(
+                    core.create_event(flectar_mail_core::models::CreateEventArgs {
+                        account_id: 0,
+                        calendar_id: None,
+                        summary: summary.into(),
+                        description: None,
+                        location: None,
+                        join_url: None,
+                        starts_at: at(start),
+                        ends_at: at(end) + 3_600_000,
+                        all_day: false,
+                        attendees: Vec::new(),
+                        url: None,
+                    }),
+                )
+                .unwrap();
+        }
+        let mut state = LocalCalendarState::new(day(3, 10));
+        state.set_view("day");
+        let mut shown = |turns| {
+            state.navigate("month", turns);
+            let events =
+                runtime.block_on(load_shown_events(&core, state.visible_month, day(3, 10)));
+            let mut titles: Vec<_> = events
+                .unwrap()
+                .into_iter()
+                .map(|event| event.title)
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(shown(0), ["Exhibition", "Review"]);
+        assert_eq!(shown(7), ["Exhibition", "Later", "Review"]);
     }
 
     /// Switched on in the sidebar, a calendar shows, also if the filter hid
