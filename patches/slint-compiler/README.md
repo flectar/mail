@@ -104,7 +104,7 @@ compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
 `0040-visit-items-without-children.patch` backports the generated code's part of
 Slint's `f4f183a949c9943d5ec586daf449d993ce29b80b`: an item without children,
 as most are, is left before its component is looked up. The core's part is
-`0040-visit-items-without-cloning.patch` of `patches/slint-core`. The parts for
+`0045-visit-items-without-cloning.patch` of `patches/slint-core`. The parts for
 C++ and the interpreter are left out.
 
 ## Verification and removal
@@ -134,7 +134,7 @@ The one for literals isn't worth the vendored crates by itself. The one for
 fingers keeps `i-slint-compiler` here until Slint's own bar leaves them to the
 content. When Flectar Mail moves to a release that does, remove the vendored
 crates, this directory, `0011-translations-as-ranges.patch` and
-`0040-visit-items-without-cloning.patch` of `patches/slint-core`, the three
+`0045-visit-items-without-cloning.patch` of `patches/slint-core`, the three
 manifest patches, the root workspace exclusions, the `.gitignore` and
 `.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

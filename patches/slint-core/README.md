@@ -458,6 +458,21 @@ before to find that part, and now keeps the area that a component takes there.
 What is painted stays the same, as an element in the part is in that area too.
 `tests/partial_repaint.rs` compares it with whole pictures.
 
+`0045-visit-items-without-cloning.patch` backports the core's parts of Slint's
+`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
+`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
+each visit counted a reference to the item's component up and down again. Now
+it borrows the component. An item without children is told apart before its
+component is looked up, which goes together with
+`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
+
+`0046-join-the-nearest-changed-areas.patch` keeps the areas to draw again small.
+A frame holds up to three of them. A fourth was joined with whichever of the
+three grew least, however far away. When another message opened, the tab's new
+title was joined with a row of the list, and the sidebar between them was drawn
+again. Now the two areas are joined, whether old or new, that add the least
+between them. Slint's main branch still joins the new one only.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
