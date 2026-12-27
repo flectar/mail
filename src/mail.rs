@@ -9137,7 +9137,7 @@ mod search_pagination_adapter_tests {
         let revision = source.account_revision();
         let details = async |scope: Scope, query: &str| {
             let page = source.load_page(scope, query, None, 3, false).await;
-            page.unwrap().messages.remove(0).details
+            page.unwrap().messages.remove(0).details.clone()
         };
 
         // Columns every row has the values of cost a page nothing.
@@ -9294,7 +9294,8 @@ mod search_pagination_adapter_tests {
             let page = source.load_page(scope, query, None, 50, false).await;
             let rows = page.unwrap().messages;
             let row = rows.into_iter().find(|row| row.id == id);
-            let details = row.expect("the row").details.expect("its details");
+            let row = row.expect("the row");
+            let details = row.details.clone().expect("its details");
             (details.folder, details.recipients, details.size)
         };
         let shown = |folder: &str, recipients: &str, size| {

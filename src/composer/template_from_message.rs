@@ -5,7 +5,6 @@
 
 use super::*;
 use flectar_mail_core::models::TemplateFromMessage;
-use flectar_mail_core::tasks::SpawnTask as _;
 
 pub(super) fn install(app: &AppWindow) {
     attach(&ReaderRef::main(app));
