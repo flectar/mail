@@ -2450,6 +2450,7 @@ impl Core {
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
             jmap_sends: Arc::default(),
+            newest_mail: Arc::default(),
         }
     }
 
