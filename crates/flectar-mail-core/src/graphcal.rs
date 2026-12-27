@@ -1337,6 +1337,8 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             }
             .to_string(),
         ),
+        // Graph isn't asked for it (`showAs`).
+        transparent: false,
         reminder_minutes: ev.reminder_minutes,
     }
 }

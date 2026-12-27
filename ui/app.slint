@@ -23,6 +23,9 @@ export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { CalendarsUi, CalendarRow } from "calendars.slint";
+import { CalendarSubscriptions } from "calendar-subscriptions.slint";
+import { CalendarSubscriptionDialog } from "dialogs/calendar-subscription-dialog.slint";
+export { CalendarSubscriptions, CalendarSubscriptionRow } from "calendar-subscriptions.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -2339,6 +2342,7 @@ export component AppWindow inherits Window {
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || CalendarFiles.stage != ""
+        || CalendarSubscriptions.open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -3951,6 +3955,15 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         z: 16000;
+    }
+
+    if CalendarSubscriptions.open : CalendarSubscriptionDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        compact: root.compact-layout;
     }
 
     if CalendarFiles.stage != "" : CalendarFilesDialog {

@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use futures::StreamExt;
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::time::Instant;
 
@@ -33,6 +34,8 @@ use super::sync::{Synced, sync_connection};
 const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
 const SCHEDULING_REFRESH_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_ATTEMPTS: i64 = 8;
+/// How many files of calendar subscriptions are read side by side.
+const SUBSCRIPTIONS_AT_ONCE: usize = 4;
 /// How soon an action waiting for its calendar is looked at again: at the
 /// first cycle after.
 const WAITING_RETRY_MS: i64 = 60_000;
@@ -668,6 +671,9 @@ async fn sign_in(
                 client: Box::new(client),
             })
         }
+        CalendarConnectionKind::Subscription => Err(CoreError::Other(
+            "a calendar subscription has no server to sign in to".into(),
+        )),
     }
 }
 
@@ -798,7 +804,16 @@ pub async fn save_password(
 /// states the interface explains, the error text otherwise.
 pub fn error_text(error: &CoreError) -> String {
     match error {
-        CoreError::NeedsReauth | CoreError::Offline => error.code().to_owned(),
+        CoreError::NeedsReauth
+        | CoreError::Offline
+        | CoreError::NotACalendar
+        | CoreError::CalendarTooLarge
+        | CoreError::CalendarBreaksOff
+        | CoreError::CalendarNotSent { .. }
+        | CoreError::NotPublic
+        | CoreError::NoSecureConnection
+        | CoreError::AlreadySubscribed
+        | CoreError::NoStoredAddress => error.code().to_owned(),
         _ => error.to_string(),
     }
 }
@@ -860,6 +875,10 @@ impl Cycle<'_> {
             .into_iter()
             .filter(|connection| connection.enabled)
             .collect();
+        let (subscriptions, enabled): (Vec<_>, Vec<_>) = enabled
+            .into_iter()
+            .partition(|connection| connection.kind == CalendarConnectionKind::Subscription);
+        self.read_subscriptions(&subscriptions, check).await?;
         lists.retain(|id, _| enabled.iter().any(|connection| connection.id == *id));
         for connection in &enabled {
             let list = lists.entry(connection.id).or_default();
@@ -1240,6 +1259,53 @@ impl Cycle<'_> {
                 Ok(!repo::actions::due_calendar(conn, account_id, now, 1)?.is_empty())
             })
             .await
+    }
+
+    /// Read the files of the calendar subscriptions that are due, a few at a
+    /// time.
+    async fn read_subscriptions(
+        &self,
+        subscriptions: &[ConnectionConfig],
+        check: Check,
+    ) -> Result<()> {
+        let (db, credentials) = (self.db, self.credentials);
+        let returned = check == Check::Returned;
+        let reads: Vec<_> = subscriptions
+            .iter()
+            .map(|subscription| {
+                crate::calendar_subscriptions::sync(db, credentials, subscription.id, returned)
+            })
+            .collect();
+        let outcomes: Vec<_> = futures::stream::iter(reads)
+            .buffered(SUBSCRIPTIONS_AT_ONCE)
+            .collect()
+            .await;
+        let mut changed = false;
+        for (subscription, outcome) in subscriptions.iter().zip(outcomes) {
+            let problem = match outcome {
+                // Not due yet, so what went wrong the last time stays.
+                Ok(None) => continue,
+                Ok(Some(events_changed)) => {
+                    changed |= events_changed;
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        connection_id = subscription.id,
+                        %error,
+                        "calendar subscription failed"
+                    );
+                    Some(error_text(&error))
+                }
+            };
+            changed |= self.record(subscription.id, problem).await?;
+        }
+        if changed {
+            self.bus.emit(CoreEvent::CalendarUpdated {
+                account_id: self.account_id,
+            });
+        }
+        Ok(())
     }
 
     /// The events in calendars that their server didn't find when last asked.
