@@ -1,5 +1,5 @@
 //! Drawing on X11 keeps no memory with each frame, whatever happens to the
-//! window between two of them.
+//! window between two of them, and a window that rested shows the same.
 #![cfg(all(linux_desktop, glibc))]
 
 use slint::winit_030::winit::raw_window_handle::{
@@ -14,7 +14,7 @@ use std::{
 use x11rb::{
     COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT,
     connection::Connection as _,
-    protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass},
+    protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, WindowClass},
     wrapper::ConnectionExt as _,
 };
 
@@ -139,4 +139,95 @@ fn frames_keep_no_memory() {
     come_and_go(1000);
     let kept = allocated().saturating_sub(before);
     assert!(kept < 8 * 1024, "1000 surfaces keep {kept} bytes");
+
+    let (width, height) = (600, 400);
+    x11.configure_window(id, &ConfigureWindowAux::new().width(width).height(height))
+        .unwrap();
+    // Only a window that is shown keeps what is drawn.
+    x11.map_window(id).unwrap();
+    x11.sync().unwrap();
+    let surface = softbuffer::Surface::new(&context, window()).unwrap();
+    frames_after_a_rest_show_the_same(surface, width, height);
+}
+
+/// Shared memory this process has in use, in KB.
+fn shared_kb() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("RssShmem:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// Frames that only draw and present their damage, with the buffer given back
+/// between some of them.
+fn frames_after_a_rest_show_the_same(
+    mut surface: softbuffer::Surface<Screen, Window>,
+    width: u32,
+    height: u32,
+) {
+    let size = |pixels: u32| NonZeroU32::new(pixels).unwrap();
+    surface.resize(size(width), size(height)).unwrap();
+    let mut shown = vec![0x0011_2233; (width * height) as usize];
+    let mut buffer = surface.buffer_mut().unwrap();
+    buffer.copy_from_slice(&shown);
+    buffer.present().unwrap();
+
+    let before = shared_kb();
+    assert!(surface.release_spare_memory());
+    let given_back = before - shared_kb();
+    assert!(given_back >= 900, "a rest gives back {given_back} KB");
+    // The next frame, however small, brings all of it back for the one after.
+    let small = softbuffer::Rect {
+        x: 5,
+        y: 5,
+        width: size(1),
+        height: size(1),
+    };
+    let mut buffer = surface.buffer_mut().unwrap();
+    buffer[(5 * width + 5) as usize] = shown[0];
+    buffer.present_with_damage(&[small]).unwrap();
+    let missing = before.saturating_sub(shared_kb());
+    assert!(missing < 100, "{missing} KB are still missing");
+
+    let mut random = 1_u32;
+    let mut below = |end: u32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) % end
+    };
+    for frame in 0..400 {
+        // Up to three rectangles beside each other. What lies between them must
+        // not come from the buffer, which may be empty there.
+        let parts = 1 + below(3);
+        let part = width / parts;
+        let mut damage = Vec::new();
+        let mut buffer = surface.buffer_mut().unwrap();
+        assert_eq!(buffer.age(), 1);
+        for left in (0..parts).map(|n| n * part) {
+            let (x, y) = (below(part - 8), below(height));
+            let (w, h) = (1 + below(part - 8 - x), 1 + below(height - y));
+            let (x, color) = (left + x, below(1 << 24));
+            for row in y..y + h {
+                let row = (row * width + x) as usize..(row * width + x + w) as usize;
+                buffer[row.clone()].fill(color);
+                shown[row].fill(color);
+            }
+            damage.push(softbuffer::Rect {
+                x,
+                y,
+                width: size(w),
+                height: size(h),
+            });
+        }
+        buffer.present_with_damage(&damage).unwrap();
+        if below(3) == 0 {
+            assert!(surface.release_spare_memory());
+        }
+        if frame % 40 == 39 {
+            let on_screen = surface.fetch().unwrap();
+            let same = on_screen
+                .iter()
+                .zip(&shown)
+                .all(|(a, b)| a & 0xff_ffff == *b);
+            assert!(same, "after {frame} frames");
+        }
+    }
 }
