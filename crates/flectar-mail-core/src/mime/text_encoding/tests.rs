@@ -681,6 +681,10 @@ fn section_read_in(fields: &str, text: &[u8], country: Option<&str>) -> [String;
     })
 }
 
+/// A section's header, its bytes, its sender's country, and what is told of it
+/// by its own name and by another.
+type Section<'a> = (&'a str, &'a [u8], Option<&'a str>, [&'a str; 2]);
+
 /// The encoding a section is said to be read in is worked out from the bytes
 /// that came, also when it is read by another name than its own.
 #[test]
@@ -692,7 +696,7 @@ fn a_section_tells_the_encoding_it_came_in() {
         .map(|byte| format!("={byte:02X}"))
         .collect();
     let marked = ["\u{feff}", polish].concat();
-    let cases: [(&str, &[u8], Option<&str>, [&str; 2]); 14] = [
+    let cases: [Section; 14] = [
         ("Content-Type: text/plain", b"Hello", None, ["none", "none"]),
         (
             "Content-Type: text/plain; charset=utf-8",
