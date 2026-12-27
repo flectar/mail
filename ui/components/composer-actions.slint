@@ -14,6 +14,7 @@ import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { FormCard } from "form-card.slint";
+import { FormFocus } from "../form-focus.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
@@ -416,7 +417,9 @@ component BarButton inherits Rectangle {
     }
 }
 
-export component ComposerToolbar inherits Rectangle {
+// One stop for Tab, with the arrow keys going from tool to tool inside and
+// round at its ends (WAI-ARIA's toolbar pattern).
+export component ComposerToolbar inherits FocusScope {
     in property <bool> compact: false;
     in property <color> accent-background;
     in property <color> accent-color;
@@ -551,9 +554,70 @@ export component ComposerToolbar inherits Rectangle {
     }
 
     height: 44px;
-    background: root.raised-color;
-    border-width: 1px;
-    border-color: root.subtle-border-color;
+    // Its tools take the focus, and it hears the keys they leave.
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    // An arrow key is moving the focus.
+    private property <bool> on-arrow;
+    // Past the first tool, or the last one.
+    function leave(back: bool) {
+        if back {
+            before.focus();
+            FormFocus.step-back();
+        } else {
+            after.focus();
+            FormFocus.step-on();
+        }
+    }
+    function go-to-first() {
+        before.focus();
+        FormFocus.step-on();
+    }
+
+    key-pressed(event) => {
+        if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+            return reject;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.leave(event.text == Key.Backtab || event.modifiers.shift);
+            return accept;
+        }
+        // Round the ends only once the step is over, as a step within another does nothing.
+        if event.text == Key.RightArrow {
+            root.on-arrow = true;
+            FormFocus.step-on();
+            root.on-arrow = false;
+            if after.has-focus { root.go-to-first(); }
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            root.on-arrow = true;
+            FormFocus.step-back();
+            root.on-arrow = false;
+            if before.has-focus {
+                after.focus();
+                FormFocus.step-back();
+            }
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        background: root.raised-color;
+        border-width: 1px;
+        border-color: root.subtle-border-color;
+    }
+
+    // Tab from above comes in here, and Left on the first tool passes through.
+    before := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation && !root.on-arrow { FormFocus.step-on(); }
+        }
+    }
 
     toolbar-scroll := ScrollView {
         x: 8px;
@@ -983,6 +1047,15 @@ export component ComposerToolbar inherits Rectangle {
 
         ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo") + " · " + KeyboardKeys.text(@keys(Control + Z)); clicked => { root.undo(); } }
         ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo") + " · " + KeyboardKeys.text(@keys(Control + Shift + Z)); clicked => { root.redo(); } }
+    }
+
+    // Shift+Tab from below comes in here, and Right on the last tool passes through.
+    after := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation && !root.on-arrow { root.go-to-first(); }
+        }
     }
 }
 
