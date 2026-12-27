@@ -611,6 +611,10 @@ struct WindowPinnedFields {
     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
     #[pin]
     popups_generation: Property<u32>,
+    /// Gets dirty when a Repeater, Conditional or ComponentContainer may have to be materialized,
+    /// see [`WindowInner::ensure_tree_instantiated`]
+    #[pin]
+    instantiation_tracker: PropertyTracker<true>,
 }
 
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
@@ -747,6 +751,8 @@ pub struct WindowInner {
     /// init code for the component might have code that sets the focus, but we don't want that
     /// for the ComponentContainer
     pub(crate) prevent_focus_change: Cell<bool>,
+    /// True while `WindowPinnedFields::instantiation_tracker` is evaluated.
+    instantiating: Cell<bool>,
     /// True while the focus moves between items.
     focus_changing: Cell<bool>,
     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
@@ -836,6 +842,7 @@ impl WindowInner {
                     0,
                     "i_slint_core::Window::popups_generation",
                 ),
+                instantiation_tracker: Default::default(),
             }),
             focus_item: Default::default(),
             focus_item_visibility_tracker: Default::default(),
@@ -850,6 +857,7 @@ impl WindowInner {
             close_requested: Default::default(),
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
+            instantiating: Default::default(),
             focus_changing: Default::default(),
             ctx: Default::default(),
             menubar: Default::default(),
@@ -872,6 +880,7 @@ impl WindowInner {
         self.scrolling_timer.stop();
         self.scrolling.take();
         self.component.replace(ItemTreeRc::downgrade(component));
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
         window_adapter.renderer().set_window_adapter(&window_adapter);
@@ -907,26 +916,64 @@ impl WindowInner {
     /// and the instantiation pass in a loop because init callbacks may set
     /// properties that trigger change handlers, and change handlers may
     /// make new conditionals/repeaters dirty.
+    ///
+    /// The walk is left out while nothing it depends on has changed since the last one.
     pub fn ensure_tree_instantiated(&self) {
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
-            let mut changed = false;
-            if let Some(component) = self.try_component() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
-            }
-            for popup in self.active_popups.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
-            }
-            for overlay in self.overlays.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
-            }
+            let mut changed = self.instantiate_changed_item_trees();
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
             if !changed {
                 return;
             }
         }
         crate::debug_log!("Slint: long callback/instantiation chain detected");
+    }
+
+    /// Calls [`Self::instantiate_item_trees`] unless nothing has changed since the last time.
+    fn instantiate_changed_item_trees(&self) -> bool {
+        if self.instantiating.replace(true) {
+            // What the walk creates can ask for another one, for example when it takes the focus.
+            // The tracker notices what that changes in the part the first walk was in already.
+            return crate::properties::evaluate_no_tracking(|| self.instantiate_item_trees());
+        }
+        scopeguard::defer! { self.instantiating.set(false); }
+
+        let tracker = self.pinned_fields.as_ref().project_ref().instantiation_tracker;
+        if !tracker.is_dirty() {
+            if crate::CHECK_SKIPPED_VISITS {
+                let changed =
+                    crate::properties::evaluate_no_tracking(|| self.instantiate_item_trees());
+                assert!(!changed && !tracker.is_dirty(), "A change in the item trees was missed");
+            }
+            return false;
+        }
+        let (changed, changed_meanwhile) =
+            tracker.evaluate_and_notice_changes(|| self.instantiate_item_trees());
+        if changed_meanwhile {
+            tracker.set_dirty();
+        }
+        changed
+    }
+
+    /// Materializes every Repeater, Conditional and ComponentContainer of the component, the
+    /// popups and the overlays. Returns whether any instance was created or removed.
+    fn instantiate_item_trees(&self) -> bool {
+        // Popups that open or close count as a change. `add_overlay` and `set_component` mark the
+        // tracker themselves.
+        self.popups_generation();
+        let mut changed = false;
+        if let Some(component) = self.try_component() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
+        }
+        for popup in self.active_popups.borrow().iter() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
+        }
+        for overlay in self.overlays.borrow().iter() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
+        }
+        changed
     }
 
     /// When this window is a native popup, the window that lists it in its active popups.
@@ -2846,6 +2893,7 @@ impl WindowInner {
         window_item.height.set(size.height_length());
 
         self.overlays.borrow_mut().push(component.clone());
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.window_adapter().request_redraw();
         Ok(())
     }

@@ -517,6 +517,17 @@ animated value depends on changed, it was animated even if it stayed the same.
 So a window that opened, or a reply in it, drew the same picture again for as
 long as its longest animation takes.
 
+`0056-look-for-new-parts-after-a-change.patch` looks for rows and conditional
+parts to create or remove only after something changed that they depend on. Slint
+goes through all components for that before each picture, three times for each
+mouse event and twice for each key. Now the window tracks what the search reads,
+and leaves it out while none of that changes. A list tells the window also of
+rows that come or go out of view, as its height changes with them. Slint
+has the list once more in C++, which would need the same change.
+`tests/list_out_of_view.rs` checks the list. Built with
+`--cfg slint_check_skipped_visits`, the window searches all the same, and stops
+with a message if that finds anything.
+
 `0058-cut-a-line-in-one-walk.patch` is ours. A line that is too long for its
 width was gone through four times, letter by letter, to find where to cut it and
 which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
@@ -553,7 +564,7 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052, 0058 and 0072
+0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0058 and 0072
 only save memory and time, and don't have to outlive the others. 0049 only saves
 time too, but the application calls its function at its start, and 0042 only
 saves memory, but `src/packed_tiles.rs` calls it. When a Slint release keeps
