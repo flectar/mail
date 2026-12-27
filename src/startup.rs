@@ -707,6 +707,7 @@ pub(crate) enum StartupUpdate {
     Calendar {
         generation: u64,
         month: chrono::NaiveDate,
+        date: chrono::NaiveDate,
         snapshot: StartupCalendarSnapshot,
     },
     Connections {
