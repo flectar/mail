@@ -6018,6 +6018,7 @@ impl Core {
             .collect();
         going.push(account_id);
         self.note_removals(going.clone()).await?;
+        self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
             self.remove_from_stores(account_id).await?;
         }
@@ -9631,7 +9632,6 @@ impl Core {
                     .optional()?)
             })
             .await?;
-        let draft_id = action.and_then(|(_, draft_id)| draft_id);
         let cancelled = if self
             .db
             .read(move |conn| repo::actions::is_held_on_server(conn, action_id))
@@ -9641,7 +9641,12 @@ impl Core {
             true
         } else {
             self.db
-                .write(move |conn| repo::actions::take_back_send(conn, action_id))
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    let cancelled = repo::actions::take_back_send(&tx, action_id)?;
+                    tx.commit()?;
+                    Ok(cancelled)
+                })
                 .await?
         };
         if let Some((account_id, _)) = action {
@@ -9657,8 +9662,12 @@ impl Core {
         if cancelled {
             self.bus.emit(CoreEvent::SendPermissionsChanged);
         }
-        if cancelled && let Some(draft_id) = draft_id {
-            self.forget_reply_reminder(draft_id).await;
+        if cancelled && let Some((account_id, draft_id)) = action {
+            // Its draft may have to be saved.
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+            if let Some(draft_id) = draft_id {
+                self.forget_reply_reminder(draft_id).await;
+            }
         }
         Ok(cancelled)
     }
@@ -9982,7 +9991,7 @@ impl Core {
             return Ok(CancelledSend::Cancelled);
         }
         let group = self.group_view().await;
-        let (cancelled, thread, shared) = self
+        let (cancelled, draft, shared) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -9992,12 +10001,12 @@ impl Core {
                     Some(action) => device_sync::stop_shared_send(&tx, action, &group, now_ms())?,
                     None => None,
                 };
-                let thread = repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id);
+                let draft = repo::messages::get_row(&tx, draft_id)?;
                 tx.commit()?;
-                Ok((cancelled.is_some(), thread, shared))
+                Ok((cancelled.is_some(), draft, shared))
             })
             .await?;
-        if let Some(thread) = thread {
+        if let Some(thread) = draft.as_ref().and_then(|row| row.thread_id) {
             self.bus.emit(CoreEvent::MailUpdated {
                 thread_ids: vec![thread],
             });
@@ -10007,6 +10016,11 @@ impl Core {
         }
         if !cancelled {
             return Ok(CancelledSend::NotScheduled);
+        }
+        if let Some(draft) = draft {
+            // It may have to be saved.
+            self.nudge(Some(draft.account_id), || SyncCmd::RunActions)
+                .await;
         }
         self.bus.emit(CoreEvent::SendPermissionsChanged);
         self.forget_reply_reminder(draft_id).await;
@@ -10538,21 +10552,9 @@ impl Core {
                     |row| row.get(0),
                 )?;
                 let gmail = mail_protocol == MailProtocol::Gmail;
-                let security = repo::accounts::get_config(tx, args.account_id)?
+                let uploads = repo::accounts::get_config(tx, args.account_id)?
                     .ok_or_else(|| CoreError::NotFound("account".into()))?
-                    .settings
-                    .security;
-                // Protected drafts stay local until explicit Send. Even incomplete
-                // recipient lists must never cause a plaintext server upload.
-                let uploads = !security.enabled()
-                    && match mail_protocol {
-                        MailProtocol::Gmail | MailProtocol::Jmap => true,
-                        MailProtocol::Imap
-                        | MailProtocol::Pop3
-                        | MailProtocol::Local
-                        | MailProtocol::Exchange
-                        | MailProtocol::Graph => false,
-                    };
+                    .uploads_drafts();
                 // An upload files the draft in Drafts. A draft that isn't
                 // uploaded goes there as a move.
                 let moves = in_place.is_some() && agent.is_none() && !to_send && !uploads;
@@ -10801,7 +10803,7 @@ impl Core {
                     let takes_it_along = whole
                         && upload_in.is_some()
                         && repo::actions::draft_upload_queued(tx, draft_id)?;
-                    if !takes_it_along {
+                    if !whole {
                         tx.execute(
                             "UPDATE pending_actions SET state='cancelled',finished_at=?2
                              WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
@@ -10812,13 +10814,11 @@ impl Core {
                         now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX))
                     });
                     if whole && !takes_it_along {
-                        repo::actions::enqueue(
+                        repo::actions::queue_save(
                             tx,
                             args.account_id,
-                            "save_draft",
-                            Some(draft_id),
+                            draft_id,
                             thread_id,
-                            &serde_json::json!({ "draftId": draft_id }),
                             not_before,
                         )?;
                     }
@@ -19045,17 +19045,11 @@ fn schedule_shared_send(
         rusqlite::params![draft_id],
         |row| row.get(0),
     )?;
-    // A Gmail or JMAP draft goes up again with its new Message-ID.
-    if unnamed && !upload_waiting && uploads_drafts {
-        repo::actions::enqueue(
-            conn,
-            draft.account_id,
-            "save_draft",
-            Some(draft_id),
-            draft.thread_id,
-            &serde_json::json!({ "draftId": draft_id }),
-            None,
-        )?;
+    // The other devices send the draft as the server has it, so a save that
+    // failed, or that an earlier send stopped, is due again. A Gmail or JMAP
+    // draft also goes up again with its new Message-ID.
+    if !upload_waiting && uploads_drafts && !repo::actions::save_again(conn, draft_id)? && unnamed {
+        repo::actions::queue_save(conn, draft.account_id, draft_id, draft.thread_id, None)?;
     }
     let payload = serde_json::json!({
         "draftId": draft_id,
@@ -23710,7 +23704,7 @@ fn revert_action_in(
     tx: &rusqlite::Transaction,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
-    let was_pending = repo::actions::try_cancel(tx, action.id)?;
+    let was_pending = repo::actions::take_back(tx, action.id)?;
     // One that waits can have reached the server all the same: see
     // `repo::actions::note_may_have_run`.
     let noted = |mark: &str| action.payload[mark].as_bool() == Some(true);
@@ -25099,6 +25093,33 @@ mod draft_action_race_tests {
             core.get_draft(draft_id).await.unwrap().draft_id,
             Some(draft_id)
         );
+    }
+
+    /// Undo of the last action takes a send back too, and leaves the save
+    /// that the send had stopped.
+    #[tokio::test]
+    async fn undoing_a_send_saves_its_draft() {
+        let (core, _temp, draft_id, _) = jmap_draft_with_send("pending").await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET body_state='cached'", [])?;
+                conn.execute(
+                    "INSERT INTO pending_actions
+                       (account_id, kind, message_id, state, created_at, finished_at)
+                     VALUES (1, 'save_draft', ?1, 'cancelled', 1, 1)",
+                    [draft_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(core.undo_last().await.unwrap());
+        let waiting = core
+            .db
+            .read(move |conn| repo::actions::draft_upload_waiting(conn, draft_id))
+            .await
+            .unwrap();
+        assert!(waiting);
     }
 
     #[tokio::test]

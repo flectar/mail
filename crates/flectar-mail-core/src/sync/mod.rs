@@ -135,9 +135,10 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
             if agents {
                 repo::agent_drafts::forget(&tx, draft_id)?;
                 // The upload that drops the save is one of them, so storing
-                // the draft as Gmail has it doesn't skip it.
+                // the draft as Gmail has it doesn't skip it. They count as
+                // done: the draft's text is the server's from now on.
                 tx.execute(
-                    "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                    "UPDATE pending_actions SET state = 'done', finished_at = ?2
                      WHERE message_id = ?1 AND kind = 'save_draft'
                        AND state IN ('pending', 'inflight')",
                     params![draft_id, now_ms()],

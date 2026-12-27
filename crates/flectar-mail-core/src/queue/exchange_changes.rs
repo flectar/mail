@@ -34,7 +34,7 @@ use crate::db::repo::ews::{KeptMessage, Removed};
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, ItemRef, Marks, SAME_ID_MOST};
 use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
-use crate::graph::mail::{BATCH_MOST, Mail};
+use crate::graph::mail::{BATCH_MOST, Mail, Marked};
 use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items, same_draft};
 use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -95,6 +95,8 @@ enum Outcome {
     /// It is changed. The server has it under this id from then on, if it
     /// told, and a draft in this version, unless it was edited there.
     Done(Option<ItemRef>),
+    /// Its marks are made, but it stays unread on the server.
+    LeftUnread,
     /// The server doesn't have it under its id any more.
     Gone,
     /// It wasn't deleted, as another client had moved it to this folder.
@@ -729,7 +731,8 @@ impl OnExchange<'_> {
             Change::Mark => {
                 let answers = graph.mark(&marks(mail)).await?.into_iter();
                 let outcomes = answers.map(|answer| match answer {
-                    Ok(()) => Outcome::Done(None),
+                    Ok(Marked::Done) => Outcome::Done(None),
+                    Ok(Marked::LeftUnread) => Outcome::LeftUnread,
                     Err(CoreError::NotFound(_)) => Outcome::Gone,
                     Err(error) => Outcome::Failed(error),
                 });
@@ -878,7 +881,11 @@ impl OnExchange<'_> {
                         if let Some(version) = item.and_then(|item| item.change_key) {
                             repo::ews::set_draft_version(&tx, here, &version)?;
                         }
+                        if marks_of(&actions).read.is_some() {
+                            repo::ews::forget_read_only_here(&tx, here)?;
+                        }
                     }
+                    (Outcome::LeftUnread, _) => repo::ews::note_read_only_here(&tx, here)?,
                     (Outcome::Gone, _) => {
                         tracing::info!(
                             message_id = here,
