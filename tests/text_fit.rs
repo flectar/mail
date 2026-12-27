@@ -1879,6 +1879,28 @@ fn window_rect(item: &ItemRc) -> LogicalRect {
     LogicalRect::new(item.map_to_window(geometry.origin), geometry.size)
 }
 
+/// Where a field with one line shows its text. The text scrolls sideways under
+/// the clip around it, so its own box can be wider than the field.
+fn field_rect(item: &ItemRc) -> LogicalRect {
+    let mut rect = window_rect(item);
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.downcast::<Flickable>().is_some() {
+            break;
+        }
+        if ancestor.borrow().as_ref().clips_children() {
+            let clip = window_rect(&ancestor);
+            let left = rect.min_x().max(clip.min_x());
+            let right = rect.max_x().min(clip.max_x());
+            rect.origin.x = left;
+            rect.size.width = (right - left).max(0.0);
+            break;
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    rect
+}
+
 /// Returns the area this item may paint in, or `None` when it is hidden.
 /// Clips outside the nearest scroll view only decide what is scrolled into
 /// view, so a whole page is checked at once.
@@ -2061,11 +2083,10 @@ struct Finding {
     partner: String,
 }
 
-/// How far the text spills out of each surface around it, nearest first, up
-/// to its scroll view. Layout boxes are not surfaces: content may overhang
+/// How far the text's box spills out of each surface around it, nearest first,
+/// up to its scroll view. Layout boxes are not surfaces: content may overhang
 /// their padding without drawing outside anything.
-fn spills(item: &ItemRc) -> Vec<f32> {
-    let rect = window_rect(item);
+fn spills(item: &ItemRc, rect: LogicalRect) -> Vec<f32> {
     let mut spills = Vec::new();
     let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
     while let Some(ancestor) = current {
@@ -2360,21 +2381,21 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             let instance = instances.entry(key.clone()).or_default();
             *instance += 1;
             let instance = (key.clone(), *instance);
-            let input = (text.input && text.wrap == TextWrap::NoWrap).then(|| {
-                (
-                    geometry.width(),
-                    (width.preferred - geometry.width()).max(0.0),
-                )
-            });
+            let field = text.input && text.wrap == TextWrap::NoWrap;
+            let rect = if field {
+                field_rect(item)
+            } else {
+                window_rect(item)
+            };
+            let input = field.then(|| (rect.width(), (width.preferred - rect.width()).max(0.0)));
             placements.insert(
                 instance.clone(),
                 Placement {
                     text: text.text.clone(),
-                    spills: spills(item),
+                    spills: spills(item, rect),
                     input,
                 },
             );
-            let rect = window_rect(item);
             let content = LogicalSize::new(width.preferred, vertical.preferred);
             let ink = ink_rect(&text, rect, content);
             // A label belongs inside its button at every size, the fallback included.
