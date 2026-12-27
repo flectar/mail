@@ -74,13 +74,14 @@ fn time_for(messages: usize) -> Duration {
     METADATA_TIMEOUT + Duration::from_millis(messages as u64 * 90)
 }
 
-/// Sets or clears a flag of `uids`, in ascending order.
+/// Sets or clears a flag of `uids`, in ascending order. Returns whether the
+/// server told of the flags of other messages meanwhile.
 pub async fn store_flag_of_many(
     session: &mut Session,
     uids: &[u32],
     flag: &str,
     add: bool,
-) -> Result<()> {
+) -> Result<bool> {
     with_deadline(
         "UID STORE",
         time_for(uids.len()),
@@ -257,6 +258,8 @@ pub struct Moved {
     pub uid_validity: Option<i64>,
     /// Why the server stopped, if it did. A MOVE may have moved some by then.
     pub refused: Option<CoreError>,
+    /// Whether it told of the flags of other messages meanwhile.
+    pub others: bool,
 }
 
 impl Moved {
@@ -357,8 +360,8 @@ where
             }
             // RFC 6851 section 4.3 has the UIDs come before the messages go.
             Response::Data { outcome, .. } => moved.note(outcome.code.as_ref(), uids),
-            // Flags and expunges are reconciled by the sync actor.
-            _ => {}
+            // Expunges are reconciled by the sync actor.
+            response => moved.others |= tells_of_others(response, |uid| uids.contains(&uid)),
         }
     }
 }
