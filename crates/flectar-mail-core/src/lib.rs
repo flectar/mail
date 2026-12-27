@@ -1995,6 +1995,10 @@ impl Core {
             let bus = bus.clone();
             store.on_damage(move || bus.emit(CoreEvent::StoreDamaged { store: kind }));
         }
+        // Before anything reads or saves an account's settings.
+        if let Err(error) = db.write(device_sync::take_on_new_settings).await {
+            tracing::warn!(%error, "could not take on account settings new to this version");
+        }
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;

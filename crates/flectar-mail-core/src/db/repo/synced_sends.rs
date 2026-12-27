@@ -505,7 +505,11 @@ pub fn prune_finished(conn: &Connection, before: i64) -> Result<usize> {
     let finished = statement
         .query_map(params![before], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The deletion of a cancelled one goes up all the same: where the cancel
+    // couldn't, it is what stops the message on the other devices.
+    let ended = "SELECT sync_id FROM synced_sends WHERE sync_id = ?1 AND state <> 'cancelled'";
     for sync_id in &finished {
+        crate::device_sync::leave_unreadable(conn, ended, params![sync_id])?;
         delete(conn, sync_id)?;
     }
     Ok(finished.len())

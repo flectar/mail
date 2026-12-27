@@ -281,6 +281,7 @@ pub fn check(conn: &Connection, now_ms: i64) -> Result<Checked> {
             continue;
         };
         if replied(conn, thread_id, sent_at)? {
+            crate::device_sync::leave_unreadable(conn, "?1", params![reminder.sync_id])?;
             delete(conn, &reminder.sync_id)?;
             if reminder.due_at.is_some() {
                 checked.replied.push(thread_id);
@@ -326,13 +327,13 @@ pub fn attach_waiting(conn: &Connection) -> Result<Vec<i64>> {
 
 /// Forget reminders whose message never arrived here, long past their time.
 pub fn drop_stale(conn: &Connection, before_ms: i64) -> Result<usize> {
-    Ok(conn.execute(
-        "DELETE FROM reply_reminders WHERE remind_at < ?1 AND due_at IS NULL
+    let stale = "FROM reply_reminders WHERE remind_at < ?1 AND due_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM messages m
                  WHERE m.account_id = reply_reminders.account_id
-                   AND m.message_id = reply_reminders.message_id)",
-        params![before_ms],
-    )?)
+                   AND m.message_id = reply_reminders.message_id)";
+    let ended = format!("SELECT sync_id {stale}");
+    crate::device_sync::leave_unreadable(conn, &ended, params![before_ms])?;
+    Ok(conn.execute(&format!("DELETE {stale}"), params![before_ms])?)
 }
 
 /// Whether a reminder came due here: a reply ends it.
