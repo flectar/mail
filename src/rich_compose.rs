@@ -9066,6 +9066,29 @@ mod tests {
     }
 
     #[test]
+    fn a_message_edited_as_new_gains_no_lines_each_time_it_is_saved() {
+        use base64::Engine;
+        let photo = base64::engine::general_purpose::STANDARD.encode(png(40, 20));
+        let mut document = RichComposeDocument::default();
+        document
+            .load_foreign_html(&format!(
+                "<p>Hi</p><p><img src=\"data:image/png;base64,{photo}\"></p><p>Bye</p>"
+            ))
+            .unwrap();
+        let text = document.text().to_owned();
+        assert_eq!(text, "Hi\n\n\u{fffc}\n\nBye");
+        for _ in 0..3 {
+            let html = document.body_html().unwrap();
+            document = RichComposeDocument::default();
+            document.load_html(&html, &text).unwrap();
+            assert_eq!(document.text(), text);
+            // Its lines come back from its HTML alone too.
+            document.load_foreign_html(&html).unwrap();
+            assert_eq!(document.text(), text);
+        }
+    }
+
+    #[test]
     fn signatures_go_in_with_their_formatting_and_swap_in_place() {
         use base64::Engine;
         let logo = base64::engine::general_purpose::STANDARD.encode(png(60, 20));
