@@ -470,6 +470,38 @@ fn the_cursor_of_an_empty_text_is_at_its_side() {
 }
 
 #[test]
+fn letter_spacing_leaves_joined_letters_alone() {
+    let width = |text, letter_spacing| {
+        let font_request = FontRequest {
+            letter_spacing: Some(LogicalLength::new(letter_spacing)),
+            ..Default::default()
+        };
+        let builder = super::shaping::LayoutWithoutLineBreaksBuilder::new(
+            Some(font_request),
+            None,
+            TextWrap::NoWrap,
+            None,
+            ScaleFactor::new(1.0),
+        );
+        layout_text_with_builder(text, builder, LayoutOptions::default()).max_width.get()
+    };
+    for (text, gaps) in [
+        ("Ada", 3.),
+        ("\u{5d0}\u{5d1}\u{5d2}", 3.),
+        ("\u{645}\u{631}\u{62d}\u{628}\u{627}", 0.),
+        // Marks, a long joining line and the sign that keeps two letters apart are part of a word
+        ("\u{645}\u{640}\u{64a}\u{200c}\u{62e}\u{64e}\u{300}", 0.),
+        // The space between two words gets its share, and so do letters of another script
+        ("\u{643}\u{644} \u{627}\u{644} Ada", 5.),
+        // An emoji of several parts stays one character
+        ("\u{1f468}\u{200d}\u{1f469}", 1.),
+    ] {
+        let added = width(text, 2.) - width(text, 0.);
+        assert!((added - 2. * gaps).abs() < 0.01, "{text} got {added} wider");
+    }
+}
+
+#[test]
 fn test_paragraph_ranges() {
     assert_eq!(paragraphs(""), [""]);
     assert_eq!(paragraphs("hello"), ["hello"]);
