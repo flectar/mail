@@ -98,6 +98,8 @@ fn a_key_is_one_items() {
     assert_eq!(holder(true, true, "Control u"), Some("format:underline"));
     assert_eq!(holder(false, true, "Control k"), Some("search"));
     assert_eq!(holder(true, true, "Control k"), Some("format:link"));
+    assert_eq!(holder(true, true, "Control 8"), None);
+    assert_eq!(holder(true, true, "Control Shift 8"), Some("format:bullet"));
 
     // Without tabs their key closes the window, as in Safari with one tab.
     assert_eq!(holder(false, true, "Control w"), Some("close-tab"));

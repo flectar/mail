@@ -323,6 +323,25 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_markdown = Rc::clone(state);
+    let runtime_for_markdown = runtime.clone();
+    app.on_save_compose_markdown(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_markdown.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_markdown.block_on(core.set_compose_markdown(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Text style preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the text style preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_new_mail = Rc::clone(state);
     let runtime_for_new_mail = runtime.clone();
     app.on_save_new_mail_account(move |index| {
