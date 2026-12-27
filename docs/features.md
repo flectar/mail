@@ -1476,6 +1476,10 @@ elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
 the text. **Horizontal line** under **Insert** in the toolbar puts a line
 across the message on a line of its own.
 
+Tab goes from the subject to the text, and Shift+Tab from the text to the
+toolbar. There the left and right arrow keys move between the buttons, Tab goes
+back to the text, and another Shift+Tab goes to the subject.
+
 **Alignment and direction** lets you set the reading direction and alignment
 of each paragraph separately. **Automatic direction** follows the first
 strong letter. If an Arabic paragraph starts with an English name, choose

@@ -1035,7 +1035,7 @@ export component ComposerSubject inherits Rectangle {
     in property <color> muted-color;
     in property <color> title-color;
     out property <bool> has-cursor: subject-input.has-focus;
-    // Return, which goes on to the text.
+    // Return or Tab, which go on to the text.
     callback finished();
 
     public function focus-subject() {
@@ -1085,6 +1085,13 @@ export component ComposerSubject inherits Rectangle {
                 key-pressed(event) => {
                     if self.preedit-text == "" && FindInText.is-asked-by(event) {
                         FindInText.show();
+                        return accept;
+                    }
+                    // Tab goes on to the text too, past the toolbar, which
+                    // Shift+Tab reaches from there.
+                    if self.preedit-text == "" && event.text == Key.Tab && !event.modifiers.shift
+                        && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                        root.finished();
                         return accept;
                     }
                     reject
