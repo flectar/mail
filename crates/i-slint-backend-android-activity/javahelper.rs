@@ -117,6 +117,7 @@ bind_java_type! {
                 anchor_y: jint,
                 cursor_height: jint,
                 input_type: jint,
+                search: jboolean,
                 show_cursor_handles: jboolean,
                 new_client: jboolean,
                 update_editing_state: jboolean
@@ -625,6 +626,7 @@ impl JavaHelper {
                 anchor_y,
                 cursor_height,
                 input_type,
+                data.input_type == InputType::Search,
                 show_cursor_handles,
                 new_client,
                 update_editing_state,

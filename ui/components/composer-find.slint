@@ -123,6 +123,7 @@ export component ComposerFind inherits FocusScope {
                     horizontal-stretch: 1;
                     height: root.control-size;
                     text <=> FindInText.query;
+                    text-kind: search;
                     placeholder-text: @tr("Find in message");
                     input-label: self.placeholder-text;
                     input-description: root.status;
@@ -192,6 +193,7 @@ export component ComposerFind inherits FocusScope {
                     horizontal-stretch: 1;
                     height: root.control-size;
                     text <=> FindInText.substitute;
+                    text-kind: verbatim;
                     placeholder-text: @tr("Replace with");
                     input-label: self.placeholder-text;
                     accepted => { root.replace(); }

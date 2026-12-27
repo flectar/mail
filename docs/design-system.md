@@ -129,7 +129,14 @@ button of an open menu closes it. The profile switcher is one
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
-so each one has at least one of the two.
+so each one has at least one of the two. Each also says what it takes with its
+`text-kind`, which a phone's keyboard goes by. Prose, the default, starts with
+a capital and is corrected. A `title`, which is what a folder, a label or a file
+is called, starts with one too and stays as it is typed, and a name has a capital
+for each word. An address, a name to sign in with, a code, a link or a date is
+`verbatim`, and Android's keyboards don't learn from it. A number brings up
+number keys, and in a search the Return key says Search and puts the keyboard
+away.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field

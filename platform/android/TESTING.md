@@ -179,6 +179,9 @@ Keyboard where available, with suggestions enabled.
     outside the marked text, the one at its start on the right.
 11. On Android 9 or later, drag a handle once more. The letters it goes past
     should show above the finger until it lifts.
+12. Tap Search. The keyboard should have a key for searching, which searches and
+    puts the keyboard away. In To, and in a server's name under Settings, it
+    should neither begin with a capital nor correct what is typed.
 
 ## What a finger feels
 

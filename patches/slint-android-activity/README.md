@@ -61,14 +61,19 @@ it only as the finger lifted, and nothing was felt in any field.
 A finger on a handle covers the letters it goes past. Android's own text fields
 show them above it, which Slint doesn't.
 
+In a search the Return key of the keyboard was the same as in any other text
+input. A keyboard can send a sign to an input for numbers. Slint then refused
+the digits as well, as they came together.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fourteen local patches
-and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
-element takes to the app as a close request, whether it comes as
-`KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
-only when the app lets the window close.
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
+`0004`, `0005` and `0011` are adapted backports, the others are ours.
+`0001-back-as-close-request.patch` sends a Back that no element takes to the app
+as a close request, whether it comes as `KEYCODE_BACK` or through
+`OnBackInvokedCallback`, and the activity finishes only when the app lets the
+window close.
 
 Android 16 turns `OnBackInvokedCallback` on for apps that target it. It then
 gives a Back key to the callback when it's released, and hands both halves of
@@ -251,6 +256,13 @@ letters that are too large for it. A long press that opens the text menu can be
 felt, and so can each letter a handle goes past on the few phones whose own text
 fields do that (`config_enableHapticTextHandle`).
 
+`0018-search-key-and-numbers.patch` asks the keyboard for its Search key
+([`IME_ACTION_SEARCH`](https://developer.android.com/reference/android/view/inputmethod/EditorInfo#IME_ACTION_SEARCH))
+in a text input for searches. It arrives as Return, as before. In one for
+numbers it leaves out what isn't a digit and has the keyboard go on from there,
+as Android's own fields do
+([`NumberKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/NumberKeyListener.java)).
+
 ## Verification and removal
 
 ```sh
@@ -291,11 +303,12 @@ first and a long press goes by the text that was pressed,
 `0030-a-text-the-application-draws.patch`. Drop
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
 such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
-word before the finger lifts, and `0017-magnify-the-letters-at-a-handle.patch`
-when one shows a magnifier. When no patch is left, because Flectar Mail
-also takes Back as a key itself, remove the vendored crate, this directory, the
-manifest patch, the root workspace exclusion, the `.gitignore` and
-`.gitattributes` entries, the verifier, its CI step, and its paragraph in
+word before the finger lifts, `0017-magnify-the-letters-at-a-handle.patch` when
+one shows a magnifier, and `0018-search-key-and-numbers.patch` when one asks for
+that key and leaves out what isn't a digit. When no patch is left, because
+Flectar Mail also takes Back as a key itself, remove the vendored crate, this
+directory, the manifest patch, the root workspace exclusion, the `.gitignore`
+and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
 `android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
 until a Slint release takes one Back press once on Android 16.

@@ -241,6 +241,7 @@ class InputHandle extends ImageView {
 
 class SlintInputView extends View {
     private int mInputType = EditorInfo.TYPE_CLASS_TEXT;
+    private int mImeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
     private SlintEditable mEditable;
     private SlintInputConnection mInputConnection;
     private EditState mLastKnownSlintState;
@@ -649,7 +650,7 @@ class SlintInputView extends View {
             return null;
         }
         outAttrs.inputType = mInputType;
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        outAttrs.imeOptions = mImeAction | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
         mInputConnection = new SlintInputConnection();
         outAttrs.initialSelStart = mEditable.getSelectionStart();
         outAttrs.initialSelEnd = mEditable.getSelectionEnd();
@@ -707,6 +708,11 @@ class SlintInputView extends View {
         mEditable = new SlintEditable();
         mLastKnownSlintState = null;
         mRestartInputPending = mHasClient;
+    }
+
+    // What the keyboard's Return key says. BaseInputConnection turns the action into that key.
+    void setImeAction(int imeAction) {
+        mImeAction = imeAction;
     }
 
     public void setTextInputEditingState(EditState state) {
@@ -1253,11 +1259,12 @@ public class SlintAndroidJavaHelper {
             int keyboardTop, int keyboardLeft, int keyboardBottom, int keyboardRight);
 
     public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
-            int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
+            int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType, boolean search,
             boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
         mActivity.runOnUiThread(() -> {
             if (newClient) {
                 mInputView.setTextInputClient(inputType);
+                mInputView.setImeAction(search ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_UNSPECIFIED);
             }
             if (updateEditingState) {
                 // Android's selection start is the anchor, and its end is the cursor.

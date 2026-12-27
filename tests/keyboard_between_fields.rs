@@ -11,6 +11,8 @@
 //! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
 //! system also has to know where the field shows. Two more hang from a selection, and where the
 //! app draws the text itself, it says where that starts and ends.
+//!
+//! A field for a number takes only digits, whatever else Android's keyboard has for it.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -25,6 +27,8 @@ use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, Platfor
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
 #[path = "../src/input_method.rs"]
 #[allow(dead_code)]
 mod input_method;
@@ -69,6 +73,13 @@ slint::slint! {
                 if event.kind == PointerEventKind.up { root.lifted(); }
             }
         }
+    }
+
+    export component Digits inherits Window {
+        in-out property <string> text <=> field.text;
+        public function write() { field.focus(); }
+
+        field := TextInput { input-type: number; }
     }
 
     // A field in a page that scrolls.
@@ -321,6 +332,68 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
 
     tap(&ui, 140.);
     assert!(!finish(), "no field has the cursor");
+}
+
+/// A phone's input method can have the cursor inside of the word it is still at, where a finger
+/// put it. A text that the app draws itself shows it there as well.
+#[test]
+fn a_phones_cursor_can_be_inside_an_unfinished_word() {
+    let (_, ui) = fields();
+    let cursor = |word: &str, selection: Option<std::ops::Range<i32>>| {
+        let event = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: word.into(),
+            preedit_selection: selection,
+            ..InternalKeyEvent::default()
+        };
+        ui.window().dispatch_event(WindowEvent::internal(event));
+        let window = WindowInner::from_pub(ui.window());
+        let item = window.focus_item.borrow().upgrade().unwrap();
+        let field = item.downcast::<TextInput>().unwrap();
+        let cursor = field.as_pin_ref().cursor_in_preedit();
+        let shown = if cfg!(desktop) { None } else { cursor };
+        assert_eq!(input_method::cursor_in_word(ui.window()), shown, "{word}");
+        cursor
+    };
+
+    tap(&ui, 180.);
+    assert_eq!(cursor("", None), None, "nothing is being written");
+    for (selection, place) in [(0..0, 0), (2..2, 2), (6..6, 6), (0..2, 2)] {
+        assert_eq!(cursor("ni hao", Some(selection)), Some(place));
+    }
+    assert_eq!(cursor("ni hao", None), None, "nobody says where it is");
+    tap(&ui, 140.);
+    let shown = input_method::cursor_in_word(ui.window());
+    assert_eq!(shown, None, "no field has the cursor");
+}
+
+/// The keyboard goes on from the text that it has, so it hears that a sign was left out.
+#[test]
+fn a_number_from_androids_keyboard_has_only_digits() {
+    let (noting, ui) = in_front(Digits::new);
+    ui.invoke_write();
+    for (sent, kept) in [
+        ("1", "1"),
+        ("1-", "1"),
+        ("12", "12"),
+        ("12 34,5", "12345"),
+        ("-", ""),
+    ] {
+        noting.field.take();
+        let end = sent.len() as i32;
+        android_ime::ImeEditState::new(sent.into(), end, end).apply(ui.window(), true);
+        assert_eq!(ui.get_text(), kept, "{sent:?}");
+        let told = noting.field.take().expect("the keyboard hears of it");
+        assert_eq!(
+            (
+                told.text.as_str(),
+                told.cursor_position,
+                told.anchor_position
+            ),
+            (kept, kept.len(), None),
+            "{sent:?}"
+        );
+    }
 }
 
 /// Typing and a focus that moves don't count, as a thumb can rest on the page meanwhile.
