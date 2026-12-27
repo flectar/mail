@@ -1165,8 +1165,9 @@ impl TakenPictures {
         self.0.iter().map(String::as_str)
     }
 
-    /// Whether they take more room in `html` than they did where they came from, as one does
-    /// that a rule of a style sheet gives to many elements.
+    /// Whether they take over [`MAX_INLINED_HTML_BYTES`] more room in `html` than they did
+    /// where they came from, as a large one does that a rule of a style sheet gives to many
+    /// elements.
     pub(crate) fn have_grown_in(&self, html: &str) -> bool {
         let mut used = 0;
         for piece in html.split(PICTURE).skip(1) {
@@ -1179,7 +1180,7 @@ impl TakenPictures {
                 .and_then(|at: usize| self.0.get(at));
             used += picture.map_or(0, String::len);
         }
-        used > self.0.iter().map(String::len).sum::<usize>()
+        used > self.0.iter().map(String::len).sum::<usize>() + MAX_INLINED_HTML_BYTES
     }
 
     pub(crate) fn put_back(&self, html: &str) -> String {
@@ -1524,7 +1525,17 @@ mod tests {
         assert!(quoted.html.contains("style=\"color:"), "its look");
         assert!(quoted.html.contains(&format!("src=\"{photo}\"")));
 
-        // One that a rule gives to each line would be there as often.
+        // A small one can be there as often as a rule gives it to a line.
+        let small = format!("data:image/png;base64,{}", "B".repeat(1000));
+        let html = format!(
+            "<style>p{{background:url({small})}}</style><p>x</p><p>y</p><img src=\"{photo}\">"
+        );
+        let quoted = quoted_body(&html);
+        assert!(!quoted.unstyled);
+        assert_eq!(quoted.html.matches(&small).count(), 2);
+        assert_eq!(quoted.html.matches(&photo).count(), 1);
+
+        // A large one would make the quote too long.
         let html = format!("<style>p{{background:url({photo})}}</style><p>x</p><p>y</p>");
         let quoted = quoted_body(&html);
         assert!(quoted.unstyled);
