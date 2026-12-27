@@ -586,7 +586,7 @@ fn apply_fixture(app: &AppWindow) {
             .collect(),
     ));
     app.set_mail_list_entries(model(mail_entries(false)));
-    app.set_emails(model(emails()));
+    app.set_email_count(emails().len() as i32);
     app.set_sidebar_rows(model(sidebar_rows()));
     app.set_unified_count("14".into());
     app.set_has_selected(true);

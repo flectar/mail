@@ -290,8 +290,7 @@ fn the_wheel_scrolls_nothing_behind_them() {
             ..Default::default()
         })
         .collect();
-    let emails: Vec<_> = entries.iter().map(|entry| entry.email.clone()).collect();
-    app.set_emails(ModelRc::new(VecModel::from(emails)));
+    app.set_email_count(entries.len() as i32);
     app.set_mail_list_entries(ModelRc::new(VecModel::from(entries)));
     draw();
 
@@ -664,10 +663,10 @@ fn back_and_escape_leave_a_phones_labels_before_the_message() {
     // Mail of one account, whose name no row tells.
     app.set_mail_spans_accounts(false);
     app.set_mail_list_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        email: email.clone(),
+        email,
         ..Default::default()
     }])));
-    app.set_emails(ModelRc::new(VecModel::from(vec![email])));
+    app.set_email_count(1);
     draw();
     let open = |labels: &[&str]| {
         for label in labels {

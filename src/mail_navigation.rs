@@ -1,10 +1,14 @@
 //! Keyboard targets for the visible mailbox projection, independent of widgets.
 
-use crate::{
-    MailListEntry, MailNavigationTarget,
-    mail_list_model::{ListedMessage, MailListModel},
-};
+use crate::{MailListEntry, MailNavigationTarget};
 use slint::{Model, ModelRc, SharedString};
+
+/// What the keys need to know of a message in the list.
+pub(super) struct ListedMessage {
+    pub(super) id: i32,
+    pub(super) selected: bool,
+    pub(super) checked: bool,
+}
 
 /// The messages from `anchor` to `target` in the order the list shows `ids`,
 /// both included, for Shift to check them all (#710). When the anchor isn't
@@ -30,29 +34,38 @@ pub(super) fn target(
     movement: SharedString,
     step: i32,
 ) -> MailNavigationTarget {
-    let none = MailNavigationTarget {
-        id: -1,
-        entry_index: -1,
-        ..Default::default()
-    };
-    // The mail list tells without making a row of each message.
-    let list = entries.as_any().downcast_ref::<MailListModel>();
-    let message = |row| match list {
-        Some(list) => list.listed(row),
-        None => entries
+    let message = |row| {
+        entries
             .row_data(row)
             .filter(|entry| !entry.is_header)
             .map(|entry| ListedMessage {
                 id: entry.email.id,
                 selected: entry.email.selected,
                 checked: entry.email.checked,
-            }),
+            })
+    };
+    target_among(entries.row_count(), message, current_id, &movement, step)
+}
+
+/// As [`target`], among `count` rows whose messages `message` tells of. A
+/// header has none.
+pub(super) fn target_among(
+    count: usize,
+    message: impl Fn(usize) -> Option<ListedMessage>,
+    current_id: i32,
+    movement: &str,
+    step: i32,
+) -> MailNavigationTarget {
+    let none = MailNavigationTarget {
+        id: -1,
+        entry_index: -1,
+        ..Default::default()
     };
     // Where the messages are among the rows.
     let mut rows = Vec::new();
     let mut current = None;
     let mut selected = None;
-    for row in 0..entries.row_count() {
+    for row in 0..count {
         let Some(message) = message(row) else {
             continue;
         };
@@ -66,7 +79,7 @@ pub(super) fn target(
     }
     let current = current.or(selected);
     let step = step.max(1) as usize;
-    let index = match movement.as_str() {
+    let index = match movement {
         "next" => current.map_or(0, |index| {
             let end = rows[index].saturating_add(step);
             let within = rows.partition_point(|row| *row <= end);

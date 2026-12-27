@@ -9,8 +9,11 @@
 //! that look the same have to be equal, down to the models of their labels.
 
 use crate::{
-    AccountPresentationSettings, FaviconImages, MailLabelRow, MailListEntry, MailboxRole,
-    mail::MailMessage, mail_view_model::make_rows,
+    AccountPresentationSettings, FaviconImages, MailLabelRow, MailListEntry, MailNavigationTarget,
+    MailboxRole,
+    mail::MailMessage,
+    mail_navigation::{self, ListedMessage},
+    mail_view_model::make_rows,
 };
 use flectar_mail_core::models::Label;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
@@ -95,13 +98,6 @@ impl<T: Clone + PartialEq + 'static> SharedModels<T> {
             .borrow_mut()
             .retain(|model| Rc::strong_count(model) > 1);
     }
-}
-
-/// A message of the list, as the keys that move through it see it.
-pub(super) struct ListedMessage {
-    pub(super) id: i32,
-    pub(super) selected: bool,
-    pub(super) checked: bool,
 }
 
 #[derive(Default)]
@@ -264,6 +260,26 @@ impl Model for MailListModel {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// The message a key leads to ([`mail_navigation::target`]). The mail list
+/// tells without making a row of each message.
+pub(super) fn navigation_target(
+    entries: ModelRc<MailListEntry>,
+    current_id: i32,
+    movement: SharedString,
+    step: i32,
+) -> MailNavigationTarget {
+    match entries.as_any().downcast_ref::<MailListModel>() {
+        Some(list) => mail_navigation::target_among(
+            list.row_count(),
+            |row| list.listed(row),
+            current_id,
+            &movement,
+            step,
+        ),
+        None => mail_navigation::target(entries, current_id, movement, step),
     }
 }
 

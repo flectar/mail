@@ -2812,7 +2812,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         look::material::show(&app, schemes);
     }
     app.global::<MailListNavigation>()
-        .on_target(mail_navigation::target);
+        .on_target(mail_list_model::navigation_target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
