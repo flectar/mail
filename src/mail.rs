@@ -385,6 +385,8 @@ impl MailMessage {
             ListedFor::Send
         } else if self.is_draft() {
             ListedFor::Draft
+        } else if self.from_trash {
+            ListedFor::Trash
         } else {
             ListedFor::Mail
         }
@@ -728,12 +730,13 @@ impl MailTarget {
 }
 
 /// What a list shows a conversation for, which its reader opens on: its
-/// soonest scheduled draft in Scheduled, its newest draft in Drafts, and its
-/// last message elsewhere.
+/// soonest scheduled draft in Scheduled, its newest draft in Drafts, its last
+/// message in Trash, and its last one that isn't an unsent draft elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListedFor {
     Send,
     Draft,
+    Trash,
     Mail,
 }
 
@@ -2421,7 +2424,8 @@ impl CoreMailSource {
             .messages
             .iter()
             .find(|message| Some(message.id) == message_id)
-            .or_else(|| thread.messages.last())
+            // A scheduled reply isn't one to answer either.
+            .or_else(|| newest_mail(row.listed_for(), &thread.messages, &[]))
             .ok_or_else(|| "thread has no messages".to_owned())?;
         let answering = self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
@@ -6458,9 +6462,25 @@ fn display_thread_subject(subject: &str) -> String {
     }
 }
 
+/// The newest message of a conversation that isn't an unsent draft, which has
+/// nothing to archive, star or answer. One of `sends` counts as sent. Trash
+/// also lists a conversation for a draft thrown away there, so its newest
+/// message can be one, as can that of a conversation of drafts alone.
+fn newest_mail<'a>(
+    listed_for: ListedFor,
+    messages: &'a [MessageDetail],
+    sends: &[ScheduledSend],
+) -> Option<&'a MessageDetail> {
+    let scheduled = |message: &MessageDetail| sends.iter().any(|send| send.draft_id == message.id);
+    messages
+        .iter()
+        .rfind(|message| listed_for == ListedFor::Trash || !message.is_draft || scheduled(message))
+        .or_else(|| messages.last())
+}
+
 /// The message a conversation opens on when none was asked for. One without
 /// the draft its list is about, as when that was sent meanwhile, opens on its
-/// newest message.
+/// newest mail.
 fn opening_message(
     listed_for: ListedFor,
     messages: &[MessageDetail],
@@ -6478,9 +6498,9 @@ fn opening_message(
             .find(|draft| draft.in_drafts)
             .or_else(|| drafts().next())
             .map(|draft| draft.id),
-        ListedFor::Mail => None,
+        ListedFor::Mail | ListedFor::Trash => None,
     };
-    draft.or_else(|| messages.last().map(|message| message.id))
+    draft.or_else(|| newest_mail(listed_for, messages, sends).map(|message| message.id))
 }
 
 /// `message` of the conversation that `row` lists. A draft has its own send
