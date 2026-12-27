@@ -4,7 +4,8 @@ use crate::documents::{DocumentProvider, ImportedDocument};
 use crate::mail_scope::Scope;
 use crate::mail_window_tests::Event;
 use crate::reader_window_tests::{Inbox, inbox_with_events, list, show_in_main, until};
-use crate::{ExternalUrlOpener, Notice};
+use crate::{ExternalUrlOpener, Notice, ReaderWindows};
+use flectar_mail_core::models::AttachmentMeta;
 use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
@@ -170,14 +171,99 @@ fn an_open_preview_stays_as_it_was_when_its_file_is_saved() {
     stays();
     assert!(!notice.get_shown());
 
+    // It goes once the file is asked for again, and doesn't come back.
+    ui.invoke_command("download-current".into(), "".into());
+    assert_eq!(ui.get_status(), "");
+    until(&inbox, &events, || dialogs.count() == 1);
+    dialogs.answer(Ok(true));
+    wait(&inbox, &events);
+    stays();
+    assert_eq!(ui.get_status(), "");
+
+    // The preview's own line stays, also after a failure took its place.
+    ui.set_status("Too large to preview.".into());
+    for (answer, line) in [
+        (
+            Err("The disk is full.".into()),
+            "Could not save the file: The disk is full.",
+        ),
+        (Ok(true), "Too large to preview."),
+    ] {
+        ui.invoke_command("download-current".into(), "".into());
+        assert_eq!(ui.get_status(), "Too large to preview.");
+        until(&inbox, &events, || dialogs.count() == 1);
+        dialogs.answer(answer);
+        wait(&inbox, &events);
+        assert_eq!(ui.get_status(), line);
+    }
+
     // With no dialog open, a phone lets go of the preview.
     ui.invoke_command("suspend".into(), "".into());
     assert!(!ui.get_open());
 }
 
+/// The main window with its notice may be behind it, or closed to the tray.
+#[test]
+fn a_messages_own_window_says_why_its_file_was_not_saved() {
+    let (inbox, events, dialogs) = open_message();
+    let notice = inbox.app.global::<Notice>();
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    crate::reader_window::load_now(1, &inbox.runtime);
+    let window = crate::reader_window::host(1).unwrap().upgrade().unwrap();
+    register(
+        &window,
+        &inbox.state,
+        inbox.runtime.handle(),
+        dialogs.clone(),
+    );
+    let ui = window.global::<MailAttachments>();
+    let main = inbox.app.global::<MailAttachments>();
+
+    ui.invoke_command("download".into(), "71".into());
+    until(&inbox, &events, || dialogs.count() == 1);
+    assert!(!ui.get_open());
+    dialogs.answer(Err("The disk is full.".into()));
+    until(&inbox, &events, || ui.get_open());
+    assert_eq!(ui.get_name(), "site.zip");
+    assert_eq!(
+        ui.get_status(),
+        "Could not save the file: The disk is full."
+    );
+    assert!(!ui.get_busy() && !ui.get_is_image());
+    assert!(!notice.get_shown() && !main.get_open());
+
+    // The dialog's own Download tries again. The dialog has nothing else to show.
+    ui.invoke_command("download-current".into(), "".into());
+    assert!(!ui.get_open());
+    until(&inbox, &events, || dialogs.count() == 1);
+    assert_eq!(dialogs.answer(Ok(true)), "site.zip");
+    wait(&inbox, &events);
+    assert!(!ui.get_open());
+
+    // The account can't sign in to fetch this one.
+    ui.invoke_command("download".into(), "72".into());
+    until(&inbox, &events, || ui.get_open());
+    assert_eq!(ui.get_name(), "plan.zip");
+    assert!(ui.get_status().starts_with("Could not save the file: "));
+
+    // One more that fails takes its place there.
+    ui.invoke_command("download".into(), "71".into());
+    until(&inbox, &events, || dialogs.count() == 1);
+    dialogs.answer(Err("The disk is full.".into()));
+    until(&inbox, &events, || ui.get_name() == "site.zip");
+    assert!(ui.get_open());
+    assert_eq!(
+        ui.get_status(),
+        "Could not save the file: The disk is full."
+    );
+    assert!(!notice.get_shown());
+    crate::reader_window::close_all();
+}
+
 #[test]
 fn an_open_preview_says_when_its_file_takes_a_while() {
-    let (inbox, _events, _dialogs) = open_message();
+    let (inbox, _events, dialogs) = open_message();
     let reader = ReaderRef::main(&inbox.app);
     let ui = inbox.app.global::<MailAttachments>();
     ui.set_open(true);
@@ -186,7 +272,27 @@ fn an_open_preview_says_when_its_file_takes_a_while() {
         host: reader.host(),
         app: inbox.app.as_weak(),
         preview: Some(ui.get_revision()),
-        downloads: Rc::default(),
+        core: inbox.core.file_core(),
+        file: AttachmentMeta {
+            id: 71,
+            filename: None,
+            mime_type: None,
+            size: None,
+            is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
+        },
+        name: "site.zip".into(),
+        downloads: Rc::new(Downloads {
+            runtime: inbox.runtime.handle().clone(),
+            documents: dialogs,
+            hold: Box::new(|_, _, _| {}),
+            running: RefCell::default(),
+            asking: Cell::new(0),
+            failure: RefCell::default(),
+            failure_alone: Cell::default(),
+        }),
         key: (0, 71),
     });
     let unsay_saving = download.say_if_slow();
