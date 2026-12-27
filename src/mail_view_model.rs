@@ -1011,6 +1011,7 @@ pub(super) fn render_current(
                 app.global::<EmailReader>().invoke_ensure_body(email_id);
             }
             OPENING.set(Some(opening));
+            crate::window_chrome::draw_press_at_once(app.window());
             let show = move || {
                 if let Err(error) = show() {
                     tracing::warn!(%error, "a message could not be shown");

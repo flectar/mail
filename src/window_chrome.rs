@@ -362,6 +362,13 @@ fn register_desktop_events(app: &AppWindow) {
         } else {
             crate::memory::window_used();
         }
+        PRESSED.set(matches!(
+            event,
+            winit::event::WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            }
+        ));
         // A key pressed anywhere hands help to the keyboard, so the help of a
         // control under a resting pointer does not stay over what the key
         // opened.
@@ -547,6 +554,25 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
             f64::from(y * scale),
         ));
     });
+}
+
+#[cfg(desktop)]
+thread_local! {
+    /// Whether the main window's latest event is the press of a mouse button.
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Draws what the press of a mouse button changed at once, as
+/// [`draw_at_once`] does. The pointer often reached what it presses a moment
+/// before, and that still fades in. A held key goes on at the beat, so it
+/// draws no more frames than the display shows.
+pub(crate) fn draw_press_at_once(window: &slint::Window) {
+    #[cfg(desktop)]
+    if PRESSED.get() {
+        draw_at_once(window);
+    }
+    #[cfg(not(desktop))]
+    let _ = window;
 }
 
 /// Draws what just changed without waiting for the next beat of 60 a second,
