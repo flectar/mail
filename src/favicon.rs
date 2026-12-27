@@ -779,6 +779,16 @@ pub(crate) async fn decode_profile_avatars(
     .map_err(|error| error.to_string())?
 }
 
+/// The picture [`decode_profile_avatars`] makes, at one size.
+pub(crate) async fn decode_profile_avatar(
+    bytes: Vec<u8>,
+    pixel_side: u32,
+) -> Result<FaviconImage, String> {
+    tokio::task::spawn_blocking(move || Ok(resize_profile(&decode_bounded(bytes)?, pixel_side)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 fn decode_bounded(bytes: Vec<u8>) -> Result<DynamicImage, String> {
     // Read as a slice, as every picture here is: each reader type the decoders are
     // handed compiles them once more.
