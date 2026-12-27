@@ -1037,7 +1037,7 @@ impl GpuEmailRenderer {
                 .background_images
                 .iter()
                 .flatten()
-                .chain(&element.content_image)
+                .chain(element.content_image.as_deref())
             {
                 priorities.insert(crate::remote::resource_key(
                     email.document.id(),

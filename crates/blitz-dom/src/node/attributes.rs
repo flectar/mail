@@ -19,9 +19,10 @@ pub struct Attributes {
 
 impl Attributes {
     pub fn new(inner: Vec<Attribute>) -> Self {
-        Self {
-            inner: inner.into_iter().collect(),
-        }
+        // Collecting takes room for four at least.
+        let mut exact = ThinVec::with_capacity(inner.len());
+        exact.extend(inner);
+        Self { inner: exact }
     }
 
     pub fn get(&mut self, name: &QualName) -> Option<&Attribute> {
@@ -34,6 +35,7 @@ impl Attributes {
             existing_attr.value.clear();
             existing_attr.value.push_str(value);
         } else {
+            self.inner.reserve_exact(1);
             self.push(Attribute {
                 name: name.clone(),
                 value: value.to_string(),

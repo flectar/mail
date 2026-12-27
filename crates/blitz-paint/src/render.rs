@@ -1393,7 +1393,7 @@ impl ElementCx<'_, '_> {
     ) {
         // Negative z_index hoisted nodes
 
-        if let Some(hoisted) = &self.node.stacking_context {
+        if let Some(hoisted) = self.node.stacking_context() {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
@@ -1433,7 +1433,7 @@ impl ElementCx<'_, '_> {
         }
 
         // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
+        if let Some(hoisted) = self.node.stacking_context() {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {

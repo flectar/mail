@@ -12,7 +12,7 @@ use kurbo::{Affine, Rect as KurboRect};
 use markup5ever::{LocalName, local_name};
 use parley::{BreakReason, Cluster, ClusterSide};
 use selectors::matching::ElementSelectorFlags;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -99,28 +99,10 @@ pub struct Node {
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
     pub layout_children: RefCell<Option<ThinVec<NodeId>>>,
-    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
-    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
-    /// `Layout.location` of these boxes is relative to this node's border box.
-    pub hoisted_children: RefCell<ThinVec<NodeId>>,
-    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
-    /// pass, the node whose `hoisted_children` list contains it (its containing
-    /// block). The box's `Layout.location` is relative to this node rather than
-    /// to its `layout_parent`. `None` for in-flow boxes.
-    pub oof_containing_block: Cell<Option<NodeId>>,
-    /// Anonymous block boxes created for this node during layout construction.
-    ///
-    /// Anonymous blocks live only in the slab (they are not part of the DOM
-    /// `children` list), so we track the ones we own here to be able to
-    /// deallocate them when this node is reconstructed.
-    pub anonymous_blocks: ThinVec<NodeId>,
     /// The same as layout_children, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
-    pub stacking_context: Option<Box<StackingContext>>,
-    /// The hoisted entries this node's subtree pushed into the enclosing
-    /// stacking context on its last (non-skipped) paint-tree build. Replayed
-    /// when the subtree is skipped as clean. Empty for stacking-context roots.
-    pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+    /// What few nodes have, made for a node once it has any of it.
+    pub(crate) rare: OnceCell<Box<RareNodeData>>,
 
     // Flags
     pub flags: NodeFlags,
@@ -132,6 +114,79 @@ pub struct Node {
     /// [`DocumentData`]. Access the moved fields through the forwarding methods
     /// on [`Node`] (e.g. [`Node::style`], [`Node::final_layout`]).
     pub data: NodeData,
+}
+
+/// The parts of a [`Node`] that only few nodes have: positioned boxes and the
+/// blocks they stand in, blocks that hold text beside a block, and stacking
+/// contexts.
+#[derive(Default)]
+pub(crate) struct RareNodeData {
+    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
+    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
+    /// `Layout.location` of these boxes is relative to this node's border box.
+    pub(crate) hoisted_children: RefCell<ThinVec<NodeId>>,
+    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
+    /// pass, the node whose `hoisted_children` list contains it (its containing
+    /// block). The box's `Layout.location` is relative to this node rather than
+    /// to its `layout_parent`. `None` for in-flow boxes.
+    pub(crate) oof_containing_block: Cell<Option<NodeId>>,
+    /// Anonymous block boxes created for this node during layout construction.
+    ///
+    /// Anonymous blocks live only in the slab (they are not part of the DOM
+    /// `children` list), so we track the ones we own here to be able to
+    /// deallocate them when this node is reconstructed.
+    pub(crate) anonymous_blocks: ThinVec<NodeId>,
+    pub(crate) stacking_context: Option<Box<StackingContext>>,
+    /// The hoisted entries this node's subtree pushed into the enclosing
+    /// stacking context on its last (non-skipped) paint-tree build. Replayed
+    /// when the subtree is skipped as clean. Empty for stacking-context roots.
+    pub(crate) sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+}
+
+impl Node {
+    /// The boxes positioned against this node (`RareNodeData::hoisted_children`).
+    pub fn hoisted_children(&self) -> Option<Ref<'_, ThinVec<NodeId>>> {
+        Some(self.rare.get()?.hoisted_children.borrow())
+    }
+
+    /// `RareNodeData::oof_containing_block`
+    pub fn oof_containing_block(&self) -> Option<NodeId> {
+        self.rare.get()?.oof_containing_block.get()
+    }
+
+    /// `RareNodeData::anonymous_blocks`
+    pub fn anonymous_blocks(&self) -> &[NodeId] {
+        self.rare
+            .get()
+            .map_or(&[], |rare| rare.anonymous_blocks.as_slice())
+    }
+
+    pub(crate) fn take_anonymous_blocks(&mut self) -> ThinVec<NodeId> {
+        self.rare
+            .get_mut()
+            .map(|rare| std::mem::take(&mut rare.anonymous_blocks))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_anonymous_blocks(&mut self, blocks: ThinVec<NodeId>) {
+        if !blocks.is_empty() || self.rare.get().is_some() {
+            self.rare_mut().anonymous_blocks = blocks;
+        }
+    }
+
+    pub fn stacking_context(&self) -> Option<&StackingContext> {
+        self.rare.get()?.stacking_context.as_deref()
+    }
+
+    /// This node's rare data, made if it has none.
+    pub(crate) fn make_rare(&self) -> &RareNodeData {
+        self.rare.get_or_init(Default::default)
+    }
+
+    pub(crate) fn rare_mut(&mut self) -> &mut RareNodeData {
+        self.make_rare();
+        self.rare.get_mut().unwrap()
+    }
 }
 
 unsafe impl Send for Node {}
@@ -411,13 +466,9 @@ impl Node {
             parent: None,
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
-            oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),
-            hoisted_children: RefCell::new(ThinVec::new()),
-            anonymous_blocks: ThinVec::new(),
             paint_children: RefCell::new(None),
-            stacking_context: None,
-            sc_contribution_cache: RefCell::new(ThinVec::new()),
+            rare: OnceCell::new(),
 
             flags: NodeFlags::empty(),
             data,
@@ -1509,7 +1560,7 @@ impl Node {
             || y < 0.0
             || y > overflow_rect.bottom + self.scroll_offset().y as f32);
 
-        let matches_hoisted_content = match &self.stacking_context {
+        let matches_hoisted_content = match self.stacking_context() {
             Some(sc) => {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
@@ -1560,7 +1611,7 @@ impl Node {
 
         // Positive z_index hoisted children
         if matches_hoisted_content {
-            if let Some(hoisted) = &self.stacking_context {
+            if let Some(hoisted) = self.stacking_context() {
                 for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
@@ -1601,7 +1652,7 @@ impl Node {
 
         // Negative z_index hoisted children
         if matches_hoisted_content {
-            if let Some(hoisted) = &self.stacking_context {
+            if let Some(hoisted) = self.stacking_context() {
                 for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
@@ -1835,8 +1886,7 @@ impl Node {
     /// `oof_containing_block` for a hoisted out-of-flow box, otherwise the
     /// `layout_parent`.
     pub fn containing_block(&self) -> Option<NodeId> {
-        self.oof_containing_block
-            .get()
+        self.oof_containing_block()
             .or_else(|| self.layout_parent.get())
     }
 
@@ -2226,5 +2276,53 @@ mod test {
             node.element_state().contains(ElementState::ENABLED),
             "Button should be enabled by default"
         );
+    }
+
+    /// A newsletter has two thousand nodes and half as many elements. What only
+    /// few of them need belongs in `RareNodeData` or a box.
+    #[test]
+    fn nodes_stay_small() {
+        let (node, element) = (size_of::<super::Node>(), size_of::<ElementData>());
+        assert!(node <= 144, "a node has {node} bytes");
+        // Stylo counts its borrows only where debug assertions are on.
+        let counter = usize::from(cfg!(debug_assertions)) * size_of::<usize>();
+        assert!(element <= 264 + counter, "an element has {element} bytes");
+    }
+
+    #[test]
+    fn plain_nodes_have_no_rare_data() {
+        let attribute = |name, value: &str| Attribute {
+            name,
+            value: value.into(),
+        };
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let root = document.root_node().id;
+        let (html, plain, holder, moved) = {
+            let mut mutator = document.mutate();
+            let mut div = |style| {
+                mutator.create_element(
+                    qual_name!("div", html),
+                    vec![attribute(qual_name!("style"), style)],
+                )
+            };
+            let ids = (
+                div(""),
+                div("height:10px"),
+                div("position:relative"),
+                div("position:absolute"),
+            );
+            let (html, plain, holder, moved) = ids;
+            mutator.append_children(holder, &[moved]);
+            mutator.append_children(html, &[plain, holder]);
+            mutator.append_children(root, &[html]);
+            (html, plain, holder, moved)
+        };
+        document.resolve(0.0);
+        let node = |id| document.get_node(id).unwrap();
+        assert!(node(html).stacking_context().is_some());
+        assert!(node(plain).rare.get().is_none());
+        assert_eq!(**node(holder).hoisted_children().unwrap(), [moved]);
+        assert_eq!(node(moved).oof_containing_block(), Some(holder));
+        assert_eq!(node(plain).oof_containing_block(), None);
     }
 }

@@ -1071,7 +1071,7 @@ fn release_box(doc: &mut BaseDocument, node_id: NodeId) {
         return;
     }
     node.flags.reset_construction_flags();
-    let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
+    let anonymous_blocks = node.take_anonymous_blocks();
     if let Some(element) = node.element_data_mut() {
         element.take_inline_layout();
         if matches!(element.special_data, SpecialElementData::TableRoot(_)) {

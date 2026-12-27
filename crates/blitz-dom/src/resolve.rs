@@ -231,16 +231,20 @@ impl BaseDocument {
                 overflow = overflow.union(child_rect_in_self);
             }
         }
-        let hoisted_children =
-            std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
-        for &child_id in &hoisted_children {
-            if !self.nodes.contains_key(child_id) {
-                continue;
+        if let Some(rare) = self.nodes[node_id].rare.get() {
+            let hoisted_children = std::mem::take(&mut *rare.hoisted_children.borrow_mut());
+            for &child_id in &hoisted_children {
+                if !self.nodes.contains_key(child_id) {
+                    continue;
+                }
+                let child_rect_in_self = self.resolve_transforms(child_id, rescaled);
+                overflow = overflow.union(child_rect_in_self);
             }
-            let child_rect_in_self = self.resolve_transforms(child_id, rescaled);
-            overflow = overflow.union(child_rect_in_self);
+            *self.nodes[node_id]
+                .make_rare()
+                .hoisted_children
+                .borrow_mut() = hoisted_children;
         }
-        *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
             let Some(pseudo) = pseudo else { continue };
             if self.nodes[pseudo].is_out_of_flow() {
@@ -286,7 +290,7 @@ impl BaseDocument {
                 // previous construction round. They live only in the slab, so
                 // reconstructing without freeing them would leak a slab entry per
                 // anonymous block per reconstruction.
-                let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
+                let old_anonymous_blocks = doc.nodes[node_id].take_anonymous_blocks();
                 for anon_id in old_anonymous_blocks {
                     doc.deallocate_anonymous_block(anon_id);
                 }
@@ -294,7 +298,7 @@ impl BaseDocument {
                 let mut collected = LayoutChildren::default();
                 collect_layout_children(doc, node_id, &mut collected);
                 let layout_children = collected.children;
-                doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
+                doc.nodes[node_id].set_anonymous_blocks(collected.anonymous_blocks);
 
                 // Recurse into newly collected layout children
                 for child_id in layout_children.iter().copied() {

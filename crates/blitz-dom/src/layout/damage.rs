@@ -198,7 +198,7 @@ impl BaseDocument {
     /// Refresh owned anonymous boxes without revisiting their DOM children.
     fn refresh_anonymous_block_styles(&mut self, node_id: NodeId) -> RestyleDamage {
         // Skip owners with no anonymous boxes to refresh.
-        if self.nodes[node_id].anonymous_blocks.is_empty() {
+        if self.nodes[node_id].anonymous_blocks().is_empty() {
             return RestyleDamage::empty();
         }
 
@@ -217,7 +217,7 @@ impl BaseDocument {
         };
 
         // Take the ownership list so we can mutate nodes without copying it.
-        let anonymous_blocks = std::mem::take(&mut self.nodes[node_id].anonymous_blocks);
+        let anonymous_blocks = self.nodes[node_id].take_anonymous_blocks();
         let mut damage_for_parent = RestyleDamage::empty();
         for &anonymous_id in &anonymous_blocks {
             let (mut damage, changed) = {
@@ -269,7 +269,7 @@ impl BaseDocument {
         }
 
         // Restore the ownership list and return the combined damage.
-        self.nodes[node_id].anonymous_blocks = anonymous_blocks;
+        self.nodes[node_id].set_anonymous_blocks(anonymous_blocks);
         damage_for_parent
     }
 
@@ -304,7 +304,7 @@ impl BaseDocument {
         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
             return;
         }
-        let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
+        let anonymous_blocks = node.take_anonymous_blocks();
         let children = std::mem::take(&mut node.children);
         let (before, after) = (node.before(), node.after());
 
@@ -324,7 +324,7 @@ impl BaseDocument {
         }
 
         let node = &mut self.nodes[node_id];
-        node.anonymous_blocks = anonymous_blocks;
+        node.set_anonymous_blocks(anonymous_blocks);
         node.children = children;
         node.clear_damage_mut();
         node.unset_damaged_descendants();
@@ -722,7 +722,7 @@ impl BaseDocument {
 
         let (parent, layout_parent) = {
             let node = self.nodes.get_mut(node_id).unwrap();
-            node.data.downcast_element_mut().unwrap().content_image = new_image;
+            node.data.downcast_element_mut().unwrap().content_image = new_image.map(Box::new);
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
             (node.parent, node.layout_parent.get())
