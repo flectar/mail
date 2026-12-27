@@ -35,7 +35,7 @@ use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
 use crate::waiting::large_step;
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
@@ -138,6 +138,69 @@ struct CycleMode {
     /// What the server pushed for the Inbox during IDLE since the last cycle.
     inbox_pushed: PushedChanges,
     folders: FolderSync,
+}
+
+/// What a cycle needs from the store before it asks the server anything.
+struct CycleStart {
+    folders: Vec<Folder>,
+    known: HashMap<i64, repo::folders::ServerStatus>,
+    /// Whether changes made here wait for the server.
+    changes_due: bool,
+}
+
+impl CycleStart {
+    fn read(conn: &Connection, account_id: i64) -> Result<Self> {
+        Ok(Self {
+            folders: repo::folders::list(conn, Some(account_id))?,
+            known: repo::folders::server_statuses(conn, account_id)?,
+            changes_due: queue::any_due(conn, account_id)?,
+        })
+    }
+}
+
+/// How a cycle ended.
+struct CycleEnd {
+    /// More is left, for a cycle straight away.
+    more: bool,
+    /// What the wait needs, of a cycle that already brought the account to
+    /// rest.
+    rest: Option<AtRest>,
+}
+
+impl CycleEnd {
+    fn more(more: bool) -> Self {
+        Self { more, rest: None }
+    }
+}
+
+/// What the wait after a cycle needs from the store.
+struct AtRest {
+    /// The app's interval between checks.
+    app_interval: std::time::Duration,
+    /// Whether older mail waits for its text.
+    text_waits: bool,
+    inbox: Option<Folder>,
+}
+
+impl AtRest {
+    fn read(conn: &Connection, account_id: i64) -> Result<Self> {
+        let cutoff = repo::accounts::get_config(conn, account_id)?
+            .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
+        Ok(Self {
+            app_interval: stored_sync_interval(conn)?,
+            text_waits: repo::messages::text_waits_since(conn, account_id, cutoff)?,
+            inbox: repo::folders::by_role(conn, account_id, roles::INBOX)?,
+        })
+    }
+
+    /// For a store that can't be read.
+    fn unknown() -> Self {
+        Self {
+            app_interval: sync_interval(5),
+            text_waits: false,
+            inbox: None,
+        }
+    }
 }
 
 /// Which folders a cycle syncs besides the Inbox (#253).
@@ -1037,11 +1100,15 @@ pub(crate) async fn until_next_send(
 }
 
 pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
-    let minutes = db
-        .read(|conn| Ok(repo::settings::get(conn)?.sync_interval_minutes))
+    db.read(|conn| stored_sync_interval(conn))
         .await
-        .unwrap_or(5);
-    sync_interval(minutes)
+        .unwrap_or_else(|_| sync_interval(5))
+}
+
+fn stored_sync_interval(conn: &Connection) -> Result<std::time::Duration> {
+    Ok(sync_interval(
+        repo::settings::get(conn)?.sync_interval_minutes,
+    ))
 }
 
 /// The app's interval between checks, for `minutes` of its settings.
@@ -1739,11 +1806,10 @@ async fn run_actor(
         // Bulk body downloads run on the backfill pool's own connections, so a
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
-        set_state(&ctx, account_id, "syncing").await;
         // Before the settings are read, so a change that comes later needs
         // another sync for agents.
         let started = now_ms();
-        let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
+        let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
         // Folders opened since the last cycle; a foreground pass leaves them
@@ -1757,7 +1823,7 @@ async fn run_actor(
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             )
         };
-        let cycle_result = large_step(run_cycle(
+        let mut cycle_result = large_step(run_cycle(
             &ctx,
             &config,
             &mut s,
@@ -1776,6 +1842,7 @@ async fn run_actor(
                     checks: checks.clone(),
                 },
             },
+            start,
         ))
         .await;
         // A cycle that failed checks them in the next one.
@@ -1791,9 +1858,21 @@ async fn run_actor(
             ok = cycle_result.is_ok(),
             "sync cycle end"
         );
+        let rest = match &mut cycle_result {
+            Ok(end) => end.rest.take().ok_or(!end.more),
+            Err(_) => Err(false),
+        };
+        let AtRest {
+            app_interval,
+            text_waits,
+            inbox,
+        } = match rest {
+            Ok(rest) => rest,
+            Err(idle) => rest_after(&ctx, account_id, idle).await,
+        };
         // When the next check is due, varied a little so accounts on one
         // server don't check together.
-        let interval = check_interval(&ctx.db, &settings).await;
+        let interval = pacing::check_interval(&settings, app_interval);
         let next_check =
             || interval.map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
         let mut rerun_immediately = false;
@@ -1802,7 +1881,10 @@ async fn run_actor(
             Err(CoreError::NeedsReauth | CoreError::Auth(_))
         );
         match cycle_result {
-            Ok(work_remaining) => {
+            Ok(CycleEnd {
+                more: work_remaining,
+                ..
+            }) => {
                 retry.reset();
                 ctx.pace.account(account_id).reached();
                 cycle_due = next_check();
@@ -1813,25 +1895,12 @@ async fn run_actor(
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
                 // state (and the top-bar spinner) stuck on syncing.
-                let text_waits = ctx
-                    .db
-                    .read(move |conn| {
-                        let cutoff = repo::accounts::get_config(conn, account_id)?
-                            .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-                        repo::messages::text_waits_since(conn, account_id, cutoff)
-                    })
-                    .await
-                    .unwrap_or(false);
                 if text_waits {
                     let _ = pool_tx.try_send(());
                 }
-                if work_remaining {
-                    // Continue the same logical synchronization without
-                    // publishing an idle transition between bounded slices.
-                    rerun_immediately = true;
-                } else {
-                    set_state(&ctx, account_id, "idle").await;
-                }
+                // Continue the same logical synchronization, without an idle
+                // transition between bounded slices.
+                rerun_immediately = work_remaining;
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
                 }
@@ -1888,12 +1957,8 @@ async fn run_actor(
             // After a cycle the selected mailbox may be sent/drafts/etc, and
             // IDLE needs a selected mailbox, so re-SELECT the inbox first. v1
             // pushes on the inbox only; other folders arrive via the full cycle.
-            let inbox = ctx
-                .db
-                .read(move |conn| repo::folders::by_role(conn, account_id, roles::INBOX))
-                .await;
             match inbox {
-                Ok(Some(inbox)) => {
+                Some(inbox) => {
                     let Some(mut s) = session.take() else {
                         capabilities = None;
                         continue;
@@ -2022,7 +2087,7 @@ async fn run_actor(
                         }
                     }
                 }
-                _ => {
+                None => {
                     // No inbox row yet (first onboarding): short wait, then run
                     // a full cycle so the inbox lands promptly.
                     match tokio::time::timeout(
@@ -2384,31 +2449,125 @@ async fn set_state_inner(
     let changed = ctx
         .db
         .write_telling(move |conn| {
-            let before = repo::accounts::sync_state(conn, account_id)?;
-            let changed = repo::accounts::update_sync_state_with_error(
-                conn,
-                account_id,
-                &st,
-                error.as_deref(),
-                retry_at,
-            )?;
-            // A check that begins or ends leaves what follows the writes at
-            // rest. An account that signs in again, or has to, doesn't.
-            let checks = |state: &str| matches!(state, "syncing" | "idle");
-            let only_checks = checks(&st) && before.as_deref().is_some_and(checks);
-            Ok((changed, changed && !only_checks))
+            let stored = store_state(conn, account_id, &st, error.as_deref(), retry_at)?;
+            Ok((stored.changed, stored.tells))
         })
         .await
         .unwrap_or(false);
-    if !changed {
-        return;
+    if changed {
+        tell_state(ctx, account_id, state, event_error, retry_at);
     }
+}
+
+struct StoredState {
+    changed: bool,
+    /// Whether it changed for those who follow the writes too.
+    tells: bool,
+}
+
+fn store_state(
+    conn: &Connection,
+    account_id: i64,
+    state: &str,
+    error: Option<&str>,
+    retry_at: Option<i64>,
+) -> Result<StoredState> {
+    let before = repo::accounts::sync_state(conn, account_id)?;
+    let changed =
+        repo::accounts::update_sync_state_with_error(conn, account_id, state, error, retry_at)?;
+    // A check that begins or ends leaves what follows the writes at rest. An
+    // account that signs in again, or has to, doesn't.
+    let checks = |state: &str| matches!(state, "syncing" | "idle");
+    let only_checks = checks(state) && before.as_deref().is_some_and(checks);
+    Ok(StoredState {
+        changed,
+        tells: changed && !only_checks,
+    })
+}
+
+fn tell_state(
+    ctx: &SyncCtx,
+    account_id: i64,
+    state: &str,
+    error: Option<String>,
+    retry_at: Option<i64>,
+) {
     ctx.bus.emit(CoreEvent::AccountState {
         account_id,
         sync_state: state.to_string(),
-        sync_error: event_error,
+        sync_error: error,
         sync_retry_at: retry_at,
     });
+}
+
+/// Shows that the account syncs, and reads its settings and what its cycle
+/// starts from, all in one job: each job wakes the store's thread and this
+/// one. Without what it starts from, the cycle reads it itself.
+async fn begin_cycle(
+    ctx: &SyncCtx,
+    account_id: i64,
+    sent: &mut watch::Receiver<AccountSettings>,
+) -> (AccountSettings, Option<CycleStart>) {
+    // Seen before the read, so that a later change wakes the worker again.
+    let sent = sent.borrow_and_update().clone();
+    let begun = ctx
+        .db
+        .write_telling(move |conn| {
+            let stored = store_state(conn, account_id, "syncing", None, None)?;
+            let config = repo::accounts::get_config(conn, account_id);
+            let start = CycleStart::read(conn, account_id);
+            Ok(((stored.changed, config, start.ok()), stored.tells))
+        })
+        .await;
+    match begun {
+        Ok((changed, config, start)) => {
+            if changed {
+                tell_state(ctx, account_id, "syncing", None, None);
+            }
+            let settings = match config {
+                Ok(stored) => stored.map_or(sent, |config| config.settings),
+                Err(error) => {
+                    tracing::warn!(account_id, %error, "could not read the account's settings");
+                    sent
+                }
+            };
+            (settings, start)
+        }
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not note that the account syncs");
+            (sent, None)
+        }
+    }
+}
+
+/// Reads what the wait after a cycle needs, and with `idle` shows that the
+/// account is at rest.
+async fn rest_after(ctx: &SyncCtx, account_id: i64, idle: bool) -> AtRest {
+    if !idle {
+        let read = ctx.db.read(move |conn| AtRest::read(conn, account_id));
+        return read.await.unwrap_or_else(|_| AtRest::unknown());
+    }
+    let ended = ctx
+        .db
+        .write_telling(move |conn| {
+            let rest = AtRest::read(conn, account_id)?;
+            let stored = store_state(conn, account_id, "idle", None, None)?;
+            Ok(((rest, stored.changed), stored.tells))
+        })
+        .await;
+    match ended {
+        Ok((rest, changed)) => {
+            if changed {
+                tell_state(ctx, account_id, "idle", None, None);
+            }
+            rest
+        }
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not read what the wait needs");
+            set_state(ctx, account_id, "idle").await;
+            AtRest::unknown()
+        }
+    }
 }
 
 /// Build the authoritative per-account foreground/background snapshot for
@@ -2628,6 +2787,7 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
 /// One sync cycle: replay queued actions, then sync every folder's headers,
 /// flags, and expunges. Bulk bodies are NOT fetched here - the backfill pool
 /// downloads them concurrently on its own connections; this only nudges it.
+#[allow(clippy::too_many_arguments)]
 async fn run_cycle(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -2636,7 +2796,8 @@ async fn run_cycle(
     inbox_baseline: &mut Option<InboxBaseline>,
     listing: &mut FolderListing,
     mode: CycleMode,
-) -> Result<bool> {
+    start: Option<CycleStart>,
+) -> Result<CycleEnd> {
     let CycleMode {
         started,
         cycle,
@@ -2662,12 +2823,20 @@ async fn run_cycle(
         }
     }
 
-    let folders = {
-        let acc = account_id;
-        ctx.db
-            .read(move |conn| repo::folders::list(conn, Some(acc)))
-            .await?
+    // A new folder list makes what was read before it old.
+    let start = match start.filter(|_| !listed_now) {
+        Some(start) => start,
+        None => {
+            ctx.db
+                .read(move |conn| CycleStart::read(conn, account_id))
+                .await?
+        }
     };
+    let CycleStart {
+        folders,
+        mut known,
+        changes_due,
+    } = start;
 
     // Sync order: inbox first, then sent/drafts, then the rest. Folders this
     // device leaves out wait until they're opened (#253).
@@ -2686,7 +2855,14 @@ async fn run_cycle(
     // Give queued mutations one bounded turn before checking Inbox. This keeps
     // an Inbox catch-up from starving moves while the following Inbox pass
     // ensures a large mutation queue cannot starve newly arrived mail.
-    let mut action_slice = queue::execute_due(ctx, config, session).await?;
+    let mut action_slice = queue::ActionSliceResult::default();
+    if changes_due {
+        action_slice = queue::execute_due(ctx, config, session).await?;
+        known = ctx
+            .db
+            .read(move |conn| repo::folders::server_statuses(conn, account_id))
+            .await?;
+    }
 
     // Every fifth cycle re-checks read state and removals in every folder:
     // STATUS does not report stars, labels, or a message read while another
@@ -2694,22 +2870,44 @@ async fn run_cycle(
     // reports a change, and re-checked for whatever of it new mail does not
     // explain. A manual check opens the Inbox, so it needs no report.
     let full_pass = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
-    let (reported, known) = if foreground_only {
-        (HashMap::new(), HashMap::new())
+    let reported = if foreground_only {
+        HashMap::new()
     } else {
-        let reported =
-            report_folders(session, &ordered, list_status, listing.subscribed_only).await;
-        let known = ctx
-            .db
-            .read(move |conn| repo::folders::server_statuses(conn, account_id))
-            .await?;
-        (reported, known)
+        report_folders(session, &ordered, list_status, listing.subscribed_only).await
     };
-    let check = |folder: &Folder, full: bool| FolderCheck {
-        flags: full,
-        removals: full,
-        reported: reported.get(&folder.path).copied(),
-        known: known.get(&folder.id).copied(),
+    let check = |folder: &Folder, known: &HashMap<i64, repo::folders::ServerStatus>, full: bool| {
+        FolderCheck {
+            flags: full,
+            removals: full,
+            reported: reported.get(&folder.path).copied(),
+            known: known.get(&folder.id).copied(),
+        }
+    };
+    // A special-use \All mailbox repeats messages stored in other folders.
+    let others: Vec<&Folder> = ordered
+        .iter()
+        .copied()
+        .filter(|folder| !matches!(folder.role.as_deref(), Some(roles::INBOX | roles::ALL)))
+        .collect();
+    let synced: Vec<i64> = ordered
+        .iter()
+        .filter(|folder| folder.role.as_deref() != Some(roles::ALL))
+        .map(|folder| folder.id)
+        .collect();
+    // An opened folder left out of sync is brought up to date in full.
+    let opened = |folder: &Folder| folder_sync.checks.contains(&folder.id);
+    let plan = AfterInbox {
+        account_id,
+        inbox: None,
+        opens: foreground_only
+            || action_slice.due_remaining
+            || full_pass
+            || others.iter().any(|folder| opened(folder)),
+        others: others
+            .iter()
+            .map(|folder| (folder.id, check(folder, &known, false)))
+            .collect(),
+        synced: synced.clone(),
     };
 
     let mut inbox_forward_remaining = false;
@@ -2718,40 +2916,79 @@ async fn run_cycle(
         .iter()
         .copied()
         .find(|f| f.role.as_deref() == Some(roles::INBOX));
+    let mut settled = None;
     if let Some(inbox) = inbox {
         // Reload must also reconcile existing Inbox messages, even when the
         // next full pass is several cycles away, and so must changes the
         // server pushed during IDLE.
         let full = foreground_only || full_pass;
-        let mut inbox_check = check(inbox, full);
+        let mut inbox_check = check(inbox, &known, full);
         inbox_check.flags |= inbox_pushed.flags;
         inbox_check.removals |= inbox_pushed.removals;
-        inbox_forward_remaining = sync_folder(
-            ctx,
-            config,
-            session,
-            inbox,
-            inbox_check,
-            hist_tx,
-            inbox_baseline,
-        )
-        .await?;
-        if !inbox_forward_remaining {
-            caught_up(ctx, account_id, started).await;
-            // Then the new mail the scan left to the failure ledger (#1080).
-            retries_remaining = retry_new_mail(ctx, config, session, inbox).await?;
+        let selected = imap::select(session, &inbox.path).await?;
+        if let Some(quiet) = QuietInbox::of(inbox, &selected, &inbox_check, inbox_baseline.as_ref())
+        {
+            settled = settle_inbox(ctx, plan.clone().with(inbox, started, Some(quiet))).await?;
+        }
+        if settled.is_some() {
+            if let Some(baseline) = inbox_baseline.as_mut() {
+                baseline.messages = Some(selected.exists);
+            }
+        } else {
+            inbox_forward_remaining = sync_selected(
+                ctx,
+                config,
+                session,
+                inbox,
+                selected,
+                inbox_check,
+                hist_tx,
+                inbox_baseline,
+            )
+            .await?;
         }
     }
-
-    settle_waiting_rules(ctx, account_id).await;
-    // Rules and blocked senders file away mail that just arrived. Move it on
-    // the server in this pass, not after the next wait for new mail.
-    if !action_slice.due_remaining
-        && ctx
+    let Settled {
+        known,
+        mut refusals,
+        history_waits,
+        mail_due,
+        rules_due,
+        mut changes_due,
+        rest,
+        ..
+    } = match settled {
+        Some(settled) => settled,
+        None => {
+            let plan = match inbox {
+                Some(inbox) if !inbox_forward_remaining => plan.with(inbox, started, None),
+                _ => AfterInbox {
+                    opens: plan.opens || inbox_forward_remaining,
+                    ..plan
+                },
+            };
+            settle_inbox(ctx, plan)
+                .await?
+                .ok_or_else(|| CoreError::Other("the Inbox wasn't settled".into()))?
+        }
+    };
+    if history_waits {
+        let _ = hist_tx.try_send(());
+    }
+    if mail_due && let Some(inbox) = inbox {
+        // The new mail the scan left to the failure ledger (#1080).
+        retries_remaining = retry_new_mail(ctx, config, session, inbox).await?;
+    }
+    if rules_due || mail_due {
+        settle_waiting_rules(ctx, account_id).await;
+        changes_due = ctx
             .db
             .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
-            .await?
-    {
+            .await?;
+    }
+    // Rules and blocked senders file away mail that just arrived. Move it on
+    // the server in this pass, not after the next wait for new mail.
+    if !action_slice.due_remaining && changes_due {
         action_slice = queue::execute_due(ctx, config, session).await?;
         if let Some(baseline) = inbox_baseline.as_mut() {
             baseline.messages = None;
@@ -2762,35 +2999,15 @@ async fn run_cycle(
     // remaining bounded action/Inbox work in an immediate normal pass.
     if foreground_only || action_slice.due_remaining || inbox_forward_remaining || retries_remaining
     {
-        return Ok(true);
+        return Ok(CycleEnd::more(true));
     }
 
-    // A special-use \All mailbox repeats messages stored in other folders.
-    let synced: Vec<i64> = ordered
-        .iter()
-        .filter(|folder| folder.role.as_deref() != Some(roles::ALL))
-        .map(|folder| folder.id)
-        .collect();
     let mut left_inbox = false;
     let mut folders_remaining = false;
     let mut refused = Vec::new();
-    // The folders the server turned down before, which show what it said
-    // until a sync of them goes through (#979).
-    let mut refusals = ctx
-        .db
-        .read(move |conn| repo::folders::sync_refusals(conn, Some(account_id)))
-        .await?;
-    for folder in ordered {
-        if folder.role.as_deref() == Some(roles::INBOX) {
-            continue;
-        }
-        // A special-use \All mailbox repeats messages stored in other folders.
-        if folder.role.as_deref() == Some(roles::ALL) {
-            continue;
-        }
-        // An opened folder left out of sync is brought up to date in full.
-        let opened = folder_sync.checks.contains(&folder.id);
-        let folder_check = check(folder, full_pass || opened);
+    for folder in others {
+        let opened = opened(folder);
+        let folder_check = check(folder, &known, full_pass || opened);
         if !full_pass && !opened && folder_check.unchanged() {
             // The older mail of the folder can still be on the server, for
             // example after a new worker starts. The history worker waits
@@ -2840,6 +3057,9 @@ async fn run_cycle(
             }
         }
         left_inbox = true;
+    }
+    if rest.is_some() {
+        return Ok(CycleEnd { more: false, rest });
     }
     if !list_status
         && left_inbox
@@ -2891,7 +3111,244 @@ async fn run_cycle(
 
     // Last, once every folder was compared.
     let moved_remaining = fetch_moved_mail(ctx, config, session, &synced).await?;
-    Ok(listed_new || folders_remaining || moved_remaining)
+    Ok(CycleEnd::more(
+        listed_new || folders_remaining || moved_remaining,
+    ))
+}
+
+/// An Inbox that stands as its last sync left it, by all the server says of
+/// it, so that nothing needs fetching or comparing. The app's own row has to
+/// be the same still when that is stored.
+#[derive(Clone, Copy)]
+struct QuietInbox {
+    uid_validity: Option<i64>,
+    uid_next: Option<i64>,
+    last_seen_uid: i64,
+    known: Option<repo::folders::ServerStatus>,
+    /// Its counts, if the server reported any.
+    reported: Option<imap::MailboxStatus>,
+}
+
+impl QuietInbox {
+    fn of(
+        inbox: &Folder,
+        selected: &imap::SelectedFolder,
+        check: &FolderCheck,
+        baseline: Option<&InboxBaseline>,
+    ) -> Option<Self> {
+        let baseline = baseline?;
+        let numbered_as_before = inbox.uidvalidity == selected.uid_validity
+            && baseline.uid_validity == selected.uid_validity
+            && check
+                .reported
+                .is_none_or(|now| now.uid_validity.map(i64::from) == selected.uid_validity);
+        let nothing_new = selected_highest_uid(selected)
+            .is_some_and(|high| i64::from(high) <= inbox.last_seen_uid);
+        (numbered_as_before
+            && nothing_new
+            && inbox.backfill_cursor.is_some()
+            && !baseline.removals_due
+            && check.reconcile(0, 0, true) == (false, false))
+            .then_some(Self {
+                uid_validity: selected.uid_validity,
+                uid_next: selected.uid_next,
+                last_seen_uid: inbox.last_seen_uid,
+                known: check.known,
+                reported: check.reported,
+            })
+    }
+
+    /// Whether the app still has it as it was.
+    fn fits(&self, row: &Folder, known: Option<&repo::folders::ServerStatus>) -> bool {
+        row.uidvalidity == self.uid_validity
+            && row.last_seen_uid == self.last_seen_uid
+            && row.backfill_cursor.is_some()
+            && known == self.known.as_ref()
+    }
+}
+
+/// What a cycle settles once it is through with the Inbox.
+#[derive(Clone)]
+struct AfterInbox {
+    account_id: i64,
+    /// The Inbox, whose mail by the time the cycle started is all here.
+    inbox: Option<CaughtUp>,
+    /// Whether the cycle goes on in any case.
+    opens: bool,
+    /// The other folders it syncs, which it opens if they changed.
+    others: Vec<(i64, FolderCheck)>,
+    /// All it syncs.
+    synced: Vec<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct CaughtUp {
+    folder_id: i64,
+    started: i64,
+    /// What to store of an Inbox that no sync was made for.
+    quiet: Option<QuietInbox>,
+}
+
+impl AfterInbox {
+    fn with(self, inbox: &Folder, started: i64, quiet: Option<QuietInbox>) -> Self {
+        Self {
+            inbox: Some(CaughtUp {
+                folder_id: inbox.id,
+                started,
+                quiet,
+            }),
+            ..self
+        }
+    }
+}
+
+/// What [`settle_inbox`] found.
+struct Settled {
+    /// Whether a quiet Inbox's count of mail only on the server changed.
+    counted: bool,
+    /// Whether older mail of a quiet Inbox can still be on the server.
+    history_waits: bool,
+    known: HashMap<i64, repo::folders::ServerStatus>,
+    /// The folders the server turned down before, which show what it said
+    /// until a sync of them goes through (#979).
+    refusals: HashMap<i64, String>,
+    /// New mail that failed to come has its next try.
+    mail_due: bool,
+    /// Rules waited too long for a body.
+    rules_due: bool,
+    changes_due: bool,
+    /// What the wait needs, if the cycle has nothing left to do. The account
+    /// is shown at rest then.
+    rest: Option<AtRest>,
+    rests_now: bool,
+}
+
+/// Stores that the Inbox is caught up, with what the server said of a quiet
+/// one, and looks for what is left to do, all in one transaction. When
+/// nothing is, that ends the cycle, and the account is shown at rest. Most
+/// checks end this way, and each job wakes two threads. Returns `None`, with
+/// nothing stored, if a quiet Inbox changed here since the cycle read it.
+async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>> {
+    let (account_id, caught_up) = (plan.account_id, plan.inbox);
+    let settled = ctx
+        .db
+        .write_telling(move |conn| {
+            let tx = conn.transaction()?;
+            let settled = plan.settle(&tx)?;
+            let Some((settled, tells)) = settled else {
+                return Ok((None, false));
+            };
+            tx.commit()?;
+            Ok((Some(settled), tells))
+        })
+        .await?;
+    let Some(settled) = settled else {
+        return Ok(None);
+    };
+    if settled.counted {
+        ctx.bus
+            .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+    }
+    if let Some(CaughtUp { started, .. }) = caught_up {
+        ctx.bus.emit(CoreEvent::AccountCaughtUp {
+            account_id,
+            at: started,
+        });
+    }
+    if settled.rests_now {
+        tell_state(ctx, account_id, "idle", None, None);
+    }
+    Ok(Some(settled))
+}
+
+impl AfterInbox {
+    /// Also returns whether what follows the writes has anything to look at.
+    fn settle(self, conn: &Connection) -> Result<Option<(Settled, bool)>> {
+        let account_id = self.account_id;
+        let known = repo::folders::server_statuses(conn, account_id)?;
+        let (mut counted, mut history_waits, mut tells) = (false, false, false);
+        if let Some(CaughtUp {
+            folder_id,
+            quiet: Some(quiet),
+            ..
+        }) = self.inbox
+        {
+            let row = repo::folders::get(conn, folder_id)?;
+            let Some(row) = row.filter(|row| quiet.fits(row, known.get(&folder_id))) else {
+                return Ok(None);
+            };
+            history_waits = !row.backfill_done;
+            tells = repo::folders::set_uid_state(
+                conn,
+                folder_id,
+                quiet.uid_validity,
+                quiet.uid_next,
+                None,
+            )?;
+            if let Some(now) = quiet.reported {
+                counted = repo::folders::set_server_counts(
+                    conn,
+                    folder_id,
+                    Some(i64::from(now.messages)),
+                    now.unseen.map(i64::from),
+                )?;
+                tells |= counted;
+            }
+        }
+        let mut mail_due = false;
+        if let Some(CaughtUp {
+            folder_id, started, ..
+        }) = self.inbox
+        {
+            // The event tells of it. Nothing that follows the writes reads it.
+            repo::accounts::set_caught_up(conn, account_id, started)?;
+            let due =
+                repo::sync_failures::due_new_mail(conn, folder_id, now_ms(), LIVE_HEADER_TRIES, 1)?;
+            mail_due = !due.is_empty();
+        }
+        // Settling them says what went wrong, if this does.
+        let rules_due =
+            crate::rules::overdue(conn, account_id, now_ms() - crate::rules::WAIT_LIMIT_MS)
+                .map_or(true, |ids| !ids.is_empty());
+        let changes_due = repo::actions::has_due_except_send(conn, account_id, now_ms())?;
+        let refusals = repo::folders::sync_refusals(conn, Some(account_id))?;
+        let opens = self.opens
+            || self.others.iter().any(|(folder_id, check)| {
+                let known = known.get(folder_id).copied();
+                !FolderCheck { known, ..*check }.unchanged()
+            });
+        let moved = || -> Result<bool> {
+            let wanted = repo::sync_failures::wanted_copies(conn, account_id)?;
+            Ok(wanted
+                .iter()
+                .any(|(folder_id, _)| self.synced.contains(folder_id)))
+        };
+        let mut rest = None;
+        let mut rests_now = false;
+        if !opens && !mail_due && !rules_due && !changes_due && !moved()? {
+            // Otherwise the actor reads it itself.
+            rest = AtRest::read(conn, account_id).ok();
+            if rest.is_some() {
+                let stored = store_state(conn, account_id, "idle", None, None)?;
+                rests_now = stored.changed;
+                tells |= stored.tells;
+            }
+        }
+        Ok(Some((
+            Settled {
+                counted,
+                history_waits,
+                known,
+                refusals,
+                mail_due,
+                rules_due,
+                changes_due,
+                rest,
+                rests_now,
+            },
+            tells,
+        )))
+    }
 }
 
 /// Fetch the mail that left the folder the app had it in but is still on the
@@ -3367,12 +3824,37 @@ async fn sync_folder(
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
+    check: FolderCheck,
+    hist_tx: &mpsc::Sender<()>,
+    inbox_baseline: &mut Option<InboxBaseline>,
+) -> Result<bool> {
+    let selected = imap::select(session, &folder.path).await?;
+    sync_selected(
+        ctx,
+        config,
+        session,
+        folder,
+        selected,
+        check,
+        hist_tx,
+        inbox_baseline,
+    )
+    .await
+}
+
+/// [`sync_folder`] once the folder is selected, as `selected` says.
+#[allow(clippy::too_many_arguments)]
+async fn sync_selected(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folder: &Folder,
+    selected: imap::SelectedFolder,
     mut check: FolderCheck,
     hist_tx: &mpsc::Sender<()>,
     inbox_baseline: &mut Option<InboxBaseline>,
 ) -> Result<bool> {
     let account_id = config.id;
-    let selected = imap::select(session, &folder.path).await?;
     let is_inbox = folder.role.as_deref() == Some(roles::INBOX);
     // A report from before the server renumbered the folder describes other
     // messages.
@@ -3399,20 +3881,13 @@ async fn sync_folder(
         check.known = None;
     }
 
-    {
+    let fresh_folder = {
         let (fid, uv, un) = (folder.id, selected.uid_validity, selected.uid_next);
         ctx.db
             .write_telling(move |conn| {
                 let changed = repo::folders::set_uid_state(conn, fid, uv, un, None)?;
-                Ok(((), changed))
+                Ok((repo::folders::get(conn, fid)?, changed))
             })
-            .await?;
-    }
-
-    let fresh_folder = {
-        let fid = folder.id;
-        ctx.db
-            .read(move |conn| repo::folders::get(conn, fid))
             .await?
             .ok_or_else(|| CoreError::NotFound("folder".into()))?
     };

@@ -1,7 +1,10 @@
 //! What changes in the Inbox between its sync and the wait for new mail: it
 //! shows at once, and one difference makes one more pass, however the server
-//! tells it. The clock moves only when a test moves it.
-use super::sync_cycle_tests::{deleted_mail_context, spawn_actor, stored_uids, tls_acceptor};
+//! tells it. The end of the file has what changes while a pass that finds
+//! nothing new is under way. The clock moves only when a test moves it.
+use super::sync_cycle_tests::{
+    deleted_mail_context, meanwhile, spawn_actor, stored_uids, tls_acceptor,
+};
 use super::*;
 use crate::sync::outage::{settle_with, until};
 use std::sync::Mutex;
@@ -146,6 +149,11 @@ impl State {
                     } else {
                         "SELECT"
                     });
+                } else {
+                    self.turn("SELECT FILED");
+                    if self.mailbox.filed.is_none() {
+                        return format!("{tag} NO no such folder\r\n");
+                    }
                 }
                 let open = self.open();
                 let next = if open.tells_next {
@@ -208,7 +216,7 @@ struct Account {
     ctx: SyncCtx,
     inbox: i64,
     server: Arc<Mutex<State>>,
-    _commands: mpsc::Sender<SyncCmd>,
+    commands: mpsc::Sender<SyncCmd>,
     actor: tokio::task::JoinHandle<()>,
 }
 
@@ -298,7 +306,7 @@ impl Account {
             ctx,
             inbox: inbox.id,
             server,
-            _commands: commands,
+            commands,
             actor,
         }
     }
@@ -319,6 +327,18 @@ impl Account {
         settle_with(&self.ctx.db).await;
         assert_eq!(self.count("PASS"), passes, "not as many passes");
         assert!(waits(), "it doesn't wait");
+    }
+
+    /// Has it make another pass.
+    fn check_again(&self) {
+        self.commands.try_send(SyncCmd::RunActions).unwrap();
+    }
+
+    async fn state(&self) -> Option<String> {
+        let db = &self.ctx.db;
+        db.read(|conn| repo::accounts::sync_state(conn, 1))
+            .await
+            .unwrap()
     }
 
     async fn stored(&self) -> Vec<i64> {
@@ -608,4 +628,156 @@ async fn mail_in_another_folder_shows_in_time_while_the_server_keeps_idle_alive(
         .find(|folder| folder.path == "Filed")
         .unwrap();
     assert_eq!(stored_uids(&account.ctx, filed.id).await, [1]);
+}
+
+/// Each job wakes the store's thread and the account's worker. A pass that
+/// finds nothing new has one before it asks the server and one after.
+#[tokio::test]
+async fn a_pass_without_news_takes_two_jobs_of_the_store() {
+    type Seen = Vec<(String, usize)>;
+    let store: Arc<std::sync::OnceLock<Db>> = Arc::default();
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let (of_turn, noted) = (store.clone(), seen.clone());
+    let mut mailbox = Mailbox::holding(1);
+    mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+    let account = Account::checking_every(60, mailbox, None, move |name, _, _| {
+        if let Some(db) = of_turn.get() {
+            noted.lock().unwrap().push((name.into(), db.jobs()));
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    let db = store.get_or_init(|| account.ctx.db.clone());
+    let before = db.jobs();
+    account.check_again();
+    account.waits_after(2).await;
+    let jobs: Seen = std::mem::take(&mut *seen.lock().unwrap());
+    let jobs: Vec<_> = jobs
+        .iter()
+        .map(|(name, jobs)| (name.as_str(), jobs - before))
+        .collect();
+    let expected = [
+        ("DONE", 0),
+        ("PASS", 1),
+        ("SELECT", 1),
+        ("SELECT AGAIN", 2),
+        ("IDLE", 2),
+        ("WAITING", 2),
+    ];
+    assert_eq!(jobs, expected);
+    assert_eq!(account.state().await.as_deref(), Some("idle"));
+}
+
+/// Mail comes in at each point of a pass that had found nothing new so far.
+#[tokio::test]
+async fn mail_that_comes_during_a_pass_without_news_shows_before_the_wait() {
+    for (at, passes) in [("SELECT", 2), ("SELECT AGAIN", 3)] {
+        let account = Account::new(1, move |name, times, mailbox| {
+            if (name, times) == (at, 2) {
+                mailbox.arrive();
+            }
+            quiet()
+        })
+        .await;
+        account.waits_after(1).await;
+        account.check_again();
+        account.waits_after(passes).await;
+        assert_eq!(account.stored().await, [1, 2], "{at}");
+    }
+}
+
+/// The server's count from before is stored, so the next pass sees that one
+/// is gone.
+#[tokio::test]
+async fn mail_removed_during_a_pass_without_news_goes_with_the_next() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT", 2) {
+            mailbox.lose();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    account.check_again();
+    account.waits_after(2).await;
+    account.check_again();
+    account.waits_after(3).await;
+    assert_eq!(account.stored().await, [2]);
+}
+
+#[tokio::test]
+async fn an_inbox_numbered_anew_during_a_pass_is_read_again() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT", 2) {
+            mailbox.validity = 8;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    account.check_again();
+    account.waits_after(2).await;
+    let inbox = account.inbox;
+    let db = &account.ctx.db;
+    let folder = db.read(move |conn| repo::folders::get(conn, inbox)).await;
+    assert_eq!(folder.unwrap().unwrap().uidvalidity, Some(8));
+}
+
+/// What the app stores of the Inbox while the server answers makes the pass
+/// look at it as before, here at one that starts over.
+#[tokio::test]
+async fn an_inbox_that_changed_here_during_a_pass_is_not_taken_as_quiet() {
+    let store: Arc<std::sync::OnceLock<Db>> = Arc::default();
+    let of_turn = store.clone();
+    let account = Account::new(2, move |name, _, _| {
+        if name == "SELECT"
+            && let Some(db) = of_turn.get()
+        {
+            meanwhile(db, |conn| {
+                conn.execute_batch(
+                    "UPDATE folders SET last_seen_uid = 0; DELETE FROM messages WHERE uid = 2;",
+                )?;
+                Ok(())
+            });
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    store.get_or_init(|| account.ctx.db.clone());
+    account.check_again();
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 2]);
+}
+
+/// The folder's new mail shows in LIST-STATUS, and then the folder is gone.
+#[tokio::test]
+async fn a_folder_that_goes_during_a_pass_ends_neither_the_pass_nor_the_wait() {
+    let mut mailbox = Mailbox::holding(1);
+    mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+    let account = Account::checking_every(60, mailbox, None, |name, times, mailbox| {
+        if (name, times) == ("SELECT FILED", 2) {
+            mailbox.filed = None;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    {
+        let mut server = account.server.lock().unwrap();
+        server.mailbox.filed.as_mut().unwrap().arrive();
+    }
+    account.check_again();
+    account.waits_after(2).await;
+    assert_eq!(account.count("SELECT FILED"), 2);
+    let listed = account.ctx.db.read(|conn| repo::folders::list(conn, None));
+    let paths: Vec<_> = listed
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|it| it.path)
+        .collect();
+    assert_eq!(paths, ["INBOX"]);
+    assert_eq!(account.state().await.as_deref(), Some("idle"));
 }
