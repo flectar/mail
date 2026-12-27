@@ -1062,8 +1062,15 @@ pub(super) fn apply_account_states(
     caught_up: &HashMap<i64, i64>,
 ) {
     let mut state_guard = inbox_state.borrow_mut();
+    let InboxState {
+        connected_accounts,
+        account_activity,
+        ..
+    } = &mut *state_guard;
     let mut changed = false;
-    for account in &mut state_guard.connected_accounts {
+    // The accounts at rest that were checked, most of which never showed it.
+    let mut checked = Vec::new();
+    for account in connected_accounts {
         if let Some(synced) = states.get(&account.id) {
             if account.sync_state != synced.state {
                 account.sync_state.clone_from(&synced.state);
@@ -1077,17 +1084,27 @@ pub(super) fn apply_account_states(
                 account.sync_retry_at = synced.retry_at;
                 changed = true;
             }
+            if let Some(began) = synced.checking_since {
+                account_activity.checks_since(account.id, began);
+                changed = true;
+            }
         }
-        if let Some(&at) = caught_up.get(&account.id)
-            && account.caught_up_at != Some(at)
-        {
-            account.caught_up_at = Some(at);
-            changed = true;
+        if let Some(&at) = caught_up.get(&account.id) {
+            if account.caught_up_at != Some(at) {
+                account.caught_up_at = Some(at);
+                changed = true;
+            }
+            if account.sync_state == "idle" {
+                checked.push(account.id);
+            }
         }
     }
     drop(state_guard);
     if changed {
         account_status::refresh(app, inbox_state);
+    }
+    for account_id in checked {
+        oauth_browser::account_checked(app, account_id);
     }
 }
 

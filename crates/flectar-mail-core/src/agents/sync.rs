@@ -207,8 +207,8 @@ fn agent_sync(
         folder_ids,
         &config.settings.unsynced_folders,
     )?;
-    // `sync_state` turns to syncing at the start of each check, also a short
-    // one, so only the problems that stop sync come from it.
+    // `sync_state` says nothing of a check that is over soon, so only the
+    // problems that stop sync come from it.
     let state = match account.sync_state.as_str() {
         "needs_reauth" => AgentSyncState::NeedsSignIn,
         "offline" => AgentSyncState::Offline,

@@ -243,8 +243,10 @@ async fn sync_state(core: &Core, account_id: i64) -> String {
 async fn settled_state(core: &Core, account_id: i64) -> String {
     let settled = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
+            // A check doesn't show at once.
+            let checks = core.pace.checks_run();
             let state = sync_state(core, account_id).await;
-            if state != "syncing" {
+            if !checks && state != "syncing" {
                 return state;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

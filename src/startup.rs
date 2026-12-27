@@ -935,6 +935,8 @@ pub(crate) struct AccountSyncState {
     /// When a check waiting for the server goes ahead, in milliseconds since
     /// the Unix epoch.
     pub(crate) retry_at: Option<i64>,
+    /// When the check began that shows as syncing.
+    pub(crate) checking_since: Option<std::time::Instant>,
 }
 
 /// Changes to mail that won't be made on the server, with why the last of
@@ -1154,7 +1156,7 @@ enum Release {
 /// mostly bring nothing.
 #[derive(Default)]
 struct Checks {
-    /// The accounts syncing now.
+    /// The accounts that show as syncing now.
     under_way: std::collections::HashSet<i64>,
 }
 
@@ -1177,7 +1179,8 @@ impl Checks {
                     true
                 }
             }
-            // A pass that doesn't show as a sync tells only of this.
+            // A pass that doesn't show as a sync, as most checks, tells only
+            // of this.
             CoreEvent::AccountCaughtUp { account_id, .. } => !self.tells_later(*account_id),
             CoreEvent::NetworkState { online: true } => false,
             _ => return Release::WhenQuiet,
@@ -1331,7 +1334,12 @@ pub(crate) fn spawn_core_event_listener(
                     sync_state,
                     sync_error,
                     sync_retry_at,
+                    checked_for_ms,
                 }) => {
+                    let now = std::time::Instant::now();
+                    let ran = std::time::Duration::from_millis(checked_for_ms.into());
+                    let began = now.checked_sub(ran).unwrap_or(now);
+                    let checking_since = (sync_state == "syncing").then_some(began);
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1342,6 +1350,7 @@ pub(crate) fn spawn_core_event_listener(
                                 state: sync_state,
                                 error: sync_error,
                                 retry_at: sync_retry_at,
+                                checking_since,
                             },
                         );
                     true
@@ -1877,6 +1886,7 @@ mod check_tests {
             sync_state: state.into(),
             sync_error: None,
             sync_retry_at: None,
+            checked_for_ms: 0,
         }
     }
 

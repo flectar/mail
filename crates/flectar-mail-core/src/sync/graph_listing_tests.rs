@@ -816,6 +816,10 @@ async fn before_the_listing_brings_mail_only_what_came_since_is_new() {
 #[tokio::test]
 async fn an_account_is_up_to_date_while_older_mail_still_comes() {
     let (_server, f) = Server::start(100 * PAGE).await;
+    // An account that isn't at rest shows each check at once.
+    let account_id = f.config.id;
+    let goes_offline = || set_state(&f.ctx, account_id, "offline");
+    goes_offline().await;
     let mut events = f.ctx.bus.subscribe();
     let worker = Worker::start(&f).await;
     let states = async |events: &mut broadcast::Receiver<CoreEvent>, passes: usize| {
@@ -836,7 +840,6 @@ async fn an_account_is_up_to_date_while_older_mail_still_comes() {
     };
     let wait = tokio::time::timeout(A_LONG_TIME, states(&mut events, 3));
     assert_eq!(wait.await.unwrap(), ["syncing", "idle"]);
-    let account_id = f.config.id;
     let listing = f.ctx.db.read(move |conn| {
         let inbox = repo::ews::synced_folders(conn, account_id)?
             .into_iter()
@@ -849,14 +852,23 @@ async fn an_account_is_up_to_date_while_older_mail_still_comes() {
         Ok((inbox.unwrap().listing, checked))
     });
     assert_eq!(listing.await.unwrap(), (true, true));
-    // A check that someone asks for shows.
-    let check = SyncCmd::SyncNow { complete: None };
-    worker.commands.try_send(check).unwrap();
+    // A check that someone asks for shows. The end of a pass that brings older
+    // mail can come before it, and then it is asked for again.
     let shown = async {
         loop {
-            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
-                && sync_state == "syncing"
-            {
+            goes_offline().await;
+            let check = SyncCmd::SyncNow { complete: None };
+            worker.commands.send(check).await.unwrap();
+            let next = async {
+                loop {
+                    if let CoreEvent::AccountState { sync_state, .. } = events.recv().await.unwrap()
+                        && sync_state != "offline"
+                    {
+                        break sync_state;
+                    }
+                }
+            };
+            if next.await == "syncing" {
                 break;
             }
         }

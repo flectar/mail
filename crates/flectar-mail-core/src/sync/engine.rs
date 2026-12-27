@@ -126,6 +126,9 @@ const IDLE_FALLBACK_SECS: u64 = 20;
 /// A change made in the app has every folder checked after it, unless one was
 /// this long ago at most. Then the next check comes once it was this long ago.
 const CHECKED_LATELY: std::time::Duration = std::time::Duration::from_secs(60);
+/// An account at rest shows a check once it has run this long. Most are over
+/// before, and each change of what it shows wakes three threads.
+const CHECK_SHOWS_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 /// A connection that waited this long between checks is tried with NOOP
 /// before a check uses it.
 const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
@@ -945,14 +948,18 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         run_send_dispatcher(ctx.clone(), config.clone(), send_rx, tx.clone())
                     }),
                     crate::net::timeouts::spawn_with(|| {
-                        run_actor(
+                        showing_checks(
                             ctx.clone(),
-                            config.clone(),
-                            rx,
-                            pool_tx.clone(),
-                            hist_tx,
-                            settings_rx.clone(),
-                            folder_checks.clone().unwrap_or_default(),
+                            account_id,
+                            run_actor(
+                                ctx.clone(),
+                                config.clone(),
+                                rx,
+                                pool_tx.clone(),
+                                hist_tx,
+                                settings_rx.clone(),
+                                folder_checks.clone().unwrap_or_default(),
+                            ),
                         )
                     }),
                     crate::net::timeouts::spawn_with(|| {
@@ -993,15 +1000,19 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         run_send_dispatcher(ctx.clone(), config.clone(), send_rx, tx.clone())
                     }),
                     crate::net::timeouts::spawn_with(|| {
-                        crate::sync::pop3::run(
-                            ctx,
-                            config,
-                            crate::sync::pop3::Inputs {
-                                commands: rx,
-                                reads: body_rx,
-                                restores: restore_rx,
-                                settings: settings_rx,
-                            },
+                        showing_checks(
+                            ctx.clone(),
+                            account_id,
+                            crate::sync::pop3::run(
+                                ctx,
+                                config,
+                                crate::sync::pop3::Inputs {
+                                    commands: rx,
+                                    reads: body_rx,
+                                    restores: restore_rx,
+                                    settings: settings_rx,
+                                },
+                            ),
                         )
                     }),
                 ];
@@ -2611,16 +2622,27 @@ async fn set_state_inner(
     if !matches!(state, "idle" | "syncing") {
         ctx.sync_baseline.stopped(account_id);
     }
-    if state != "syncing" {
-        ctx.pace.checked(account_id);
+    if state == "syncing" {
+        let account = ctx.pace.account(account_id);
+        let began = account.check_begins();
+        let shows = ctx
+            .db
+            .write_telling(move |conn| begin_check(conn, &account, account_id, began))
+            .await;
+        if shows.unwrap_or(false) {
+            tell_syncing(ctx, account_id, began.elapsed());
+        }
+        return;
     }
+    let pace = ctx.pace.clone();
     let st = state.to_string();
     let error = error.map(str::to_owned);
     let event_error = error.clone();
     let changed = ctx
         .db
         .write_telling(move |conn| {
-            let stored = store_state(conn, account_id, &st, error.as_deref(), retry_at)?;
+            let error = error.as_deref();
+            let stored = store_end(conn, &pace, account_id, &st, error, retry_at)?;
             Ok((stored.changed, stored.tells))
         })
         .await
@@ -2634,6 +2656,117 @@ struct StoredState {
     changed: bool,
     /// Whether it changed for those who follow the writes too.
     tells: bool,
+}
+
+/// Stores `state`, which ends the account's check. That comes first: a check
+/// whose time to show came just now is stored after this, and must see that it
+/// is over.
+fn store_end(
+    conn: &Connection,
+    pace: &pacing::Pace,
+    account_id: i64,
+    state: &str,
+    error: Option<&str>,
+    retry_at: Option<i64>,
+) -> Result<StoredState> {
+    pace.checked(account_id);
+    store_state(conn, account_id, state, error, retry_at)
+}
+
+/// The account's check that began at `began` begins, or goes on with another
+/// pass. An account at rest goes on showing that until [`showing_checks`] finds
+/// that the check takes long. Any other shows the check at once, as after a new
+/// sign-in or when its server is back. Returns whether the app is to hear of it,
+/// and whether those who follow the writes are.
+fn begin_check(
+    conn: &Connection,
+    account: &pacing::AccountPace,
+    account_id: i64,
+    began: tokio::time::Instant,
+) -> Result<(bool, bool)> {
+    if repo::accounts::sync_state(conn, account_id)?.as_deref() == Some("idle") {
+        return Ok((false, false));
+    }
+    account.show_check(began);
+    let stored = store_state(conn, account_id, "syncing", None, None)?;
+    Ok((stored.changed, stored.tells))
+}
+
+/// Runs `worker`, which checks the account's mail, and shows each check that
+/// takes long. All in one task, so that nothing is stored once the worker was
+/// stopped, and a check that is over soon wakes nothing.
+pub(crate) fn showing_checks(
+    ctx: SyncCtx,
+    account_id: i64,
+    worker: impl Future<Output = ()> + Send + 'static,
+) -> impl Future<Output = ()> + Send + 'static {
+    /// A worker that was stopped checks nothing any more.
+    struct Ends(Arc<pacing::AccountPace>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.check_ends();
+        }
+    }
+
+    let worker = large_step(worker);
+    async move {
+        let account = Ends(ctx.pace.account(account_id));
+        tokio::select! {
+            // First, as it begins and ends the checks.
+            biased;
+            () = worker => {}
+            () = show_long_checks(&ctx, &account.0, account_id) => {}
+        }
+    }
+}
+
+/// Waits until a check has run for [`CHECK_SHOWS_AFTER`] that doesn't show, and
+/// returns when it began. Nothing tells it of a check that begins or ends: the
+/// worker does both, and each time that ran, this is asked next.
+async fn long_check(account: &pacing::AccountPace) -> tokio::time::Instant {
+    type Waits = (tokio::time::Instant, std::pin::Pin<Box<tokio::time::Sleep>>);
+    let mut waits: Option<Waits> = None;
+    std::future::poll_fn(|context| {
+        let Some(began) = account.hidden_check() else {
+            waits = None;
+            return std::task::Poll::Pending;
+        };
+        let (_, shows) = match &mut waits {
+            Some(waits) if waits.0 == began => waits,
+            waits => {
+                let shows = tokio::time::sleep_until(began + CHECK_SHOWS_AFTER);
+                waits.insert((began, Box::pin(shows)))
+            }
+        };
+        shows.as_mut().poll(context).map(|()| began)
+    })
+    .await
+}
+
+async fn show_long_checks(ctx: &SyncCtx, pace: &Arc<pacing::AccountPace>, account_id: i64) {
+    loop {
+        let began = long_check(pace).await;
+        let (account, told, ran) = (pace.clone(), ctx.clone(), began.elapsed());
+        let shown = ctx
+            .db
+            .write_telling(move |conn| {
+                if !account.show_check(began) {
+                    return Ok(((), false));
+                }
+                let stored = store_state(conn, account_id, "syncing", None, None)?;
+                // From here, so that the end of the check can't be told before.
+                if stored.changed {
+                    tell_syncing(&told, account_id, ran);
+                }
+                Ok(((), stored.tells))
+            })
+            .await;
+        if let Err(error) = shown {
+            tracing::warn!(account_id, %error, "could not show that the account syncs");
+            // Not again for this check.
+            pace.show_check(began);
+        }
+    }
 }
 
 fn store_state(
@@ -2668,12 +2801,24 @@ fn tell_state(
         sync_state: state.to_string(),
         sync_error: error,
         sync_retry_at: retry_at,
+        checked_for_ms: 0,
     });
 }
 
-/// Shows that the account syncs, and reads its settings and what its cycle
-/// starts from, all in one job: each job wakes the store's thread and this
-/// one. Without what it starts from, the cycle reads it itself.
+/// The check has run for `ran`.
+fn tell_syncing(ctx: &SyncCtx, account_id: i64, ran: std::time::Duration) {
+    ctx.bus.emit(CoreEvent::AccountState {
+        account_id,
+        sync_state: "syncing".into(),
+        sync_error: None,
+        sync_retry_at: None,
+        checked_for_ms: u32::try_from(ran.as_millis()).unwrap_or(u32::MAX),
+    });
+}
+
+/// Notes that a check begins, and reads the account's settings and what its
+/// cycle starts from, all in one job: each job wakes the store's thread and
+/// this one. Without what it starts from, the cycle reads it itself.
 async fn begin_cycle(
     ctx: &SyncCtx,
     account_id: i64,
@@ -2681,19 +2826,21 @@ async fn begin_cycle(
 ) -> (AccountSettings, Option<CycleStart>) {
     // Seen before the read, so that a later change wakes the worker again.
     let sent = sent.borrow_and_update().clone();
+    let account = ctx.pace.account(account_id);
+    let began = account.check_begins();
     let begun = ctx
         .db
         .write_telling(move |conn| {
-            let stored = store_state(conn, account_id, "syncing", None, None)?;
+            let (shows, tells) = begin_check(conn, &account, account_id, began)?;
             let config = repo::accounts::get_config(conn, account_id);
             let start = CycleStart::read(conn, account_id);
-            Ok(((stored.changed, config, start.ok()), stored.tells))
+            Ok(((shows, config, start.ok()), tells))
         })
         .await;
     match begun {
-        Ok((changed, config, start)) => {
-            if changed {
-                tell_state(ctx, account_id, "syncing", None, None);
+        Ok((shows, config, start)) => {
+            if shows {
+                tell_syncing(ctx, account_id, began.elapsed());
             }
             let settings = match config {
                 Ok(stored) => stored.map_or(sent, |config| config.settings),
@@ -2718,17 +2865,17 @@ async fn rest_after(ctx: &SyncCtx, account_id: i64, idle: bool) -> AtRest {
         let read = ctx.db.read(move |conn| AtRest::read(conn, account_id));
         return read.await.unwrap_or_else(|_| AtRest::unknown());
     }
+    let pace = ctx.pace.clone();
     let ended = ctx
         .db
         .write_telling(move |conn| {
             let rest = AtRest::read(conn, account_id)?;
-            let stored = store_state(conn, account_id, "idle", None, None)?;
+            let stored = store_end(conn, &pace, account_id, "idle", None, None)?;
             Ok(((rest, stored.changed), stored.tells))
         })
         .await;
     match ended {
         Ok((rest, changed)) => {
-            ctx.pace.checked(account_id);
             if changed {
                 tell_state(ctx, account_id, "idle", None, None);
             }
@@ -3532,11 +3679,12 @@ struct Settled {
 /// nothing stored, if a quiet Inbox changed here since the cycle read it.
 async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>> {
     let (account_id, caught_up) = (plan.account_id, plan.inbox);
+    let pace = ctx.pace.clone();
     let settled = ctx
         .db
         .write_telling(move |conn| {
             let tx = conn.transaction()?;
-            let settled = plan.settle(&tx)?;
+            let settled = plan.settle(&tx, &pace)?;
             let Some((settled, tells)) = settled else {
                 return Ok((None, false));
             };
@@ -3554,9 +3702,6 @@ async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>
     if let Some(CaughtUp { started, .. }) = caught_up {
         tell_caught_up(ctx, account_id, started);
     }
-    if settled.rest.is_some() {
-        ctx.pace.checked(account_id);
-    }
     if settled.rests_now {
         tell_state(ctx, account_id, "idle", None, None);
     }
@@ -3565,7 +3710,7 @@ async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>
 
 impl AfterInbox {
     /// Also returns whether what follows the writes has anything to look at.
-    fn settle(self, conn: &Connection) -> Result<Option<(Settled, bool)>> {
+    fn settle(self, conn: &Connection, pace: &pacing::Pace) -> Result<Option<(Settled, bool)>> {
         let account_id = self.account_id;
         let known = repo::folders::server_statuses(conn, account_id)?;
         let (mut counted, mut history_waits, mut tells) = (false, false, false);
@@ -3631,7 +3776,7 @@ impl AfterInbox {
             // Otherwise the actor reads it itself.
             rest = AtRest::read(conn, account_id).ok();
             if rest.is_some() {
-                let stored = store_state(conn, account_id, "idle", None, None)?;
+                let stored = store_end(conn, pace, account_id, "idle", None, None)?;
                 rests_now = stored.changed;
                 tells |= stored.tells;
             }
@@ -9036,6 +9181,10 @@ mod before_waiting_tests;
 #[cfg(all(test, desktop))]
 #[path = "rest_tests.rs"]
 mod rest_tests;
+
+#[cfg(all(test, desktop))]
+#[path = "shown_checks_tests.rs"]
+mod shown_checks_tests;
 
 #[cfg(test)]
 mod sent_identity_tests {

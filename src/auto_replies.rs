@@ -619,6 +619,7 @@ mod tests {
             sync_state: "idle".into(),
             sync_error: None,
             sync_retry_at: None,
+            checked_for_ms: 0,
         };
         assert!(!concerns_strip(&state));
         let caught_up = CoreEvent::AccountCaughtUp {

@@ -13,7 +13,8 @@ use super::*;
 use chrono::{DateTime, Datelike, Timelike};
 use slint::SharedString;
 
-/// A check shows as running once it has run this long.
+/// A check shows as running once it has run this long. The core tells of most
+/// only a moment after they began.
 const CHECKING_DELAY: Duration = Duration::from_secs(1);
 /// A failure marks the account once it has lasted this long.
 const FAILURE_GRACE: Duration = Duration::from_secs(60);
@@ -81,6 +82,11 @@ impl AccountActivity {
                 self.phases.insert(account.id, (phase, now));
             }
         }
+    }
+
+    /// The account shows as syncing, with a check that began at `began`.
+    pub(super) fn checks_since(&mut self, account_id: i64, began: Instant) {
+        self.phases.insert(account_id, (Phase::Checking, began));
     }
 
     fn asked(&mut self, accounts: impl IntoIterator<Item = i64>, now: Instant) {
@@ -415,6 +421,24 @@ mod tests {
                 .status(&checking, start + CHECKING_DELAY, &clock)
                 .checking
         );
+    }
+
+    /// Whether the core told of it at once or after a moment.
+    #[test]
+    fn a_check_shows_as_long_after_it_began() {
+        let start = Instant::now();
+        let clock = Local::now();
+        for told_after in [0, 300] {
+            let mut activity = observed(&account("idle", None), start);
+            let told = start + Duration::from_millis(told_after);
+            let checking = account("syncing", None);
+            activity.checks_since(1, start);
+            activity.observe(std::slice::from_ref(&checking), told);
+            assert_eq!(activity.next_change(told), Some(start + CHECKING_DELAY));
+            let shows = |at| activity.status(&checking, at, &clock).checking;
+            assert!(!shows(start + Duration::from_millis(999)));
+            assert!(shows(start + CHECKING_DELAY));
+        }
     }
 
     #[test]
