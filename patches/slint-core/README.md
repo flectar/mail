@@ -502,6 +502,13 @@ component, in place of an address. On 32-bit processors, where that doesn't fit,
 the bindings are created at once as before. It goes together with
 `patches/slint-compiler/0053-bindings-when-first-read.patch`.
 
+`0053-no-animation-to-the-same-value.patch` is
+[Slint #14823](https://github.com/slint-ui/slint/pull/14823), merged upstream
+after 1.19 was branched off, without its test case. The first time something an
+animated value depends on changed, it was animated even if it stayed the same.
+So a window that opened, or a reply in it, drew the same picture again for as
+long as its longest animation takes.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -544,8 +551,9 @@ three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
 Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-ones for text without spare room and for fonts on the font thread only save
-memory and time, and don't have to outlive the others. When a Slint release
+ones for text without spare room, for fonts on the font thread and for
+animations to the same value only save memory and time, and don't have to outlive
+the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
