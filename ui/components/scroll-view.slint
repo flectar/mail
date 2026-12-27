@@ -14,6 +14,12 @@ export global ScrollBars {
     in property <bool> pointer-moves: false;
 }
 
+// How much a bar takes from the content's room when there is something to
+// scroll, for what has to know that before its view is there.
+export global ScrollBarRoom {
+    out property <length> size: ScrollBars.always-shown ? ControlMetrics.scroll-bar-size : 0px;
+}
+
 // One bar of a scroll view: where its thumb is, when it shows, and what the
 // pointer does with it. The look draws it, and the values its face gives out
 // say what its system does differently:
@@ -51,7 +57,7 @@ component ScrollBar inherits Rectangle {
     // settled after the layout: a bar only goes once the content fits beside
     // it, and it then fits without it too.
     private property <bool> settled;
-    out property <length> room: ScrollBars.always-shown && root.settled ? ControlMetrics.scroll-bar-size : 0px;
+    out property <length> room: root.settled ? ScrollBarRoom.size : 0px;
 
     // It shows from the moment the content moves until it has been still for
     // a while and the pointer is elsewhere.
