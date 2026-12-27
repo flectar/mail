@@ -29314,6 +29314,14 @@ mod invitation_tests {
         )
         .await;
         assert_eq!(clashes().await, ["", "Mine"]);
+        // One that takes no time of theirs doesn't count.
+        run("UPDATE calendar_events SET ical_raw =
+                 'BEGIN:VCALENDAR' || char(10) || 'BEGIN:VEVENT' || char(10) ||
+                 'UID:Mine@flectar-mail' || char(10) || 'DTSTART:20261120T093000Z' || char(10) ||
+                 'TRANSP:TRANSPARENT' || char(10) || 'END:VEVENT' || char(10) || 'END:VCALENDAR'
+             WHERE calendar_id = 60;")
+        .await;
+        assert_eq!(clashes().await, [""]);
         // With its calendars turned off, nothing here tells whether its owner
         // is free, and what the user has on says nothing of it.
         run("UPDATE calendars SET enabled = 0 WHERE account_id = 1").await;
