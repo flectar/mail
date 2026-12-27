@@ -1618,7 +1618,7 @@ async fn an_old_message_opens_in_the_new_folder_it_moved_to() {
 async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
     // The UIDVALIDITY of the new folder, and its mail by UID.
     type NewFolder = (u32, Vec<(u32, &'static str)>);
-    let new_folder = Arc::new(Mutex::new((9, Vec::new()) as NewFolder));
+    let new_folder: Arc<Mutex<NewFolder>> = Arc::new(Mutex::new((9, Vec::new())));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let served = new_folder.clone();
