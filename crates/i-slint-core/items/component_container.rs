@@ -87,7 +87,7 @@ impl ComponentContainer {
             parent_item_tree_index: *self.embedding_item_tree_index.get().unwrap(),
         };
 
-        let product = factory.build(factory_context);
+        let product = crate::properties::evaluate_no_tracking(|| factory.build(factory_context));
 
         if let Some(w) = window {
             w.window().0.prevent_focus_change.set(prevent_focus_change);

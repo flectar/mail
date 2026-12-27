@@ -17,6 +17,10 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+/// What is left out because nothing in it changed is done all the same, and it panics if that finds
+/// a change. Enable it with `RUSTFLAGS='--cfg slint_check_skipped_visits'`.
+pub(crate) const CHECK_SKIPPED_VISITS: bool = cfg!(slint_check_skipped_visits);
+
 pub const IMAGE_DECODERS_ENABLED: bool = cfg!(feature = "image-decoders");
 
 #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]

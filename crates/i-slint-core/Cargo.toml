@@ -518,6 +518,7 @@ level = "warn"
 priority = 0
 check-cfg = [
     "cfg(slint_debug_property)",
+    "cfg(slint_check_skipped_visits)",
     "cfg(cbindgen)",
     "cfg(slint_int_coord)",
     "cfg(slint_nightly_test)",
