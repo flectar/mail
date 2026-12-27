@@ -484,13 +484,7 @@ pub fn take_up_listed(
                 ..found.rights
             };
             changed |= set_calendar_rights(conn, calendar.id, whose)?;
-            if found.display_name.is_some() && found.display_name != calendar.display_name {
-                conn.execute(
-                    "UPDATE calendars SET display_name = ?2 WHERE id = ?1",
-                    params![calendar.id, found.display_name],
-                )?;
-                changed = true;
-            }
+            changed |= take_server_name(conn, calendar.id, found.display_name.as_deref())?;
             changed |= take_server_color(conn, calendar.id, found.color.as_deref())?;
             continue;
         }
@@ -991,6 +985,17 @@ pub fn drop_own_color(conn: &Connection, calendar_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Take over the name a calendar has on its server. A server that names none
+/// leaves the calendar as it is. Whether that changed it.
+pub fn take_server_name(conn: &Connection, calendar_id: i64, name: Option<&str>) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE calendars SET display_name = ?2
+         WHERE id = ?1 AND ?2 IS NOT NULL AND display_name IS NOT ?2",
+        params![calendar_id, name],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Take over the color a calendar has on its server, which one that this
 /// device alone has still hides. A server that names none leaves the calendar
 /// as it is. Whether the calendar shows in another color now.
@@ -1422,8 +1427,9 @@ pub(crate) mod tests {
         let c = testutil::calendar_conn();
         let google = add_connection(&c, 1, CalendarConnectionKind::Google);
         let dav = add_connection(&c, 2, CalendarConnectionKind::Generic);
-        let add =
-            |connection, url: &str| upsert_calendar(&c, connection, url, None, None, false).unwrap();
+        let add = |connection, url: &str| {
+            upsert_calendar(&c, connection, url, None, None, false).unwrap()
+        };
         let store = |id: i64, color: &str| {
             c.execute(
                 "UPDATE calendars SET color = ?2 WHERE id = ?1",

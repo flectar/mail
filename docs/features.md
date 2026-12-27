@@ -1237,11 +1237,11 @@ moment, unless it was the last one. Events you added or edited in it before the
 server heard of it stay as events on this device.
 
 Each calendar shows in the color it has on its server, and follows when that
-changes, which can take six hours for Google and Outlook. A calendar whose
-server names no color gets one of 24 that no other calendar has yet, while there
-are any left. To choose another, click the calendar in the calendar's sidebar, or on
-a phone the button beside it under **Filter calendars**, and pick one
-under **Color**. Google, CalDAV and JMAP servers get the color too, so your
+changes. For Google and Outlook that can take six hours, or until you ask for a
+check. A calendar whose server names no color gets one of 24 that no other
+calendar has yet, while there are any left. To choose another, click the
+calendar in the calendar's sidebar, or on a phone the button beside it under
+**Filter calendars**, and pick one under **Color**. Google, CalDAV and JMAP servers get the color too, so your
 other devices show it, and on some servers a color chosen for a shared calendar
 changes for everybody who has it. Outlook and Exchange calendars, and those
 whose server refuses the color, keep it on this device, whatever the server says

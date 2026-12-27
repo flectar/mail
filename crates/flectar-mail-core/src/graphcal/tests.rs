@@ -2390,7 +2390,7 @@ async fn a_new_window_that_fails_keeps_what_the_old_one_brought() {
 /// Outlook says a calendar's color but takes none of ours, so one chosen
 /// here stays on this device.
 #[tokio::test]
-async fn calendars_take_outlooks_colors_but_for_those_chosen_here() {
+async fn calendars_take_outlooks_names_and_colors_but_for_those_chosen_here() {
     let (_temp, core) = core().await;
     core.calendar_db
         .write(|conn| {
@@ -2431,13 +2431,21 @@ async fn calendars_take_outlooks_colors_but_for_those_chosen_here() {
         ]}))
     };
     // A calendar whose color nobody chose has an empty one in Outlook.
-    let mut mock = MockGraph::start(vec![listed(""), listed("#A6D1F5")]).await;
-    for (changed, first) in [(false, unused), (true, "#a6d1f5")] {
-        let taken = take_colors(&core.calendar_db, &mock.token, 1, 1)
+    let mut mock = MockGraph::start(vec![listed(""), listed("#A6D1F5"), listed("#A6D1F5")]).await;
+    for (changed, first) in [(true, unused), (true, "#a6d1f5"), (false, "#a6d1f5")] {
+        let taken = take_names_and_colors(&core.calendar_db, &mock.token, 1, 1)
             .await
             .unwrap();
         assert_eq!(taken, changed);
         assert_eq!(colors().await, [first, "#d50000"]);
+        // They have the names they have in Outlook, too.
+        let calendars = core.list_calendars(Some(1)).await.unwrap();
+        let mut names: Vec<_> = calendars
+            .iter()
+            .map(|calendar| calendar.display_name.clone().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Calendar", "Team"]);
     }
     mock.finish().await;
     // It goes back to the color it has in Outlook now.

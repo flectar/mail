@@ -105,9 +105,9 @@ pub async fn sync_connection(
     Ok(synced)
 }
 
-/// Take over the colors the connection's calendars have in Outlook now.
+/// Take over the names and colors the connection's calendars have in Outlook now.
 /// Whether any changed here.
-pub(crate) async fn take_colors(
+pub(crate) async fn take_names_and_colors(
     db: &Db,
     token: &str,
     account_id: i64,
@@ -117,8 +117,11 @@ pub(crate) async fn take_colors(
     db.write(move |conn| {
         let mut changed = false;
         for calendar in repo::caldav::connection_calendars(conn, connection_id)? {
-            let there = listed.iter().find(|there| there.id == calendar.url);
-            let color = there.and_then(|there| there.hex_color.as_deref());
+            let Some(there) = listed.iter().find(|there| there.id == calendar.url) else {
+                continue;
+            };
+            changed |= repo::caldav::take_server_name(conn, calendar.id, there.name.as_deref())?;
+            let color = there.hex_color.as_deref();
             changed |= repo::caldav::take_server_color(conn, calendar.id, color)?;
         }
         Ok(changed)

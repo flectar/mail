@@ -1053,9 +1053,17 @@ impl Cycle<'_> {
                 if check == Check::Asked {
                     list.known.asked();
                 }
-                let refresh = list
-                    .refreshed_at
-                    .is_none_or(|at| refreshing - at >= COLLECTION_REFRESH_SECS * 1_000);
+                // Neither says in its events that a calendar has another name
+                // or color.
+                let wanted = check == Check::Asked
+                    && matches!(
+                        cfg.kind,
+                        CalendarConnectionKind::Google | CalendarConnectionKind::Microsoft
+                    );
+                let refresh = wanted
+                    || list
+                        .refreshed_at
+                        .is_none_or(|at| refreshing - at >= COLLECTION_REFRESH_SECS * 1_000);
                 self.sync_connection(cfg, session, pushes, &self_email, refresh, &mut list.known)
             },
         ))
@@ -1820,7 +1828,13 @@ impl Cycle<'_> {
                 let mut recolored = false;
                 let mut listed = refresh_list;
                 if refresh_list {
-                    match crate::graphcal::take_colors(self.db, token, cfg.account_id, cfg.id).await
+                    match crate::graphcal::take_names_and_colors(
+                        self.db,
+                        token,
+                        cfg.account_id,
+                        cfg.id,
+                    )
+                    .await
                     {
                         Ok(changed) => recolored = changed,
                         Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => {
@@ -1833,7 +1847,7 @@ impl Cycle<'_> {
                             tracing::warn!(
                                 connection_id = cfg.id,
                                 %error,
-                                "could not list the colors of Outlook calendars"
+                                "could not list the names and colors of Outlook calendars"
                             );
                         }
                     }
