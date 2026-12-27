@@ -824,6 +824,65 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     assert_eq!(pixels(&r), painted);
 }
 
+/// What the painter gives back at rest changes nothing in what it paints next,
+/// glyphs and a picture with the grain of a photo, scaled in and out.
+#[test]
+fn a_photo_and_text_painted_after_a_rest_are_the_same() {
+    use base64::Engine;
+    let mut grain = 1_u32;
+    let photo = image::RgbImage::from_fn(300, 200, |x, y| {
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let shade = (x / 3 + y / 4) as u8 + (grain >> 28) as u8;
+        image::Rgb([shade, 200 - shade, shade / 2 + 60])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let html = format!(
+        "<body style='margin:0'>{}<img style='display:block;width:410px' src='data:image/png;base64,{}'></body>",
+        "<p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(6),
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut r = GpuEmailRenderer::default();
+    r.configure_resources(runtime.handle().clone(), false)
+        .unwrap();
+    let email = r.prepare_email_html(&html, false).unwrap();
+    r.set_email(email);
+    for _ in 0..200 {
+        if picture_loaded(&r) {
+            break;
+        }
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        r.poll_resources();
+    }
+    assert!(picture_loaded(&r), "the picture should load");
+
+    let pixels = |r: &GpuEmailRenderer| {
+        r.tiles
+            .iter()
+            .map(|(index, tile)| {
+                let rgb = tile.image.to_rgb8().expect("tiles are RGB");
+                (*index, rgb.as_bytes().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    for scale in [1.0, 1.25, 2.0] {
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        let painted = pixels(&r);
+        assert!(!painted.is_empty());
+
+        r.release_paint_buffers();
+        assert_eq!(pixels(&r), painted, "a rest leaves the tiles as they are");
+        r.tiles.clear();
+        r.region_dirty = true;
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        assert!(pixels(&r) == painted, "at a scale of {scale}");
+    }
+}
+
 /// Whatever comes after a rest, a message whose tiles were packed shows the
 /// same pictures as one whose tiles weren't, and paints no tile more.
 #[cfg(desktop)]
