@@ -20722,17 +20722,15 @@ pub(crate) fn apply_thread_action_in(
         ActionKind::Star => {
             // Star the latest message only (thread-level star), of those that
             // can be starred.
-            let mut starrable = Vec::with_capacity(msgs.len());
-            for message in &msgs {
-                if repo::rights::can_set_keywords(tx, message.0)? {
-                    starrable.push(message);
-                } else {
-                    applied.refused.push(message.0);
+            let mut latest = None;
+            for id in repo::threads::starrable(tx, thread_id)? {
+                if repo::rights::can_set_keywords(tx, id)? {
+                    latest = msgs.iter().find(|message| message.0 == id);
+                    break;
                 }
+                applied.refused.push(id);
             }
-            if let Some((id, _f, _u, _r, is_starred, _role)) =
-                starrable.into_iter().max_by_key(|m| m.0)
-            {
+            if let Some((id, _f, _u, _r, is_starred, _role)) = latest {
                 applied.refused.clear();
                 if *is_starred {
                     repo::threads::recompute(tx, thread_id)?;
@@ -23304,6 +23302,98 @@ mod move_action_validation_tests {
         };
         assert!(starred(first));
         assert!(!starred(second));
+    }
+
+    /// The newest message by date that is in neither Trash nor Spam takes the
+    /// star of its conversation, in whatever order the mail arrived (#1845).
+    #[test]
+    fn a_conversation_stars_its_newest_message_outside_trash_and_spam() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Trash', 'trash'), (3, 1, 'Junk', 'spam');
+             INSERT INTO folders (id, account_id, path, parent_id) VALUES
+             (4, 1, 'Trash/Old', 2);",
+        )
+        .unwrap();
+        // A conversation of messages in these folders with these dates, in the
+        // order they arrived, and which of them its star goes to.
+        let mut starred = |mail: &[(i64, i64)]| {
+            let (thread_id, first) =
+                db::testutil::seed_message(&conn, "ana@test.example", "Plans", false);
+            let mut ids = vec![first];
+            for _ in &mail[1..] {
+                let (own_thread, id) =
+                    db::testutil::seed_message(&conn, "ana@test.example", "Re: Plans", false);
+                conn.execute(
+                    "UPDATE messages SET thread_id = ?1, uid = 10000 + id WHERE id = ?2",
+                    [thread_id, id],
+                )
+                .unwrap();
+                conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+                    .unwrap();
+                ids.push(id);
+            }
+            for (id, (folder, date)) in ids.iter().zip(mail) {
+                conn.execute(
+                    "UPDATE messages SET folder_id = ?1, date = ?2 WHERE id = ?3",
+                    [*folder, *date, *id],
+                )
+                .unwrap();
+            }
+            repo::threads::recompute(&conn, thread_id).unwrap();
+            let applied =
+                apply_thread_action(&mut conn, thread_id, None, ActionKind::Star, None).unwrap();
+            assert_eq!(applied.actions.len(), 1);
+            assert!(applied.refused.is_empty());
+            let is_starred = |id: &i64| {
+                conn.query_row(
+                    "SELECT is_starred FROM messages WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+            };
+            ids.iter().map(is_starred).collect::<Vec<_>>()
+        };
+
+        let (inbox, trash, junk, inside_trash) = (1, 2, 3, 4);
+        for away in [trash, junk, inside_trash] {
+            assert_eq!(
+                starred(&[(inbox, 1000), (inbox, 2000), (away, 3000)]),
+                [false, true, false]
+            );
+        }
+        // An older message can arrive last.
+        assert_eq!(starred(&[(inbox, 2000), (inbox, 1000)]), [true, false]);
+        // Of messages with the same date, the last to arrive counts as newer.
+        assert_eq!(starred(&[(inbox, 1000), (inbox, 1000)]), [false, true]);
+        // A conversation that is all in Trash can still have a star there.
+        assert_eq!(starred(&[(trash, 2000), (trash, 1000)]), [true, false]);
+    }
+
+    /// Where the mail outside Trash can't be starred, as in a shared mailbox,
+    /// the star is refused rather than put on a message in Trash.
+    #[test]
+    fn a_refused_star_does_not_go_to_a_message_in_trash() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        let (thread_id, kept, trashed) = two_message_conversation(&conn);
+        conn.execute_batch(&format!(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Trash', 'trash');
+             UPDATE folders SET can_set_keywords = 0 WHERE id = 1;
+             UPDATE messages SET folder_id = 2 WHERE id = {trashed};"
+        ))
+        .unwrap();
+        let applied =
+            apply_thread_action(&mut conn, thread_id, None, ActionKind::Star, None).unwrap();
+        assert!(applied.actions.is_empty());
+        assert_eq!(applied.refused, [kept]);
+        let starred: i64 = conn
+            .query_row("SELECT SUM(is_starred) FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(starred, 0);
     }
 
     #[test]
