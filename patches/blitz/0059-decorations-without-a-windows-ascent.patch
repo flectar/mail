@@ -1,0 +1,29 @@
+diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
+index 2cde9531c..c4fdbd721 100644
+--- a/crates/blitz-paint/src/text.rs
++++ b/crates/blitz-paint/src/text.rs
+@@ -28,7 +28,7 @@ type WinAscentCache = HashMap<(u64, u32), Option<f32>>;
+ ///
+ /// This is the ascent browsers use as the top of the "em box" when positioning overlines. It
+ /// is typically taller than the hhea ascent Parley exposes via [`parley::layout::run::RunMetrics`].
+-/// Returns `None` when the font has no OS/2 table.
++/// Returns `None` when the font doesn't say it.
+ fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f32) -> Option<f32> {
+     let ratio = *cache
+         .entry((font.data.id(), font.index))
+@@ -37,13 +37,13 @@ fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f3
+ }
+ 
+ /// The unitless `usWinAscent / unitsPerEm` ratio for a font face, or `None` when the font
+-/// has no usable head/OS/2 table.
++/// has no usable head/OS/2 table, or a zero there, as Apple Color Emoji has.
+ fn win_ascent_ratio(font: &parley::FontData) -> Option<f32> {
+     use skrifa::raw::{FontRef, TableProvider as _};
+     let font_ref = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+     let units_per_em = font_ref.head().ok()?.units_per_em();
+     let win_ascent = font_ref.os2().ok()?.us_win_ascent();
+-    Some(win_ascent as f32 / units_per_em as f32)
++    (win_ascent > 0).then(|| win_ascent as f32 / units_per_em as f32)
+ }
+ 
+ /// Mirrors Blink's `SelectBestDashGap`: choose the gap length (as close as possible to
