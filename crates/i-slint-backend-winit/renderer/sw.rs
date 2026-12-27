@@ -589,7 +589,7 @@ mod iosurface {
     use std::sync::Arc;
 
     use super::SoftBufferPixel;
-    use super::kept_surfaces::{KeptSurfaces, Rect, copy, damage, set_bits};
+    use super::kept_surfaces::{KeptSurfaces, Rect, damage, set_bits};
 
     pub struct LayerPresenter {
         window: Arc<winit::window::Window>,
@@ -709,24 +709,19 @@ mod iosurface {
             if whole {
                 renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
             } else {
-                if !next.stale.is_empty() {
-                    let shown = self.surfaces.shown().ok_or("no surface is on screen")?;
-                    // The window server reads it at the same time.
-                    let shown = Locked::new(&shown.surface, IOSurfaceLockOptions::ReadOnly, size)?;
-                    let stride = target.stride;
-                    copy(
-                        (target.pixels_mut(), stride),
-                        (shown.pixels(), shown.stride),
-                        &next.stale,
-                    );
-                }
                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
             let stride = target.stride;
-            let mut region = renderer.render(
-                bytemuck::cast_slice_mut::<u32, SoftBufferPixel>(target.pixels_mut()),
-                stride,
-            );
+            let pixels = bytemuck::cast_slice_mut::<u32, SoftBufferPixel>(target.pixels_mut());
+            let mut region = if whole || next.stale.is_empty() {
+                renderer.render(pixels, stride)
+            } else {
+                let shown = self.surfaces.shown().ok_or("no surface is on screen")?;
+                // The window server reads it at the same time.
+                let shown = Locked::new(&shown.surface, IOSurfaceLockOptions::ReadOnly, size)?;
+                let last_frame = (bytemuck::cast_slice(shown.pixels()), shown.stride);
+                renderer.render_after(last_frame, &next.stale, pixels, stride)
+            };
             if cfg!(feature = "renderer-software-transparency") {
                 let opaque = self.opaque;
                 self.set_alpha(keeps_alpha());

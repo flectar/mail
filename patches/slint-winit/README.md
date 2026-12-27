@@ -498,6 +498,10 @@ Arm processor has, and the pixels are the same.
 frame's pixels, which patch 0045 of `patches/softbuffer` adds. The compositor is
 told only of what the frame changes.
 
+`0053-macos-take-over-what-the-last-frame-drew.patch` does the same with the
+surfaces of patch 0042, which got all they lacked before Slint drew over a part
+of it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
