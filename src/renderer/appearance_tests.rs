@@ -691,7 +691,8 @@ fn a_picture_and_a_new_scale_style_nothing_again_but_lines() {
     let line = |r: &GpuEmailRenderer| {
         let document = &r.email.as_ref().unwrap().document;
         let id = document.query_selector("#line").unwrap().unwrap();
-        let width = document.get_node(id).unwrap().final_layout().border.top;
+        // The final layout is on whole pixels, where a thinner line is 0 or 1 wide by its place.
+        let width = document.get_node(id).unwrap().unrounded_layout().border.top;
         (id, width)
     };
     assert_eq!(line(&r).1, 1.0);
