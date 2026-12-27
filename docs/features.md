@@ -1603,6 +1603,12 @@ original's images, and a message edited as new keeps its images and
 formatting, also when another app wrote it. Images and attachments can take up
 to 25 MB in all, the size most mail servers accept.
 
+A reply or forward can start before all of the original has loaded. Its text
+goes in once it's here, and a message sent sooner waits a few seconds for it.
+When that takes longer, or the original can't be downloaded, Flectar Mail asks
+before it sends the message without it. A draft saved without it gets it the
+next time you open it.
+
 A selected image gets a bar of its own. **Size** makes it small, medium or large,
 or its own size again, and only changes how wide it shows, so the file goes
 out as it is. **Alt text** gives the words screen readers read in its place,
