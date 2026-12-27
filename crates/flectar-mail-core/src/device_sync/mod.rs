@@ -34,6 +34,8 @@ use flectar_mail_sync_client::{
 };
 use futures::StreamExt;
 pub(crate) use scheduled::MAYBE_SENT;
+#[cfg(test)]
+pub(crate) use scheduled::end_newer;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
