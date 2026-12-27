@@ -1,19 +1,20 @@
 //! Text longer than a one-line field scrolls under the caret, so a long
 //! password that is shown, or a long subject, doesn't seem to end at the
-//! field's edge (#1893).
+//! field's edge (#1893). A pasted password keeps all but its line breaks.
 
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{FocusReason, InputType, TextCursorAffinity, TextInput};
 use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::Clipboard;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, SharedString};
-use std::{ops::ControlFlow, rc::Rc};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[allow(dead_code)]
 #[path = "../src/input_method.rs"]
@@ -53,21 +54,27 @@ slint::slint! {
 
 const LONG: &str = "correct-horse battery.staple-winter orchard.lantern-pebble river.son";
 
-struct Headless;
+#[derive(Default)]
+struct Headless(Rc<RefCell<String>>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
     }
+
+    fn clipboard_text(&self, _: Clipboard) -> Option<String> {
+        Some(self.0.borrow().clone())
+    }
 }
 
-fn shown_harness() -> FieldsHarness {
-    slint::platform::set_platform(Box::new(Headless)).unwrap();
+fn shown_harness() -> (FieldsHarness, Rc<RefCell<String>>) {
+    let clipboard = Rc::default();
+    slint::platform::set_platform(Box::new(Headless(Rc::clone(&clipboard)))).unwrap();
     let ui = FieldsHarness::new().unwrap();
     ui.global::<WindowChrome>().set_platform("linux".into());
     ui.window().set_size(slint::PhysicalSize::new(300, 200));
     ui.show().unwrap();
-    ui
+    (ui, clipboard)
 }
 
 /// The shown element called `label`, a text input or something else.
@@ -148,7 +155,7 @@ fn text_end(field: &ItemRc) -> f32 {
 
 #[test]
 fn long_text_scrolls_under_the_caret() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     for label in ["Password", "Name", "Subject"] {
         let field = focused(&ui, label);
         type_keys(&ui, LONG);
@@ -176,7 +183,7 @@ fn long_text_scrolls_under_the_caret() {
 
 #[test]
 fn a_long_password_is_shown_to_its_end() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     let field = focused(&ui, "Password");
     type_keys(&ui, LONG);
     for (button, input_type) in [
@@ -215,7 +222,7 @@ fn compose(ui: &FieldsHarness, word: &str) {
 /// Phones compose each word, which the text has only once the word ends.
 #[test]
 fn a_word_being_composed_stays_in_view() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     let field = focused(&ui, "Subject");
     type_keys(&ui, LONG);
     let before = field.geometry().origin.x;
@@ -239,7 +246,7 @@ fn a_word_being_composed_stays_in_view() {
 /// the button.
 #[test]
 fn a_password_shown_from_the_keyboard_starts_at_its_start() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     let field = focused(&ui, "Password");
     type_keys(&ui, LONG);
     press(&ui, Key::Tab);
@@ -259,7 +266,7 @@ fn a_password_shown_from_the_keyboard_starts_at_its_start() {
 
 #[test]
 fn a_field_without_the_keyboard_shows_the_start_of_its_text() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     for (label, other) in [
         ("Password", "Name"),
         ("Name", "Subject"),
@@ -291,7 +298,7 @@ fn window_is_active(ui: &FieldsHarness, active: bool) {
 
 #[test]
 fn a_field_keeps_its_place_while_the_person_is_in_another_window() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     window_is_active(&ui, true);
     let field = focused(&ui, "Password");
     let input = field.downcast::<TextInput>().unwrap();
@@ -346,7 +353,7 @@ fn a_field_keeps_its_place_while_the_person_is_in_another_window() {
 /// A menu command and a save finish the word without leaving the field.
 #[test]
 fn the_caret_stays_in_view_as_a_word_is_finished() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     let field = focused(&ui, "Subject");
     type_keys(&ui, LONG);
     compose(&ui, "lighthouse");
@@ -359,7 +366,7 @@ fn the_caret_stays_in_view_as_a_word_is_finished() {
 
 #[test]
 fn the_caret_stays_in_view_as_the_field_gets_narrower() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     for label in ["Password", "Name", "Subject"] {
         ui.window().set_size(slint::PhysicalSize::new(400, 200));
         let field = focused(&ui, label);
@@ -372,7 +379,7 @@ fn the_caret_stays_in_view_as_the_field_gets_narrower() {
 
 #[test]
 fn a_text_from_outside_shows_from_its_start() {
-    let ui = shown_harness();
+    let (ui, _) = shown_harness();
     let field = focused(&ui, "Name");
     type_keys(&ui, LONG);
     focused(&ui, "Password");
@@ -387,4 +394,57 @@ fn a_text_from_outside_shows_from_its_start() {
     ui.set_name(format!("one more {LONG}").into());
     slint::platform::update_timers_and_animations();
     caret_shows(&ui, &field);
+}
+
+/// Password managers and terminals copy a password with a line break at its
+/// end, and one that wraps can have them in the middle. They aren't part of
+/// it, as in a web page's password field.
+#[test]
+fn a_pasted_password_keeps_all_but_its_line_breaks() {
+    let (ui, clipboard) = shown_harness();
+    let (start, end) = LONG.split_at(46);
+    focused(&ui, "Password");
+    for text in [
+        LONG.to_owned(),
+        format!("{LONG}\n"),
+        format!("{LONG}\r\n"),
+        format!("{start}\n{end}"),
+        format!("{start}\r\n{end}\r\n"),
+    ] {
+        *clipboard.borrow_mut() = text.clone();
+        ui.set_password("".into());
+        slint::platform::update_timers_and_animations();
+        paste(&ui);
+        assert_eq!(ui.get_password(), LONG, "from {text:?}");
+        // The same while the password shows.
+        ui.set_password("".into());
+        slint::platform::update_timers_and_animations();
+        labelled(&ui, "Show password", false).accessible_action(&AccessibilityAction::Default);
+        focused(&ui, "Password");
+        slint::platform::update_timers_and_animations();
+        paste(&ui);
+        assert_eq!(ui.get_password(), LONG, "shown, from {text:?}");
+    }
+    // Spaces, tabs and letters of any script are part of a password.
+    let odd = " a\tb\u{a0}ä€😀e\u{301} ";
+    *clipboard.borrow_mut() = odd.into();
+    ui.set_password("".into());
+    paste(&ui);
+    assert_eq!(ui.get_password(), odd);
+
+    // Lines pasted in another field stay apart.
+    *clipboard.borrow_mut() = "Ada\nLovelace\n".into();
+    focused(&ui, "Name");
+    paste(&ui);
+    assert_eq!(ui.get_name(), "Ada Lovelace");
+}
+
+fn paste(ui: &FieldsHarness) {
+    let control = SharedString::from(Key::Control);
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    press(ui, "v");
+    window.dispatch_event(WindowEvent::KeyReleased { text: control });
 }
