@@ -313,6 +313,17 @@ pub fn any(conn: &Connection) -> Result<bool> {
     )
 }
 
+/// Whether there is a shared send, or a file of one to remove from Flectar
+/// Mail Sync's storage.
+pub fn anything_left(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM synced_sends)
+             OR EXISTS (SELECT 1 FROM synced_send_files_gone)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Take on what another device says about a shared send. Which send this
 /// device holds for it, and whether it may send it, stay as they are.
 pub fn put_shared(conn: &Connection, sync_id: &str, shared: &Shared, now_ms: i64) -> Result<()> {
@@ -408,6 +419,47 @@ pub fn set_state(
     Ok(())
 }
 
+/// The draft `draft_id` has another Message-ID now, so its send is no longer
+/// the one that the other devices know by the old one. That one ends as the
+/// send did, which nothing could tell later. Another device's send that failed
+/// here is still that device's. The others hear of it with the next run of
+/// [`crate::device_sync`], a few minutes later at most.
+pub fn let_go(conn: &Connection, draft_id: i64, now_ms: i64) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT s.sync_id, s.state, pa.state, pa.last_error,
+                json_extract(pa.payload, '$.uncertain') IS 1,
+                json_extract(pa.payload, '$.asIs') IS 1
+         FROM synced_sends s JOIN pending_actions pa ON pa.id = s.action_id
+         WHERE pa.message_id = ?1 AND pa.kind = 'send'",
+    )?;
+    let links = stmt
+        .query_map(params![draft_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, bool>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (sync_id, state, send, error, uncertain, anothers) in links {
+        if state == SCHEDULED && !anothers {
+            match send.as_str() {
+                "cancelled" => set_state(conn, &sync_id, CANCELLED, None, now_ms)?,
+                _ if uncertain => {
+                    let error = Some(crate::device_sync::MAYBE_SENT);
+                    set_state(conn, &sync_id, FAILED, error, now_ms)?;
+                }
+                _ => set_state(conn, &sync_id, FAILED, error.as_deref(), now_ms)?,
+            }
+        }
+        set_action(conn, &sync_id, None)?;
+    }
+    Ok(())
+}
+
 pub fn set_action(conn: &Connection, sync_id: &str, action_id: Option<i64>) -> Result<()> {
     conn.execute(
         "UPDATE synced_sends SET action_id = ?2 WHERE sync_id = ?1",
@@ -464,7 +516,11 @@ pub fn prune_finished(conn: &Connection, before: i64) -> Result<usize> {
     let finished = statement
         .query_map(params![before], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The deletion of a cancelled one goes up all the same: where the cancel
+    // couldn't, it is what stops the message on the other devices.
+    let ended = "SELECT sync_id FROM synced_sends WHERE sync_id = ?1 AND state <> 'cancelled'";
     for sync_id in &finished {
+        crate::device_sync::leave_unreadable(conn, ended, params![sync_id])?;
         delete(conn, sync_id)?;
     }
     Ok(finished.len())

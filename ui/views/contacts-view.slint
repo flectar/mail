@@ -12,6 +12,7 @@ import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
+import { FormFocus } from "../form-focus.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, SidebarResizeHandle, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -44,12 +45,21 @@ component NameField inherits VerticalBox {
     preferred-width: 0px;
     horizontal-stretch: 1;
     forward-focus: edit;
-    init => {
+    // The contact starts here, so the top of the form shows.
+    callback started;
+    // A phone's keyboard comes up once it is tapped.
+    in property <bool> waits: false;
+    private property <string> to-focus: ContactNameForm.to-focus;
+    function take-focus() {
         if root.shown-as != "" && ContactNameForm.to-focus == root.shown-as {
             ContactNameForm.to-focus = "";
-            edit.focus();
+            root.started();
+            if !root.waits || !FormFocus.on-screen-keyboard { edit.focus(); }
         }
     }
+    init => { root.take-focus(); }
+    // A new contact can take the place of one that shows.
+    changed to-focus => { root.take-focus(); }
     // The fields of a row stay level when one label takes two lines.
     FieldLabel { label: root.label; wrap: word-wrap; vertical-stretch: 1; }
     edit := LineEdit {
@@ -936,10 +946,22 @@ export component ContactsView inherits Rectangle {
                             padding: 0px;
                             spacing-horizontal: 10px;
                             spacing-vertical: 7px;
-                            if ContactNameForm.surname-first : NameField { row: 0; col: 0; label: @tr("LAST NAME"); enabled: root.name-editable; text <=> ContactNameForm.surname; }
+                            if ContactNameForm.surname-first : NameField {
+                                row: 0;
+                                col: 0;
+                                shown-as: "surname";
+                                waits: true;
+                                started => { detail-scroll.content-y = 0px; }
+                                label: @tr("LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.surname;
+                            }
                             NameField {
                                 row: pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
                                 col: !pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                shown-as: ContactNameForm.surname-first ? "" : "given";
+                                waits: true;
+                                started => { detail-scroll.content-y = 0px; }
                                 label: @tr("FIRST NAME");
                                 enabled: root.name-editable;
                                 text <=> ContactNameForm.given;

@@ -124,6 +124,9 @@ pub enum CoreEvent {
     NetworkState {
         online: bool,
     },
+    /// The device's network came back, or changed so that what couldn't be
+    /// reached may be now (see [`crate::connectivity`]).
+    NetworkBack,
     AccountState {
         account_id: i64,
         sync_state: String,
@@ -133,7 +136,8 @@ pub enum CoreEvent {
         sync_retry_at: Option<i64>,
     },
     /// What the app knows of an account's automatic replies changed, read
-    /// from its server or saved to it.
+    /// from its server or saved to it, or the account's address did, or the
+    /// account is gone.
     AutoReplyChanged {
         account_id: i64,
     },
@@ -235,7 +239,9 @@ pub enum CoreEvent {
 
 /// Events the bus keeps for subscribers that fall behind. The channel
 /// allocates a slot for each of them up front, so large payloads go in a `Box`.
-const EVENT_BUS_CAPACITY: usize = 1024;
+/// Who falls further behind is told and reads the state again. The window then
+/// loses only the notices about a refused change and a finished transfer.
+pub(crate) const EVENT_BUS_CAPACITY: usize = 256;
 const _: () = assert!(
     std::mem::size_of::<CoreEvent>() <= 80,
     "box the large CoreEvent payload"

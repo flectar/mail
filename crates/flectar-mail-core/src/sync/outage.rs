@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 
+use super::engine::SyncCtx;
 use crate::db::Db;
 
 /// More than a busy machine takes for anything here.
@@ -105,11 +106,17 @@ impl Outage {
     /// Ten changes, each of which `change` tells the worker of, while the
     /// server is away for five seconds. The worker may try a few times, not
     /// once for each, and has to be back within five seconds of the server.
-    pub(crate) async fn passes(&self, db: &Db, mut change: impl FnMut()) {
+    /// Agents hear that no sync from before the outage counts.
+    pub(crate) async fn passes(&self, ctx: &SyncCtx, account_id: i64, mut change: impl FnMut()) {
+        let db = &ctx.db;
+        let counts_from = || ctx.sync_baseline.of(account_id);
+        let before = counts_from();
+        std::thread::sleep(Duration::from_millis(2));
         tokio::time::pause();
         // A try can take more than one connection.
         self.next_try(0, "the worker never tried").await;
         let a_try = self.settle(db).await;
+        until(|| counts_from() > before).await;
         let mut seen = a_try;
         for _ in 0..10 {
             tokio::time::advance(Duration::from_millis(500)).await;

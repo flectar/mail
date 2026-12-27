@@ -8,7 +8,7 @@ use flectar_mail_core::{
     config::Paths,
     error::CoreError,
     events::CoreEvent,
-    missing_files::FetchedFile,
+    missing_files::{FetchedFile, WhyMissing},
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
         AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, Archivable,
@@ -577,6 +577,8 @@ pub struct ComposeSource {
     pub html_body: Option<String>,
     /// The message's files, for a forward or an edited copy to carry along.
     pub attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    /// Its files that `html_body` shows. An edited copy carries those the composer can't.
+    pub pictures: Vec<flectar_mail_core::models::AttachmentMeta>,
     /// The reader shows messages it carries below what was written, which a
     /// reply, a forward and an edited copy take without them (#257).
     pub shows_messages: bool,
@@ -2574,15 +2576,16 @@ impl CoreMailSource {
     }
 
     /// Move a row's scheduled draft to `send_at`.
-    pub async fn reschedule_row(&self, row: &MailMessage, send_at: i64) -> Result<(), String> {
+    pub async fn reschedule_row(&self, row: &MailMessage, send_at: i64) -> Result<(), NotSent> {
         let send = self
             .scheduled_send_of(row)
-            .await?
-            .ok_or_else(|| "this message is not scheduled".to_owned())?;
+            .await
+            .map_err(NotSent::Failed)?
+            .ok_or_else(|| NotSent::Failed("this message is not scheduled".to_owned()))?;
         self.core
             .reschedule_send(send.action_id, send.draft_id, send_at)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(Into::into)
     }
 
     /// The storage services files go by link from.
@@ -2694,13 +2697,8 @@ impl CoreMailSource {
     pub async fn fetch_missing_files(
         &self,
         files: Vec<MissingFile>,
-    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, String>)> {
-        self.core
-            .fetch_missing_files(files)
-            .await
-            .into_iter()
-            .map(|(file, fetched)| (file, fetched.map_err(|error| error.to_string())))
-            .collect()
+    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, WhyMissing>)> {
+        self.core.fetch_missing_files(files).await
     }
 
     /// The account a reply or forward of `message` goes from, with its sender identities and
@@ -5028,11 +5026,19 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn queue_send(&self, args: QueueSendArgs) -> Result<QueueSendResult, String> {
-        self.core
-            .queue_send(args)
-            .await
-            .map_err(|error| error.to_string())
+    /// Send or schedule the saved draft `args` names; `as_opened` says that it is as its
+    /// server has it.
+    pub async fn queue_send(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+    ) -> Result<QueueSendResult, NotQueued> {
+        let draft_id = Some(args.draft_id);
+        let queued = self.core.queue_send_as_opened(args, as_opened).await;
+        queued.map_err(|error| NotQueued {
+            error: error.into(),
+            draft_id,
+        })
     }
 
     pub async fn message_by_header_id(
@@ -5079,7 +5085,7 @@ impl CoreMailSource {
         kept: Option<&str>,
     ) -> Result<i64, NotQueued> {
         let refused = |error| NotQueued {
-            error,
+            error: NotSent::Failed(error),
             draft_id: None,
         };
         let draft = compose_args(message, true).map_err(refused)?;
@@ -5117,47 +5123,43 @@ impl CoreMailSource {
     }
 
     /// Save the composer's message and send it at `send_at`; `remind_at`
-    /// reminds the user unless someone replies by then.
+    /// reminds the user unless someone replies by then. `as_opened` says that nothing
+    /// changed in a draft that its server has.
     pub async fn schedule_new_message(
         &self,
         message: ComposeMessage<'_>,
         send_at: i64,
         remind_at: Option<i64>,
         kept: Option<&str>,
+        as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
-        self.queue_send(QueueSendArgs {
+        let args = QueueSendArgs {
             draft_id,
             send_at: Some(send_at),
             remind_at,
-        })
-        .await
-        .map_err(|error| NotQueued {
-            error,
-            draft_id: Some(draft_id),
-        })
+        };
+        self.queue_send(args, as_opened).await
     }
 
     /// Save the message and queue it to leave once the user's undo delay
     /// has passed (`dispatch_at`), which is at once when it is off;
-    /// `remind_at` reminds the user unless someone replies by then.
+    /// `remind_at` reminds the user unless someone replies by then. `as_opened` is as for
+    /// [`Self::schedule_new_message`].
     pub async fn send_new_message(
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
         kept: Option<&str>,
+        as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
-        self.queue_send(QueueSendArgs {
+        let args = QueueSendArgs {
             draft_id,
             send_at: None,
             remind_at,
-        })
-        .await
-        .map_err(|error| NotQueued {
-            error,
-            draft_id: Some(draft_id),
-        })
+        };
+        self.queue_send(args, as_opened).await
     }
 
     /// Send a queued message without waiting for the rest of its delay.
@@ -5218,13 +5220,7 @@ impl CoreMailSource {
     }
 
     pub async fn wait_for_send(&self, action_id: i64) -> Result<(), NotSent> {
-        self.core
-            .wait_for_send(action_id)
-            .await
-            .map_err(|error| match error {
-                CoreError::SendUncertain(_) => NotSent::MayBeOut,
-                error => NotSent::Failed(error.to_string()),
-            })
+        self.core.wait_for_send(action_id).await.map_err(Into::into)
     }
 }
 
@@ -5236,7 +5232,28 @@ pub enum NotSent {
     Failed(String),
 }
 
+impl From<CoreError> for NotSent {
+    fn from(error: CoreError) -> Self {
+        match error {
+            CoreError::SendUncertain(_) => Self::MayBeOut,
+            error => Self::Failed(error.to_string()),
+        }
+    }
+}
+
 impl NotSent {
+    /// What the user reads when the message couldn't even be queued: what
+    /// `failed` makes of the error, or the question whether it was sent.
+    pub(crate) fn not_queued(
+        self,
+        failed: impl FnOnce(String) -> crate::UiMessage,
+    ) -> crate::UiMessage {
+        match self {
+            Self::MayBeOut => self.message(),
+            Self::Failed(error) => failed(error),
+        }
+    }
+
     /// What the user reads of it. The draft stays in both cases.
     pub(crate) fn message(self) -> crate::UiMessage {
         match self {
@@ -5259,7 +5276,7 @@ impl NotSent {
 /// saved to one by then.
 #[derive(Debug)]
 pub struct NotQueued {
-    pub error: String,
+    pub error: NotSent,
     pub draft_id: Option<i64>,
 }
 
@@ -6788,6 +6805,12 @@ fn compose_source(
         flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
     });
     let html_body = message.html_body.filter(|html| !html.trim().is_empty());
+    let pictures = message
+        .attachments
+        .iter()
+        .filter(|file| html_body.is_some() && file.in_body && !file.inside_message)
+        .cloned()
+        .collect();
     let attachments = files_to_carry(message.attachments, html_body.is_some());
     ComposeSource {
         message_id: message.id,
@@ -6811,6 +6834,7 @@ fn compose_source(
             .unwrap_or_default(),
         html_body,
         attachments,
+        pictures,
         shows_messages,
     }
 }

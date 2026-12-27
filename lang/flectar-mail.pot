@@ -234,6 +234,8 @@ msgstr ""
 
 #: ui/ai-summary.slint
 #: ui/components/account-status.slint
+#: ui/components/composer-actions.slint
+#: ui/components/email-composer.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-refusals.slint
 #: ui/translation.slint
@@ -3353,11 +3355,8 @@ msgid "No folder to copy this mail to."
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/composer-actions.slint
 msgid "Attaching the original's files…"
-msgstr ""
-
-#: ui/app.slint
-msgid "Could not attach the original's files: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3741,6 +3740,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/account-status.slint
+#: ui/components/composer-actions.slint
 msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
@@ -3879,10 +3879,6 @@ msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] ""
 msgstr[1] ""
-
-#: ui/app.slint
-msgid "Could not attach a forwarded message: {}"
-msgstr ""
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
@@ -4109,10 +4105,6 @@ msgstr ""
 
 #: ui/app.slint
 msgid "password protected"
-msgstr ""
-
-#: ui/app.slint
-msgid "Remove {} to send the message."
 msgstr ""
 
 #: ui/app.slint
@@ -6092,6 +6084,7 @@ msgid "Account settings"
 msgstr ""
 
 #: ui/components/account-status.slint
+#: ui/components/composer-actions.slint
 #: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr ""
@@ -6796,6 +6789,7 @@ msgid "DESCRIPTION"
 msgstr ""
 
 #: ui/components/calendar.slint
+#: ui/components/email-composer.slint
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] ""
@@ -7380,9 +7374,42 @@ msgid "Remove attachment"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "No longer available"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Not downloaded"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 #: ui/views/files-view.slint
 msgid "Remove link"
 msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Check the connection and try again."
+msgid_plural ""
+"{n} files couldn't be downloaded. Check the connection and try again."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-actions.slint
+msgid "One file couldn't be downloaded. Try again later."
+msgid_plural "{n} files couldn't be downloaded. Try again later."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-actions.slint
+msgid "One file is no longer available and can't be added."
+msgid_plural "{n} files are no longer available and can't be added."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-actions.slint
+msgid "One file was added."
+msgid_plural "{n} files were added."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "Shrink photos"
@@ -7723,27 +7750,6 @@ msgid "What is this email about?"
 msgstr ""
 
 #: ui/components/composer-find.slint
-msgid "One match replaced"
-msgid_plural "{n} matches replaced"
-msgstr[0] ""
-msgstr[1] ""
-
-#: ui/components/composer-find.slint
-msgid "No matches"
-msgstr ""
-
-#: ui/components/composer-find.slint
-msgid "Find and replace"
-msgstr ""
-
-#: ui/components/composer-find.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr ""
-
-#: ui/components/composer-find.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Previous match"
 msgstr ""
@@ -7756,6 +7762,27 @@ msgstr ""
 #: ui/components/composer-find.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Close find"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-find.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
 msgstr ""
 
 #: ui/components/composer-find.slint
@@ -7944,12 +7971,30 @@ msgid "Add the quoted text back"
 msgstr ""
 
 #: ui/components/email-composer.slint
+msgid "Send without it"
+msgid_plural "Send without them"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/email-composer.slint
+msgid "Send without this file?"
+msgid_plural "Send without these {n} files?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "Did you mean to attach a file?"
 msgstr ""
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to the message."
+msgid_plural "They couldn't be added to the message."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -16595,9 +16640,9 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
-"Translate messages in other languages with a service you choose. Nothing is "
-"sent until you translate a message, or ask for a language to be translated "
-"always."
+"Translate messages in other languages with a service you choose. None of "
+"your mail is sent until you translate a message, or ask for a language to be "
+"translated always."
 msgstr ""
 
 #: ui/translation.slint

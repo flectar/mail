@@ -1037,7 +1037,6 @@ export global I18n {
         if (key == "Text files") { return @tr("Text files"); }
         if (key == "No folder to copy this mail to.") { return @tr("No folder to copy this mail to."); }
         if (key == "Attaching the original's files…") { return @tr("Attaching the original's files…"); }
-        if (key == "Could not attach the original's files: {}") { return @tr("Could not attach the original's files: {}", argument); }
         if (key == "Some of the original's files are over the 25 MB limit for attachments.") { return @tr("Some of the original's files are over the 25 MB limit for attachments."); }
         if (key == "Could not copy mail: {}") { return @tr("Could not copy mail: {}", argument); }
         if (key == "Moving mail to the other account…") { return @tr("Moving mail to the other account…"); }
@@ -1157,7 +1156,6 @@ export global I18n {
         if (key == "Images") { return @tr("Images"); }
         if (key == "Could not add images: {}") { return @tr("Could not add images: {}", argument); }
         if (key == "Attaching {} messages…") { return @tr("Attaching the message…" | "Attaching {0} messages…" % round(argument.to-float()), argument); }
-        if (key == "Could not attach a forwarded message: {}") { return @tr("Could not attach a forwarded message: {}", argument); }
         if (key == "{} isn't a PNG, JPEG, GIF or WebP image.") { return @tr("{} isn't a PNG, JPEG, GIF or WebP image.", argument); }
         if (key == "Images and attachments can take up to 25 MB in all.") { return @tr("Images and attachments can take up to 25 MB in all."); }
         if (key == "At full size, the photos would take the message over 25 MB.") { return @tr("At full size, the photos would take the message over 25 MB."); }
@@ -1209,7 +1207,6 @@ export global I18n {
         if (key == "{} files shared by link") { return @tr("1 file shared by link" | "{0} files shared by link" % round(argument.to-float()), argument); }
         if (key == "available until {}") { return @tr("available until {}", argument); }
         if (key == "password protected") { return @tr("password protected"); }
-        if (key == "Remove {} to send the message.") { return @tr("Remove {} to send the message.", argument); }
         if (key == "Files over the 25 MB limit go as links.") { return @tr("Files over the 25 MB limit go as links."); }
         if (key == "Large files preference saved.") { return @tr("Large files preference saved."); }
         if (key == "Could not save the large files preference: {}") { return @tr("Could not save the large files preference: {}", argument); }
@@ -2018,6 +2015,7 @@ export component AppWindow inherits Window {
             root.select-contact(id);
         } else if exit == ContactExit.new {
             root.new-contact();
+            ContactNameForm.start();
         } else if exit == ContactExit.scope {
             root.select-contact-scope(scope);
         }

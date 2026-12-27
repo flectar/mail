@@ -317,6 +317,84 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// Settings names the language messages are translated into from the start, and
+/// also while the service can't be asked for its own.
+#[test]
+fn settings_names_the_chosen_language_without_the_service() {
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+        libretranslate_url: "http://localhost:9".into(),
+        target: "de".into(),
+        ..Default::default()
+    };
+    inbox
+        .runtime
+        .block_on(core.set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let german_shows = || {
+        let choices = ui.get_target_choices();
+        let chosen = usize::try_from(ui.get_target_index()).unwrap();
+        choices.row_count() == 2
+            && choices
+                .row_data(chosen)
+                .is_some_and(|name| name == "German")
+    };
+    assert_eq!(ui.get_target_choices().row_count(), 0);
+    crate::translation::core_ready(core);
+    until(&inbox, &events, german_shows);
+
+    ui.set_target_choices(ModelRc::default());
+    ui.invoke_refresh();
+    until(&inbox, &events, german_shows);
+}
+
+/// The languages of the server asked last stay when an earlier one, asked
+/// before its address was changed, fails after that.
+#[test]
+fn an_earlier_server_s_late_answer_leaves_the_languages_alone() {
+    use std::io::{Read, Write};
+
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let ask = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = flectar_mail_core::models::TranslationSettings {
+            service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+            libretranslate_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        inbox
+            .runtime
+            .block_on(core.set_translation_settings(settings))
+            .unwrap();
+        ui.invoke_refresh();
+        let (mut request, _) = listener.accept().unwrap();
+        assert!(request.read(&mut [0; 4096]).unwrap() > 0);
+        request
+    };
+    let earlier = ask();
+    let mut latest = ask();
+    let languages = r#"[{"code":"fr","name":"French"},{"code":"de","name":"German"}]"#;
+    write!(
+        latest,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{languages}",
+        languages.len()
+    )
+    .unwrap();
+    until(&inbox, &events, || ui.get_target_choices().row_count() == 3);
+
+    drop(earlier);
+    let late = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    late();
+    assert_eq!(ui.get_target_choices().row_count(), 3);
+}
+
 /// A translation belongs to its message. Every reader that has it open shows
 /// that it is under way and how it ended, also after another message, and
 /// Cancel in any of them ends it.
@@ -2995,6 +3073,7 @@ fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
 fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
     for _ in 0..2_000 {
         if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            assert!(crate::repeated_ends::compared());
             return;
         }
         inbox

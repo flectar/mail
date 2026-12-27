@@ -280,14 +280,17 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
 
 /// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
 /// of those below them for as long as `below` holds. Both are conditions on a
-/// folder `f`.
+/// folder `f`. Each step looks up the folders in one, by the index: with the
+/// statistics of a store that was empty at the launch, as after a first sync,
+/// SQLite read all folders for each.
 fn tree_sql(first: &str, below: &str) -> String {
     format!(
         "WITH RECURSIVE tree(id, account_id, role) AS (
            SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
            UNION
            SELECT f.id, f.account_id, f.role FROM tree
-           JOIN folders f ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           CROSS JOIN folders f INDEXED BY idx_folders_parent
+             ON f.account_id = tree.account_id AND f.parent_id = tree.id
            WHERE {below})
          SELECT id FROM tree"
     )
@@ -318,6 +321,43 @@ pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64
 /// The ids of every Trash and Spam, and of the folders inside them.
 pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
     ids_with_role(conn, &[roles::TRASH, roles::SPAM])
+}
+
+/// The ids of the folders with archived mail (see [`ARCHIVED`]).
+fn archived_ids(conn: &Connection) -> Result<Vec<i64>> {
+    // Few divide their Archive by date, and preparing the query for that takes
+    // longer than all the rest of a list's page.
+    let by_date: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM accounts
+                            WHERE json_extract(settings_json, '$.archivedByDate') = 1)",
+        )?
+        .query_row([], |row| row.get(0))?;
+    let mut stmt = if by_date {
+        conn.prepare_cached(&format!(
+            "SELECT id FROM folders WHERE id IN {ARCHIVED} ORDER BY id"
+        ))?
+    } else {
+        conn.prepare_cached("SELECT id FROM folders WHERE role = 'archive' ORDER BY id")?
+    };
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `sql` with the ids of the folders in Trash and Spam, and of those with
+/// archived mail, in place of the queries for them. A condition names such
+/// folders up to three times, and SQLite prepares the query each time, which
+/// took longer than reading the page of a list.
+pub(super) fn with_ids(conn: &Connection, mut sql: String) -> Result<String> {
+    let away = ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    if sql.contains(&away) {
+        sql = sql.replace(&away, &id_list(&trash_and_spam(conn)?));
+    }
+    if sql.contains(ARCHIVED) {
+        sql = sql.replace(ARCHIVED, &format!("({})", id_list(&archived_ids(conn)?)));
+    }
+    Ok(sql)
 }
 
 /// The account's folder for `role`, and the folders inside it, as
@@ -656,6 +696,20 @@ pub fn apply_chosen_roles(
             params![account_id, role, path],
         )?;
     }
+    note_roles(conn)
+}
+
+/// Notes when folders got the roles they have now, for the cleaning of Trash
+/// and Junk (see [`crate::cleanup`]). A reading of the folder list gives the
+/// server's suggestions back first and then the chosen roles again, so call
+/// this once a transaction has given all of them.
+pub fn note_roles(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE folders SET role_since = CASE noted_role WHEN '' THEN NULL ELSE ?1 END,
+                            noted_role = role
+         WHERE noted_role IS NOT role",
+    )?
+    .execute([now_ms()])?;
     Ok(())
 }
 
@@ -975,18 +1029,39 @@ fn unique_jmap_name(
     Ok(candidate)
 }
 
+/// Records what a folder's SELECT said; returns whether that changed.
 pub fn set_uid_state(
     conn: &Connection,
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
     highestmodseq: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4 WHERE id = ?1",
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
+         WHERE id = ?1
+           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
         params![id, uidvalidity, uidnext, highestmodseq],
+    )? != 0)
+}
+
+/// Whether UIDs that the server gave under `uid_validity` name mail of the
+/// folder. One that was never read has no UIDVALIDITY here yet and takes this
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
+pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
+        params![id, uid_validity],
     )?;
-    Ok(())
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
+        params![id, uid_validity],
+        |row| row.get(0),
+    )?)
 }
 
 /// Marks the folders of an IMAP account that the server no longer lists,
@@ -1260,14 +1335,15 @@ fn changes_server_only(
 }
 
 /// The folder's unread messages that are only on the server: the server's
-/// unread count `unseen` less those kept here, the folder's own and those
-/// also filed in it. Unknown until `history_complete`, as mail on its way
+/// unread count `unseen` less those kept here, the folder's own, those also
+/// filed in it and those read only here. Unknown until `history_complete`, as mail on its way
 /// here would count. While an action that changes counts is on its way to
 /// the server, the two sides disagree about it, so the last value stays:
 /// mail read here and there alike leaves the difference as it was.
 fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
-    // Two counts, each on an index of the folder's own mail: one over every
-    // unread message of the account would be read again for each folder.
+    // The first two are each on an index of the folder's own mail: one over
+    // every unread message of the account would be read again for each folder.
+    // CROSS JOIN has the last one begin with the few read only here.
     format!(
         "CASE WHEN NOT ({history_complete}) THEN NULL
               WHEN {} THEN server_only_unseen
@@ -1278,7 +1354,10 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
                 - (SELECT COUNT(*) FROM message_folders mf
                    JOIN messages m ON m.id = mf.message_id
                    WHERE mf.folder_id = folders.id AND m.folder_id <> folders.id
-                     AND m.is_read = 0 AND m.is_draft = 0)) END",
+                     AND m.is_read = 0 AND m.is_draft = 0)
+                - (SELECT COUNT(*) FROM read_only_here r
+                   CROSS JOIN messages m ON m.id = r.message_id
+                   WHERE m.folder_id = folders.id AND m.is_read = 1 AND m.is_draft = 0)) END",
         super::actions::counts_settling_sql("folders.account_id")
     )
 }
@@ -1338,6 +1417,70 @@ pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    /// A folder takes a UIDVALIDITY only while it has none, as one that was
+    /// never read or that the server didn't have for a while.
+    #[test]
+    fn a_folder_without_a_uidvalidity_takes_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects')",
+            [],
+        )
+        .unwrap();
+        let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
+
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), None);
+        assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), Some(7));
+        assert_eq!(get(&conn, 1).unwrap().unwrap().uidvalidity, None);
+
+        mark_missing_on_server(&conn, 1, &HashSet::from(["INBOX".to_owned()])).unwrap();
+        assert!(takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert_eq!(stored(), Some(8));
+        assert!(!takes_uids_of(&conn, 3, Some(8)).unwrap());
+    }
+
+    #[test]
+    fn folders_are_walked_by_their_parent_after_a_first_sync() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |count: i64| {
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO folders (account_id, path, parent_id, delimiter)
+                 SELECT 1, ?1 || '/' || i, (SELECT MIN(id) FROM folders), '/' FROM n",
+                [count],
+            )
+            .unwrap();
+        };
+        // The folders come first, and the statistics with them.
+        add(8);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        add(200);
+        for sql in [own_sql(), ids_with_role_sql(&[roles::TRASH, roles::SPAM])] {
+            let sql = sql.trim_start_matches('(').trim_end_matches(')').to_owned();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let step = plan
+                .iter()
+                .position(|step| step == "RECURSIVE STEP")
+                .unwrap();
+            assert_eq!(
+                plan[step + 2],
+                "SEARCH f USING INDEX idx_folders_parent (account_id=? AND parent_id=?)",
+                "{plan:?}"
+            );
+        }
+    }
 
     #[test]
     fn folder_listing_exposes_only_the_active_transport_projection() {
