@@ -15,7 +15,7 @@ pub use crate::target_pixel_buffer::{
 pub use i_slint_core::partial_renderer::RepaintBufferType;
 
 use crate::{
-    DirtyRegionAlignment, PhysicalRect, TargetPixelSlice, region_line_ranges,
+    DirtyRegionAlignment, PhysicalRect, ShownPicture, TargetPixelSlice, region_line_ranges,
     render_window_frame_by_line,
 };
 use alloc::rc::{Rc, Weak};
@@ -332,7 +332,31 @@ impl SoftwareRenderer {
     /// Returns the physical dirty region for this frame, excluding the extra_draw_region,
     /// in the window frame of reference. It is affected by the screen rotation.
     pub fn render(&self, buffer: &mut [impl TargetPixel], pixel_stride: usize) -> PhysicalRegion {
-        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride })
+        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride, shown: None })
+    }
+
+    /// Render the window to a buffer that holds an older picture than `shown`, the last one
+    /// drawn, which another buffer has.
+    ///
+    /// `changed` says where the two differ, each as x, y, width and height in pixels. What this
+    /// frame doesn't draw anyway is copied from `shown`, so it costs less than drawing it again
+    /// with [`RepaintBufferType::SwappedBuffers`], and it isn't in the region returned, which is
+    /// what this frame changes on screen. The buffer has all of the picture then, also when the
+    /// region is empty. Set [`RepaintBufferType::ReusedBuffer`] before.
+    #[doc(hidden)]
+    pub fn render_after<P: TargetPixel>(
+        &self,
+        (shown, shown_stride): (&[P], usize),
+        changed: &[[usize; 4]],
+        buffer: &mut [P],
+        pixel_stride: usize,
+    ) -> PhysicalRegion {
+        let shown = ShownPicture { data: shown, pixel_stride: shown_stride, changed };
+        self.render_buffer_impl(&mut TargetPixelSlice {
+            data: buffer,
+            pixel_stride,
+            shown: Some(shown),
+        })
     }
 
     /// Render the window to the given frame buffer.

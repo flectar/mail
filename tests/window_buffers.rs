@@ -199,6 +199,149 @@ fn frames_in_either_buffer_show_the_same() {
     assert!(ages[1] > 200 && ages[2] > 200, "both kinds came: {ages:?}");
 }
 
+/// One of a window's pictures. Its rows are longer than the window, by another
+/// length in each.
+struct Picture {
+    pixels: Vec<Rgb8Pixel>,
+    stride: usize,
+    /// What changed on screen since it was drawn, each as x, y, width and height.
+    lacks: Vec<[usize; 4]>,
+}
+
+impl Picture {
+    fn rows(&self) -> Vec<Rgb8Pixel> {
+        let rows = self.pixels.chunks(self.stride);
+        rows.flat_map(|row| &row[..WIDTH as usize])
+            .copied()
+            .collect()
+    }
+}
+
+/// With two pictures it is a window on Wayland whose compositor keeps the one
+/// it shows, and with three one on a Mac.
+#[test]
+fn a_frame_takes_over_what_its_buffer_lacks() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    // The first goes into the pictures, the second into one buffer, and the
+    // third is drawn whole each time.
+    let uis = [(); 3].map(|()| Moving::new().unwrap());
+    for ui in &uis {
+        ui.show().unwrap();
+    }
+    let windows = WINDOWS.take();
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let (mut larger, mut unchanged) = (0, 0);
+
+    for (scale_factor, count) in [1.0, 1.25, 2.0]
+        .into_iter()
+        .flat_map(|scale_factor| [(scale_factor, 2), (scale_factor, 3)])
+    {
+        for window in &windows {
+            window
+                .window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
+        }
+        let draw = |window: &MinimalSoftwareWindow, kind, pixels: &mut [Rgb8Pixel]| {
+            let mut drawn = Vec::new();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.set_repaint_buffer_type(kind);
+                drawn = rectangles(renderer.render(pixels, WIDTH as usize));
+            });
+            drawn
+        };
+        let all = (WIDTH * HEIGHT) as usize;
+        let mut one = vec![BLACK; all];
+        draw(&windows[1], RepaintBufferType::NewBuffer, &mut one);
+        draw(&windows[1], RepaintBufferType::ReusedBuffer, &mut one);
+        let mut first = vec![BLACK; all];
+        draw(&windows[0], RepaintBufferType::NewBuffer, &mut first);
+        draw(&windows[0], RepaintBufferType::ReusedBuffer, &mut first);
+        let mut shown = Picture {
+            pixels: first,
+            stride: WIDTH as usize,
+            lacks: Vec::new(),
+        };
+        let mut others: Vec<Picture> = (1..count)
+            .map(|number| {
+                let stride = WIDTH as usize + 7 * number;
+                Picture {
+                    pixels: vec![BLACK; stride * HEIGHT as usize],
+                    stride,
+                    lacks: vec![[0, 0, WIDTH as usize, HEIGHT as usize]],
+                }
+            })
+            .collect();
+
+        for frame in 0..600 {
+            let change = numbers.below(6);
+            let value = numbers.below(97) as f32;
+            let visible = numbers.below(2) == 0;
+            for ui in &uis {
+                match change {
+                    0 => ui.set_across(value),
+                    1 => ui.set_down(value),
+                    2 => ui.set_tint(Color::from_rgb_u8(value as u8 * 2, 90, 10)),
+                    3 => ui.set_shown(visible),
+                    4 => {
+                        ui.set_across(value / 2.0);
+                        ui.set_down(value);
+                    }
+                    // A frame in which nothing changes.
+                    _ => {}
+                }
+            }
+            let mut next = others.remove(numbers.below(others.len() as u64) as usize);
+            let mut changed = Vec::new();
+            windows[0].request_redraw();
+            windows[0].draw_if_needed(|renderer| {
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+                changed = rectangles(renderer.render_after(
+                    (&shown.pixels, shown.stride),
+                    &next.lacks,
+                    &mut next.pixels,
+                    next.stride,
+                ));
+            });
+
+            let own = draw(&windows[1], RepaintBufferType::ReusedBuffer, &mut one);
+            assert_eq!(changed, own, "only what this frame changes is presented");
+            let mut expected = vec![BLACK; all];
+            draw(&windows[2], RepaintBufferType::NewBuffer, &mut expected);
+            assert!(
+                next.rows() == expected,
+                "frame {frame} at a scale of {scale_factor}, one of {count}"
+            );
+
+            let area = |parts: &[[usize; 4]]| parts.iter().map(|[_, _, w, h]| w * h).sum::<usize>();
+            larger += usize::from(area(&next.lacks) > area(&changed));
+            next.lacks.clear();
+            if changed.is_empty() {
+                unchanged += 1;
+                others.push(next);
+            } else {
+                for other in others.iter_mut().chain([&mut shown]) {
+                    other.lacks.extend_from_slice(&changed);
+                }
+                others.push(std::mem::replace(&mut shown, next));
+            }
+        }
+    }
+    assert!(
+        larger > 500 && unchanged > 500,
+        "all of it came: {larger} {unchanged}"
+    );
+}
+
+fn rectangles(region: slint::platform::software_renderer::PhysicalRegion) -> Vec<[usize; 4]> {
+    let parts = region.iter();
+    parts
+        .map(|(at, size)| [at.x, at.y, size.width as i32, size.height as i32])
+        .map(|part| part.map(|value| value as usize))
+        .collect()
+}
+
 /// A window on X11, with one buffer.
 struct Shown {
     screen: Vec<Rgb8Pixel>,

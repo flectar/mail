@@ -43,6 +43,11 @@ pub(crate) trait BufferInterface {
     fn height(&self) -> NonZeroU32;
     fn pixels(&self) -> &[u32];
     fn pixels_mut(&mut self) -> &mut [u32];
+    /// The pixels, and those of the last frame if they are in another buffer and this one holds
+    /// the frame before it.
+    fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
+        (self.pixels_mut(), None)
+    }
     fn age(&self) -> u8;
     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError>;
     fn present(self) -> Result<(), SoftBufferError>;

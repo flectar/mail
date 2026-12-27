@@ -17,10 +17,10 @@ index 0f3d11d..61ba8e6 100644
          // one, no window list shows its picture, and the next frame is drawn before the window is
          // shown.
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index f8f2693..37f5de0 100644
+index ef233aa..feb93e6 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
-@@ -295,6 +295,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -297,6 +297,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
  
          let age = target_buffer.age();
          let kept = self.kept.borrow();
@@ -28,7 +28,7 @@ index f8f2693..37f5de0 100644
          let draws_all = kept.draws_all(age);
          if draws_all {
              let all = logical_size_from_api(size.to_logical(window.scale_factor()));
-@@ -346,7 +347,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -359,7 +360,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
          let everything = region.iter().any(|(pos, size)| {
              (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
          });
@@ -40,17 +40,17 @@ index f8f2693..37f5de0 100644
              vec![softbuffer::Rect { x: 0, y: 0, width, height }]
          } else {
              region
-@@ -361,7 +365,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -374,7 +378,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                  })
                  .collect::<Vec<_>>()
          };
 -        if !damage.is_empty() {
 +        // Presenting nothing of a frame nobody sees still keeps the buffer for the next one.
 +        if unseen || !damage.is_empty() {
-             winit_window.pre_present_notify();
-             target_buffer
-                 .present_with_damage(&damage)
-@@ -415,6 +420,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+             *self.changed.borrow_mut() = region
+                 .iter()
+                 .map(|(pos, size)| [pos.x, pos.y, size.width as i32, size.height as i32])
+@@ -433,6 +438,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
          self.surface.borrow().is_some()
      }
  

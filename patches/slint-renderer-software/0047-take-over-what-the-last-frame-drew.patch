@@ -1,0 +1,134 @@
+diff --git a/crates/i-slint-renderer-software/api.rs b/crates/i-slint-renderer-software/api.rs
+index ed310d319..eedf674e9 100644
+--- a/crates/i-slint-renderer-software/api.rs
++++ b/crates/i-slint-renderer-software/api.rs
+@@ -15,7 +15,7 @@ pub use crate::target_pixel_buffer::{
+ pub use i_slint_core::partial_renderer::RepaintBufferType;
+ 
+ use crate::{
+-    DirtyRegionAlignment, PhysicalRect, TargetPixelSlice, region_line_ranges,
++    DirtyRegionAlignment, PhysicalRect, ShownPicture, TargetPixelSlice, region_line_ranges,
+     render_window_frame_by_line,
+ };
+ use alloc::rc::{Rc, Weak};
+@@ -332,7 +332,31 @@ impl SoftwareRenderer {
+     /// Returns the physical dirty region for this frame, excluding the extra_draw_region,
+     /// in the window frame of reference. It is affected by the screen rotation.
+     pub fn render(&self, buffer: &mut [impl TargetPixel], pixel_stride: usize) -> PhysicalRegion {
+-        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride })
++        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride, shown: None })
++    }
++
++    /// Render the window to a buffer that holds an older picture than `shown`, the last one
++    /// drawn, which another buffer has.
++    ///
++    /// `changed` says where the two differ, each as x, y, width and height in pixels. What this
++    /// frame doesn't draw anyway is copied from `shown`, so it costs less than drawing it again
++    /// with [`RepaintBufferType::SwappedBuffers`], and it isn't in the region returned, which is
++    /// what this frame changes on screen. The buffer has all of the picture then, also when the
++    /// region is empty. Set [`RepaintBufferType::ReusedBuffer`] before.
++    #[doc(hidden)]
++    pub fn render_after<P: TargetPixel>(
++        &self,
++        (shown, shown_stride): (&[P], usize),
++        changed: &[[usize; 4]],
++        buffer: &mut [P],
++        pixel_stride: usize,
++    ) -> PhysicalRegion {
++        let shown = ShownPicture { data: shown, pixel_stride: shown_stride, changed };
++        self.render_buffer_impl(&mut TargetPixelSlice {
++            data: buffer,
++            pixel_stride,
++            shown: Some(shown),
++        })
+     }
+ 
+     /// Render the window to the given frame buffer.
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index b918b6dcb..8cd6e584e 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -523,6 +523,15 @@ use target_pixel_buffer::TexturePixelFormat;
+ struct TargetPixelSlice<'a, T> {
+     data: &'a mut [T],
+     pixel_stride: usize,
++    /// The picture on screen, where `data` holds an older one.
++    shown: Option<ShownPicture<'a, T>>,
++}
++
++struct ShownPicture<'a, T> {
++    data: &'a [T],
++    pixel_stride: usize,
++    /// Where the older picture differs, each as x, y, width and height.
++    changed: &'a [[usize; 4]],
+ }
+ 
+ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelSlice<'a, T> {
+@@ -540,6 +549,35 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
+     fn may_draw(&self) -> bool {
+         false
+     }
++
++    fn catch_up(&mut self, region: &PhysicalRegion) {
++        let Some(shown) = self.shown.take() else { return };
++        let mut drawn = Vec::new();
++        for &[x, y, width, height] in shown.changed {
++            let (right, bottom) = (x + width, y + height);
++            let mut line = y;
++            while line < bottom {
++                let end = region_line_ranges(region, line as i16, &mut drawn)
++                    .map_or(bottom, |end| bottom.min(end as usize));
++                for line in line..end {
++                    let to = &mut self.data[line * self.pixel_stride..][..right];
++                    let from = &shown.data[line * shown.pixel_stride..][..right];
++                    let mut start = x;
++                    for range in &drawn {
++                        let next = right.min(range.start as usize);
++                        if start < next {
++                            to[start..next].copy_from_slice(&from[start..next]);
++                        }
++                        start = start.max(range.end as usize);
++                    }
++                    if start < right {
++                        to[start..].copy_from_slice(&from[start..]);
++                    }
++                }
++                line = end;
++            }
++        }
++    }
+ }
+ 
+ impl SoftwareRenderer {
+@@ -622,6 +660,7 @@ impl SoftwareRenderer {
+                     size,
+                 );
+ 
++                renderer.actual_renderer.processor.buffer.catch_up(&dirty_region);
+                 renderer.actual_renderer.processor.dirty_region = dirty_region.clone();
+                 if !renderer
+                     .actual_renderer
+@@ -4302,7 +4341,8 @@ fn render_region_keeping(
+ ) -> Vec<PremultipliedRgbaColor> {
+     let pixel_count = screen_size.width as usize * screen_size.height as usize;
+     let mut data = alloc::vec![PremultipliedRgbaColor::default(); pixel_count];
+-    let mut buffer = TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize };
++    let mut buffer =
++        TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize, shown: None };
+     let mut rectangles = [euclid::Box2D::default(); PHYSICAL_REGION_MAX_SIZE];
+     for (r, dst) in region.iter().zip(rectangles.iter_mut()) {
+         *dst = r.to_box2d();
+diff --git a/crates/i-slint-renderer-software/target_pixel_buffer.rs b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+index 1e6fcc4d7..1794ab432 100644
+--- a/crates/i-slint-renderer-software/target_pixel_buffer.rs
++++ b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+@@ -262,4 +262,9 @@ pub trait TargetPixelBuffer {
+     fn may_draw(&self) -> bool {
+         true
+     }
++
++    /// Called before `region` is drawn. A buffer that holds an older picture than the one on
++    /// screen now takes over what changed since and isn't in `region`.
++    #[doc(hidden)]
++    fn catch_up(&mut self, _region: &PhysicalRegion) {}
+ }

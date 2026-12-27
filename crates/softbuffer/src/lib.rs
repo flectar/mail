@@ -261,6 +261,14 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Buffer<'_, D, W> {
         self.buffer_impl.age()
     }
 
+    /// The pixels to draw into, and for reading those of the last frame presented, where another
+    /// buffer has them and this one holds the frame before it, so that its [`Self::age`] is `2`.
+    ///
+    /// Copying from them what the last frame changed is faster than drawing it again.
+    pub fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
+        self.buffer_impl.pixels_and_last_frame()
+    }
+
     /// Presents buffer to the window.
     ///
     /// # Platform dependent behavior
