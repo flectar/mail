@@ -27,6 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 pub(crate) use collections::FollowUp;
 use collections::Names;
+pub(crate) use collections::take_on_new_settings;
 use flectar_mail_sync_client::{
     Billing, BillingStatus, Claim, Clock, Entry, Error as SyncError, Event, Http, Invitation,
     JoinAttempt, Joining, Plan, Secrets, SyncClient,
