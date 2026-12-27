@@ -6,6 +6,7 @@ pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
+    calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
     events::CoreEvent,
@@ -5067,8 +5068,55 @@ impl CoreMailSource {
 
     /// Check the calendars with their servers now, and return once each check
     /// has finished or the time for them is up.
-    pub async fn sync_calendars_now(&self) {
-        let _ = tokio::time::timeout(REFRESH_LIMIT, self.core.sync_calendars_now()).await;
+    pub async fn refresh_calendars(&self) {
+        // A check that takes longer goes on without anyone waiting for it.
+        if let Ok(Err(error)) =
+            tokio::time::timeout(REFRESH_LIMIT, self.core.refresh_calendars()).await
+        {
+            tracing::warn!(%error, "refreshing the calendars failed");
+        }
+    }
+
+    /// The calendars published on the web that this device subscribed to.
+    pub async fn calendar_subscriptions(&self) -> Result<Vec<CalendarSubscription>, String> {
+        self.core
+            .calendar_subscriptions()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Subscribe to the calendar published at `address`. An error reads as a
+    /// connection's `last_error` does.
+    pub async fn subscribe_to_calendar(
+        &self,
+        address: String,
+        login: Option<Login>,
+        name: String,
+        from_link: bool,
+    ) -> Result<(), String> {
+        self.core
+            .subscribe_to_calendar(&address, login, name, from_link)
+            .await
+            .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
+    }
+
+    /// Read a subscription's file with another `login`, and keep that.
+    pub async fn sign_in_to_subscription(&self, id: i64, login: Login) -> Result<(), String> {
+        self.core
+            .sign_in_to_subscription(id, login)
+            .await
+            .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
+    }
+
+    pub async fn set_subscription_reminders(
+        &self,
+        connection_id: i64,
+        on: bool,
+    ) -> Result<(), String> {
+        self.core
+            .set_subscription_reminders(connection_id, on)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub async fn load_calendar_connections(&self) -> Result<Vec<CalendarConnection>, String> {
