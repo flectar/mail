@@ -10,7 +10,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -244,6 +244,26 @@ fn folders_are_dragged_to_the_favorites_with_the_mouse_alone() {
     assert_eq!(dropped(), []);
     sidebar.drag("Projects", "Travel", 0.2);
     assert_eq!(dropped(), [(3, 2, false)]);
+
+    // A row that goes during its drag leaves Escape to the mail view, after
+    // the one that ends the drag.
+    let rows = sidebar.ui.get_rows();
+    let rows = rows
+        .as_any()
+        .downcast_ref::<VecModel<SidebarRow>>()
+        .unwrap();
+    sidebar.carry("Recipes", to);
+    let recipes = rows.remove(4);
+    sidebar.draw();
+    escape();
+    assert_eq!(cancelled.get(), 2);
+    window.dispatch_event(WindowEvent::PointerExited);
+    sidebar.let_go(to);
+    escape();
+    assert_eq!(cancelled.get(), 2);
+    assert_eq!(dropped(), []);
+    rows.insert(4, recipes);
+    sidebar.draw();
 
     // A finger that moves takes no folder along.
     let from = sidebar.point("Projects", 0.5);

@@ -348,6 +348,8 @@ export component MailView inherits FocusScope {
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
         if event.text == Key.Escape && MailDragApi.dragging {
             MailDragApi.cancel-drag();
+            // A row that has gone meanwhile can't say that its drag is over.
+            MailDragApi.dragging = false;
             return accept;
         }
         if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
