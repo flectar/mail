@@ -317,6 +317,7 @@ fn open_row(
         if native.is_minimized() {
             native.set_minimized(false);
         }
+        crate::window_controller::window_opened();
         if open.window.show().is_err() {
             return false;
         }
@@ -389,6 +390,7 @@ fn open_row(
     // The row shows while the conversation loads, as in the main window.
     render(windows, &reader);
     crate::window_places::restore(crate::window_places::Kind::Reader, &reader.window);
+    crate::window_controller::window_opened();
     if let Err(error) = reader.window.show() {
         close(id);
         app.set_render_status(UiMessage::detail(
@@ -398,7 +400,9 @@ fn open_row(
         return false;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
-    if activation_token.is_some() {
+    // On a Mac no token comes along, and a window that a notification opens
+    // could stay behind the app in front.
+    if cfg!(target_os = "macos") || activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
     }
     let opened = reader.row.borrow().thread_id;
