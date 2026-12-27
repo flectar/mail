@@ -1721,6 +1721,43 @@ fn the_page_has_the_keyboard_as_a_message_closes() {
     app.app.hide().unwrap();
 }
 
+/// Tab stays in a message that lies over the page (#1848), and leaves the bar
+/// of one that is minimized.
+#[test]
+fn tab_goes_round_in_a_message() {
+    let app = App::new();
+    app.compose();
+    let in_message = |item: &ItemRc| {
+        // The window's rail and sidebar are left of the message.
+        let area = item.geometry();
+        item.map_to_window(area.center()).x > 250.0
+    };
+    for key in [Key::Tab, Key::Backtab] {
+        let first = app.focused().unwrap();
+        let mut stops = 0;
+        loop {
+            app.step(key);
+            stops += 1;
+            let item = app.focused().unwrap();
+            assert!(in_message(&item), "it went to {:?}", app.focused_label());
+            assert!(stops < 60, "{key:?} doesn't come round");
+            if item == first {
+                break;
+            }
+        }
+        assert!(stops > 8, "{stops}");
+    }
+    app.app.global::<ComposerUi>().set_minimized(true);
+    app.settle();
+    let mut left = false;
+    for _ in 0..60 {
+        app.step(Key::Tab);
+        left |= app.focused().is_some_and(|item| !in_message(&item));
+    }
+    assert!(left, "the app belongs to the person again");
+    app.app.hide().unwrap();
+}
+
 /// Escape closes the email templates whichever of their buttons was used
 /// (#1609).
 #[test]
