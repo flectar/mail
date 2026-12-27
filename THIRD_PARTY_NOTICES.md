@@ -308,6 +308,24 @@ The Rust interface is [pdfium-render](https://github.com/ajrcarey/pdfium-render)
 [seccompiler](https://github.com/rust-vmm/seccompiler), under their Apache-2.0
 options. Rust package versions and source checksums are recorded in `Cargo.lock`.
 
+## AppImage runtime
+
+An AppImage begins with a small program that mounts the package and starts the
+app. Ours is the
+[AppImage type 2 runtime](https://github.com/AppImage/type2-runtime) with the
+changes in [`packaging/appimage-runtime`](packaging/appimage-runtime), linked
+with [squashfuse](https://github.com/vasi/squashfuse),
+[libfuse](https://github.com/libfuse/libfuse),
+[Zstandard](https://github.com/facebook/zstd) under its BSD option,
+[zlib](https://zlib.net/), [mimalloc](https://github.com/microsoft/mimalloc) and
+[musl](https://musl.libc.org/). libfuse is used under the LGPL-2.1, whose text
+is in [`LICENSES/LGPL-2.1-only.txt`](LICENSES/LGPL-2.1-only.txt). The licenses of
+the others are in
+[`LICENSES/AppImage-runtime.txt`](LICENSES/AppImage-runtime.txt).
+[`scripts/build-appimage-runtime.sh`](scripts/build-appimage-runtime.sh) fetches
+the pinned sources and links the program, so it can also be built with another
+version of libfuse.
+
 ## DirectX Shader Compiler
 
 Windows packages include `dxcompiler.dll` from the
