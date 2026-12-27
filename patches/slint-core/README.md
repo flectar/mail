@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-nine patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -503,6 +503,13 @@ component, in place of an address. On 32-bit processors, where that doesn't fit,
 the bindings are created at once as before. It goes together with
 `patches/slint-compiler/0053-bindings-when-first-read.patch`.
 
+`0053-no-animation-to-the-same-value.patch` is
+[Slint #14823](https://github.com/slint-ui/slint/pull/14823), merged upstream
+after 1.19 was branched off, without its test case. The first time something an
+animated value depends on changed, it was animated even if it stayed the same.
+So a window that opened, or a reply in it, drew the same picture again for as
+long as its longest animation takes.
+
 `0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
 breaks in the middle of what is pasted in a password field, as
 [HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
@@ -541,11 +548,12 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch, and that of
-`0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
-0041, 0043, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory and time, and
-don't have to outlive the others. 0049 only saves time too, but the application
-calls its function at its start. 0042 only saves memory, but
+eighteenth and the twenty-second patch, and those of
+`0045-visit-items-without-cloning.patch` and
+`0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory and
+time, and don't have to outlive the others. 0049 only saves time too, but the
+application calls its function at its start. 0042 only saves memory, but
 `src/packed_tiles.rs` calls it. When a Slint release counts clicks by when they
 were made, keeps flings with reduced motion, scrolls a `Flickable` for a drag
 near its edge, reports a reliable layer texture limit, places the Android text
