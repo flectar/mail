@@ -123,7 +123,7 @@ word as well. They join, so it tears them apart.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-one patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -513,6 +513,14 @@ text library took the one above or below.
 between two such words still gets its share. The text library of Slint 1.20 does
 this itself ([parley #1001](https://github.com/linebender/parley/pull/1001)).
 
+`0065-a-mixed-line-cut-where-its-text-ends.patch` shortens a line with letters in
+both directions after the letters that fit, in the order of the text, and closes
+the gap that this leaves, as
+[Pango](https://gitlab.gnome.org/GNOME/pango/-/blob/main/pango/ellipsize.c) and
+[Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/StaticLayout.java)
+do. Slint cuts at the edge of the box, which in an Arabic line can be the start
+of an English name.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -550,9 +558,9 @@ times of patch 0032 can go before that, once a release has slint#15678 and its
 winit backend passes the time, which master doesn't yet, and GTK's measure and
 glide with slint#15680, though KDE's glide isn't in either), shows an interface
 from right to left, keeps the values of a translated text apart from its words,
-puts the paragraphs of a long text on their own side and moves the cursor to the
-side of its arrow key in text from right to left, remove the vendored crate,
-this directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+puts the paragraphs of a long text on their own side, moves the cursor to the
+side of its arrow key in text from right to left and cuts a line with both
+directions where its text ends, remove the vendored crate, this directory, the
+three manifest patches, the root workspace exclusion, the `.gitattributes`
+entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
+Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
