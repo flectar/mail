@@ -424,6 +424,23 @@ fn continue_editing_takes_the_place_of_star_on_a_phone() {
     assert!(!names().any(|name| name == CONTINUE || name == "Reply"));
 }
 
+/// At the usual width of an Android phone there is no room for Archive and
+/// Delete, but for Star beside Continue editing.
+#[test]
+fn star_stays_beside_continue_editing_on_a_narrow_phone() {
+    let h = Harness::new((360, 800), 1.0, 0);
+    let names = || h.buttons(&TOOLBAR).into_iter().map(|(name, ..)| name);
+    let rest = ["Reply", "Star message", "Manage labels", MORE];
+    assert!(names().eq(rest));
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    h.settle();
+    let shown = names().collect::<Vec<_>>();
+    assert!(
+        shown.iter().copied().eq([CONTINUE].into_iter().chain(rest)),
+        "{shown:?}"
+    );
+}
+
 /// The More menu has it beside Reply, whatever the toolbar has room for.
 #[test]
 fn the_menu_offers_continue_editing() {

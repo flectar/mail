@@ -1551,7 +1551,7 @@ opens like one you sent. The card of a draft in a conversation says
 **Draft**. **Continue editing** beside Reply in the toolbar, in the message's
 menu and in the Message menu on a Mac goes on with the reply to the message
 you're reading, or else with the newest draft of the conversation. On a phone it
-has the place of the star, which is in the menu then.
+has the place of the star where both don't fit, and the star is in the menu then.
 
 **Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
 opens. A draft you keep in another folder stays there until you save it. **Move
