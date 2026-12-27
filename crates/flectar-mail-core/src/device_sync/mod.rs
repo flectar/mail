@@ -1372,7 +1372,7 @@ impl Core {
                         .mirror
                         .iter()
                         .filter(|(id, _)| {
-                            !hashes.contains_key(*id) && !run.outbox.contains_key(*id)
+                            !store::taken_on(&hashes, id) && !run.outbox.contains_key(*id)
                         })
                         .filter_map(|(id, mirrored)| Some((*id, mirrored.content.entry()?.clone())))
                         .collect();
