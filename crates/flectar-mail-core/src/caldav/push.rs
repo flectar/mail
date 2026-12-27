@@ -534,7 +534,8 @@ pub(crate) async fn put_color(t: &dyn Transport, url: &str, color: &str) -> Resu
         // One without an answer for the property doesn't say that it has it.
         207 => Err(super::err("PROPPATCH: no answer for the color")),
         200..300 => Ok(true),
-        403 | 405 | 501 => {
+        // A server says 409 of a value it doesn't take (RFC 4918 §9.2.1).
+        403 | 405 | 409 | 501 => {
             tracing::warn!(status, "the CalDAV server refused the color of a calendar");
             Ok(false)
         }
@@ -1299,9 +1300,10 @@ mod tests {
             of_property("403 Forbidden"),
             answer(403, ""),
             answer(405, ""),
+            answer(409, ""),
             answer(501, ""),
         ]);
-        for took in [true, true, false, false, false, false] {
+        for took in [true, true, false, false, false, false, false] {
             assert_eq!(put_color(&t, url, "#3b87e0").await.unwrap(), took);
         }
         let (method, to, body) = t.seen.lock().unwrap()[0].clone();
