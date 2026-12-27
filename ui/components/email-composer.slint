@@ -235,6 +235,8 @@ export component EmailComposer inherits Rectangle {
     // The language chosen, the body, and the selection's offsets.
     callback translate-requested(int, string, int, int);
     callback body-edited(string, int, int, string);
+    // While `body-edited` tells of a paste.
+    out property <bool> pasting;
     callback selection-changed(string, int, int);
     callback history-requested(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
@@ -351,7 +353,7 @@ export component EmailComposer inherits Rectangle {
         if (root.paste-requested(root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
         } else {
-            body-input.paste();
+            root.paste-text();
         }
     }
 
@@ -385,6 +387,12 @@ export component EmailComposer inherits Rectangle {
         } else {
             body-input.copy();
         }
+    }
+
+    function paste-text() {
+        root.pasting = true;
+        body-input.paste();
+        root.pasting = false;
     }
 
     function apply-format(kind: string) {
@@ -1262,7 +1270,7 @@ export component EmailComposer inherits Rectangle {
                         if (((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "v")
                             || (event.modifiers.shift && event.text == Key.Insert)) {
                             if (event.modifiers.shift && event.text != Key.Insert) {
-                                self.paste();
+                                root.paste-text();
                             } else {
                                 root.paste-formatted();
                             }
@@ -1455,7 +1463,7 @@ export component EmailComposer inherits Rectangle {
                             } else if id == "paste" {
                                 root.paste-formatted();
                             } else if id == "paste-plain" {
-                                body-input.paste();
+                                root.paste-text();
                             } else if id == "select-all" {
                                 body-input.select-all();
                             } else {

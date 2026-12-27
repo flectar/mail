@@ -21,6 +21,8 @@ export global CalendarDescription {
     in-out property <float> viewport-height: 180;
     in-out property <float> scroll-y;
     in-out property <string> preedit;
+    // The key pressed last pastes.
+    in-out property <bool> pasting;
     in property <bool> bold;
     in property <bool> italic;
     in property <bool> underline;
@@ -214,7 +216,13 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                         scroll.content-y = min(0px,scroll.visible-height - (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px);
                     }
                 }
+                key-released(event) => {
+                    CalendarDescription.pasting = false;
+                    reject
+                }
                 key-pressed(event) => {
+                    CalendarDescription.pasting = (event.modifiers.control && !event.modifiers.alt)
+                        || event.modifiers.meta || event.text == Key.Insert;
                     if self.preedit-text != "" { return reject; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }

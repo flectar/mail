@@ -1561,6 +1561,11 @@ numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the sam
 keys take them off again. Ctrl+K links the selected text (Command instead of
 Ctrl on a Mac). The description of an event has these four keys too.
 
+Typing `- ` or `* ` at the start of a line makes a bulleted list, and `1. ` or
+`1) ` a numbered one, also in front of text that is there already. Backspace
+right after that, or one undo, brings back what you typed for `-`, `*` and `1)`.
+Pasted text and plain-text messages stay as they are.
+
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and
 replaces the match it shows or all of them. The new text looks like the text it
