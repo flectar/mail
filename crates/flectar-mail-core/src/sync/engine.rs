@@ -693,6 +693,17 @@ impl SyncCtx {
             worker.update_settings(settings);
         }
     }
+
+    /// Has the account's worker send the changes that wait for the server.
+    pub(crate) async fn run_actions(&self, account_id: i64) {
+        let Some(workers) = self.workers.upgrade() else {
+            return;
+        };
+        let worker = workers.read().await.get(&account_id).cloned();
+        if let Some(worker) = worker {
+            worker.send(SyncCmd::RunActions);
+        }
+    }
 }
 
 #[cfg(test)]

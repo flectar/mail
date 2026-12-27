@@ -16270,13 +16270,6 @@ impl Core {
             match result {
                 Ok(hits) => {
                     message_ids.extend(hits.message_ids);
-                    // Rules may have filed new mail that a search of
-                    // Microsoft Graph met before the sync.
-                    if accounts.iter().any(|account| {
-                        account.id == account_id && account.mail_protocol == MailProtocol::Graph
-                    }) {
-                        self.nudge(Some(account_id), || SyncCmd::RunActions).await;
-                    }
                     if let Some(next) = hits.next {
                         page.cursors.push((account_id, next));
                     }

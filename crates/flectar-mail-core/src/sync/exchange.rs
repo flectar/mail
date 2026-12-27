@@ -3029,6 +3029,7 @@ async fn open_mail(
                     tree,
                     cursor,
                     limit,
+                    until: tokio::time::Instant::now() + search::SEARCH_TIME,
                     complete,
                 };
                 // Opening never waits for room among the searches.

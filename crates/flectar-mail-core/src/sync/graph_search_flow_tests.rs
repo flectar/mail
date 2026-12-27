@@ -369,6 +369,21 @@ async fn a_rule_files_new_mail_a_search_meets_first_here_and_on_the_server() {
     assert_eq!(writes[0].body["destinationId"], "old");
 }
 
+/// Also when the one who searched is gone by the time new mail is stored.
+#[tokio::test]
+async fn the_worker_itself_tells_the_sync_of_what_rules_filed() {
+    let mut app = app(vec![
+        page(None, vec![listed("new", "inbox", 0)]),
+        page(None, vec![]),
+    ])
+    .await;
+    assert!(app.told.try_recv().is_err());
+    let start = ServerSearchCursor::default();
+    search_from(&app.f, "plan", &start, 25).await.unwrap();
+    assert!(matches!(app.told.try_recv(), Ok(SyncCmd::RunActions)));
+    app.f._server.finish().await;
+}
+
 #[tokio::test]
 async fn a_refused_sign_in_or_a_lost_connection_keeps_what_was_found_and_can_go_on() {
     let mut app = app(vec![

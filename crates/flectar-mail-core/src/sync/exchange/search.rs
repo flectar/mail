@@ -18,10 +18,17 @@ use crate::sync::engine::{SERVER_SEARCH_PAGES, ServerHits, SyncCtx, note_limit};
 use crate::sync::ingest::{self, Importer};
 use crate::waiting::large_step;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 /// The most messages one `$search` gives, whatever their pages.
 const MOST_FOUND: u64 = 1000;
+
+/// How long after somebody asked a search goes on to further pages. It then
+/// keeps what it found and tells where it goes on from, before the app stops
+/// waiting for it.
+pub(super) const SEARCH_TIME: Duration = Duration::from_secs(90);
 
 /// What a worker's searches keep from one to the next.
 pub(super) struct Found {
@@ -45,6 +52,8 @@ pub(super) struct Request {
     pub(super) tree: Expr,
     pub(super) cursor: ServerSearchCursor,
     pub(super) limit: usize,
+    /// When it stops going on to further pages.
+    pub(super) until: Instant,
     pub(super) complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
 }
 
@@ -57,6 +66,7 @@ pub(super) async fn run(ctx: SyncCtx, config: AccountConfig, mut asked: mpsc::Re
             tree,
             cursor,
             limit,
+            until,
             complete,
         } = request;
         let goes_on = || !complete.is_closed();
@@ -69,7 +79,7 @@ pub(super) async fn run(ctx: SyncCtx, config: AccountConfig, mut asked: mpsc::Re
             None => large_step(async {
                 let client = body_client(&ctx, &config, &mut client).await?;
                 search_server(
-                    &ctx, &config, client, &tree, &cursor, limit, &mut found, &goes_on,
+                    &ctx, &config, client, &tree, &cursor, limit, until, &mut found, &goes_on,
                 )
                 .await
             })
@@ -123,7 +133,8 @@ pub(super) fn wanted(tree: &Expr, item: &Item, role: Option<&str>) -> bool {
 /// the newest `limit` messages it finds that aren't kept here, which are kept
 /// as their headers, and the ones kept here already that it passes. Bodies
 /// come when opened. It ends before its next page, with nothing, once nobody
-/// waits for it, which `goes_on` tells.
+/// waits for it, which `goes_on` tells, and with what it has at `until`, or when
+/// the server asks the account to wait.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search_server(
     ctx: &SyncCtx,
@@ -132,6 +143,7 @@ pub(super) async fn search_server(
     tree: &Expr,
     cursor: &ServerSearchCursor,
     limit: usize,
+    until: Instant,
     found: &mut Found,
     goes_on: &(dyn Fn() -> bool + Sync),
 ) -> Result<ServerHits> {
@@ -183,9 +195,19 @@ pub(super) async fn search_server(
     let mut met = HashSet::new();
     let mut missing = Vec::new();
     let mut more = true;
-    for _ in 0..SERVER_SEARCH_PAGES {
+    for turn in 0..SERVER_SEARCH_PAGES {
         if !goes_on() {
             return Ok(nothing);
+        }
+        if let Some(pause) = ctx.pace.account(account_id).paused() {
+            if ids.is_empty() {
+                return Err(CoreError::Other(pause.reason));
+            }
+            break;
+        }
+        // Each search gets a page further, however slow the server is.
+        if turn > 0 && Instant::now() >= until {
+            break;
         }
         let link = at.page_token.as_deref().filter(|link| !link.is_empty());
         let page = match &request {
@@ -310,7 +332,7 @@ pub(super) async fn search_server(
     if !missing.is_empty() {
         let stored = store_found(ctx, account_id, *live_since, missing).await?;
         publish(ctx, stored.thread_ids, Vec::new()).await;
-        delivered(
+        let done = delivered(
             ctx,
             config,
             client,
@@ -318,7 +340,10 @@ pub(super) async fn search_server(
             stored.notified,
             stored.waiting,
         )
-        .await?;
+        .await;
+        // Rules may have filed new mail, which the server has to do too.
+        ctx.run_actions(account_id).await;
+        done?;
     }
     let message_ids = ctx
         .db

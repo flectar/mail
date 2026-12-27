@@ -78,7 +78,11 @@ async fn search_from(
     cursor: &ServerSearchCursor,
     limit: usize,
 ) -> Result<ServerHits> {
-    search_while(f, query, cursor, limit, &|| true).await
+    search_while(f, query, cursor, limit, in_time(), &|| true).await
+}
+
+fn in_time() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(600)
 }
 
 async fn search_while(
@@ -86,6 +90,7 @@ async fn search_while(
     query: &str,
     cursor: &ServerSearchCursor,
     limit: usize,
+    until: tokio::time::Instant,
     goes_on: &(dyn Fn() -> bool + Sync),
 ) -> Result<ServerHits> {
     let tree = crate::search::parse(query).tree.unwrap();
@@ -97,6 +102,7 @@ async fn search_while(
         &tree,
         cursor,
         limit,
+        until,
         &mut found,
         goes_on,
     )
@@ -712,11 +718,68 @@ async fn a_search_nobody_waits_for_ends_before_its_next_page() {
     let mut f = searched(vec![page(Some(SECOND), vec![listed("a", "inbox", 90)])]).await;
     let looks = std::sync::atomic::AtomicUsize::new(0);
     let once = || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-    let hits = search_while(&f, "plan", &ServerSearchCursor::default(), 10, &once)
-        .await
-        .unwrap();
+    let hits = search_while(
+        &f,
+        "plan",
+        &ServerSearchCursor::default(),
+        10,
+        in_time(),
+        &once,
+    )
+    .await
+    .unwrap();
     assert!(hits.message_ids.is_empty() && hits.next.is_none());
     assert_eq!(rows(&f).await, 1);
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn a_search_out_of_time_keeps_what_it_found_and_goes_on_from_there() {
+    let mut f = searched(vec![
+        page(Some(SECOND), vec![listed("a", "inbox", 90)]),
+        page(None, vec![listed("b", "inbox", 91)]),
+        page(None, vec![]),
+    ])
+    .await;
+    let start = ServerSearchCursor::default();
+    let now = tokio::time::Instant::now();
+    let hits = search_while(&f, "plan", &start, 10, now, &|| true)
+        .await
+        .unwrap();
+    assert_eq!(found(&f, &hits).await, ["a"]);
+    let next = hits.next.expect("the search told no place to go on from");
+    let hits = search_from(&f, "plan", &next, 10).await.unwrap();
+    assert_eq!(found(&f, &hits).await, ["b"]);
+    assert!(hits.next.is_none());
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn a_search_asks_for_no_further_page_once_the_account_waits() {
+    let mut f = searched(vec![page(Some(SECOND), vec![listed("a", "inbox", 90)])]).await;
+    let pace = f.ctx.pace.account(f.config.id);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    // The sync is told to wait while the first page comes.
+    let told_to_wait = || {
+        if looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            pace.limited(&CoreError::RateLimited {
+                service: "Microsoft".into(),
+                kind: crate::error::LimitKind::Requests,
+                retry_after: Some(Duration::from_secs(600)),
+                detail: "later".into(),
+            });
+        }
+        true
+    };
+    let start = ServerSearchCursor::default();
+    let hits = search_while(&f, "plan", &start, 10, in_time(), &told_to_wait)
+        .await
+        .unwrap();
+    assert_eq!(found(&f, &hits).await, ["a"]);
+    // With nothing found, the search says why.
+    let next = hits.next.expect("the search told no place to go on from");
+    let refused = search_from(&f, "plan", &next, 10).await.unwrap_err();
+    assert_eq!(refused.to_string(), pace.paused().unwrap().reason);
     f._server.finish().await;
 }
 
