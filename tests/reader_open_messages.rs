@@ -28,6 +28,8 @@ slint::slint! {
 
     export component OpenMessagesHarness inherits Window {
         in property <bool> mail: true;
+        // How wide the list beside the message is, if more than its least.
+        in property <length> list: 0px;
         callback composed(string);
         preferred-width: 1200px;
         preferred-height: 600px;
@@ -38,6 +40,7 @@ slint::slint! {
             height: parent.height;
             available-width: parent.width;
             mail-sidebar-collapsed: true;
+            list-pane-width: root.list;
             has-selected: true;
             // The same width at which the app turns to one pane.
             compact: root.width < 980px;
@@ -439,6 +442,22 @@ fn star_stays_beside_continue_editing_on_a_narrow_phone() {
         shown.iter().copied().eq([CONTINUE].into_iter().chain(rest)),
         "{shown:?}"
     );
+}
+
+/// Beside the list Star comes once as the message gets wider, and stays.
+#[test]
+fn star_comes_once_as_the_pane_gets_wider() {
+    let h = Harness::new((1200, 600), 1.0, 0);
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    let mut shown = Vec::new();
+    for list in (590..=900).rev().step_by(10) {
+        h.ui.set_list(list as f32);
+        h.settle();
+        assert_eq!(h.buttons(&[CONTINUE]).len(), 1, "list at {list}");
+        shown.push(!h.buttons(&["Star message"]).is_empty());
+    }
+    shown.dedup();
+    assert_eq!(shown, [false, true]);
 }
 
 /// The More menu has it beside Reply, whatever the toolbar has room for.
