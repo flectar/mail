@@ -1,3 +1,5 @@
+#[path = "rich_compose/as_you_type.rs"]
+mod as_you_type;
 #[path = "rich_compose/find.rs"]
 mod find;
 #[path = "rich_compose/paragraph.rs"]
@@ -942,6 +944,9 @@ pub struct RichComposeDocument {
     /// The addresses of the pictures on the web that it opened with. Only these come back when
     /// its text is moved about or translated.
     web_pictures: Vec<Arc<str>>,
+    typed_marks: as_you_type::TypedMarks,
+    /// The change that typing made last.
+    automatic: Option<as_you_type::Automatic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1294,6 +1299,7 @@ impl RichComposeDocument {
             self.typing_group_active = false;
         }
         self.selection = (to_i32(anchor), to_i32(cursor));
+        self.keep_automatic_at(self.selection);
 
         if anchor == cursor && self.typing_override != Some(cursor) {
             self.typing_style = self.typing_style_at(cursor);
@@ -1358,8 +1364,12 @@ impl RichComposeDocument {
     }
 
     /// Backspace, or Delete unless `backward`. Keep the original caret and the
-    /// removed styles in the same undo step.
+    /// removed styles in the same undo step. Backspace right after a change that
+    /// typing made takes that back instead.
     pub(crate) fn delete_beside_caret(&mut self, backward: bool) -> ComposeSelection {
+        if backward && let Some(selection) = self.take_back_automatic() {
+            return selection;
+        }
         let (start, end) = ordered(
             valid_offset(&self.text, self.selection.0),
             valid_offset(&self.text, self.selection.1),

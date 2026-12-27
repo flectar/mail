@@ -927,7 +927,11 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
             {
-                state.document.synchronize(&text, anchor, cursor);
+                if app.global::<CalendarDescription>().get_pasting() {
+                    state.document.synchronize(&text, anchor, cursor);
+                } else {
+                    state.document.type_text(&text, anchor, cursor, "");
+                }
                 state.apply(&app);
             }
         });
@@ -1887,6 +1891,26 @@ mod tests {
             turn_wheel(app, &form, true, -200.0);
         }
         panic!("the wheel didn't reach it: {}", scroll_diagnostics(app));
+    }
+
+    #[test]
+    fn lists_start_as_you_type_in_a_description() {
+        let (_window, app, form) = shown_form("Agenda");
+        let description = app.global::<CalendarDescription>();
+        let edit = |text: &str, caret: i32| description.invoke_edited(text.into(), caret, caret);
+        edit("-Agenda", 1);
+        edit("- Agenda", 2);
+        assert_eq!(description.get_text(), "• Agenda");
+        // Backspace there deletes in the text field first.
+        edit("•Agenda", 3);
+        assert_eq!(description.get_text(), "- Agenda");
+        assert_eq!(form.borrow().document.text(), "- Agenda");
+
+        edit("Agenda", 0);
+        edit("-Agenda", 1);
+        description.set_pasting(true);
+        edit("- Agenda", 2);
+        assert_eq!(description.get_text(), "- Agenda");
     }
 
     // Ending the app asks about an event as closing its editor does, and goes

@@ -17,6 +17,8 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
 #[cfg(all(test, desktop))]
+mod as_you_type_tests;
+#[cfg(all(test, desktop))]
 mod cursor_reopened_tests;
 #[cfg(all(test, desktop))]
 mod cursor_tests;
@@ -3706,8 +3708,14 @@ impl ComposeSession {
         let weak = self.reference();
         ui.on_edit_body(move |body, anchor, cursor, key_text| {
             if let Some(session) = weak.upgrade() {
+                let typed = !session.plain_text.get()
+                    && session.host().is_some_and(|host| !host.ui().get_pasting());
                 session.edit(|document| {
-                    document.synchronize_key_edit(&body, anchor, cursor, &key_text)
+                    if typed {
+                        document.type_text(&body, anchor, cursor, &key_text)
+                    } else {
+                        document.synchronize_key_edit(&body, anchor, cursor, &key_text)
+                    }
                 });
             }
         });
