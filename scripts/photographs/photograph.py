@@ -16,9 +16,10 @@ window under all others, and transparency, motion and scroll bars are set as on 
 new Mac. Windows draws Mica without a graphics card. The clock stands at the demo
 mail's day.
 
-OUT gets `pictures`, laid out as resources/screenshots, and `screens`, the uncut
-photographs. It runs only on GitHub's machines, which are thrown away: it deletes
-the app's data and changes the passwords, the clock, the theme and the screen.
+OUT gets `pictures`, laid out as resources/screenshots, `screens`, the uncut
+photographs, and `machine.txt`, which names the system and the app's version. It runs
+only on GitHub's machines, which are thrown away: it deletes the app's data and
+changes the passwords, the clock, the theme and the screen.
 .github/workflows/photographs.yml starts it.
 
 The app fetches the README's demo mailbox itself, from a small mail server on
@@ -354,7 +355,9 @@ def main():
     box = demo.Mailbox(FIXTURE, out / "server.log")
     more, missing = None, []
     try:
-        say(system.prepare(app))
+        machine = system.prepare(app)
+        say(machine)
+        (out / "machine.txt").write_text(f"{machine}\n", encoding="utf-8")
         box.start()
         if shows_more(system):
             more = demo_more.serve(FIXTURE, out / "more.log")

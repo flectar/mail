@@ -20,7 +20,7 @@ from PIL import Image
 
 PICTURES = {"apple": ["looks/apple"], "flectar": [
     "desktop", "frameless/macos", "desktop-green", "desktop-purple", "desktop-teal", "desktop-minimal", "desktop-profiles", "desktop-tabs",
-    "desktop-storage", "desktop-calendar", "desktop-agenda", "desktop-contacts", "desktop-files", "desktop-thread"]}
+    "desktop-storage", "desktop-calendar", "desktop-contacts", "desktop-files", "desktop-thread"]}
 SEEN = (2640, 1600)
 DATA = Path.home() / "Library/Application Support/flectar-mail"
 CACHE = Path.home() / "Library/Caches/flectar-mail"

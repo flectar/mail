@@ -40,7 +40,7 @@ jobs:
             system: mac
             pictures: >-
               desktop frameless/macos desktop-minimal desktop-tabs desktop-thread desktop-profiles desktop-teal desktop-green
-              desktop-purple desktop-calendar desktop-agenda desktop-contacts desktop-files desktop-storage
+              desktop-purple desktop-calendar desktop-contacts desktop-files desktop-storage
           # The Apple-style look follows macOS 27. GitHub has few of these.
           - name: Mac with the Apple-style look
             runner: xcode-27
@@ -159,8 +159,19 @@ jobs:
         run: |
           app=target/release-package/app
           [[ -d "$app" ]] || app+=.rpm
+          mkdir -p target/photographs
+          docker pull --quiet "$IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee target/photographs/image.txt
+          # The desktops read pictures in a sandbox of their own, which Ubuntu keeps them from making.
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ "$SYSTEM" == gnome ]]; then
+            # GNOME needs no graphics device, only that sandbox and the demo's day.
+            allowed=(--cap-add SYS_TIME --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+          else
+            allowed=(--privileged -v /dev:/dev)
+          fi
           # What a desktop leaves running ends with the container.
-          timeout 1800 docker run --rm --init --privileged --shm-size=2g -v /dev:/dev -v "$PWD:/work" -w /work \
+          timeout 1800 docker run --rm --init "${allowed[@]}" --shm-size=2g -v "$PWD:/work" -w /work \
             -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e OMARCHY_PATH "$IMAGE" \
             scripts/photographs/linux-machine.sh "$SYSTEM" "$app" target/photographs
       - if: always()

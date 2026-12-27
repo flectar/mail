@@ -1273,12 +1273,15 @@ all of them are made in the same way:
 - On a computer the picture is the window alone, cut at its edge without its shadow.
   A window with round corners keeps them, clear outside, and one with square corners
   stays square. The corners come from the system's own photograph of the window or,
-  on Windows, from two photographs, on black and on white.
+  on Windows, from two photographs, on black and on white. On Windows the thin border
+  around the window is cut away too.
 - Every such picture is 1320 x 800 points at two pixels each, which is 2640 x 1600
   pixels. Omarchy draws a colored line around the window, which counts as a part
   of it.
 - On a phone and on a tablet the picture is the whole screen with the system's own
-  bar, clear outside its round corners.
+  bar, clear outside its round corners. Android's emulator has a square display. Its
+  round corners are cut after the shapes Google publishes for a Pixel 9 Pro and a Pixel
+  Tablet, and its battery and signal are full.
 - No color is changed, nothing is scaled and nothing is painted.
 
 Each look is shown on the system it is made for, since its font, its icons and
@@ -1300,7 +1303,9 @@ the ground of its window may be that system's own:
 release's photographs take their place.
 
 A desktop is set up as on a new computer: its own wallpaper, its own window buttons
-and, for Omarchy, exactly the fonts Omarchy installs. Remote images are switched on
+and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in
+for Arial, Times and Courier, which Fedora Workstation installs with its office programs.
+Remote images are switched on
 for the pictures, which the app leaves off at first.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
@@ -1327,6 +1332,8 @@ with the release's tag:
    `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. The iPhone's app is
    compiled first, which takes about two hours. The others take less than one.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
+   `machine.txt` names the system and the app's version, and `image.txt` the image a
+   Linux desktop came from.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
