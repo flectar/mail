@@ -1931,11 +1931,18 @@ impl Composers {
     }
 
     /// The message open in the main window goes to Drafts. False when it can't, and says why.
+    /// A signature being written isn't a message, and stays.
     #[cfg(any(test, not(desktop)))]
     fn put_open_away(&self) -> bool {
-        let Some(open) = self.in_app().filter(|open| !open.is_blank()) else {
+        let Some(open) = self.in_app() else {
             return true;
         };
+        if open.writes_signature() {
+            return false;
+        }
+        if open.is_blank() {
+            return true;
+        }
         open.save_to_drafts();
         if open.disposed.get() {
             return true;
