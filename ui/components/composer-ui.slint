@@ -183,6 +183,10 @@ export global ComposerUi {
     callback save-signature();
     callback pop-out();
     callback save(int, string, string, string, string, string, bool);
+    // The message answers a conversation that Archive takes where it was begun, and
+    // Settings show the button that sends and archives.
+    in property <bool> offers-archive: false;
+    callback send-and-archive();
     callback pick-attachments();
     // Pick when the message goes out, or reminds the user, in this window.
     callback schedule-send();
@@ -420,6 +424,8 @@ export component BoundComposer inherits EmailComposer {
             send-now,
         );
     }
+    offers-archive: ComposerUi.offers-archive;
+    send-and-archive => { ComposerUi.send-and-archive(); }
     schedule-send => { ComposerUi.schedule-send(); }
     remind => { ComposerUi.remind(); }
     pick-attachments => { ComposerUi.pick-attachments(); }

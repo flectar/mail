@@ -227,8 +227,14 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
     queued.dispatch_at > chrono::Utc::now().timestamp_millis()
 }
 
-/// A message left its composer and waits out its delay.
-pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<composer::OwnSave>) {
+/// A message left its composer and waits out its delay. The conversation in
+/// `archived` left with it, and Undo brings both back.
+pub(super) fn sending(
+    app: &AppWindow,
+    queued: QueueSendResult,
+    own: Option<composer::OwnSave>,
+    archived: Option<composer::Archived>,
+) {
     with_undo(|undo| {
         if !undo.watch(queued.action_id, queued.draft_id, own) {
             return;
@@ -243,7 +249,18 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<comp
             "undo",
             None,
         );
+        if let Some(archived) = archived {
+            app.global::<Notice>()
+                .set_note(gesture_message(&archived.batch));
+        }
     });
+}
+
+/// A message is out, and the conversation it answered was archived with it.
+pub(super) fn archived(app: &AppWindow, archived: composer::Archived) {
+    if !archived.action_ids.is_empty() {
+        gesture(app, archived.action_ids, archived.batch);
+    }
 }
 
 /// Mail was just archived, moved, deleted, marked or starred: tell of it,
@@ -1228,6 +1245,9 @@ impl Undo {
             return;
         }
         let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
+        if result.is_ok() {
+            composer::sent(ended.draft_id, action_id);
+        }
         let shown = Shown::Send {
             action_id,
             draft_id: ended.draft_id,
