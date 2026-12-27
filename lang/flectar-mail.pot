@@ -11630,7 +11630,7 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Signatures are saved even if you leave them off. Pictures and formatting "
-"don’t show here."
+"don't show here."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint

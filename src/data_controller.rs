@@ -620,8 +620,7 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
-/// Once the account transaction commits, a preference or refresh error
-/// must not be reported as a failed account import.
+/// The result of the writes is independent of the window's final refresh.
 pub(super) struct RestoredBackup {
     outcome: Result<BackupRestore, String>,
     snapshot: Result<(Settings, mail::AccountSnapshot), String>,
@@ -736,7 +735,17 @@ pub(super) fn show_restored_backup(
     runtime: &tokio::runtime::Handle,
     restored: RestoredBackup,
 ) -> Result<BackupRestore, String> {
-    let (settings, snapshot) = restored.snapshot?;
+    let (settings, snapshot) = match restored.snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(%error, "reloading the window after a backup restore failed");
+            let core = state.borrow().core.clone();
+            if let Some(core) = core {
+                crate::import_controller::refresh_accounts(app, &core, state, runtime);
+            }
+            return restored.outcome;
+        }
+    };
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();

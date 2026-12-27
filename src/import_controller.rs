@@ -997,7 +997,7 @@ fn clear_results(app: &AppWindow) {
 
 /// Reloads accounts after an import so the sidebar and settings list them
 /// with their imported colors.
-fn refresh_accounts(
+pub(super) fn refresh_accounts(
     app: &AppWindow,
     core: &CoreMailSource,
     state: &Rc<RefCell<InboxState>>,
