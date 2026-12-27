@@ -182,23 +182,30 @@ fn frames_after_a_rest_show_the_same(
         (random >> 8) % end
     };
     for frame in 0..400 {
-        let (x, y) = (below(width), below(height));
-        let (w, h) = (1 + below(width - x), 1 + below(height - y));
-        let color = below(1 << 24);
+        // Up to three rectangles beside each other. What lies between them must
+        // not come from the buffer, which may be empty there.
+        let parts = 1 + below(3);
+        let part = width / parts;
+        let mut damage = Vec::new();
         let mut buffer = surface.buffer_mut().unwrap();
         assert_eq!(buffer.age(), 1);
-        for row in y..y + h {
-            let row = (row * width + x) as usize..(row * width + x + w) as usize;
-            buffer[row.clone()].fill(color);
-            shown[row].fill(color);
+        for left in (0..parts).map(|n| n * part) {
+            let (x, y) = (below(part - 8), below(height));
+            let (w, h) = (1 + below(part - 8 - x), 1 + below(height - y));
+            let (x, color) = (left + x, below(1 << 24));
+            for row in y..y + h {
+                let row = (row * width + x) as usize..(row * width + x + w) as usize;
+                buffer[row.clone()].fill(color);
+                shown[row].fill(color);
+            }
+            damage.push(softbuffer::Rect {
+                x,
+                y,
+                width: size(w),
+                height: size(h),
+            });
         }
-        let damage = softbuffer::Rect {
-            x,
-            y,
-            width: size(w),
-            height: size(h),
-        };
-        buffer.present_with_damage(&[damage]).unwrap();
+        buffer.present_with_damage(&damage).unwrap();
         if below(3) == 0 {
             assert!(surface.release_spare_memory());
         }
