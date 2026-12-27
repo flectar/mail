@@ -1,16 +1,18 @@
 //! Mail attachment metadata and an independent dialog session. Files and Mail
 //! share bounded decoders/PDF workers; opening Mail never changes Files state.
 use crate::document_preview::{Preview, PreviewKind, image_thumbnail, preview, preview_kind};
+use crate::documents::{DocumentFuture, run_request};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
-use crate::reader_host::{ReaderKey, ReaderRef};
-use crate::ui_message::translated;
+use crate::reader_host::{ReaderHost, ReaderKey, ReaderRef};
+use crate::ui_message::{UiMessage, translated};
 use crate::{
-    EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
+    AppWindow, EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments,
+    mail::MailMessage,
 };
-use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
     sync::{
@@ -33,6 +35,9 @@ pub(crate) fn set_unnamed_message(words: &str) {
 
 #[cfg(mobile)]
 static SUSPEND: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+/// A phone shows one of the dialogs that save a file at a time.
+#[cfg(mobile)]
+static SAVE_DIALOG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[cfg(mobile)]
 pub(crate) fn suspend() {
     if let Some(suspend) = SUSPEND.get() {
@@ -245,6 +250,207 @@ fn close(ui: &MailAttachments<'_>, generation: &AtomicU64, session: &RefCell<Ses
     ui.set_is_image(false);
 }
 
+/// How long a file is on its way before an open preview says so. The notice at
+/// the foot of the window waits as long.
+const SAVING_LINE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The downloads of a reader. They run apart from its preview, and go on when
+/// another message opens.
+#[derive(Default)]
+struct Downloads {
+    /// The files on their way or in the system's dialog, by their profile's
+    /// core, so that a double click asks for one place.
+    running: RefCell<HashSet<(usize, i64)>>,
+    /// How many of the system's dialogs are open.
+    asking: Cell<usize>,
+}
+
+/// A file that the user saves.
+struct Download {
+    host: ReaderHost,
+    app: slint::Weak<AppWindow>,
+    /// The preview that was open: how the file goes is told in it, as it covers
+    /// the notice at the foot of the window.
+    preview: Option<i32>,
+    downloads: Rc<Downloads>,
+    key: (usize, i64),
+}
+
+impl Download {
+    /// The preview the file was saved from, if that is still open.
+    fn with_preview(&self, tell: impl FnOnce(&MailAttachments<'_>)) -> bool {
+        let Some(reader) = self.host.upgrade() else {
+            return false;
+        };
+        let ui = reader.global::<MailAttachments>();
+        let open = ui.get_open() && self.preview == Some(ui.get_revision());
+        if open {
+            tell(&ui);
+        }
+        open
+    }
+
+    fn words(&self, message: &UiMessage) -> slint::SharedString {
+        self.app
+            .upgrade()
+            .map(|app| translated(&app, message))
+            .unwrap_or_default()
+    }
+
+    /// Say in the open preview that the file is on its way, if that takes a
+    /// while. Returns what puts back the line that was there.
+    fn say_if_slow(self: &Rc<Self>) -> impl FnOnce() + use<> {
+        let line = Rc::new(RefCell::new(None));
+        let timer = slint::Timer::default();
+        if self.preview.is_some() {
+            let (download, line) = (Rc::clone(self), Rc::clone(&line));
+            timer.start(slint::TimerMode::SingleShot, SAVING_LINE_AFTER, move || {
+                let saving = download.words(&UiMessage::plain("Saving…"));
+                download.with_preview(|ui| {
+                    *line.borrow_mut() = Some((ui.get_status(), saving.clone()));
+                    ui.set_status(saving);
+                });
+            });
+        }
+        let download = Rc::clone(self);
+        move || {
+            drop(timer);
+            if let Some((before, saving)) = line.take() {
+                download.with_preview(|ui| {
+                    if ui.get_status() == saving {
+                        ui.set_status(before);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Tell of a failure in the open preview. Returns it if there is none.
+    fn failed(&self, message: UiMessage) -> Option<UiMessage> {
+        let told = self.with_preview(|ui| ui.set_status(self.words(&message)));
+        (!told).then_some(message)
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.downloads.running.borrow_mut().remove(&self.key);
+    }
+}
+
+/// Save `file`, which the reader lists as `name`, where the user picks. A
+/// winmail.dat opens as the files inside it, and an Outlook message file as the
+/// message it holds, which then list in its place (#257). One holding none is
+/// a file.
+fn download(
+    reader: &ReaderRef,
+    core: Arc<flectar_mail_core::Core>,
+    file: flectar_mail_core::models::AttachmentMeta,
+    name: String,
+    runtime: &tokio::runtime::Handle,
+    documents: Arc<dyn crate::documents::DocumentProvider>,
+    downloads: &Rc<Downloads>,
+) {
+    let key = (Arc::as_ptr(&core) as usize, file.id);
+    if !downloads.running.borrow_mut().insert(key) {
+        return;
+    }
+    let ui = reader.global::<MailAttachments>();
+    let download = Rc::new(Download {
+        host: reader.host(),
+        app: reader.app().as_weak(),
+        preview: ui.get_open().then(|| ui.get_revision()),
+        downloads: Rc::clone(downloads),
+        key,
+    });
+    let opens = file.holds_files;
+    let id = file.id;
+    let source = Arc::clone(&core);
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    // None once the user chose Cancel, or if other files take its place.
+    let request: DocumentFuture<Option<std::path::PathBuf>> = Box::pin(async move {
+        let fetch = async {
+            if opens {
+                let inside = source.files_inside(id).await?;
+                if inside.iter().any(|inside| inside.id != id) {
+                    return Ok(None);
+                }
+            }
+            source.get_attachment(id).await.map(Some)
+        };
+        let fetched: flectar_mail_core::error::Result<_> = tokio::select! {
+            biased;
+            _ = &mut stopped, if !opens => Ok(None),
+            path = fetch => path,
+        };
+        fetched
+            .map(|path| path.map(Into::into))
+            .map_err(|error| error.to_string())
+    });
+    // From its server this can take a while.
+    let number = if opens {
+        crate::undo::working();
+        None
+    } else {
+        Some(crate::undo::saving(stop))
+    };
+    let unsay_saving = download.say_if_slow();
+    let handle = runtime.clone();
+    run_request(runtime, request, move |path| {
+        unsay_saving();
+        let (path, failed) = match path {
+            Ok(path) => (path, None),
+            Err(error) if opens => (
+                None,
+                download.failed(UiMessage::failed("The file could not be read: {}", error)),
+            ),
+            Err(error) => (None, download.failed(not_saved(&error))),
+        };
+        match number {
+            Some(number) => {
+                let told = failed.map(|text| crate::undo::Ended {
+                    text,
+                    note: UiMessage::EMPTY,
+                    stays: true,
+                });
+                crate::undo::ended(number, told.into_iter().collect());
+            }
+            None => {
+                crate::undo::worked();
+                if let (Some(failed), Some(app)) = (failed, download.app.upgrade()) {
+                    crate::undo::warn(&app, failed);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return;
+        };
+        let request: DocumentFuture<bool> = Box::pin(async move {
+            #[cfg(mobile)]
+            let _turn = SAVE_DIALOG.lock().await;
+            let dialog = crate::documents::download_dialog_for(&core).await;
+            let name = crate::documents::safe_name(&name, file.mime_type.as_deref());
+            documents.export_with(path, name, dialog).await
+        });
+        let asking = &download.downloads.asking;
+        asking.set(asking.get() + 1);
+        run_request(&handle, request, move |saved| {
+            let asking = &download.downloads.asking;
+            asking.set(asking.get() - 1);
+            if let Err(error) = saved
+                && let Some(failed) = download.failed(not_saved(&error))
+                && let Some(app) = download.app.upgrade()
+            {
+                crate::undo::warn(&app, failed);
+            }
+        });
+    });
+}
+
+fn not_saved(error: &str) -> UiMessage {
+    UiMessage::failed("Could not save the file: {}", error)
+}
+
 /// Attachments for a reader: the files of the message it shows, their
 /// thumbnails, and the dialog that previews one. Each reader's window has its
 /// own, so a preview in one doesn't close another's.
@@ -264,12 +470,11 @@ pub(crate) fn register(
     let key = reader.key();
     #[cfg(mobile)]
     {
-        use slint::ComponentHandle;
         let weak = reader.app().as_weak();
         let _ = SUSPEND.set(Box::new(move || {
             let _ = weak.upgrade_in_event_loop(|app| {
                 app.global::<MailAttachments>()
-                    .invoke_command("close".into(), "".into())
+                    .invoke_command("suspend".into(), "".into())
             });
         }));
     }
@@ -466,6 +671,7 @@ pub(crate) fn register(
     });
     let state = inbox.clone();
     let handle = runtime.clone();
+    let downloads = Rc::new(Downloads::default());
     let pending_thumbnails = thumbnail_pending.clone();
     reader
         .global::<MailAttachments>()
@@ -474,8 +680,12 @@ pub(crate) fn register(
                 return;
             };
             let ui = reader.global::<MailAttachments>();
-            if action == "close" {
-                close(&ui, &generation, &session);
+            // A phone lets go of a preview when the app leaves the screen, but
+            // not when that is for the dialog that saves a file.
+            if action == "close" || action == "suspend" {
+                if action == "close" || downloads.asking.get() == 0 {
+                    close(&ui, &generation, &session);
+                }
                 return;
             }
             let Some(core) = state.borrow().core.as_ref().map(|core| core.file_core()) else {
@@ -557,6 +767,17 @@ pub(crate) fn register(
                 }
                 return;
             }
+            // As the list names it. Only this thread has the words for a message
+            // without a name.
+            let name = file_name(&selected).into_owned();
+            if action == "download" || action == "download-current" {
+                core.ask_for_credentials_again();
+                let documents = documents.clone();
+                download(
+                    &reader, core, selected, name, &handle, documents, &downloads,
+                );
+                return;
+            }
             if ui.get_busy() {
                 return;
             }
@@ -564,10 +785,7 @@ pub(crate) fn register(
             if action == "page" && page >= ui.get_pages().max(0) as u32 {
                 return;
             }
-            if !matches!(
-                action.as_str(),
-                "preview" | "download" | "download-current" | "page"
-            ) {
+            if !matches!(action.as_str(), "preview" | "page") {
                 return;
             }
             let revision = generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -578,9 +796,6 @@ pub(crate) fn register(
                 let check = check.clone();
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
-            // As the list names it. Only this thread has the words for a message
-            // without a name.
-            let name = file_name(&selected).into_owned();
             if action != "page" {
                 core.ask_for_credentials_again();
                 ui.set_name(name.as_str().into());
@@ -596,7 +811,6 @@ pub(crate) fn register(
             ui.set_status("".into());
             let window = host.clone();
             let sender = sender.clone();
-            let documents = documents.clone();
             let task = handle.spawn(async move {
                 let result: Result<Option<Preview>, String> = async {
                     if action == "page" {
@@ -619,8 +833,7 @@ pub(crate) fn register(
                     {
                         return Ok(None);
                     }
-                    let download = action == "download" || action == "download-current";
-                    if !download && selected.size.is_some_and(|size| size > 16 * 1024 * 1024) {
+                    if selected.size.is_some_and(|size| size > 16 * 1024 * 1024) {
                         return Err(
                             "This attachment is too large to preview. Download it to view locally."
                                 .into(),
@@ -630,17 +843,6 @@ pub(crate) fn register(
                         .get_attachment(selected.id)
                         .await
                         .map_err(|e| e.to_string())?;
-                    if download {
-                        let dialog = crate::documents::download_dialog_for(&core).await;
-                        documents
-                            .export_with(
-                                path.into(),
-                                crate::documents::safe_name(&name, selected.mime_type.as_deref()),
-                                dialog,
-                            )
-                            .await?;
-                        return Ok(None);
-                    }
                     let file = tokio::fs::File::open(path)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -670,6 +872,8 @@ pub(crate) fn register(
         });
 }
 
+#[cfg(all(test, desktop))]
+mod download_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
