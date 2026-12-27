@@ -832,9 +832,10 @@ where
 }
 
 /// What to tell when the first line isn't an IMAP greeting, as on the port of
-/// an SMTP or POP3 server (#1812).
-const NOT_IMAP: &str =
-    "The server didn't answer as an IMAP server does. Check the server port and security mode.";
+/// an SMTP or POP3 server (#1812). It shows for a new account, and for one
+/// whose server has a problem after years with the right port.
+const NOT_IMAP: &str = "The server didn't answer as an IMAP server does. If this account worked \
+     before, the server may have a problem. Otherwise check the server port and security mode.";
 
 /// The longest line read before TLS: the greeting and the answer to
 /// STARTTLS.
@@ -872,10 +873,7 @@ async fn start_tls(tcp: TcpStream) -> Result<TcpStream> {
     // in, and nothing should go unencrypted.
     let greeting = line(&mut reader).await?;
     if !greeting.starts_with("* ") {
-        return Err(CoreError::Imap(format!(
-            "{NOT_IMAP} It said: {}",
-            greeting.trim_end()
-        )));
+        return Err(CoreError::Imap(NOT_IMAP.into()));
     }
     if !starts_with(&greeting, "* OK") {
         return Err(CoreError::Imap(format!(
@@ -3349,8 +3347,9 @@ mod greeting_tests {
                     error.contains("didn't answer as an IMAP server does"),
                     "{security:?} {greeting:?}: {error}"
                 );
-                assert!(error.contains("Check the server port"), "{error}");
+                assert!(error.contains("check the server port"), "{error}");
                 assert!(!error.contains("input: ["), "{error}");
+                assert!(!error.contains(greeting.trim_end()), "{error}");
                 assert_eq!(sent, "", "{security:?} {greeting:?}");
             }
         }
