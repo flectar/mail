@@ -329,7 +329,11 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     });
     // A window hidden before its first frame starts again when it is shown.
     #[cfg(desktop)]
-    crate::gpu_start::abandoned();
+    {
+        crate::gpu_start::abandoned();
+        // Links waited for that frame.
+        mailto_links::open_pending_soon(app);
+    }
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
@@ -429,7 +433,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         }
     }
     if let Err(error) = app.show() {
-        eprintln!("could not restore window: {error}");
+        tracing::warn!(%error, "could not restore window");
         #[cfg(desktop)]
         crate::gpu_start::abandoned();
         return;
@@ -495,7 +499,7 @@ fn toggle_from_tray(app: &AppWindow) {
     {
         prepare_for_tray(app);
         if let Err(error) = app.hide() {
-            eprintln!("could not hide window: {error}");
+            tracing::warn!(%error, "could not hide window");
         }
     } else {
         activate(app, None);

@@ -39,6 +39,12 @@ pub fn scaled(wait: Duration) -> Duration {
         .unwrap_or(wait)
 }
 
+/// How long a request may take that carries `bytes`: time for them at 64 KiB
+/// a second, and never less than `least`, which a small one gets.
+pub fn for_size(least: Duration, bytes: u64) -> Duration {
+    least.max(scaled(Duration::from_secs(bytes / (64 * 1024))))
+}
+
 /// Run `work` for an account whose server timeout is `timeout`.
 pub async fn scope<F: Future>(timeout: Duration, work: F) -> F::Output {
     ACCOUNT_TIMEOUT.scope(timeout, work).await
@@ -82,6 +88,17 @@ mod tests {
             stretch(wait, Duration::from_secs(120)),
             Duration::from_secs(240)
         );
+    }
+
+    #[tokio::test]
+    async fn a_large_request_gets_time_for_its_size() {
+        let least = Duration::from_secs(30);
+        assert_eq!(for_size(least, 0), least);
+        assert_eq!(for_size(least, 1024 * 1024), least);
+        let large = 4 * 1024 * 1024;
+        assert_eq!(for_size(least, large), Duration::from_secs(64));
+        let slow = scope(Duration::from_secs(60), async { for_size(least, large) }).await;
+        assert_eq!(slow, Duration::from_secs(128));
     }
 
     #[tokio::test]

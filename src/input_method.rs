@@ -1,7 +1,13 @@
 //! What the app asks of a text field and its input method, where Slint
 //! doesn't by itself.
 
-use i_slint_core::{items::TextInput, window::WindowInner};
+use i_slint_core::{
+    InternalToken,
+    input::FocusReason,
+    items::{DrawnText, TextInput},
+    window::WindowInner,
+};
+use std::rc::Rc;
 
 /// Put a word that an input method hasn't finished into the text it is typed
 /// in, as Slint does once the cursor leaves the field. Typing goes on behind
@@ -21,6 +27,40 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
         window.set_active(true);
     }
     unfinished
+}
+
+/// Take the cursor out of the text field that has it, before the next key.
+pub(crate) fn leave_field(window: &slint::Window) {
+    let window = WindowInner::from_pub(window);
+    let focused = window.focus_item.borrow().upgrade();
+    if let Some(item) = focused
+        && item.downcast::<TextInput>().is_some()
+    {
+        window.set_focus_item(&item, false, FocusReason::Programmatic);
+    }
+}
+
+/// Say that a press has moved the cursor in a text that the app draws itself,
+/// as a text field does. Android's long press selects the word at the cursor
+/// once it hears this.
+#[cfg_attr(desktop, allow(dead_code))]
+pub(crate) fn text_pressed(window: &slint::Window) {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    if let Some(adapter) = adapter.internal(InternalToken) {
+        adapter.text_pressed();
+    }
+}
+
+/// Say that `text` shows in place of what the focused field holds. Android's
+/// handles at a selection then hang from the letters that show, and take the
+/// letters under the finger that drags them.
+pub(crate) fn shows_in_field(window: &slint::Window, text: Rc<dyn DrawnText>) {
+    let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    if let Some(item) = focused
+        && let Some(field) = item.downcast::<TextInput>()
+    {
+        field.as_pin_ref().set_drawn_text(text);
+    }
 }
 
 /// Bring back the keyboard that was put away on a phone or tablet while its

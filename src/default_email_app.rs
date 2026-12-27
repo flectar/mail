@@ -215,7 +215,7 @@ impl DefaultEmailAppRow {
                         "Choose Flectar Mail for MAILTO in Windows Settings to finish.",
                     )),
                     Ok(Applied::Unchanged) => None,
-                    Err(error) => Some(UiMessage::detail(
+                    Err(error) => Some(UiMessage::failed(
                         "Could not change the default email app: {}",
                         error,
                     )),
@@ -243,7 +243,7 @@ impl DefaultEmailAppRow {
                         UiMessage::plain("Windows no longer offers this copy for email links.")
                     }
                     Err(error) => {
-                        UiMessage::detail("Could not change the default email app: {}", error)
+                        UiMessage::failed("Could not change the default email app: {}", error)
                     }
                 });
             });

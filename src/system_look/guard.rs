@@ -73,12 +73,12 @@ fn hold(path: &Path) -> Option<File> {
         let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
         let file = tempfile::NamedTempFile::new_in(folder)?;
         if let Err(error) = file.as_file().try_lock() {
-            eprintln!("the guard of the start in the system's look can't be locked: {error}");
+            tracing::warn!(%error, "the guard of the start in the system's look can't be locked");
         }
         Ok(file.persist(path)?)
     })();
     held.inspect_err(|error| {
-        eprintln!("the start in the system's look can't be guarded: {error}");
+        tracing::warn!(%error, "the start in the system's look can't be guarded");
     })
     .ok()
 }
@@ -90,7 +90,7 @@ fn release(path: &Path, held: Option<File>) {
         && let Err(error) = std::fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        eprintln!("the guard of the start in the system's look can't be removed: {error}");
+        tracing::warn!(%error, "the guard of the start in the system's look can't be removed");
     }
 }
 

@@ -153,7 +153,9 @@ pub(crate) async fn sync_connection(
                 | CoreError::RateLimited { .. }),
             ) => {
                 tracing::warn!(%error, "Exchange calendars stopped syncing");
-                synced.calendar_error = Some(error_text(&signed_out(error)));
+                let error = signed_out(error);
+                synced.calendar_error = Some(error_text(&error));
+                synced.stopped = Some(error);
                 break;
             }
             Err(error) => {

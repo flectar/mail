@@ -22,6 +22,9 @@ export component DialogSurface inherits Rectangle {
     in property <length> corner;
     in property <bool> picker: false;
     in property <bool> flat: false;
+    // What a row on it is filled with while it is lit: its state layer.
+    out property <color> row-fill: AppTheme.fill-hover;
+    out property <color> row-muted: AppTheme.muted;
 
     border-radius: root.fills-window ? 0px : M3.corner-extra-large;
     background: root.fills-window ? DialogMetrics.page-ground : AppTheme.dialog-bg;

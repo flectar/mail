@@ -3,21 +3,16 @@
 //! leaves it a draft, and Send now tries one that failed again. A reply
 //! reminder goes with a send, and brings the conversation back to the inbox.
 //! The account's servers are unreachable, so nothing is ever sent.
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/core.rs"]
 mod test_core;
 
+use closed_port::closed_loopback_port;
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::db::{Db, repo};
 use flectar_mail_core::models::*;
-
-/// A localhost port with nothing listening.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
 
 async fn seed(db: &Db, port: u16) -> i64 {
     db.write(move |conn| {
@@ -106,7 +101,8 @@ async fn a_scheduled_draft_waits_moves_and_cancels() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -164,7 +160,8 @@ async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -349,7 +346,8 @@ async fn a_waiting_draft_is_not_deleted_until_its_send_is_cancelled() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -514,7 +512,8 @@ async fn a_send_in_the_undo_window_is_not_scheduled() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -537,7 +536,8 @@ async fn a_reminder_comes_after_the_send() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -561,7 +561,8 @@ async fn send_now_tries_a_failed_send_again() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -627,7 +628,8 @@ async fn a_cancelled_send_takes_its_reply_reminder() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -675,7 +677,8 @@ async fn a_reply_reminder_goes_with_the_send_and_brings_the_conversation_back() 
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();
@@ -848,7 +851,8 @@ async fn a_jmap_server_that_holds_mail_is_handed_what_it_can_hold() {
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
-    let account_id = seed_jmap(&db, dead_port()).await;
+    let (port, _port_in_use) = closed_loopback_port();
+    let account_id = seed_jmap(&db, port).await;
     let core = test_core::start(Paths::for_tests(tmp.path()))
         .await
         .unwrap();

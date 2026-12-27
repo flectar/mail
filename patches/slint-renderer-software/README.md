@@ -42,6 +42,15 @@ The parts to repaint may overlap. The renderer drew a `Path` into each of them,
 so its smooth edges were blended twice where two parts overlap. The outline of a
 tab and the caret of a tooltip came out darker there until the next repaint.
 
+## A background that turns clear
+
+The renderer read the window's background, and then Slint created the parts of
+the window that were due in that frame. When such a part changed the background,
+the frame was filled with the old color. The window counted as drawn with the
+new one, so only what something else drew again got it. In the Apple-style look
+on a Mac the sidebar's material showed in a strip under the scroll bar, and the
+rest stayed painted.
+
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
@@ -81,6 +90,10 @@ the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
 ([Slint #15034](https://github.com/slint-ui/slint/pull/15034) and
 [#15424](https://github.com/slint-ui/slint/pull/15424)). Those need a newer
 `fearless_simd` than Vello uses, so they aren't backported.
+
+`0006-background-of-the-frame-drawn.patch` is ours. It reads the background once
+the parts are created, for whole frames and line by line. Its test is
+`tests/background_turning_clear.rs`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

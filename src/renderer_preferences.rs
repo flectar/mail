@@ -56,7 +56,7 @@ pub(crate) fn load(path: &Path) -> RendererMode {
         Ok(preference) => preference.renderer,
         Err(error) => {
             if path.exists() {
-                eprintln!("renderer preference unavailable; defaulting to CPU: {error}");
+                tracing::warn!(%error, "renderer preference unavailable; defaulting to CPU");
             }
             RendererMode::Cpu
         }
@@ -152,7 +152,7 @@ pub(crate) fn register(
                 settings.set_gpu_failed(false);
             }
             Err(error) => {
-                eprintln!("could not save renderer preference: {error}");
+                tracing::warn!(%error, "could not save renderer preference");
                 settings.set_error("Could not save renderer preference. Please try again.".into());
             }
         }
@@ -253,39 +253,148 @@ fn gpu_backends(
 #[cfg(desktop)]
 pub(crate) fn restart_cpu(error: &dyn std::error::Error) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("GPU rendering failed; restarting once in CPU / Low Memory mode: {error}");
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    // The fallback reopens the window rather than the tray: GPU failures
-    // surface while the window is being created or shown, and a hidden
-    // restart could leave the user with neither. So it drops what starts the
-    // app hidden: a sign-in launch's argument, and a notification click's,
-    // whose click went to this process.
-    command
-        .args(
-            std::env::args_os()
-                .skip(1)
-                .filter(|argument| argument != crate::autostart::BACKGROUND_ARGUMENT)
-                .filter(|argument| !crate::notifications::click_argument(argument)),
-        )
-        .env(GPU_FALLBACK, "1");
+    let executable = std::env::current_exe()?;
     // This process took the launcher's token out of the environment.
-    if let Some((variable, token)) = crate::window_chrome::launch_activation_variable() {
-        command.env(variable, token);
-    }
-    #[cfg(unix)]
+    let launch_token = crate::window_chrome::launch_activation_variable();
+    start_with_links(crate::mailto_links::unopened(), |links| {
+        let mut command = std::process::Command::new(&executable);
+        command
+            .args(restart_arguments(std::env::args_os().skip(1), links))
+            .env(GPU_FALLBACK, "1");
+        if let Some((variable, token)) = &launch_token {
+            command.env(variable, token);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            Err(command.exec())
+        }
+        #[cfg(not(unix))]
+        {
+            command.spawn().map(drop)
+        }
+    })?;
+    Ok(())
+}
+
+/// The arguments of the process that takes over: this process's `own`, and
+/// the mail `links` it hasn't opened in place of those it was started with.
+///
+/// The fallback reopens the window rather than the tray: GPU failures
+/// surface while the window is being created or shown, and a hidden
+/// restart could leave the user with neither. So it drops what starts the
+/// app hidden: a sign-in launch's argument, and a notification click's,
+/// whose click went to this process.
+///
+/// What stands beside [`MAILTO_OPTION`](crate::mailto_links::MAILTO_OPTION)
+/// may not come from the user, and is dropped with it.
+#[cfg(desktop)]
+fn restart_arguments(
+    own: impl IntoIterator<Item = std::ffi::OsString>,
+    links: &[String],
+) -> Vec<std::ffi::OsString> {
+    let own = own.into_iter().collect::<Vec<_>>();
+    let own = if own
+        .iter()
+        .any(|argument| argument == crate::mailto_links::MAILTO_OPTION)
     {
-        use std::os::unix::process::CommandExt;
-        Err(command.exec().into())
-    }
-    #[cfg(not(unix))]
-    {
-        command.spawn()?;
-        Ok(())
+        Vec::new()
+    } else {
+        own
+    };
+    own.into_iter()
+        .filter(|argument| argument != crate::autostart::BACKGROUND_ARGUMENT)
+        .filter(|argument| !crate::notifications::click_argument(argument))
+        .filter(|argument| !crate::mailto_links::link_argument(argument))
+        .chain(links.iter().map(Into::into))
+        .collect()
+}
+
+/// Call `start` with `links`. Systems limit how long a command line can be,
+/// and the app has to open in any case, so each failure takes out the longest
+/// link before the next try.
+#[cfg(desktop)]
+fn start_with_links(
+    mut links: Vec<String>,
+    mut start: impl FnMut(&[String]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut left_out = 0;
+    loop {
+        let Err(error) = start(&links) else {
+            return Ok(());
+        };
+        let longest = links.iter().enumerate().max_by_key(|(_, link)| link.len());
+        let Some((longest, _)) = longest else {
+            return Err(error);
+        };
+        links.remove(longest);
+        left_out += 1;
+        tracing::warn!(%error, left_out, "restarting without the longest email links");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_replacing_process_gets_only_the_links_that_wait() {
+        let arguments = |own: &[&str], links: &[&str]| {
+            let links = links
+                .iter()
+                .map(|link| link.to_string())
+                .collect::<Vec<_>>();
+            restart_arguments(own.iter().map(Into::into), &links)
+        };
+        let old = "mailto:old@example.com";
+        let new = "mailto:new@example.com?subject=a b";
+        let newer = "mailto:";
+        for own in [
+            &["--mailto", old][..],
+            &["--mailto", old, "mcp"],
+            &["MAILTO:old@example.com", old],
+            &["--background"],
+            &[],
+        ] {
+            assert_eq!(arguments(own, &[]), [""; 0], "{own:?}");
+            let restarted = arguments(own, &[new, newer]);
+            assert_eq!(restarted, [new, newer], "{own:?}");
+            assert_eq!(
+                crate::mailto_links::launch_links(restarted),
+                Some(vec![new.into(), newer.into()])
+            );
+        }
+        // What the app was started with otherwise stays.
+        assert_eq!(arguments(&["--other", old], &[new]), ["--other", new]);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn the_app_restarts_even_if_the_links_do_not_fit() {
+        let links = || {
+            vec![
+                "mailto:a".to_owned(),
+                "mailto:long".into(),
+                "mailto:b".into(),
+            ]
+        };
+        let mut tried = Vec::new();
+        start_with_links(links(), |links| {
+            tried.push(links.to_vec());
+            if links.len() > 2 {
+                return Err(std::io::ErrorKind::ArgumentListTooLong.into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tried, [links(), vec!["mailto:a".into(), "mailto:b".into()]]);
+
+        // An app that can't start at all says so.
+        let error = start_with_links(links(), |_| Err(std::io::ErrorKind::NotFound.into()));
+        assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
     #[test]
     fn preference_defaults_survives_restart_and_recovers_from_invalid_data() {
         let dir = tempfile::tempdir().unwrap();
