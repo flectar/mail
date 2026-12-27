@@ -242,6 +242,16 @@ pub(crate) fn list(mut response: Value) -> Vec<Value> {
     }
 }
 
+/// The error type of a method call that failed, from the message
+/// [`failure`] gives it: "{method} failed: {kind}", with ": {description}"
+/// after it when the server described it. None for any other message.
+pub(crate) fn failed_kind(message: &str) -> Option<&str> {
+    let (method, error) = message.split_once(" failed: ")?;
+    let kind = error.split_once(':').map_or(error, |(kind, _)| kind);
+    let method_like = method.contains('/') && !method.contains(' ');
+    (method_like && !kind.is_empty() && !kind.contains(' ')).then_some(kind)
+}
+
 pub(crate) fn failure(method: &str, answer: Answer) -> CoreError {
     let Answer::Failed { kind, description } = answer else {
         return CoreError::Jmap(format!("{method} answered unexpectedly"));

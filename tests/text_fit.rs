@@ -149,6 +149,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        error_detail: Default::default(),
         switches_to_jmap: false,
     }
 }
@@ -191,6 +192,10 @@ fn accounts() -> Vec<AccountRow> {
                     true,
                     "Holidays: caldav error: calendar-query: HTTP 403",
                 ),
+                CalendarConnectionRow {
+                    error_detail: "jmap error: CalendarEvent/get failed: requestTooLarge".into(),
+                    ..calendar(5, "jmap", "mail.example.com", "", 3, true, "too_large")
+                },
             ]),
             carddav_connected: true,
             carddav_enabled: true,
