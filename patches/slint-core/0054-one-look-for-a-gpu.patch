@@ -1,0 +1,179 @@
+diff --git a/crates/i-slint-core/graphics/wgpu_30.rs b/crates/i-slint-core/graphics/wgpu_30.rs
+index d1637e5687..a468a3495a 100644
+--- a/crates/i-slint-core/graphics/wgpu_30.rs
++++ b/crates/i-slint-core/graphics/wgpu_30.rs
+@@ -222,10 +222,23 @@ pub fn any_wgpu30_adapters_with_gpu(
+     if cfg!(target_family = "wasm") {
+         return true;
+     }
+-    let allow_cpu = std::env::var("SLINT_WGPU_CPU").is_ok();
+-    if allow_cpu {
++    if cpu_adapters_allowed() {
+         return true;
+     }
++    instance_with_gpu(requested_graphics_api, backends_to_avoid).is_some()
++}
++
++fn cpu_adapters_allowed() -> bool {
++    std::env::var("SLINT_WGPU_CPU").is_ok()
++}
++
++/// The instance that [`any_wgpu30_adapters_with_gpu`] looks for adapters with, if it finds one.
++/// Making an instance loads the graphics drivers,
++/// so a renderer hands it on to [`init_instance_adapter_device_queue_surface_then`].
++pub fn instance_with_gpu(
++    requested_graphics_api: Option<RequestedGraphicsAPI>,
++    backends_to_avoid: wgpu::Backends,
++) -> Option<wgpu::Instance> {
+     let (instance, backends) = match requested_graphics_api {
+         #[cfg(feature = "unstable-wgpu-30")]
+         Some(RequestedGraphicsAPI::WGPU30(api::WGPUConfiguration::Manual { instance, .. })) => {
+@@ -264,15 +277,17 @@ pub fn any_wgpu30_adapters_with_gpu(
+                 backends,
+             )
+         }
+-        Some(_) => return false,
++        Some(_) => return None,
+     };
+     if backends.is_empty() {
+-        return false;
++        return None;
+     }
+-    poll_once(instance.enumerate_adapters(backends))
+-        .unwrap()
+-        .into_iter()
+-        .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
++    let has_gpu = cpu_adapters_allowed()
++        || poll_once(instance.enumerate_adapters(backends))
++            .unwrap()
++            .into_iter()
++            .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
++    has_gpu.then_some(instance)
+ }
+ 
+ /// Enum to represent different surface targets for WGPU initialization.
+@@ -367,6 +382,26 @@ pub async fn async_init_instance_adapter_device_queue_surface(
+         wgpu_30::Surface<'static>,
+     ),
+     Box<dyn std::error::Error + Send + Sync + 'static>,
++> {
++    async_init_with_instance(None, surface_target, requested_graphics_api, backends_to_avoid).await
++}
++
++/// As [`async_init_instance_adapter_device_queue_surface`], with an `instance` from
++/// [`instance_with_gpu`] for the same request, or a new one.
++async fn async_init_with_instance(
++    instance: Option<wgpu::Instance>,
++    surface_target: impl Into<SurfaceTarget>,
++    requested_graphics_api: Option<RequestedGraphicsAPI>,
++    backends_to_avoid: wgpu::Backends,
++) -> Result<
++    (
++        wgpu_30::Instance,
++        wgpu_30::Adapter,
++        wgpu_30::Device,
++        wgpu_30::Queue,
++        wgpu_30::Surface<'static>,
++    ),
++    Box<dyn std::error::Error + Send + Sync + 'static>,
+ > {
+     #![allow(unsafe_code)]
+ 
+@@ -402,15 +437,19 @@ pub async fn async_init_instance_adapter_device_queue_surface(
+         }
+         #[cfg(feature = "unstable-wgpu-30")]
+         Some(RequestedGraphicsAPI::WGPU30(api::WGPUConfiguration::Automatic(wgpu30_settings))) => {
+-            let instance =
+-                wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
+-                    backends: mask_backends(wgpu30_settings.backends, backends_to_avoid),
+-                    flags: wgpu30_settings.instance_flags,
+-                    backend_options: wgpu30_settings.backend_options.clone(),
+-                    memory_budget_thresholds: wgpu30_settings.instance_memory_budget_thresholds,
+-                    display: None,
+-                })
+-                .await;
++            let instance = match instance {
++                Some(instance) => instance,
++                None => {
++                    wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
++                        backends: mask_backends(wgpu30_settings.backends, backends_to_avoid),
++                        flags: wgpu30_settings.instance_flags,
++                        backend_options: wgpu30_settings.backend_options.clone(),
++                        memory_budget_thresholds: wgpu30_settings.instance_memory_budget_thresholds,
++                        display: None,
++                    })
++                    .await
++                }
++            };
+ 
+             let surface = create_surface(&instance)?;
+ 
+@@ -456,15 +495,19 @@ pub async fn async_init_instance_adapter_device_queue_surface(
+                 .into());
+             }
+ 
+-            let instance =
+-                wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
+-                    backends,
+-                    flags: wgpu::InstanceFlags::from_build_config().with_env(),
+-                    backend_options: default_backend_options(),
+-                    memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+-                    display: None,
+-                })
+-                .await;
++            let instance = match instance {
++                Some(instance) => instance,
++                None => {
++                    wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
++                        backends,
++                        flags: wgpu::InstanceFlags::from_build_config().with_env(),
++                        backend_options: default_backend_options(),
++                        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
++                        display: None,
++                    })
++                    .await
++                }
++            };
+ 
+             let surface = create_surface(&instance)?;
+ 
+@@ -524,8 +567,12 @@ pub fn init_instance_adapter_device_queue_surface(
+ /// are returned to the caller. On WASM the initialization does real async work (the
+ /// WebGPU adapter probe is a JsFuture), so the future is spawned on the event loop
+ /// via `context`, `finalize` runs when it resolves, and errors can only be logged.
++///
++/// `instance` is one that [`instance_with_gpu`] returned for the same request, or `None` for a
++/// new one.
+ pub fn init_instance_adapter_device_queue_surface_then(
+     context: &crate::SlintContext,
++    instance: Option<wgpu::Instance>,
+     surface_target: impl Into<SurfaceTarget> + 'static,
+     requested_graphics_api: Option<RequestedGraphicsAPI>,
+     backends_to_avoid: wgpu::Backends,
+@@ -539,16 +586,16 @@ pub fn init_instance_adapter_device_queue_surface_then(
+     + 'static,
+ ) -> Result<(), crate::api::PlatformError> {
+     let init_future = async move {
+-        let (instance, adapter, device, queue, surface) =
+-            async_init_instance_adapter_device_queue_surface(
+-                surface_target,
+-                requested_graphics_api,
+-                backends_to_avoid,
+-            )
+-            .await
+-            .map_err(|e| {
+-                crate::api::PlatformError::from(alloc::format!("WGPU initialization failed: {e}"))
+-            })?;
++        let (instance, adapter, device, queue, surface) = async_init_with_instance(
++            instance,
++            surface_target,
++            requested_graphics_api,
++            backends_to_avoid,
++        )
++        .await
++        .map_err(|e| {
++            crate::api::PlatformError::from(alloc::format!("WGPU initialization failed: {e}"))
++        })?;
+         finalize(instance, adapter, device, queue, surface)
+     };
+ 

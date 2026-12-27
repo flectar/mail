@@ -183,6 +183,13 @@ scrolling the message list does
 pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
 4 ms. The list kept its 64 frames a second there.
 
+## One look for a GPU
+
+Each new WGPU instance loads the graphics drivers. Slint 1.19 makes one as the
+backend is selected and one for each window, only to see whether there is a GPU,
+and another one for each window it sets up. Showing a hidden window makes one
+more.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
@@ -477,6 +484,11 @@ Wayland, and tells it whether to glide as on KDE. Only events with a time are
 from a touchpad. The parts of a step that some compositors send for a wheel have
 none and go one to one, as before.
 
+`0050-one-look-for-a-gpu.patch` keeps the first instance that found a GPU for
+all windows, also while they are hidden. It needs the core's patch 0054. When a
+device can't be set up with it, a new instance looks again, since the old one
+may know a GPU that is gone.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -564,5 +576,6 @@ builds the tree in every frame. Its tests in `tests/accesskit_pace.rs` use the
 patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
-backend passes them, and the kind of glide goes with the core's 0032.
+backend passes them, and the kind of glide goes with the core's 0032. Patch
+0050 stays until a Slint release makes one instance.
 Remove the vendored crate when none is left.
