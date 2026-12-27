@@ -14,6 +14,7 @@ use flectar_mail_core::{
     models::{
         AccountConfig, AutoReply, AutoReplyQuestion, AutoReplySaved, MailProtocol, Provider, now_ms,
     },
+    wall_clock,
 };
 use slint::{ComponentHandle, Weak};
 use std::{
@@ -23,9 +24,11 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
-use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
+use tokio::{
+    runtime::Handle,
+    sync::{Notify, broadcast::error::RecvError},
+};
 
 /// Connects the tab's Save and the strip's buttons.
 pub(crate) fn register(
@@ -59,36 +62,56 @@ pub(crate) fn register(
     });
 }
 
+/// The language or the way dates are written changed, and with it the strip.
+static WORDS_CHANGED: Notify = Notify::const_new();
+
+pub(crate) fn words_changed() {
+    WORDS_CHANGED.notify_one();
+}
+
+/// Whether the strip can show something else after `event`: replies were
+/// saved, read back from their server or removed with their account, or
+/// another device changed the accounts. Not after each step of a sync.
+fn concerns_strip(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::AutoReplyChanged { .. } | CoreEvent::AccountsChanged
+    )
+}
+
 /// Keeps the strip over the mail list up to date once the core is ready:
-/// when replies change, and when the last day of some ends.
+/// when replies change, and when the first day of some comes or their last
+/// one ends.
 pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
     let weak = app.as_weak();
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
         loop {
-            let next_end = show_strip(&weak, &core).await;
-            let until_end = next_end.map_or(Duration::from_secs(24 * 60 * 60), |end| {
-                Duration::from_millis(u64::try_from(end.saturating_sub(now_ms())).unwrap_or(0))
-            });
-            let sleep = tokio::time::sleep(until_end);
-            tokio::pin!(sleep);
+            let next = show_strip(&weak, &core).await;
+            let its_time = async {
+                match next {
+                    Some(at) => wall_clock::until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(its_time);
             loop {
                 tokio::select! {
                     event = events.recv() => match event {
-                        Ok(CoreEvent::AutoReplyChanged { .. } | CoreEvent::AccountState { .. })
-                        | Err(RecvError::Lagged(_)) => break,
-                        Ok(_) => {}
+                        Ok(event) if !concerns_strip(&event) => {}
+                        Ok(_) | Err(RecvError::Lagged(_)) => break,
                         Err(RecvError::Closed) => return,
                     },
-                    () = &mut sleep => break,
+                    () = WORDS_CHANGED.notified() => break,
+                    () = &mut its_time => break,
                 }
             }
         }
     });
 }
 
-/// Shows on the strip which accounts' replies are on, and gives when the
-/// first of them ends.
+/// Shows on the strip which accounts' replies are on, and gives when it has
+/// to show something else.
 async fn show_strip(app: &Weak<AppWindow>, core: &Core) -> Option<i64> {
     let replies = core.auto_replies().await.unwrap_or_default();
     let accounts = core.list_accounts().await.unwrap_or_default();
@@ -101,7 +124,7 @@ async fn show_strip(app: &Weak<AppWindow>, core: &Core) -> Option<i64> {
             Some((account_id, account.email.clone(), reply))
         })
         .collect::<Vec<_>>();
-    let next_end = on.iter().filter_map(|(_, _, reply)| reply.ends_at).min();
+    let next = next_change(on.iter().map(|(_, _, reply)| reply), now);
     let _ = app.upgrade_in_event_loop(move |app| {
         let ui = app.global::<AutoReplies>();
         ui.set_on(!on.is_empty());
@@ -119,7 +142,17 @@ async fn show_strip(app: &Weak<AppWindow>, core: &Core) -> Option<i64> {
             ));
         }
     });
-    next_end
+    next
+}
+
+/// When the first of the `replies` that are on starts or ends after `now`.
+fn next_change<'a>(replies: impl IntoIterator<Item = &'a AutoReply>, now: i64) -> Option<i64> {
+    replies
+        .into_iter()
+        .flat_map(|reply| [reply.starts_at, reply.ends_at])
+        .flatten()
+        .filter(|at| *at > now)
+        .min()
 }
 
 /// The account's address with the day replies start, or else end. None
@@ -566,6 +599,46 @@ mod tests {
                 ConnectionSecurity::Starttls,
             )),
         }
+    }
+
+    #[test]
+    fn a_check_does_not_read_the_strip_again() {
+        let state = CoreEvent::AccountState {
+            account_id: 1,
+            sync_state: "idle".into(),
+            sync_error: None,
+            sync_retry_at: None,
+        };
+        assert!(!concerns_strip(&state));
+        let caught_up = CoreEvent::AccountCaughtUp {
+            account_id: 1,
+            at: 0,
+        };
+        assert!(!concerns_strip(&caught_up));
+        let changed = CoreEvent::AutoReplyChanged { account_id: 1 };
+        assert!(concerns_strip(&changed));
+        assert!(concerns_strip(&CoreEvent::AccountsChanged));
+    }
+
+    #[test]
+    fn the_strip_changes_as_replies_start_and_end() {
+        let reply = |starts_at, ends_at| AutoReply {
+            enabled: true,
+            starts_at,
+            ends_at,
+            ..AutoReply::default()
+        };
+        let next = |replies: &[AutoReply]| next_change(replies, 5);
+        assert_eq!(next(&[reply(Some(9), Some(12))]), Some(9), "it starts");
+        assert_eq!(next(&[reply(Some(3), Some(12))]), Some(12), "it started");
+        assert_eq!(next(&[reply(Some(5), Some(12))]), Some(12), "just now");
+        assert_eq!(next(&[reply(None, Some(12))]), Some(12));
+        assert_eq!(next(&[reply(None, None)]), None);
+        assert_eq!(next(&[reply(Some(3), None)]), None, "until turned off");
+        assert_eq!(next(&[]), None);
+        // The account that is listed last can be the first to change.
+        let two = [reply(None, Some(12)), reply(Some(7), Some(20))];
+        assert_eq!(next(&two), Some(7));
     }
 
     #[test]

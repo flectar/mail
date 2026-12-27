@@ -326,6 +326,14 @@ pub(super) struct BackupRestore {
     pub(super) preferences: bool,
 }
 
+/// The width of the mail lists without their tables, which stay on this
+/// device.
+fn list_pane_width_to_back_up(settings: &Settings) -> i64 {
+    settings
+        .list_pane_width_before_table
+        .unwrap_or(settings.workspace_list_pane_width)
+}
+
 /// The preferences a backup brings back into `settings`. A backup is only a
 /// file anyone can make, so none of them weakens privacy.
 fn restore_preferences(
@@ -449,6 +457,7 @@ fn restore_preferences(
         .and_then(|value| value.as_i64())
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+        settings.list_pane_width_before_table = None;
     }
     if let Some(width) = preferences.get("workspaceSidebarWidth") {
         // Null is the look's own width.
@@ -1415,7 +1424,7 @@ pub(super) fn register_data_management_callbacks(
                     "conversationView": settings.conversation_view,
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
-                    "workspaceListPaneWidth": settings.workspace_list_pane_width,
+                    "workspaceListPaneWidth": list_pane_width_to_back_up(&settings),
                     "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
@@ -1713,8 +1722,8 @@ pub(super) fn register_data_management_callbacks(
                         state.rendered_id = None;
                         state.using_core = true;
                         if let Some(core) = &state.core {
-                            core.forget_orders();
                             core.repeated_ends.forget_messages();
+                            core.forget_list_choices();
                         }
                         state.list_order = state.list_order_for_view();
                         crate::sidebar_state::reset(&mut state);
@@ -1917,6 +1926,25 @@ mod tests {
         assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_junk_after_days, 60);
         assert_eq!(settings.ai.model, "bigger");
+    }
+
+    /// The columns aren't in a backup, so neither is the width they take.
+    #[test]
+    fn a_backup_has_the_lists_width_without_a_table() {
+        use flectar_mail_core::models::Settings;
+        let mut settings = Settings {
+            workspace_list_pane_width: 720,
+            list_pane_width_before_table: Some(420),
+            ..Default::default()
+        };
+        assert_eq!(list_pane_width_to_back_up(&settings), 420);
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({ "workspaceListPaneWidth": 500 }),
+        );
+        assert_eq!(settings.workspace_list_pane_width, 500);
+        assert_eq!(settings.list_pane_width_before_table, None);
+        assert_eq!(list_pane_width_to_back_up(&settings), 500);
     }
 
     /// Keys people changed come back with a backup, for every operating

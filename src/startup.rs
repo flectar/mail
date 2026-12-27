@@ -9,6 +9,7 @@ use crate::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
         calendar_range_millis, calendar_sources, core_calendar_event,
     },
+    list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
@@ -64,6 +65,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account: String,
     pub(crate) folder: String,
     pub(crate) sender: String,
+    #[serde(default)]
+    pub(crate) to_others: bool,
     pub(crate) address: String,
     pub(crate) domain: String,
     pub(crate) initials: String,
@@ -100,8 +103,9 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
-    // file, and file chips act on attachment ids that a stored body can
-    // replace; the list shows both once the mail store answers.
+    // file as recipients do, and file chips act on attachment ids that a
+    // stored body can replace; the list shows them once the mail store
+    // answers.
 }
 
 impl From<&mail::MailMessage> for WarmStartMessage {
@@ -114,6 +118,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             account: message.account.clone(),
             folder: message.folder.clone(),
             sender: message.sender.clone(),
+            to_others: message.to_others,
             address: message.address.clone(),
             domain: message.domain.clone(),
             initials: message.initials.clone(),
@@ -151,6 +156,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account: message.account,
             folder: message.folder,
             sender: message.sender,
+            to_others: message.to_others,
             address: message.address,
             domain: message.domain,
             initials: message.initials,
@@ -162,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
@@ -208,6 +215,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
         }
     }
@@ -355,6 +363,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The order of the saved rows, which `next_cursor` continues.
     #[serde(default)]
     pub(crate) order: ListOrder,
+    /// The columns of the list, as the store has them.
+    #[serde(default)]
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: Vec<Account>,
     /// The active profile's accounts, which the saved rows show.
@@ -378,6 +389,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) inbox_count: usize,
     pub(crate) grouping: MailGrouping,
     pub(crate) order: ListOrder,
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: &'a [Account],
     pub(crate) profile_accounts: Option<&'a [i64]>,
@@ -404,6 +416,7 @@ impl WarmStartSnapshot {
             inbox_count: projection.inbox_count,
             grouping: projection.grouping,
             order: projection.order,
+            columns: projection.columns,
             next_cursor: projection.next_cursor,
             accounts: projection
                 .accounts
@@ -533,6 +546,13 @@ pub(crate) fn apply_warm_start_snapshot(
     // The mailbox is a conditional element keyed on Slint's account model.
     // Publishing only the cached rows leaves that entire view uninstantiated.
     apply_connected_account_rows(app, account_rows);
+    let scope = state.borrow().scope;
+    let own_mail = scope.lists_own_mail("");
+    let mut columns = list_columns::Columns::parse(&snapshot.columns);
+    if own_mail {
+        columns = columns.of_own_mail();
+    }
+    list_columns::show_columns(app, &columns, scope, own_mail);
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_startup_hydrated(true);
@@ -741,6 +761,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A sync changed which folders the server turns down, or what it said
     /// of one (#979).
     pub(crate) folder_refusals_changed: bool,
+    /// The device's network came back, or changed for the better.
+    pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
@@ -814,7 +836,10 @@ pub(crate) async fn load_startup_snapshot(
     let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
-    let settings = core.load_settings().await.ok();
+    let mut settings = core.load_settings().await.ok();
+    if let Some(settings) = &mut settings {
+        list_columns::give_room_back_at_start(&core, settings).await;
+    }
     // The first page is listed the way the saved preference groups mail.
     let _ = core.set_grouping(
         settings
@@ -910,6 +935,66 @@ pub(crate) async fn load_startup_calendar_snapshot(
 /// caches and the allocator's free pages go back to the operating system.
 const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How the memory that work of the core freed goes back to the system.
+#[derive(Debug, PartialEq, Eq)]
+enum Release {
+    /// With the page caches, once the core was quiet for a while.
+    WhenQuiet,
+    /// At once, and only the heap: a check ended that brought nothing. It
+    /// reads the same few pages each time, so they can stay.
+    HeapNow,
+    /// Not on account of this event.
+    Not,
+}
+
+/// Follows the checks of the accounts, which come every few minutes and
+/// mostly bring nothing.
+#[derive(Default)]
+struct Checks {
+    /// The accounts syncing now.
+    under_way: std::collections::HashSet<i64>,
+}
+
+impl Checks {
+    /// What to release after `event`. `waits` says that a release is due once
+    /// the core is quiet, and `used` whether the window was used since the
+    /// last one.
+    fn release(&mut self, event: &CoreEvent, waits: bool, used: impl FnOnce() -> bool) -> Release {
+        let ended = match event {
+            CoreEvent::AccountState {
+                account_id,
+                sync_state,
+                ..
+            } => {
+                if sync_state == "syncing" {
+                    self.under_way.insert(*account_id);
+                    false
+                } else {
+                    self.under_way.remove(account_id);
+                    true
+                }
+            }
+            // A pass that doesn't show as a sync tells only of this.
+            CoreEvent::AccountCaughtUp { account_id, .. } => !self.tells_later(*account_id),
+            CoreEvent::NetworkState { online: true } => false,
+            _ => return Release::WhenQuiet,
+        };
+        if waits || (ended && used()) {
+            Release::WhenQuiet
+        } else if ended {
+            Release::HeapNow
+        } else {
+            Release::Not
+        }
+    }
+
+    /// Whether the end of the account's sync is still to come, which shows
+    /// what the check noted meanwhile.
+    fn tells_later(&self, account_id: i64) -> bool {
+        self.under_way.contains(&account_id)
+    }
+}
+
 async fn until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -992,12 +1077,15 @@ pub(crate) fn spawn_core_event_listener(
         // mail, actions, calendar and contact pulls. A sync leaves the page
         // caches full and the freed pages with the allocator, so hand both
         // back once no event has arrived for a while.
-        let mut release_at = None;
+        // The launch filled them too.
+        let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+        let mut checks = Checks::default();
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
                 () = until(release_at) => {
                     release_at = None;
+                    crate::memory::take_used();
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
@@ -1010,7 +1098,14 @@ pub(crate) fn spawn_core_event_listener(
                     continue;
                 }
             };
-            release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            let release = match &event {
+                Ok(event) => checks.release(event, release_at.is_some(), crate::memory::take_used),
+                // Those missed can have told of the end of a sync.
+                Err(_) => {
+                    checks = Checks::default();
+                    Release::WhenQuiet
+                }
+            };
             let should_wake = match event {
                 Ok(CoreEvent::MailUpdated { thread_ids }) => {
                     pending
@@ -1045,7 +1140,7 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .caught_up
                         .insert(account_id, at);
-                    true
+                    !checks.tells_later(account_id)
                 }
                 Ok(CoreEvent::ChangeFailed { action_id, why }) => {
                     pending
@@ -1112,6 +1207,13 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .folder_refusals_changed = true;
+                    true
+                }
+                Ok(CoreEvent::NetworkBack) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .network_back = true;
                     true
                 }
                 Ok(CoreEvent::DeviceSync(status)) => {
@@ -1214,6 +1316,13 @@ pub(crate) fn spawn_core_event_listener(
             };
             if should_wake {
                 wake.wake();
+            }
+            match release {
+                Release::WhenQuiet => {
+                    release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+                }
+                Release::HeapNow => crate::memory::release_free_heap(),
+                Release::Not => {}
             }
         }
     });
@@ -1482,6 +1591,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::ListColumnsUi>().set_width_before(
+        settings
+            .list_pane_width_before_table
+            .map_or(0, normalized_workspace_list_pane_width) as f32,
+    );
     app.global::<crate::SidebarPane>().set_chosen(
         settings
             .workspace_sidebar_width
@@ -1522,6 +1636,56 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 
     draft.set_dirty(false);
     saved.apply(&theme);
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::{Checks, CoreEvent, Release};
+
+    fn state(state: &str) -> CoreEvent {
+        CoreEvent::AccountState {
+            account_id: 1,
+            sync_state: state.into(),
+            sync_error: None,
+            sync_retry_at: None,
+        }
+    }
+
+    const CAUGHT_UP: CoreEvent = CoreEvent::AccountCaughtUp {
+        account_id: 1,
+        at: 0,
+    };
+
+    #[test]
+    fn a_check_without_news_gives_only_the_heap_back() {
+        let mut checks = Checks::default();
+        let mut after = |event: &CoreEvent, waits, used| checks.release(event, waits, || used);
+        for end in ["idle", "offline"] {
+            assert_eq!(after(&state("syncing"), false, true), Release::Not);
+            assert_eq!(after(&CAUGHT_UP, false, true), Release::Not);
+            assert_eq!(after(&state(end), false, false), Release::HeapNow);
+        }
+        // A pass that doesn't show as a sync.
+        assert_eq!(after(&CAUGHT_UP, false, false), Release::HeapNow);
+        // The window was used, so the page caches can be full.
+        assert_eq!(after(&state("idle"), false, true), Release::WhenQuiet);
+        // Mail came, and what the check tells after it comes before the
+        // release.
+        let news = CoreEvent::MailUpdated { thread_ids: vec![] };
+        assert_eq!(after(&news, false, false), Release::WhenQuiet);
+        assert_eq!(after(&state("idle"), true, false), Release::WhenQuiet);
+    }
+
+    #[test]
+    fn the_end_of_a_sync_shows_what_it_noted_too() {
+        let mut checks = Checks::default();
+        assert!(!checks.tells_later(1));
+        checks.release(&state("syncing"), false, || false);
+        assert!(checks.tells_later(1));
+        assert!(!checks.tells_later(2));
+        checks.release(&state("idle"), false, || false);
+        assert!(!checks.tells_later(1));
+    }
 }
 
 #[cfg(test)]
@@ -1748,6 +1912,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &[account()],
             profile_accounts: None,
@@ -2105,6 +2270,7 @@ mod warm_start_tests {
             account: "Person".into(),
             folder: "Inbox".into(),
             sender: "Sender".into(),
+            to_others: false,
             address: "sender@example.net".into(),
             domain: "example.net".into(),
             initials: "S".into(),
@@ -2116,6 +2282,7 @@ mod warm_start_tests {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: "secret-recipient@example.com".into(),
@@ -2165,6 +2332,7 @@ mod warm_start_tests {
                 inside_message: false,
             }),
             attachment_total: 1,
+            details: None,
             detached: false,
             rights: Default::default(),
             in_trash: Default::default(),
@@ -2211,6 +2379,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Messages,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: Some(WarmStartCursor::Message(MessageCursor {
                 date: 123,
                 message_id: 9,
@@ -2296,6 +2465,7 @@ mod warm_start_tests {
             inbox_count: messages.len(),
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &accounts,
             profile_accounts: None,

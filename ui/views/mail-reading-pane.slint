@@ -5,6 +5,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, MessagePerson, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
+import { Badge } from "../components/badge.slint";
 import { Button } from "../components/button.slint";
 import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -773,6 +774,7 @@ component ThreadMessageHeader inherits Rectangle {
     // The open message's details, which its header shows when clicked.
     in property <MessageDetails> details;
     in property <bool> outgoing: false;
+    in property <bool> draft: false;
     in property <bool> unread: false;
     in property <bool> body-pending: false;
     in property <bool> selected: false;
@@ -788,6 +790,9 @@ component ThreadMessageHeader inherits Rectangle {
     // The pane positions every header from these, so it supplies them.
     in property <length> sender-height: 23px;
     in property <length> detail-height: 24px;
+    // The room a draft's mark takes.
+    in property <length> draft-mark-width: 0px;
+    in property <length> draft-mark-text-height: 0px;
     // Open below its header while another message is the one the reader
     // acts on. It looks open, and a click makes it that one.
     in property <bool> expanded: false;
@@ -817,6 +822,7 @@ component ThreadMessageHeader inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.thread-interactive || root.selected;
     accessible-label: @tr("Message from {}", root.outgoing ? @tr("You") : root.sender)
+        + (root.draft ? ", " + @tr("Draft") : "")
         + (root.body-pending ? ", " + @tr("Loading message…") : root.preview == "" ? "" : ", " + root.preview);
     accessible-description: root.selected ? @tr("Show who it was sent to") : "";
     accessible-action-default => { root.activate(); }
@@ -909,8 +915,20 @@ component ThreadMessageHeader inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
     }
-    detail-line := Text {
+    // It leads the line under the name, which has room for it at every width.
+    if root.draft : Badge {
         x: root.content-x;
+        y: detail-line.y + (detail-line.height - self.height) / 2;
+        width: root.draft-mark-width;
+        // As tall as a badge is, or as larger text needs.
+        height: max(self.min-width, root.draft-mark-text-height);
+        // The card says it.
+        accessible-role: none;
+        text: @tr("Draft");
+        tone: "word";
+    }
+    detail-line := Text {
+        x: root.content-x + (root.draft ? root.draft-mark-width + 8px : 0px);
         y: sender-label.y + sender-label.height + 1px;
         // The open message leaves room for the chevron of its details.
         width: root.selected
@@ -1180,6 +1198,9 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> selected_unread: false;
     in property <bool> selected_is_draft: false;
     in property <bool> selected_draft_moves: false;
+    // The conversation has a draft that can be edited, beside the message
+    // shown.
+    in property <bool> draft_beside: false;
     // The open draft waits to go out at a time the user chose.
     private property <bool> scheduled: root.selected_is_draft && SendLaterUi.open-send-time != "";
     // The open draft may have been sent already.
@@ -1265,7 +1286,7 @@ export component MailReadingPane inherits FocusScope {
     changed message-left => { typed-on.focus(); }
     private property <bool> writing-reply;
     private property <[PopupMenuEntry]> message-menu-entries: [
-        { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
+        { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft && !root.draft_beside },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_list", title: root.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
@@ -1317,15 +1338,23 @@ export component MailReadingPane inherits FocusScope {
     private property <length> toolbar-gap: root.toolbar-slot - root.toolbar-button;
     // Integrated caption buttons can leave room for only Close, Reply and
     // More at the minimum window width. Keep all other actions in the menu.
-    private property <bool> show-label-action: root.toolbar-room >= 4 * root.toolbar-slot;
-    private property <bool> show-star-action: root.toolbar-room >= 5 * root.toolbar-slot;
+    // Continue editing comes beside Reply next, and has Star's place where
+    // there is no room for both. A phone too narrow for Archive and Delete has
+    // room for Star again. A pane that can be resized doesn't show it there, as
+    // it would come and go while its edge is dragged.
+    // The labels' place stays in the row at no width, which takes one more gap.
+    private property <bool> continue-button: root.draft_beside
+        && root.toolbar-room >= 4 * root.toolbar-slot + root.toolbar-gap;
+    private property <bool> show-label-action: root.toolbar-room >= (root.continue-button ? 5 : 4) * root.toolbar-slot;
+    private property <bool> show-star-action: root.toolbar-room >= (!root.continue-button ? 5
+        : (root.compact && !root.show-primary-actions ? 4 : 6) + root.compose-button-count) * root.toolbar-slot;
     // Reply stays available even in compact panes. Reserve space for the
     // other compose actions before adding message management or navigation.
     // Each count includes one gap per button (there is also a stretch spacer).
     private property <bool> show-all-compose-actions: !root.compact
         && root.toolbar-room >= 7 * root.toolbar-slot;
     private property <int> compose-button-count: root.selected_is_draft ? 0
-        : root.show-all-compose-actions ? 3 : 1;
+        : (root.show-all-compose-actions ? 3 : 1) + (root.continue-button ? 1 : 0);
     private property <bool> show-navigation: root.list-navigation
         && root.toolbar-room >= (10 + root.compose-button-count) * root.toolbar-slot;
     // Compact pages never show navigation or spam, so read is the only
@@ -1333,7 +1362,8 @@ export component MailReadingPane inherits FocusScope {
     private property <int> secondary-button-count: (root.compact ? 7 : 8) + root.compose-button-count;
     private property <bool> show-secondary-actions: root.toolbar-room
         >= root.secondary-button-count * root.toolbar-slot;
-    private property <bool> show-primary-actions: root.toolbar-room >= (6 + root.compose-button-count) * root.toolbar-slot;
+    private property <bool> show-primary-actions: root.toolbar-room
+        >= ((root.continue-button ? 5 : 6) + root.compose-button-count) * root.toolbar-slot;
     // The toolbar's buttons that act on the conversation: those with room
     // that its folders allow. Next to each other, they join.
     private property <bool> archive-button: root.show-primary-actions && root.can-archive;
@@ -1466,6 +1496,8 @@ export component MailReadingPane inherits FocusScope {
     }
     thread-sender-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 700; }
     thread-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
+    // On the card of a message that was written and not sent.
+    draft-mark-probe := Badge { visible: false; text: @tr("Draft"); }
     attachment-heading-probe := Text { visible: false; text: "Ag"; font-weight: 600; }
     attachment-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 600; }
     attachment-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
@@ -2251,11 +2283,25 @@ export component MailReadingPane inherits FocusScope {
                                 clicked => { root.select_email(root.next-email-id); }
                             }
                             Rectangle { horizontal-stretch: 1; }
+                            if root.continue-button : ToolbarIconButton {
+                                interactive: root.has_selected;
+                                compact: root.compact;
+                                icon: Icons.compose;
+                                grouped: !root.compact;
+                                joined-after: true;
+                                group-spacing: root.toolbar-gap;
+                                icon-color: root.secondary-text;
+                                hover-background: root.muted-control-bg;
+                                tooltip-text: @tr("Continue editing");
+                                accessible-id: "message-toolbar-continue-button";
+                                clicked => { root.compose_message_action("edit_draft"); }
+                            }
                             if !root.selected_is_draft : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
                                 compact: root.compact;
                                 icon: Icons.reply;
                                 grouped: !root.compact;
+                                joined-before: root.continue-button;
                                 joined-after: root.show-all-compose-actions;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
@@ -2824,6 +2870,9 @@ export component MailReadingPane inherits FocusScope {
                                                 secondary-text: root.secondary-text;
                                                 sender-height: root.thread-sender-height;
                                                 detail-height: root.thread-detail-height;
+                                                draft: row.draft;
+                                                draft-mark-width: draft-mark-probe.preferred-width;
+                                                draft-mark-text-height: attachment-detail-probe.preferred-height;
                                                 open => { root.select_thread_message(row.index); }
                                                 collapse => { OpenMessages.collapse(row.index); }
                                                 copy-text(text) => { root.copy-to-clipboard(text); }

@@ -55,7 +55,8 @@ struct ImapSource {
     session: imap::Session,
     /// The folder it has selected, and whether its UIDs are those this app
     /// knows.
-    selected: Option<(i64, bool)>,
+    selected: Option<(i64, bool, imap::SelectedFolder)>,
+    newest_mail: queue::NewestMail,
     /// The account's server timeout (#252).
     timeout: std::time::Duration,
 }
@@ -371,7 +372,6 @@ impl crate::Core {
         &self,
         message_ids: Vec<i64>,
     ) -> Vec<(i64, Result<tempfile::TempPath>)> {
-        self.credentials.ask_again();
         let mut run = Run::default();
         let mut originals = Vec::with_capacity(message_ids.len());
         for message_id in message_ids {
@@ -535,6 +535,7 @@ impl crate::Core {
         let ImapSource {
             session,
             selected,
+            newest_mail,
             timeout,
         } = match run.imap.entry(source.account_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -544,33 +545,37 @@ impl crate::Core {
                 entry.insert(ImapSource {
                     session,
                     selected: None,
+                    newest_mail: Default::default(),
                     timeout: config.settings.connection.server_timeout(),
                 })
             }
         };
         // As long as the source account's server timeout says (#252).
         crate::net::timeouts::scope(*timeout, async {
-            let current = match *selected {
-                Some((selected_id, current)) if selected_id == folder_id => current,
-                _ => {
-                    // Whatever was open closes, also when this folder is
-                    // refused (RFC 9051 6.3.2).
-                    *selected = None;
+            // Whatever else was open closes, also when this folder is refused
+            // (RFC 9051 6.3.2).
+            let open = selected.take().filter(|(open, ..)| *open == folder_id);
+            let (_, current, mailbox) = match open {
+                Some(open) => selected.insert(open),
+                None => {
                     let mailbox = imap::select(session, &folder.path).await?;
                     let current =
                         folder.uidvalidity.is_some() && folder.uidvalidity == mailbox.uid_validity;
-                    *selected = Some((folder_id, current));
-                    current
+                    selected.insert((folder_id, current, mailbox))
                 }
             };
             let uid = match source
                 .uid
-                .filter(|_| current)
+                .filter(|_| *current)
                 .and_then(|uid| u32::try_from(uid).ok())
                 .filter(|uid| *uid > 0)
             {
                 Some(uid) => Some(uid),
-                None => queue::uid_by_message_id(session, source.message_id.as_deref()).await?,
+                None => {
+                    let there = (folder_id, &*mailbox);
+                    let name = source.message_id.as_deref();
+                    queue::uid_in_folder(newest_mail, session, there, name).await?
+                }
             };
             let uid = uid.ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
             imap::fetch_full(session, uid)

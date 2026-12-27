@@ -949,8 +949,9 @@ async fn on_an_imap_server(accounts: &Accounts, port: u16, messages: Vec<i64>) {
         .unwrap();
 }
 
-/// An IMAP server that has the folder Inbox alone, and that ends the
-/// connection when it is asked for a message in `breaks`. Returns its port
+/// An IMAP server that has the folder Inbox alone, with the messages
+/// `1@there.test` and `2@there.test`, and that ends the connection when it is
+/// asked for a message in `breaks`. Its search finds nothing. Returns its port
 /// and how many times it was asked for a message.
 async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -980,12 +981,27 @@ async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
                             open = line.contains("Inbox");
                             match open {
                                 true => format!(
-                                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK open\r\n"
+                                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                                     * OK [UIDNEXT 3] next\r\n{tag} OK open\r\n"
                                 ),
                                 false => format!("{tag} NO [NONEXISTENT] no such folder\r\n"),
                             }
                         }
                         "UID" if !open => format!("{tag} BAD no folder is open\r\n"),
+                        "UID" if parts[2] == "SEARCH" => {
+                            format!("* SEARCH\r\n{tag} OK done\r\n")
+                        }
+                        "UID" if line.contains("MESSAGE-ID") => {
+                            let mail = [1, 2].map(|uid| {
+                                let header = format!("Message-ID: <{uid}@there.test>\r\n\r\n");
+                                format!(
+                                    "* {uid} FETCH (UID {uid} FLAGS () RFC822.SIZE 100 \
+                                     BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
+                                    header.len()
+                                )
+                            });
+                            format!("{}{tag} OK done\r\n", mail.concat())
+                        }
                         "UID" => {
                             let uid: u32 = parts[3].parse().unwrap();
                             counted.fetch_add(1, Ordering::SeqCst);
@@ -1051,6 +1067,29 @@ async fn a_message_whose_file_is_gone_comes_from_its_server() {
         accounts.core.message_original(receipt).await.unwrap(),
         there
     );
+}
+
+/// A message whose UID isn't known comes from its server too, also from one
+/// whose search doesn't look at Message-IDs.
+#[tokio::test]
+async fn a_message_comes_from_a_server_that_does_not_search_by_id() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let (port, fetches) = imap_server(&[]).await;
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let unknown = accounts.core.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET uid = NULL, message_id = '2@there.test' WHERE id = ?1",
+            [receipt],
+        )?;
+        Ok(())
+    });
+    unknown.await.unwrap();
+    assert_eq!(
+        accounts.core.message_original(receipt).await.unwrap(),
+        b"Subject: 2\r\n\r\nHello.\r\n"
+    );
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
 }
 
 /// A folder that is gone from the server keeps its own messages from being

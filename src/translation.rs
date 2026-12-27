@@ -65,6 +65,9 @@ thread_local! {
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
     static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
+    /// Counts the times the settings were asked for or changed. An answer to
+    /// an earlier time comes too late and changes nothing.
+    static ASKED: Cell<u64> = const { Cell::new(0) };
     /// The composer's Translate dialog's languages, as language tags.
     static DRAFT_TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -629,12 +632,39 @@ fn project_settings(app: &AppWindow) {
     ui.set_never_languages(languages(&settings.never));
 }
 
+/// The service's languages by name, and which of the choices is `chosen`, 0
+/// being the app's language. A chosen one the service doesn't list, or whose
+/// list isn't here, has a row as well: messages are translated into it.
+fn target_rows(
+    language: &str,
+    targets: Vec<(String, String)>,
+    chosen: &str,
+) -> (Vec<(String, String)>, usize) {
+    let mut named = names::menu_names(language, targets);
+    if chosen.is_empty() {
+        return (named, 0);
+    }
+    let name = names::menu_name(language, chosen, chosen);
+    // Services write the same language in different ways.
+    let index = named
+        .iter()
+        .position(|(code, _)| code.eq_ignore_ascii_case(chosen))
+        .or_else(|| named.iter().position(|(_, other)| *other == name))
+        .unwrap_or_else(|| {
+            let index = named.partition_point(|(_, other)| *other < name);
+            named.insert(index, (chosen.to_owned(), name));
+            index
+        });
+    (named, index + 1)
+}
+
 /// Settings' Translate into choices: the app's language first, then the
 /// service's languages by name.
 fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     let language = app_language();
     let fallback = reader_languages().fallback_target;
-    let named = names::menu_names(&language, targets);
+    let chosen = SETTINGS.with_borrow(|settings| settings.target.clone());
+    let (named, index) = target_rows(&language, targets, &chosen);
     let first = translated(
         app,
         &UiMessage::detail(
@@ -642,11 +672,6 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
             names::menu_name(&language, &fallback, &fallback),
         ),
     );
-    let chosen = SETTINGS.with_borrow(|settings| settings.target.clone());
-    let index = named
-        .iter()
-        .position(|(code, _)| code.eq_ignore_ascii_case(&chosen))
-        .map_or(0, |index| index + 1);
     let mut choices: Vec<SharedString> = vec![first];
     choices.extend(
         named
@@ -663,7 +688,14 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
 }
 
+/// A new time the settings are asked for or changed.
+fn ask() -> u64 {
+    ASKED.set(ASKED.get() + 1);
+    ASKED.get()
+}
+
 pub(super) fn refresh() {
+    let asked = ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -679,7 +711,18 @@ pub(super) fn refresh() {
                     .await
                     .unwrap_or(false)
             };
-            let targets = if settings.service.is_empty() {
+            let service = settings.service.clone();
+            // The service may take a while to answer, or not do so at all.
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if ASKED.get() != asked {
+                    return;
+                }
+                SETTINGS.set(settings);
+                project_settings(&app);
+                app.global::<Translation>().set_key_saved(key_saved);
+                crate::composer::services_changed();
+            });
+            let targets = if service.is_empty() {
                 Vec::new()
             } else {
                 core.translation_targets()
@@ -693,11 +736,9 @@ pub(super) fn refresh() {
                     .unwrap_or_default()
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                SETTINGS.set(settings);
-                project_settings(&app);
-                app.global::<Translation>().set_key_saved(key_saved);
-                project_targets(&app, targets);
-                crate::composer::services_changed();
+                if ASKED.get() == asked {
+                    project_targets(&app, targets);
+                }
             });
         });
     });
@@ -721,6 +762,7 @@ fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
 
 /// The core is ready: the settings come in, without asking any service.
 pub(super) fn core_ready(core: Arc<Core>) {
+    ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let weak = env.app.clone();
@@ -731,6 +773,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
             let _ = weak.upgrade_in_event_loop(move |app| {
                 SETTINGS.set(settings);
                 project_settings(&app);
+                project_targets(&app, Vec::new());
             });
         });
     });
@@ -738,6 +781,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
 
 /// Saves the settings as `change` leaves them, then shows them.
 fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
+    ask();
     let mut settings = SETTINGS.with_borrow(Clone::clone);
     change(&mut settings);
     SETTINGS.set(settings.clone());
@@ -763,6 +807,7 @@ fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
 /// Saves the service's address and a newly typed key, then asks the
 /// service for its languages, which tells whether it works.
 fn save_service(app: &AppWindow, key: String) {
+    ask();
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
     let region = ui.get_microsoft_region().trim().to_owned();
@@ -916,4 +961,25 @@ pub(super) fn attach(reader: &ReaderRef) {
             reader.raise_main();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_language_has_a_row_whatever_the_service_lists() {
+        let rows = |codes: &[&str], chosen: &str| {
+            let targets = codes.iter().map(|code| (code.to_string(), String::new()));
+            let (rows, index) = target_rows("en", targets.collect(), chosen);
+            let names = rows.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+            (names.join(", "), index)
+        };
+        let is = |names: &str, index| (names.to_owned(), index);
+        assert_eq!(rows(&["fr", "de"], ""), is("French, German", 0));
+        assert_eq!(rows(&["FR", "DE"], "de"), is("French, German", 2));
+        assert_eq!(rows(&["fr", "nb"], "no"), is("French, Norwegian Bokmål", 2));
+        assert_eq!(rows(&["fr", "es"], "de"), is("French, German, Spanish", 2));
+        assert_eq!(rows(&[], "de"), is("German", 1));
+    }
 }

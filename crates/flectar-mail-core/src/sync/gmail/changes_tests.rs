@@ -138,6 +138,40 @@ async fn mail_deleted_for_good_goes_out_in_batches() {
     assert_eq!(account.check().await, [""; 0]);
 }
 
+/// Mail that somebody takes out of Trash or Spam before Gmail hears of its
+/// deletion stays, and what is still there goes.
+#[tokio::test]
+async fn mail_taken_out_before_its_deletion_went_out_stays() {
+    let (account, ids) = account_with(4).await;
+    account.act(ActionKind::Trash, &ids[..2], None).await;
+    account.act(ActionKind::Spam, &ids[2..], None).await;
+    account.go_out().await;
+    let mut deleted = Vec::new();
+    for id in &ids {
+        let delete = ActionKind::DeletePermanently;
+        deleted.extend(account.act_on_message(delete, id, None).await);
+    }
+    assert_eq!(deleted.len(), 4);
+    let inbox = account.folder("INBOX").await;
+    account
+        .act(ActionKind::Move, &ids[1..2], move_to(inbox))
+        .await;
+    account.act(ActionKind::NotSpam, &ids[3..], None).await;
+    let calls = account.go_out().await;
+    let deletions = calls.iter().filter(|call| call.starts_with("delete"));
+    assert_eq!(
+        deletions.collect::<Vec<_>>(),
+        ["delete m0001", "delete m0003"]
+    );
+    assert_eq!(account.states(deleted).await, ["done"; 4]);
+    for id in ["m0002", "m0004"] {
+        assert_eq!(account.labels(id), ["INBOX", "UNREAD"], "{id}");
+    }
+    let left = Vec::from_iter(account.gmail.lock().unwrap().mail.keys().cloned());
+    assert_eq!(left, ["m0002", "m0004"]);
+    account.assert_filed_as_on_gmail().await;
+}
+
 /// Undo takes a change back until it is claimed, also from a batch that is
 /// ready to go. The message's other change still goes out.
 #[tokio::test]
