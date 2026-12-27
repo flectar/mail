@@ -3096,8 +3096,9 @@ pub enum ListOwner {
 pub struct ListedMail {
     /// Those in these folders.
     pub folders: Vec<i64>,
-    /// Drafts too, wherever they are, as in Scheduled.
-    pub drafts: bool,
+    /// Drafts that wait for their time too, wherever they are, as in
+    /// Scheduled.
+    pub scheduled: bool,
     /// Its rows stand for nothing but them, as in Drafts.
     pub alone: bool,
 }

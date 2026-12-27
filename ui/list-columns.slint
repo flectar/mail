@@ -41,9 +41,9 @@ export global ListColumnsUi {
     ];
 
     callback show-table(/* or without columns */ bool);
-    // Makes the list this wide for its table, and as wide as it was again.
+    // Makes the list this wide for its table. It is as wide as it was again
+    // once no list is a table.
     callback make-room(length);
-    callback give-room-back();
     // Gives every list the columns of this one.
     callback show-everywhere();
     // Shows a column, or hides it.

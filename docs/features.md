@@ -172,12 +172,15 @@ search results stay newest first. A notification about new mail opens such a
 list at that message when it is far down, with **Show earlier mail** above it.
 
 The same button turns a list into a table with **Show as table**. Beside an open
-message the list gets wider for it, and as wide as it was when you turn the
-table off. It keeps its columns for the next time. Phones and small windows keep
-the list as it is. **Columns** chooses from star, importance, attachments,
-sender, recipient, date, size, account, folder and labels. The subject always
-shows and takes the room that is left. Click in the star's column to star a
-message.
+message the lists get wider for it. They share one width, and are as wide as
+they were once you turn the last table off. A list keeps its columns for the
+next time. Phones and small windows keep the list as it is.
+
+**Columns** chooses from star, importance, attachments, sender, recipient, date,
+size, account, folder and labels. The subject always shows and takes the room
+that is left. Click in the star's column to star a message. A table leaves out
+the preview, the sender's picture and the buttons for files and verification
+codes.
 
 Drag a column's head to move it, or the line beside it to resize it. A right
 click on a head has the same and the other columns to show or hide. With the
@@ -191,7 +194,8 @@ this** gives all of them the view of the list you are in. For a conversation,
 the recipient and the folder are those of its latest message in the list, and
 the size is that of all its messages together. In Sent, Drafts and Scheduled the
 sender's column names the recipients. Elsewhere it says "To:" before them for
-mail that you sent.
+mail that you sent. Search results name the latest message of all, and a search in
+Drafts names the draft. The columns stay on this device and aren't in a backup.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-thread-dark.png">

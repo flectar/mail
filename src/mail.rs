@@ -17,14 +17,14 @@ use flectar_mail_core::{
         CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
         FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
-        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, ListedMail, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts,
-        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, MissingFile,
-        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
-        RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
-        ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
-        ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
+        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, ListedMail,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
+        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
+        MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
+        QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
+        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
+        ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome,
+        View, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -1875,7 +1875,15 @@ impl CoreMailSource {
             return Ok(());
         };
         let ids = rows.iter().map(|row| i64::from(row.id)).collect();
-        let listed = listed_mail(list, folders);
+        let archived = match list.resolved.view {
+            View::Done => {
+                let accounts = list.accounts.iter().map(|account| account.id).collect();
+                let archived = self.core.archived_folders(accounts).await;
+                archived.map_err(|error| error.to_string())?
+            }
+            _ => Vec::new(),
+        };
+        let listed = listed_mail(list, folders, archived);
         let details = self
             .core
             .row_details(list.grouping, ids, listed.clone())
@@ -5498,7 +5506,12 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
 
 /// Whether the list of `query` in `view` finds mail by what of it is in Trash.
 fn shows_only_trash(query: &str, view: View) -> bool {
-    view == View::Trash && !names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
+    view == View::Trash && !names_folder(query)
+}
+
+/// Whether `query` says itself which folders it looks in.
+fn names_folder(query: &str) -> bool {
+    names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
 }
 
 /// Whether everything the list of `query` in `view` finds is in Drafts. The
@@ -6858,33 +6871,40 @@ fn folder_label(folder: &FolderInfo) -> String {
 }
 
 /// The mail that `list` is of, whose folder and recipients its rows show.
-fn listed_mail(list: ListRead<'_>, folders: &[FolderInfo]) -> ListedMail {
+/// `archived` are the folders whose mail Archive lists.
+///
+/// A search finds mail of every folder, unless it is kept to Drafts, or to the
+/// Trash or Spam it was started in.
+fn listed_mail(list: ListRead<'_>, folders: &[FolderInfo], archived: Vec<i64>) -> ListedMail {
     let ScopeResolution {
         view, folder_id, ..
     } = *list.resolved;
+    let searches = !list.query.trim().is_empty();
+    let only_drafts = shows_only_drafts(list.query, view);
     let role = match view {
-        View::Inbox => Some(roles::INBOX),
-        View::Sent => Some(roles::SENT),
-        View::Drafts => Some(roles::DRAFTS),
-        View::Scheduled => Some(roles::SCHEDULED),
-        View::Done => Some(roles::ARCHIVE),
+        _ if only_drafts => Some(roles::DRAFTS),
+        View::Trash | View::Spam if searches && names_folder(list.query) => None,
         View::Trash => Some(roles::TRASH),
         View::Spam => Some(roles::SPAM),
-        View::Starred | View::Snoozed | View::All => None,
+        _ if searches => None,
+        View::Inbox => Some(roles::INBOX),
+        View::Sent => Some(roles::SENT),
+        View::Scheduled => Some(roles::SCHEDULED),
+        View::Drafts | View::Done | View::Starred | View::Snoozed | View::All => None,
     };
-    // A search in Scheduled finds mail of every folder.
-    let scheduled = view == View::Scheduled && list.query.trim().is_empty();
+    let scheduled = view == View::Scheduled && !searches;
     ListedMail {
-        folders: match folder_id {
+        folders: match folder_id.filter(|_| !searches) {
             Some(folder) => vec![folder],
+            None if view == View::Done && !searches => archived,
             None => folders
                 .iter()
                 .filter(|folder| role.is_some() && folder.role.as_deref() == role)
                 .map(|folder| folder.id)
                 .collect(),
         },
-        drafts: scheduled,
-        alone: scheduled || shows_only_drafts(list.query, view),
+        scheduled,
+        alone: scheduled || only_drafts,
     }
 }
 
@@ -8879,6 +8899,78 @@ mod search_pagination_adapter_tests {
         let saved = saved_columns(source.core.list_columns().await.unwrap());
         assert!(saved.own.is_empty());
         assert_eq!(saved.rest, source.columns(folder));
+    }
+
+    /// A row names the folder and the people of the mail that its list or
+    /// search found, not of whatever came last in the conversation.
+    #[tokio::test]
+    async fn details_are_of_the_mail_a_list_or_search_is_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                // 27 is answered in the inbox and 26 in the archive's folder
+                // for a month. 25 has a draft.
+                conn.execute_batch(
+                    r#"UPDATE accounts SET settings_json = json_set(settings_json, '$.archivedByDate', json('true'));
+                       INSERT INTO folders (id, account_id, parent_id, path, delimiter, role)
+                       VALUES (2, 1, NULL, 'Sent', '/', 'sent'),
+                              (3, 1, NULL, 'Drafts', '/', 'drafts'),
+                              (4, 1, NULL, 'Archive', '/', 'archive'),
+                              (5, 1, 4, 'Archive/2025', '/', NULL),
+                              (6, 1, 5, 'Archive/2025/2025-03', '/', NULL);
+                       UPDATE messages SET size = 5000,
+                              to_json = '[{"name":"Me","email":"me@example.test"}]';
+                       UPDATE messages SET folder_id = 6 WHERE id = 26;
+                       INSERT INTO messages (id, account_id, thread_id, folder_id, uid, subject,
+                                             from_addr, to_json, date, is_read, is_draft, size, body_state)
+                       VALUES (127, 1, 27, 2, 1, 'Needle paging', 'me@example.test',
+                               '[{"name":"Ben","email":"ben@example.test"}]', 40, 1, 0, 300, 'cached'),
+                              (126, 1, 26, 2, 2, 'Needle paging', 'me@example.test',
+                               '[{"name":"Ben","email":"ben@example.test"}]', 41, 1, 0, 300, 'cached'),
+                              (125, 1, 25, 3, 1, 'Needle paging', 'me@example.test',
+                               '[{"name":"Ben","email":"ben@example.test"}]', 5, 1, 1, 70, 'cached');"#,
+                )?;
+                for id in 125..=127 {
+                    flectar_mail_core::db::repo::search::index_message(conn, id)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        source.set_columns(
+            Scope::UNIFIED_INBOX,
+            Columns::parse("subject,recipient,size,folder"),
+        );
+        source.show_columns_everywhere(Scope::UNIFIED_INBOX);
+        let row = async |mailbox, query: &str, id: i32| {
+            let scope = Scope::Unified(mailbox);
+            let page = source.load_page(scope, query, None, 50, false).await;
+            let rows = page.unwrap().messages;
+            let row = rows.into_iter().find(|row| row.id == id);
+            let details = row.expect("the row").details.expect("its details");
+            (details.folder, details.recipients, details.size)
+        };
+        let shown = |folder: &str, recipients: &str, size| {
+            (folder.to_owned(), recipients.to_owned(), Some(size))
+        };
+        use StandardMailbox::{Archive, Inbox, Sent, Trash};
+
+        assert_eq!(row(Inbox, "", 27).await, shown("Inbox", "Me", 5300));
+        assert_eq!(row(Sent, "", 27).await, shown("Sent", "Ben", 5300));
+        // A search is of every folder, wherever it was started.
+        for mailbox in [Inbox, Sent] {
+            let found = row(mailbox, "needle", 27).await;
+            assert_eq!(found, shown("Sent", "Ben", 5300));
+        }
+        assert_eq!(row(Archive, "", 26).await, shown("2025-03", "Me", 5300));
+        // One of Drafts finds the draft, though it isn't the latest here.
+        for (mailbox, query) in [(Inbox, "in:drafts"), (Trash, "in:drafts needle")] {
+            let draft = row(mailbox, query, 25).await;
+            assert_eq!(draft, shown("Drafts", "Ben", 70), "{mailbox:?}");
+        }
     }
 
     #[tokio::test]

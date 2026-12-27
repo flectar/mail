@@ -1866,8 +1866,6 @@ fn table() -> (DesktopList, Rc<RefCell<Vec<String>>>) {
     ui.on_resized(move || log.borrow_mut().push("resized".into()));
     let log = asked.clone();
     ui.on_make_room(move |width| log.borrow_mut().push(format!("room {width}")));
-    let log = asked.clone();
-    ui.on_give_room_back(move || log.borrow_mut().push("room back".into()));
     list.ui
         .window()
         .set_size(slint::PhysicalSize::new(900, 640));
@@ -2034,6 +2032,16 @@ fn columns_move_resize_and_hide_from_their_heads() {
     let (x, ..) = bounds(&head(window, "Date").expect("the date's head"));
     drag(&list, x - 4.0, middle, -20.0);
     assert_eq!(took(), ["resize date 140", "resized"]);
+
+    // Where the columns are squeezed, the keys start from the width that
+    // shows too, or the first presses would change nothing to see.
+    window.set_size(slint::PhysicalSize::new(600, 640));
+    settle(&list.window, Duration::ZERO);
+    let (.., width, _) = bounds(&head(window, "Date").expect("the date's head"));
+    assert!(width < 110.0, "{width}");
+    press(&list, Some(Key::Shift), Key::LeftArrow);
+    let narrower = format!("resize date {}", (width - 16.0).round());
+    assert_eq!(took(), [narrower.as_str(), "resized"]);
 }
 
 #[test]
@@ -2071,7 +2079,7 @@ fn the_filter_menu_offers_columns_where_they_fit() {
     choose(&list, "Show every folder like this");
     open();
     choose(&list, "Show as table");
-    assert_eq!(took(), ["everywhere", "table false", "room back"]);
+    assert_eq!(took(), ["everywhere", "table false"]);
 
     window.set_size(slint::PhysicalSize::new(500, 640));
     settle(&list.window, Duration::ZERO);

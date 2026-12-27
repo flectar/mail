@@ -511,7 +511,10 @@ fn row_details_sql(grouping: MailGrouping) -> String {
         "SELECT row, to_json, folder_id, SUM(size) FILTER (WHERE listed OR NOT ?4), listed,
                 MAX(date + listed * 4503599627370496)
          FROM (SELECT m.{key} AS row, m.to_json, m.folder_id, m.size, m.date,
-                      (?3 AND m.is_draft = 1) OR {listed} AS listed
+                      (?3 AND m.is_draft = 1
+                       AND EXISTS (SELECT 1 FROM pending_actions pa
+                                   WHERE pa.message_id = m.id AND {SCHEDULED_SEND}))
+                      OR {listed} AS listed
                FROM messages m
                WHERE m.{key} IN (SELECT value FROM json_each(?1)))
          GROUP BY row"
@@ -531,7 +534,7 @@ pub fn row_details(
             params![
                 serde_json::to_string(ids)?,
                 serde_json::to_string(&listed.folders)?,
-                listed.drafts,
+                listed.scheduled,
                 listed.alone
             ],
             |row| {
@@ -2314,7 +2317,7 @@ mod tests {
         // of the conversation all the same.
         let folder = |alone| ListedMail {
             folders: vec![1],
-            drafts: false,
+            scheduled: false,
             alone,
         };
         conn.execute("DELETE FROM messages WHERE id = 3", [])
@@ -2326,10 +2329,16 @@ mod tests {
 
         // A row of Drafts or Scheduled has the size of what it stands for.
         assert_eq!(read(&[1], &folder(true))[&1].size, Some(1000));
-        conn.execute("UPDATE messages SET is_draft = 1 WHERE id = 1", [])
-            .unwrap();
+        // Beside the draft that waits is one that nobody scheduled.
+        conn.execute_batch(
+            r#"UPDATE messages SET is_draft = 1;
+               INSERT INTO pending_actions (account_id, kind, message_id, payload, state,
+                                            not_before, created_at)
+               VALUES (1, 'send', 1, '{"scheduled":true}', 'pending', 0, 0);"#,
+        )
+        .unwrap();
         let waiting = ListedMail {
-            drafts: true,
+            scheduled: true,
             alone: true,
             ..ListedMail::default()
         };

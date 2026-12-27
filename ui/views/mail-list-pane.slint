@@ -595,10 +595,10 @@ export component MailListPane inherits FocusScope {
     // Without a preview, the chips and account share the subject's line.
     private property <bool> inline-detail: !root.dense && root.preview-lines <= 0;
     // The list's columns show where there is room for them (#1270), which is
-    // all eleven at their narrowest.
-    private property <bool> table-fits: !root.compact && root.width >= 560px;
+    // all eleven at their narrowest in the look with the widest margins.
+    private property <bool> table-fits: !root.compact && root.width >= 580px;
     // It fits, or would once the list is made wider.
-    private property <bool> table-possible: root.table-fits || (!root.compact && root.widest >= 560px);
+    private property <bool> table-possible: root.table-fits || (!root.compact && root.widest >= 580px);
     private property <bool> table: root.table-fits && ListColumnsUi.columns.length > 0;
     // Before the first column, for the checkbox and the unread mark.
     private property <length> table-start: 32px;
@@ -1243,7 +1243,6 @@ export component MailListPane inherits FocusScope {
     function switch-table() {
         if root.table {
             ListColumnsUi.show-table(false);
-            ListColumnsUi.give-room-back();
             return;
         }
         if ListColumnsUi.columns.length == 0 { ListColumnsUi.show-table(true); }

@@ -1246,10 +1246,11 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
 }
 
-/// A table takes the width it needs, and gives it back unless somebody chose
-/// another one meanwhile, also in the next session.
+/// The tables take the width they need together, and the last one gives it
+/// back unless somebody chose another one meanwhile, also in the next session.
 #[test]
-fn a_table_gives_the_lists_old_width_back() {
+fn the_last_table_gives_the_lists_old_width_back() {
+    use mail_scope::StandardMailbox;
     let (inbox, _events) = inbox_with_events();
     let (app, runtime) = (&inbox.app, &inbox.runtime);
     list_columns::install(app, &inbox.state, runtime.handle());
@@ -1270,20 +1271,93 @@ fn a_table_gives_the_lists_old_width_back() {
         }
         false
     };
+    let go_to = |scope| {
+        inbox.state.borrow_mut().scope = scope;
+        list_columns::show(app, &inbox.state.borrow());
+    };
+    let sent = Scope::Unified(StandardMailbox::Sent);
+    let width = || app.get_workspace_list_pane_width();
     app.set_workspace_list_pane_width(420.0);
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(600.0);
+    assert!(saved(600, Some(420)));
     ui.invoke_make_room(720.0);
-    assert_eq!(app.get_workspace_list_pane_width(), 720.0);
-    assert!(saved(720, Some(420)));
+    assert_eq!(width(), 720.0);
+    assert!(saved(720, Some(420)), "the width from before them all");
 
-    ui.invoke_give_room_back();
-    assert_eq!(app.get_workspace_list_pane_width(), 420.0);
+    // One list of two is a table no more, and the other still is.
+    go_to(sent);
+    ui.invoke_show_table(true);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    go_to(Scope::UNIFIED_INBOX);
+    assert!(ui.get_columns().row_count() > 0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 420.0);
+    assert!(saved(420, None));
+
+    // So does giving every list the view of one without columns.
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(720.0);
+    assert!(saved(720, Some(420)));
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 720.0, "they are all tables");
+    go_to(sent);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 420.0);
     assert!(saved(420, None));
 
     // After a drag there is nothing to give back.
+    ui.invoke_show_table(true);
     ui.set_width_before(0.0);
     app.set_workspace_list_pane_width(800.0);
-    ui.invoke_give_room_back();
-    assert_eq!(app.get_workspace_list_pane_width(), 800.0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 800.0);
+}
+
+/// Sent shows the recipients under the senders' head, and keeps the saved
+/// column that names them in other lists.
+#[test]
+fn a_change_in_sent_keeps_the_recipients_of_other_lists() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    list_columns::install(app, state, inbox.runtime.handle());
+    let sent = Scope::Unified(mail_scope::StandardMailbox::Sent);
+    let columns = list_columns::Columns::parse("sender:210,recipient:90,subject:0");
+    inbox.core.set_columns(sent, columns);
+    state.borrow_mut().scope = sent;
+    let ui = app.global::<ListColumnsUi>();
+    ui.invoke_resize("sender".into(), 150.0);
+    assert_eq!(ui.get_columns().row_count(), 2);
+    let kept = || inbox.core.columns(Scope::UNIFIED_INBOX).to_string();
+    let saved = inbox.core.columns(sent).to_string();
+    assert_eq!(saved, "sender:150,recipient:90,subject:0");
+    ui.invoke_show_everywhere();
+    assert_eq!(kept(), saved);
+}
+
+/// Columns that can't be saved are gone in the next session, so it says so.
+#[test]
+fn a_list_says_that_its_columns_were_not_saved() {
+    let (inbox, events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    crate::undo::install(
+        app,
+        state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    list_columns::install(app, state, inbox.runtime.handle());
+    state.borrow_mut().scope = Scope::Folder(404);
+    app.global::<ListColumnsUi>().invoke_show_table(true);
+    let notice = app.global::<Notice>();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(
+        notice.get_message().key,
+        "Could not save the columns of this list: {}"
+    );
 }
 
 /// `reader` tells of each draft in conversation 1 when that one goes out, and

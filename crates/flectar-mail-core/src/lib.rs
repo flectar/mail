@@ -8044,6 +8044,20 @@ impl Core {
             .await
     }
 
+    /// The folders of `accounts` whose mail Archive lists, those for its
+    /// years and months included.
+    pub async fn archived_folders(&self, accounts: Vec<i64>) -> Result<Vec<i64>> {
+        self.db
+            .read(move |conn| {
+                let mut folders = Vec::new();
+                for account in accounts {
+                    folders.extend(repo::folders::archived(conn, account)?);
+                }
+                Ok(folders)
+            })
+            .await
+    }
+
     /// What only the columns of a mail list of `listed` show of the rows
     /// `ids`, read at once for them all. A row that is gone is left out.
     pub async fn row_details(

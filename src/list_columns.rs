@@ -69,7 +69,7 @@ impl Columns {
             let (key, first_width) = COLUMNS[place];
             columns.0.push((key, first_width));
             if let Ok(width) = width.parse() {
-                columns.resize(key, width);
+                columns.resize(key, width, false);
             }
         }
         if !columns.shows(SUBJECT) {
@@ -113,13 +113,27 @@ impl Columns {
         self.position(key).is_some()
     }
 
+    /// The column that a list, of the user's own mail or not, shows as `key`.
+    /// See [`of_own_mail`](Self::of_own_mail).
+    fn shown_as<'a>(&self, key: &'a str, own_mail: bool) -> &'a str {
+        if own_mail && key == SENDER && !self.shows(SENDER) && self.shows(RECIPIENT) {
+            RECIPIENT
+        } else {
+            key
+        }
+    }
+
     /// Hides a column, or shows it before those it is offered before.
-    fn toggle(&mut self, key: &str) {
+    fn toggle(&mut self, key: &str, own_mail: bool) {
         if key == SUBJECT || self.0.is_empty() {
             return;
         }
-        if let Some(shown) = self.position(key) {
-            self.0.remove(shown);
+        let shown = self.shown_as(key, own_mail);
+        if self.shows(shown) {
+            // The recipients would take the senders' place in own mail.
+            let both = own_mail && key == SENDER;
+            self.0
+                .retain(|(column, _)| *column != shown && !(both && *column == RECIPIENT));
         } else if let Some(offered) = place(key) {
             let before = |(shown, _): &(&str, i32)| place(shown) > Some(offered);
             let at = self.0.iter().position(before).unwrap_or(self.0.len());
@@ -127,18 +141,24 @@ impl Columns {
         }
     }
 
-    /// Moves a column `by` places to the right, or to the left below zero.
-    fn shift(&mut self, key: &str, by: i32) {
-        let Some(from) = self.position(key) else {
+    /// Moves a column `by` places to the right, or to the left below zero,
+    /// among those that the list shows.
+    fn shift(&mut self, key: &str, by: i32, own_mail: bool) {
+        let key = self.shown_as(key, own_mail);
+        let hides_recipient = own_mail && self.shows(SENDER);
+        let shown = (0..self.0.len())
+            .filter(|&index| !(hides_recipient && self.0[index].0 == RECIPIENT))
+            .collect::<Vec<_>>();
+        let Some(from) = shown.iter().position(|&index| self.0[index].0 == key) else {
             return;
         };
-        let to = from.saturating_add_signed(by as isize);
-        let to = to.min(self.0.len() - 1);
-        let column = self.0.remove(from);
-        self.0.insert(to, column);
+        let to = from.saturating_add_signed(by as isize).min(shown.len() - 1);
+        let column = self.0.remove(shown[from]);
+        self.0.insert(shown[to], column);
     }
 
-    fn resize(&mut self, key: &str, width: i32) {
+    fn resize(&mut self, key: &str, width: i32, own_mail: bool) {
+        let key = self.shown_as(key, own_mail);
         if let Some(shown) = self.position(key).filter(|_| key != SUBJECT) {
             self.0[shown].1 = width.clamp(NARROWEST, WIDEST);
         }
@@ -172,54 +192,60 @@ pub(super) fn install(
     runtime: &tokio::runtime::Handle,
 ) {
     let ui = app.global::<ListColumnsUi>();
-    let handler = |change: fn(&mut Columns, &str, i32), saves: bool| {
+    let handler = |change: fn(&mut Columns, &str, i32, /* own mail */ bool), saves: bool| {
         let (weak, state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
         move |key: &str, by: i32| {
             if let Some(app) = weak.upgrade() {
-                change_columns(&app, &state, &runtime, saves, |columns| {
-                    change(columns, key, by);
+                change_columns(&app, &state, &runtime, saves, |columns, own_mail| {
+                    change(columns, key, by, own_mail);
                 });
             }
         }
     };
-    let show_table = handler(|columns, _, shown| columns.show_table(shown != 0), true);
-    ui.on_show_table(move |shown| show_table("", i32::from(shown)));
-    let toggle = handler(|columns, key, _| columns.toggle(key), true);
+    let show_table = handler(|columns, _, shown, _| columns.show_table(shown != 0), true);
+    let (weak, pane_state, handle) = (app.as_weak(), Rc::clone(state), runtime.clone());
+    ui.on_show_table(move |shown| {
+        show_table("", i32::from(shown));
+        if let Some(app) = weak.upgrade().filter(|_| !shown) {
+            give_room_back(&app, &pane_state, &handle);
+        }
+    });
+    let toggle = handler(
+        |columns, key, _, own_mail| columns.toggle(key, own_mail),
+        true,
+    );
     ui.on_toggle(move |key| toggle(&key, 0));
     let shift = handler(Columns::shift, true);
     ui.on_move(move |key, by| shift(&key, by));
     // A drag resizes the column at every step, and is saved once.
     let resize = handler(Columns::resize, false);
     ui.on_resize(move |key, width| resize(&key, width.round() as i32));
-    let resized = handler(|_, _, _| {}, true);
+    let resized = handler(|_, _, _, _| {}, true);
     ui.on_resized(move || resized("", 0));
 
     let (weak, pane_state, handle) = (app.as_weak(), Rc::clone(state), runtime.clone());
     ui.on_make_room(move |width| {
         if let Some(app) = weak.upgrade() {
-            let before = app.get_workspace_list_pane_width();
+            // A table that needs still more keeps the width from before them all.
+            let kept = app.global::<ListColumnsUi>().get_width_before();
+            let before = if kept > 0.0 {
+                kept
+            } else {
+                app.get_workspace_list_pane_width()
+            };
             set_pane_width(&app, &pane_state, &handle, width, before);
         }
     });
-    let (weak, pane_state, handle) = (app.as_weak(), Rc::clone(state), runtime.clone());
-    ui.on_give_room_back(move || {
-        let Some(app) = weak.upgrade() else {
-            return;
-        };
-        let before = app.global::<ListColumnsUi>().get_width_before();
-        if before > 0.0 {
-            set_pane_width(&app, &pane_state, &handle, before, 0.0);
-        }
-    });
 
-    let (weak, state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
+    let (weak, pane_state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
     ui.on_show_everywhere(move || {
-        let Some((core, scope)) = shown_list(&state.borrow()) else {
+        let Some((core, scope)) = shown_list(&pane_state.borrow()) else {
             return;
         };
         core.show_columns_everywhere(scope);
         if let Some(app) = weak.upgrade() {
-            show(&app, &state.borrow());
+            show(&app, &pane_state.borrow());
+            give_room_back(&app, &pane_state, &runtime);
         }
         save(&weak, &runtime, async move {
             core.save_columns_everywhere(scope).await
@@ -248,6 +274,20 @@ fn set_pane_width(
     });
 }
 
+/// Gives the lists the width from before their tables, once the last of them
+/// is gone.
+fn give_room_back(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let before = app.global::<ListColumnsUi>().get_width_before();
+    let tables = shown_list(&state.borrow()).is_none_or(|(core, _)| core.has_tables());
+    if before > 0.0 && !tables {
+        set_pane_width(app, state, runtime, before, 0.0);
+    }
+}
+
 /// The list in view, once the store is open.
 fn shown_list(state: &InboxState) -> Option<(CoreMailSource, Scope)> {
     let core = state.core.clone().filter(|_| state.using_core)?;
@@ -259,13 +299,15 @@ fn change_columns(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
     saves: bool,
-    change: impl FnOnce(&mut Columns),
+    change: impl FnOnce(&mut Columns, bool),
 ) {
     let Some((core, scope)) = shown_list(&state.borrow()) else {
         return;
     };
-    let (mut columns, _) = columns_in_view(&core, &state.borrow());
-    change(&mut columns);
+    // The change goes into the saved columns, of which own mail shows fewer.
+    let mut columns = core.columns(scope);
+    let own_mail = scope.lists_own_mail(&state.borrow().query);
+    change(&mut columns, own_mail);
     let lacks_details = core.set_columns(scope, columns);
     show(app, &state.borrow());
     if lacks_details {
@@ -294,10 +336,10 @@ fn save(
     runtime.spawn(async move {
         if let Err(error) = saving.await {
             let _ = app.upgrade_in_event_loop(move |app| {
-                app.set_render_status(UiMessage::detail(
-                    "Could not save the columns of this list: {}",
-                    error,
-                ));
+                undo::warn(
+                    &app,
+                    UiMessage::detail("Could not save the columns of this list: {}", error),
+                );
             });
         }
     });
@@ -416,6 +458,50 @@ mod tests {
         assert!(!Scope::UNIFIED_INBOX.lists_own_mail(""));
     }
 
+    /// The column that own mail doesn't show keeps its place and width there,
+    /// for the lists that do.
+    #[test]
+    fn a_change_in_own_mail_keeps_the_saved_recipients() {
+        let saved = "sender:210,recipient:90,subject:0,date:120";
+        let after = |change: fn(&mut Columns)| {
+            let mut columns = Columns::parse(saved);
+            change(&mut columns);
+            columns.to_string()
+        };
+        assert_eq!(
+            after(|columns| columns.resize("sender", 150, true)),
+            "sender:150,recipient:90,subject:0,date:120"
+        );
+        assert_eq!(
+            after(|columns| columns.toggle("date", true)),
+            "sender:210,recipient:90,subject:0"
+        );
+        // One place is past the subject, the next that shows.
+        assert_eq!(
+            after(|columns| columns.shift("sender", 1, true)),
+            "recipient:90,subject:0,sender:210,date:120"
+        );
+        assert_eq!(
+            after(|columns| columns.shift("sender", 1, false)),
+            "recipient:90,sender:210,subject:0,date:120"
+        );
+        // Hidden, its people don't come back under the other name.
+        assert_eq!(
+            after(|columns| columns.toggle("sender", true)),
+            "subject:0,date:120"
+        );
+
+        // The recipients alone are what own mail shows as its people.
+        let mut columns = Columns::parse("recipient:90,subject:0");
+        columns.resize("sender", 100, true);
+        columns.shift("sender", 1, true);
+        assert_eq!(columns.to_string(), "subject:0,recipient:100");
+        columns.toggle("sender", true);
+        assert_eq!(columns.to_string(), "subject:0");
+        columns.toggle("sender", true);
+        assert_eq!(columns.to_string(), "sender:200,subject:0");
+    }
+
     #[test]
     fn columns_show_hide_move_and_resize_around_the_subject() {
         let mut columns = Columns::table();
@@ -426,21 +512,21 @@ mod tests {
         assert_eq!(keys(&columns), "starred attachments sender subject date");
         assert!(!columns.show_details());
 
-        columns.toggle("size");
-        columns.toggle("recipient");
-        columns.toggle("attachments");
-        columns.toggle(SUBJECT);
+        columns.toggle("size", false);
+        columns.toggle("recipient", false);
+        columns.toggle("attachments", false);
+        columns.toggle(SUBJECT, false);
         assert_eq!(keys(&columns), "starred sender recipient subject date size");
         assert!(columns.show_details());
 
-        columns.shift("date", -2);
-        columns.shift("starred", -1);
-        columns.shift("size", 1);
+        columns.shift("date", -2, false);
+        columns.shift("starred", -1, false);
+        columns.shift("size", 1, false);
         assert_eq!(keys(&columns), "starred sender date recipient subject size");
 
-        columns.resize("date", 5000);
-        columns.resize("size", 0);
-        columns.resize(SUBJECT, 300);
+        columns.resize("date", 5000, false);
+        columns.resize("size", 0, false);
+        columns.resize(SUBJECT, 300, false);
         assert_eq!(
             columns.to_string(),
             "starred:32,sender:200,date:800,recipient:200,subject:0,size:32"
