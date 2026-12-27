@@ -52,8 +52,18 @@ struct State {
     sizes: Vec<usize>,
     /// What a request for a large page of them gets.
     large_page: Option<(u16, Value)>,
-    /// So many batches are refused as a whole.
+    /// So many batches about messages are refused as a whole.
     bad_batches: usize,
+    /// So are all batches about folders.
+    no_folder_batches: bool,
+    /// One that the tree's next changes bring.
+    new_folder: Option<&'static str>,
+    /// The status that a question about a folder's changes gets.
+    refused: HashMap<String, u16>,
+    /// What each request asked for, a batch for several things.
+    calls: Vec<Vec<String>>,
+    /// The requests that get an answer. The next gets none.
+    answered_calls: Option<usize>,
     /// After so many requests of a batch the next ones meet a limit.
     limit: Option<usize>,
     /// The Inbox's pages of changes that get an answer. The next gets none.
@@ -194,8 +204,14 @@ impl State {
 
     /// A batch of requests, each answered as it would be alone.
     fn batch(&mut self, batch: &Value) -> (u16, Value) {
-        if self.bad_batches > 0 {
+        let about_mail = batch["requests"][0]["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("/me/messages/"));
+        if about_mail && self.bad_batches > 0 {
             self.bad_batches -= 1;
+            return (400, json!({}));
+        }
+        if !about_mail && self.no_folder_batches {
             return (400, json!({}));
         }
         let mut answers = Vec::new();
@@ -203,7 +219,7 @@ impl State {
             let (status, body) = if self.limit.is_some_and(|limit| at >= limit) {
                 (429, json!({}))
             } else {
-                self.answer(&format!("/v1.0{}", part["url"].as_str().unwrap()), 0)
+                self.answer(&format!("/v1.0{}", part["url"].as_str().unwrap()), 50)
             };
             answers.push(json!({"id":part["id"], "status":status, "body":body}));
         }
@@ -230,8 +246,9 @@ impl State {
         let path = url.path().strip_prefix("/v1.0/me/").unwrap().to_owned();
         match path.split('/').collect::<Vec<_>>().as_slice() {
             ["mailFolders", "delta"] => {
-                let folders = if query.contains_key("$deltatoken") {
-                    vec![]
+                let folders: Vec<_> = if query.contains_key("$deltatoken") {
+                    let new = self.new_folder.take().into_iter();
+                    new.map(|name| folder(name, name)).collect()
                 } else {
                     let more = self.folders.iter().map(|name| folder(name, name));
                     [folder("inbox", "Inbox"), folder("archive", "Archive")]
@@ -245,6 +262,9 @@ impl State {
                 )
             }
             ["mailFolders", id] => (200, json!({"id":id, "unreadItemCount":0})),
+            ["mailFolders", id, "messages", "delta"] if self.refused.contains_key(*id) => {
+                (self.refused[*id], json!({}))
+            }
             ["mailFolders", id, "messages", "delta"] => {
                 self.pages.push((*id).into());
                 if *id == "inbox" {
@@ -366,8 +386,22 @@ impl Server {
                 };
                 let ((status, body), takes) = {
                     let mut state = answers.lock().unwrap();
+                    let parts = body["requests"].as_array().into_iter().flatten();
+                    let parts = parts.map(|part| part["url"].as_str().unwrap().to_owned());
+                    let mut call = parts.collect::<Vec<_>>();
+                    if call.is_empty() {
+                        call.push(path.trim_start_matches("/v1.0").to_owned());
+                    }
+                    state.calls.push(call);
                     let pages = state.pages.len();
                     let answer = match method.as_str() {
+                        _ if state
+                            .answered_calls
+                            .is_some_and(|calls| state.calls.len() > calls) =>
+                        {
+                            state.stuck = true;
+                            (0, Value::Null)
+                        }
                         "GET" => state.answer(&path, size),
                         "POST" if path == "/v1.0/$batch" => state.batch(&body),
                         "PATCH" => state.change(&path, &body),
@@ -494,6 +528,14 @@ impl Fixture<MockGraph> {
             &mut self.counted,
         )
         .await
+    }
+
+    /// The app starts again at once.
+    fn start_again(&mut self) {
+        (self.session.folders, self.session.alone) = (None, false);
+        self.session.rounds.clear();
+        self.session.waited = None;
+        self.counted.clear();
     }
 
     /// The app starts again, after all the mail so far came in.
@@ -1291,6 +1333,42 @@ async fn a_restart_leaves_no_folder_with_slow_pages_out() {
     }
 }
 
+/// The same once the Inbox is listed, whose changes a session reads before it
+/// picks one of the others.
+#[tokio::test]
+async fn a_restart_picks_a_folder_behind_a_listed_inbox_too() {
+    let (server, mut f) = Server::start(3).await;
+    server.with(|state| state.folders = vec!["bills"]);
+    for folder in ["archive", "bills"] {
+        for n in 0..40 * PAGE {
+            server.put(&format!("{folder}-{n}"), folder, now_ms() - HOUR);
+        }
+    }
+    f.pass().await;
+    server.with(|state| state.page_takes = Duration::from_secs(12));
+    tokio::time::pause();
+    let mut begun = HashSet::new();
+    // Each start lists a page of one folder, so neither ends before this does.
+    for start in 0..30 {
+        f.restart();
+        let name = format!("new-{start}");
+        server.arrive(&name);
+        server.with(|state| state.pages.clear());
+        assert!(at_this_moment(f.pass()).await.inbox_current);
+        assert!(at_this_moment(f.has(&name)).await, "{name} isn't here yet");
+        let pages = server.with(|state| state.pages.clone());
+        let listed = pages.iter().filter(|page| *page != "inbox");
+        let listed = listed.collect::<Vec<_>>();
+        assert_eq!(listed.len(), 1, "one page for one folder: {pages:?}");
+        assert_eq!(pages[0], "inbox");
+        begun.insert(listed[0].clone());
+        if begun.len() == 2 {
+            return;
+        }
+    }
+    panic!("every start began with {begun:?}");
+}
+
 /// Changes after the listing can be about new mail, so they aren't cut short.
 #[tokio::test]
 async fn slow_pages_of_changes_end_no_pass_sooner() {
@@ -1714,4 +1792,121 @@ async fn a_listing_that_starts_over_goes_before_the_questions() {
     f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 6);
     assert!(f.has("new").await && !f.has("old-3").await);
+}
+
+const FOLDERS_BESIDE: [&str; 18] = [
+    "f-01", "f-02", "f-03", "f-04", "f-05", "f-06", "f-07", "f-08", "f-09", "f-10", "f-11", "f-12",
+    "f-13", "f-14", "f-15", "f-16", "f-17", "f-18",
+];
+
+/// An account with twenty folders whose mail is all here.
+async fn with_twenty_folders() -> (Server, Fixture<MockGraph>) {
+    let (server, mut f) = Server::start(3).await;
+    server.with(|state| state.folders = FOLDERS_BESIDE.to_vec());
+    f.until_the_end().await;
+    f.until_the_end().await;
+    server.with(|state| state.calls.clear());
+    (server, f)
+}
+
+/// New mail waits for one answer, not for those about the folders.
+#[tokio::test]
+async fn new_mail_comes_with_the_first_answer() {
+    for start in [true, false] {
+        let (server, mut f) = with_twenty_folders().await;
+        if start {
+            f.start_again();
+        }
+        server.arrive("new");
+        server.with(|state| state.answered_calls = Some(1));
+        tokio::select! {
+            pass = f.try_pass() => panic!("{pass:?}"),
+            () = server.stuck() => {}
+        }
+        assert!(f.has("new").await, "{start}");
+        let new = f.threads(&["new"]).await;
+        assert_eq!(f.announced_now(), new);
+    }
+}
+
+#[tokio::test]
+async fn twenty_folders_take_few_requests() {
+    let (server, mut f) = with_twenty_folders().await;
+    // The Inbox, the ids by name, the tree, the other folders, the counts.
+    for (start, sizes) in [(true, vec![1, 8, 1, 19, 20]), (false, vec![1, 1, 19, 1])] {
+        if start {
+            f.start_again();
+        }
+        server.arrive(if start { "one" } else { "two" });
+        let pass = f.pass().await;
+        assert!(!pass.more && pass.inbox_complete, "{pass:?}");
+        let calls = server.with(|state| std::mem::take(&mut state.calls));
+        let asked = calls.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(asked, sizes, "{calls:?}");
+        assert!(calls[0][0].contains("/inbox/messages/delta"), "{calls:?}");
+    }
+}
+
+/// A folder that is refused, gone, or meets a limit keeps no other from its
+/// mail. The check fails over a refusal and a limit as it does over a folder
+/// that is asked about alone.
+#[tokio::test]
+async fn a_folder_with_a_problem_holds_up_no_other() {
+    for (status, fails) in [(403, true), (500, true), (404, false), (429, true)] {
+        let (server, mut f) = with_twenty_folders().await;
+        server.with(|state| state.refused.insert("f-02".into(), status));
+        server.arrive("new");
+        server.put("early", "f-01", now_ms());
+        server.put("hidden", "f-02", now_ms());
+        server.put("late", "f-18", now_ms());
+        let pass = f.try_pass().await;
+        assert_eq!(pass.is_err(), fails, "{status} {pass:?}");
+        assert_eq!(
+            matches!(pass, Err(CoreError::RateLimited { .. })),
+            status == 429,
+            "{pass:?}"
+        );
+        for id in ["new", "early", "late"] {
+            assert!(f.has(id).await, "{status} {id}");
+        }
+        assert!(!f.has("hidden").await, "{status}");
+        server.with(|state| state.refused.clear());
+        f.pass().await;
+        assert!(f.has("hidden").await, "{status}");
+    }
+}
+
+/// Something on the way may take no batches. Then each folder is asked about
+/// alone, and no batch is tried again.
+#[tokio::test]
+async fn folders_come_without_batches_too() {
+    let (server, mut f) = with_twenty_folders().await;
+    f.start_again();
+    server.with(|state| state.no_folder_batches = true);
+    for id in ["one", "two"] {
+        server.put(id, "f-18", now_ms());
+        f.pass().await;
+        assert!(f.has(id).await);
+    }
+    let calls = server.with(|state| std::mem::take(&mut state.calls));
+    let changes = calls.iter().filter(|call| {
+        call.len() > 1 && call.iter().all(|asked| asked.contains("/messages/delta"))
+    });
+    assert_eq!(changes.count(), 1, "{calls:?}");
+}
+
+/// A message that moved out of the Inbox to a folder made meanwhile keeps what
+/// is here of it, though the Inbox comes before the folders.
+#[tokio::test]
+async fn a_message_moved_to_a_new_folder_stays_the_same() {
+    let (server, mut f) = with_twenty_folders().await;
+    let id = f.message_id("old-1").await.unwrap();
+    server.with(|state| state.new_folder = Some("Trips"));
+    server.take("old-1", Some("Trips"));
+    server.arrive("new");
+    f.pass().await;
+    assert!(f.has("new").await);
+    assert_eq!(f.message_id("old-1").await, Some(id));
+    let moved = kept("Trips", "old-1", false, false);
+    assert!(f.messages().await.contains(&moved));
 }

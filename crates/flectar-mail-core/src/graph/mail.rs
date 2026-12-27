@@ -26,7 +26,7 @@ mod delta;
 mod search;
 mod upload;
 
-pub(crate) use batch::BATCH_MOST;
+pub(crate) use batch::{Answer, BATCH_MOST};
 pub(crate) use changes::Marked;
 pub(crate) use search::Query;
 pub(crate) use upload::{Upload, prepare};
