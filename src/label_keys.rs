@@ -189,7 +189,8 @@ pub(crate) struct Pressed<T> {
     /// The label each piece of mail gets or loses. Those of one label are
     /// next to each other, so they go in one step.
     pub(crate) changes: Vec<(T, i64)>,
-    /// The mail that was already as the key leaves the rest.
+    /// The mail that was already as the key leaves the rest, or whose account
+    /// has no label at that place.
     pub(crate) as_asked: Vec<T>,
     /// They get the labels, rather than lose them.
     pub(crate) add: bool,
@@ -220,7 +221,7 @@ pub(crate) fn press<'a, T: Copy>(
         if picked.is_empty() {
             if !pick(RowRights::ALL).is_empty() {
                 refused = true;
-            } else if key == 0 {
+            } else {
                 as_asked.push(row);
             }
         }
@@ -345,6 +346,7 @@ mod tests {
         let rows = [row(10, 1, &[]), row(11, 2, &[])];
         assert_eq!(changes(&rows, 1), [(10, 1, true), (11, 3, true)]);
         assert_eq!(changes(&rows, 2), [(10, 2, true)]);
+        assert_eq!(as_asked(&rows, 2), [11]);
         assert!(changes(&rows, 9).is_empty());
     }
 
