@@ -10,6 +10,9 @@ use std::{cell::RefCell, collections::HashSet};
 
 /// A signature's HTML, pictures included, can be this large.
 pub const MAX_SIGNATURE_BYTES: usize = 256 * 1024;
+// The sanitizer can expand entities and mark presentation tables. A
+// previously saved signature needs room for that markup when read back.
+pub(crate) const MAX_STORED_SIGNATURE_BYTES: usize = 2 * MAX_SIGNATURE_BYTES;
 pub(crate) const MAX_SIGNATURES_PER_ACCOUNT: usize = 20;
 
 pub fn plain_text(signature: &Signature) -> String {
@@ -423,19 +426,25 @@ pub(crate) fn new_id() -> String {
 }
 
 /// Signatures from a file go through the same checks as ones from the editor.
-pub(crate) fn checked_signature(name: &str, html: &str) -> Result<(String, String)> {
+pub(crate) fn checked_signature(
+    name: &str,
+    html: &str,
+    max_bytes: usize,
+) -> Result<(String, String)> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 100 || html.len() > MAX_SIGNATURE_BYTES {
-        return Err(CoreError::Other(
-            "Use a signature name of 1–100 bytes and a body under 256 KiB".into(),
-        ));
+    if name.is_empty() || name.len() > 100 || html.len() > max_bytes {
+        return Err(CoreError::Other(format!(
+            "Use a signature name of 1–100 bytes and a body of at most {} KiB",
+            max_bytes / 1024
+        )));
     }
     Ok((name.to_owned(), sanitize_html(html)))
 }
 
 impl Core {
     pub async fn save_signature(&self, mut signature: Signature) -> Result<Signature> {
-        (signature.name, signature.html) = checked_signature(&signature.name, &signature.html)?;
+        (signature.name, signature.html) =
+            checked_signature(&signature.name, &signature.html, MAX_SIGNATURE_BYTES)?;
         if signature.id.is_empty() {
             signature.id = new_id();
         }

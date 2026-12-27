@@ -2383,11 +2383,19 @@ unencrypted JSON file private.
 Passwords and OAuth tokens stay in the system keyring, so a restored device asks
 you to sign in again.
 
-Before restoring a new account, review the suggested signatures for new mail
-and replies. Only the ones you select appear automatically. An existing
-account keeps its choices. Restoring the same backup again adds no duplicate
-signatures or templates. If a local template already uses a shortcut, the
-imported template is available without that shortcut.
+A restored account's signatures and automatic copies are shown before they
+are used. Choose which signatures to add to new messages and replies and
+whether to restore the listed Cc and Bcc recipients for each new account.
+You can review long signatures in full in Settings and choose them there.
+Existing accounts keep their choices. Choose the default sender address
+again after you restore an account.
+
+Backups can hold up to 16 MB, including signature pictures, and up to
+1,000 email templates with names of up to 256 characters. Beta 2 reads
+files up to 1 MB and skips signatures, manual sender addresses and templates.
+Restoring the same backup again adds no duplicate signatures or templates.
+If a local template already uses a shortcut, the imported template is
+available without that shortcut.
 
 To use a restored sender address, open **Settings → Accounts**, choose the
 account and go to **Signatures**. Choose **Edit**, check the name and where

@@ -774,7 +774,10 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 /// an account gets its provider's servers, the only ones the app sets up for
 /// it, and no certificate from the file. Nor does any account take a proxy
 /// from it, as exports leave an account's own behind.
-fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
+fn restored_account(
+    mut config: PortableAccountConfig,
+    approved_copies: bool,
+) -> PortableAccountConfig {
     let servers = match config.provider {
         Provider::Gmail => Some(&accounts::providers::GMAIL),
         Provider::Microsoft if config.mail_protocol == MailProtocol::Graph => {
@@ -802,6 +805,10 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
     // could select an address as soon as a domain grant arrives or a
     // restored manual address is saved.
     config.settings.default_sender_email = None;
+    if !approved_copies {
+        config.settings.copies = Default::default();
+        config.settings.identity_copies.clear();
+    }
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
@@ -2888,16 +2895,24 @@ impl Core {
     ) -> Result<usize> {
         let restore =
             accounts::backup::Restore::new(configs, accounts::backup::Composer::default())?;
-        self.import_account_backup(restore).await
+        Ok(self.import_account_backup(restore).await?.accounts)
     }
 
     /// Restore the accounts and their composer data together. A failed
     /// merge leaves both the existing setup and the account list intact.
-    pub async fn import_account_backup(&self, restore: accounts::backup::Restore) -> Result<usize> {
-        let accounts::backup::Restore { configs, composer } = restore;
+    pub async fn import_account_backup(
+        &self,
+        restore: accounts::backup::Restore,
+    ) -> Result<accounts::backup::Report> {
+        let accounts::backup::Restore {
+            configs,
+            composer,
+            approved_copies,
+        } = restore;
         let configs = configs
             .into_iter()
-            .map(restored_account)
+            .enumerate()
+            .map(|(index, config)| restored_account(config, approved_copies.contains(&index)))
             .collect::<Vec<_>>();
 
         let imported = self
@@ -2935,9 +2950,9 @@ impl Core {
                     repo::accounts::set_name(&transaction, id, name.as_deref())?;
                     added.insert(id);
                 }
-                composer.merge(&transaction, &added)?;
+                let report = composer.merge(&transaction, &added)?;
                 transaction.commit()?;
-                Ok(added.len())
+                Ok(report)
             })
             .await?;
         self.device_sync_now();

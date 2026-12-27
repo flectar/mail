@@ -23,14 +23,14 @@ const STORAGE_OTHER: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PortableMailProfile {
+pub(crate) struct PortableMailProfile {
     name: String,
     color: String,
     #[serde(default)]
     account_emails: Vec<String>,
 }
 
-fn portable_account_colors(
+pub(crate) fn portable_account_colors(
     backup: &serde_json::Value,
     imported_emails: &HashSet<String>,
 ) -> Result<Option<HashMap<String, String>>, String> {
@@ -66,7 +66,7 @@ fn portable_account_colors(
     Ok(Some(normalized))
 }
 
-fn portable_mail_profiles(
+pub(crate) fn portable_mail_profiles(
     backup: &serde_json::Value,
     imported_emails: &HashSet<String>,
 ) -> Result<Option<Vec<PortableMailProfile>>, String> {
@@ -317,7 +317,7 @@ fn storage_rows(scan: &StorageScan) -> Vec<StorageUsageRow> {
 
 /// Outcome of restoring a Flectar account backup.
 pub(super) struct BackupRestore {
-    pub(super) imported: usize,
+    pub(super) report: account_backup::Report,
     /// Accounts in the backup that this device already had.
     pub(super) already_present: usize,
     /// The backup carried preferences, which replaced the current ones.
@@ -620,114 +620,106 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
-/// Restores account settings, profiles, colors, preferences and composer data.
-/// Existing accounts keep their connection settings and signature defaults.
-pub(super) fn restore_account_backup(
-    app: &AppWindow,
+pub(super) type RestoredBackup = (BackupRestore, Settings, Vec<Account>, Vec<AccountConfig>);
+
+/// The entire database part runs on the runtime, including waits for a
+/// busy writer. No window state is held during the restore.
+pub(super) async fn restore_account_backup(
     source: AccountBackup,
     core: &CoreMailSource,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-) -> Result<BackupRestore, String> {
+) -> Result<RestoredBackup, String> {
     let AccountBackup {
         restore,
-        mut backup,
+        imported_emails,
+        preferences,
+        profiles,
+        colors,
     } = source;
-    type Restored = (BackupRestore, Settings, Vec<Account>, Vec<AccountConfig>);
-    let result = (|| -> Result<Restored, String> {
-        let imported_emails = restore
-            .accounts()
+    let has_portable_profiles = profiles.is_some();
+    let portable_profiles = profiles.unwrap_or_default();
+    let has_portable_colors = colors.is_some();
+    let portable_colors = colors.unwrap_or_default();
+    let has_preferences = preferences.is_some();
+
+    let backup_accounts = restore.accounts().len();
+    let report = core.import_account_backup(restore).await?;
+    if let Some(preferences) = preferences {
+        core.update_settings(move |settings| restore_preferences(settings, &preferences))
+            .await?;
+    }
+    let accounts = core.load_accounts().await?;
+    let configs = core.load_account_configs().await?;
+    // A backup address can be another spelling of an account's Gmail
+    // address, which the restore kept instead of adding it again. As
+    // there, the account stored with the exact address comes first.
+    let exact_ids = accounts
+        .iter()
+        .map(|account| (account.email.trim().to_ascii_lowercase(), account.id))
+        .collect::<HashMap<_, _>>();
+    let mut mailbox_ids = HashMap::new();
+    for account in &accounts {
+        mailbox_ids
+            .entry(mailbox_key(&account.email))
+            .and_modify(|id: &mut i64| *id = (*id).min(account.id))
+            .or_insert(account.id);
+    }
+    let account_for = |email: &str| {
+        exact_ids
+            .get(&email.trim().to_ascii_lowercase())
+            .or_else(|| mailbox_ids.get(&mailbox_key(email)))
+            .copied()
+    };
+    if has_portable_colors {
+        for email in &imported_emails {
+            if let Some(account_id) = account_for(email) {
+                core.set_account_color(account_id, None).await?;
+            }
+        }
+        for (email, color) in portable_colors {
+            if let Some(account_id) = account_for(&email) {
+                core.set_account_color(account_id, Some(color)).await?;
+            }
+        }
+    }
+    if has_portable_profiles {
+        for email in &imported_emails {
+            if let Some(account_id) = account_for(email) {
+                core.assign_account_profile(account_id, None).await?;
+            }
+        }
+    }
+    for profile in portable_profiles {
+        let current = core.load_settings().await?;
+        let existing_id = current
+            .mail_profiles
             .iter()
-            .map(|config| config.email.trim().to_ascii_lowercase())
-            .collect::<HashSet<_>>();
-        let portable_profiles = portable_mail_profiles(&backup, &imported_emails)?;
-        let has_portable_profiles = portable_profiles.is_some();
-        let portable_profiles = portable_profiles.unwrap_or_default();
-        let portable_colors = portable_account_colors(&backup, &imported_emails)?;
-        let has_portable_colors = portable_colors.is_some();
-        let portable_colors = portable_colors.unwrap_or_default();
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(profile.name.trim()))
+            .map(|candidate| candidate.id.clone());
+        let (_, saved) = core
+            .save_mail_profile(existing_id, profile.name, profile.color)
+            .await?;
+        for email in profile.account_emails {
+            if let Some(account_id) = account_for(&email) {
+                core.assign_account_profile(account_id, Some(saved.id.clone()))
+                    .await?;
+            }
+        }
+    }
+    let settings = core.load_settings().await?;
+    let restore = BackupRestore {
+        already_present: backup_accounts.saturating_sub(report.accounts),
+        report,
+        preferences: has_preferences,
+    };
+    Ok((restore, settings, accounts, configs))
+}
 
-        let preferences = backup.get_mut("preferences").map(serde_json::Value::take);
-        let has_preferences = preferences.is_some();
-
-        let backup_accounts = restore.accounts().len();
-        let imported = runtime.block_on(core.import_account_backup(restore))?;
-        if let Some(preferences) = preferences {
-            runtime.block_on(
-                core.update_settings(move |settings| restore_preferences(settings, &preferences)),
-            )?;
-        }
-        let accounts = runtime.block_on(core.load_accounts())?;
-        let configs = runtime.block_on(core.load_account_configs())?;
-        // A backup address can be another spelling of an account's Gmail
-        // address, which the restore kept instead of adding it again. As
-        // there, the account stored with the exact address comes first.
-        let exact_ids = accounts
-            .iter()
-            .map(|account| (account.email.trim().to_ascii_lowercase(), account.id))
-            .collect::<HashMap<_, _>>();
-        let mut mailbox_ids = HashMap::new();
-        for account in &accounts {
-            mailbox_ids
-                .entry(mailbox_key(&account.email))
-                .and_modify(|id: &mut i64| *id = (*id).min(account.id))
-                .or_insert(account.id);
-        }
-        let account_for = |email: &str| {
-            exact_ids
-                .get(&email.trim().to_ascii_lowercase())
-                .or_else(|| mailbox_ids.get(&mailbox_key(email)))
-                .copied()
-        };
-        if has_portable_colors {
-            for email in &imported_emails {
-                if let Some(account_id) = account_for(email) {
-                    runtime.block_on(core.set_account_color(account_id, None))?;
-                }
-            }
-            for (email, color) in portable_colors {
-                if let Some(account_id) = account_for(&email) {
-                    runtime.block_on(core.set_account_color(account_id, Some(color)))?;
-                }
-            }
-        }
-        if has_portable_profiles {
-            for email in &imported_emails {
-                if let Some(account_id) = account_for(email) {
-                    runtime.block_on(core.assign_account_profile(account_id, None))?;
-                }
-            }
-        }
-        for profile in portable_profiles {
-            let current = runtime.block_on(core.load_settings())?;
-            let existing_id = current
-                .mail_profiles
-                .iter()
-                .find(|candidate| candidate.name.eq_ignore_ascii_case(profile.name.trim()))
-                .map(|candidate| candidate.id.clone());
-            let (_, saved) = runtime.block_on(core.save_mail_profile(
-                existing_id,
-                profile.name,
-                profile.color,
-            ))?;
-            for email in profile.account_emails {
-                if let Some(account_id) = account_for(&email) {
-                    runtime.block_on(
-                        core.assign_account_profile(account_id, Some(saved.id.clone())),
-                    )?;
-                }
-            }
-        }
-        let settings = runtime.block_on(core.load_settings())?;
-        let restore = BackupRestore {
-            imported,
-            already_present: backup_accounts.saturating_sub(imported),
-            preferences: has_preferences,
-        };
-        Ok((restore, settings, accounts, configs))
-    })();
-
-    let (restore, settings, accounts, configs) = result?;
+pub(super) fn show_restored_backup(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    (restore, settings, accounts, configs): RestoredBackup,
+) -> BackupRestore {
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
@@ -736,7 +728,7 @@ pub(super) fn restore_account_backup(
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
     apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
-    Ok(restore)
+    restore
 }
 
 fn backup_dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog {

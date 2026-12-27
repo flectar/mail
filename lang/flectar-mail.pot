@@ -11360,7 +11360,9 @@ msgid "The file could not be read: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
+msgid ""
+"The settings file is too large. For backups, reduce the size of signature "
+"pictures or email templates to fit the {} MB limit."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11522,7 +11524,7 @@ msgid "Choose accounts to import"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "Review signature defaults"
+msgid "Review outgoing mail"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11591,12 +11593,46 @@ msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
-"All signatures will be saved. Choose which ones to add to outgoing mail "
-"automatically. These previews show text only."
+"Choose what to add automatically to mail you send. Leave an item unchecked "
+"to keep it off."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "Use {0} for {1} on {2}"
+msgid "Send automatic copies from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don’t show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11605,6 +11641,12 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Replies and forwards"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This preview is incomplete. Review the full signature in Settings before "
+"turning it on."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11674,6 +11716,12 @@ msgid "No accounts were imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -11715,6 +11763,37 @@ msgstr[1] ""
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Skipped one signature because the account was full."
+msgid_plural "Skipped {n} signatures because their accounts were full."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Skipped one sender address because the account was full."
+msgid_plural "Skipped {n} sender addresses because their accounts were full."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
