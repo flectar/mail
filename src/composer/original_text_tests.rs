@@ -1,6 +1,8 @@
 //! Replies and forwards whose original comes after the composer opened (#1841).
 
-use super::kept_drafts_tests::{a_sent_message, drafts, setup_that_downloads, setup_with_core};
+use super::kept_drafts_tests::{
+    a_sent_message, drafts, setup_that_downloads, setup_that_loads_drafts, setup_with_core,
+};
 use super::tests::{Event, Setup, on_screen, pick_time, press, settle};
 use super::*;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
@@ -25,7 +27,7 @@ fn write(setup: &Setup, core: &CoreMailSource, sql: &'static str) {
 
 /// Message 50 from Ana, of which only the list's preview is here.
 fn a_message_without_its_text() -> (Setup, CoreMailSource) {
-    let (setup, core) = setup_with_core();
+    let (setup, core) = setup_that_loads_drafts();
     when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
     on_screen(&setup.app);
     a_message_from_ana(&setup, &core);

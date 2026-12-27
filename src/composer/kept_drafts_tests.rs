@@ -15,7 +15,7 @@ pub(super) fn setup_with_core() -> (Setup, CoreMailSource) {
 
 /// [`setup_with_core`] on a runtime like the app's, whose threads load a draft while the
 /// window waits for it.
-fn setup_that_loads_drafts() -> (Setup, CoreMailSource) {
+pub(super) fn setup_that_loads_drafts() -> (Setup, CoreMailSource) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

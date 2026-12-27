@@ -8,7 +8,7 @@ use crate::mail::COMPOSE_IMAGES_WAIT as ORIGINAL_WAIT;
 use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::MissingFile;
 use std::time::Instant;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 /// The longest that opening a draft waits for a text that is most likely here by now.
 const HERE_BY_NOW: Duration = Duration::from_millis(300);
@@ -186,14 +186,26 @@ impl ComposeSession {
         } else {
             until.saturating_duration_since(Instant::now())
         };
-        let arrived = composers
-            .runtime
-            .block_on(async { tokio::time::timeout(wait, &mut coming).await });
-        match arrived {
-            Err(_) => *self.original_coming.borrow_mut() = Some(coming),
-            Ok(Ok(Ok(whole))) => self.put_original(whole),
-            Ok(Ok(Err(why))) => self.original_failed(why),
-            Ok(Err(_)) => self.original_failed(WhyMissing::Failed),
+        if !wait.is_zero() {
+            let runtime = &composers.runtime;
+            let arrived = runtime.block_on(async { tokio::time::timeout(wait, &mut coming).await });
+            match arrived {
+                Err(_) => *self.original_coming.borrow_mut() = Some(coming),
+                Ok(fetched) => self.original_fetched(fetched.ok()),
+            }
+            return;
+        }
+        match coming.try_recv() {
+            Err(TryRecvError::Empty) => *self.original_coming.borrow_mut() = Some(coming),
+            fetched => self.original_fetched(fetched.ok()),
+        }
+    }
+
+    /// The download of the original ended, with nothing when it broke off.
+    fn original_fetched(&self, fetched: Option<Fetched>) {
+        match fetched.unwrap_or(Err(WhyMissing::Failed)) {
+            Ok(whole) => self.put_original(whole),
+            Err(why) => self.original_failed(why),
         }
     }
 
