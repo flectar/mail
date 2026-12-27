@@ -10,7 +10,10 @@ use i_slint_core::graphics::Color;
 use i_slint_core::items::ColorScheme;
 use i_slint_core::lengths::LogicalLength;
 
+use futures::channel::oneshot::Receiver;
+
 use crate::SharedBackendData;
+use crate::portal_settings::{self, Answers};
 use crate::wheel_step::WheelStep;
 
 /// How long the first windows wait for the appearance query before mapping with
@@ -250,34 +253,14 @@ fn apply_click_interval(value: zbus::zvariant::OwnedValue, cx: &SettingsContext)
     }
 }
 
-/// Reads every entry in [`SETTINGS`] concurrently and applies each result, so the
-/// whole batch costs roughly one round-trip instead of one per setting.
-async fn read_all_settings(settings_proxy: &zbus::Proxy<'_>, cx: &SettingsContext<'_>) {
-    futures::future::join_all(SETTINGS.iter().map(|setting| async move {
-        if let Ok(value) = read_setting(settings_proxy, setting).await {
-            (setting.apply)(value, cx);
-        }
-    }))
-    .await;
+/// The bus of the user's session, where the portal is.
+fn session() -> zbus::Result<zbus::connection::Builder<'static>> {
+    zbus::connection::Builder::session()
 }
 
-/// Reads one setting.
-/// Portals older than 1.15 (Ubuntu 22.04 and earlier) only implement the deprecated `Read`,
-/// whose extra variant wrapping `downcast_ref()` unwraps transparently.
-async fn read_setting(
-    settings_proxy: &zbus::Proxy<'_>,
-    setting: &SettingDescriptor,
-) -> zbus::Result<zbus::zvariant::OwnedValue> {
-    let args = (setting.namespace, setting.key);
-    #[cfg_attr(slint_nightly_test, allow(non_exhaustive_omitted_patterns))]
-    match settings_proxy.call("ReadOne", &args).await {
-        Err(zbus::Error::MethodError(name, ..))
-            if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
-        {
-            settings_proxy.call("Read", &args).await
-        }
-        result => result,
-    }
+/// The namespace and key of every entry in [`SETTINGS`].
+fn keys() -> Vec<portal_settings::Key> {
+    SETTINGS.iter().map(|setting| (setting.namespace, setting.key)).collect()
 }
 
 /// Clears the pending flag so the backend creates and shows the first windows.
@@ -290,6 +273,7 @@ fn finish_appearance_query(shared: &Weak<SharedBackendData>) {
 async fn watch(
     shared_data_weak: &Weak<SharedBackendData>,
     ctx_weak: SlintContextWeak,
+    asked: Option<Receiver<zbus::Result<Answers>>>,
 ) -> zbus::Result<()> {
     // Safety net: create the windows anyway if the portal never answers.
     // After the timer fires, the event loop returns to `about_to_wait`,
@@ -301,26 +285,28 @@ async fn watch(
         });
     }
 
-    let connection = zbus::Connection::session().await?;
-    let settings_proxy: zbus::Proxy = zbus::proxy::Builder::new(&connection)
-        .interface("org.freedesktop.portal.Settings")?
-        .path("/org/freedesktop/portal/desktop")?
-        .destination("org.freedesktop.portal.Desktop")?
-        .build()
-        .await?;
+    let asked = match asked {
+        Some(answers) => answers.await.ok(),
+        None => None,
+    };
+    let Answers { values, mut changes } = match asked {
+        Some(answers) => answers?,
+        // The thread didn't start.
+        None => portal_settings::ask(session()?, &keys()).await?,
+    };
 
     let cx = SettingsContext { ctx: &ctx_weak, shared: shared_data_weak };
-
-    // Subscribe before the initial read so no change is missed in the gap between them.
-    use futures::stream::StreamExt;
-    let mut settings_stream = settings_proxy.receive_signal("SettingChanged").await?;
-
-    read_all_settings(&settings_proxy, &cx).await;
+    for (setting, value) in SETTINGS.iter().zip(values) {
+        if let Some(value) = value {
+            (setting.apply)(value, &cx);
+        }
+    }
 
     // The appearance is known now, so the first windows can be created and shown.
     finish_appearance_query(shared_data_weak);
 
-    while let Some(message) = settings_stream.next().await {
+    use futures::stream::StreamExt;
+    while let Some(message) = changes.next().await {
         let Ok((namespace, key, value)) =
             message.body().deserialize::<(String, String, zbus::zvariant::OwnedValue)>()
         else {
@@ -364,11 +350,15 @@ pub(crate) fn spawn(
     // Hold back the first windows until the query applies the real appearance.
     shared_data.desktop_settings.appearance_pending.set(true);
 
+    // The event loop turns only once the application has prepared its windows, so the portal
+    // answers in the meantime.
+    let asked = portal_settings::ask_ahead(session, keys());
+
     let shared_weak = Rc::downgrade(shared_data);
     let ctx_weak = ctx.clone();
     strong_ctx
         .spawn_local(async move {
-            if let Err(err) = watch(&shared_weak, ctx_weak).await {
+            if let Err(err) = watch(&shared_weak, ctx_weak, asked).await {
                 if !portal_unavailable(&err) {
                     i_slint_core::debug_log!("Error watching for xdg desktop settings: {err}");
                 }

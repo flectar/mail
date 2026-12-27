@@ -507,6 +507,8 @@ rustix = { version = "1.0.1", features = ["fs", "mm"] }
 # The same crate's frames on X11 in tests/x11_frames.rs.
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
 bytes = "1"
+# tests/portal_settings.rs builds a module of Slint's backend, which uses it.
+futures = "0.3"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1", "client"] }
