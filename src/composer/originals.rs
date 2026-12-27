@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::email_document::take_pictures;
+use flectar_mail_core::mime::referenced_cids;
 use flectar_mail_core::missing_files::FetchedFile;
 use flectar_mail_core::models::MissingFile;
 
@@ -52,7 +53,7 @@ pub(super) async fn pictures_left_out(
     };
     let drawn_in = |html: &str| take_pictures(html).1.addresses().count();
     let shown = document.images().count() + kept_html().map(drawn_in).sum::<usize>();
-    if !html.contains("cid:") && shown == drawn_in(html) {
+    if referenced_cids(html).is_empty() && shown == drawn_in(html) {
         return Vec::new();
     }
     let held = document

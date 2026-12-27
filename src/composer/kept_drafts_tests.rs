@@ -1280,14 +1280,15 @@ fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
         "<table><tr><td><img src=\"{address}\" alt=\"Logo\"></td><td><b>Ana</b></td></tr></table>"
     );
     let mut document = RichComposeDocument::default();
-    document.load("Thanks", 6, 6);
-    document.replace_signature(None, 6, Some(&signature), false, true);
+    // Its text has the letters a reference to a picture starts with.
+    document.load("Acid: 5 ml", 10, 10);
+    document.replace_signature(None, 10, Some(&signature), false, true);
     let html = document.body_html().unwrap();
     let plain = crate::rich_compose::with_plain_text_quotes(&document.plain_text());
     assert!(html.contains(&address));
     let keeps_the_logo = |session: &ComposeSession| {
         let document = session.document.borrow();
-        assert_eq!(document.text(), "Thanks\n\n-- \n\u{fffc}");
+        assert_eq!(document.text(), "Acid: 5 ml\n\n-- \n\u{fffc}");
         assert!(document.layouts().next().unwrap().html.contains(&address));
     };
 
