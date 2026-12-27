@@ -1100,9 +1100,16 @@ pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
         .unwrap_or_default())
 }
 
+/// Write the payload of an action, but for what it says of the conversation
+/// that its send archives. That changes while the send is under way (see
+/// [`crate::answered_archive`]).
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions SET payload=?2 WHERE id=?1",
+        "UPDATE pending_actions
+         SET payload = CASE WHEN json_extract(payload, '$.archive') IS NULL THEN ?2
+                            ELSE json_set(?2, '$.archive', json(json_extract(payload, '$.archive')))
+                       END
+         WHERE id=?1",
         params![id, serde_json::to_string(payload)?],
     )?;
     Ok(())
