@@ -406,7 +406,8 @@ if [ "$PROFILE" = debug ]; then
 elif [ "$PACKAGE" = app ]; then
     CARGO_PROFILE_ARG="--profile store --locked"
     SO_DIR="store"
-    export FLECTAR_VERSION_NAME="$VERSION_NAME" FLECTAR_AI=off
+    export FLECTAR_VERSION_NAME="$VERSION_NAME" FLECTAR_AI=off \
+        FLECTAR_GOOGLE_TRANSLATE=off
 else
     CARGO_PROFILE_ARG="--release"
     SO_DIR="release"
