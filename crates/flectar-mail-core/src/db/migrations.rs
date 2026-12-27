@@ -156,6 +156,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/125_read_only_here.sql")),
     Migration::Plain(include_str!("migrations/126_role_since.sql")),
     Migration::Plain(include_str!("migrations/127_list_columns.sql")),
+    Migration::Plain(include_str!("migrations/128_jmap_session.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

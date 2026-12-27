@@ -4171,6 +4171,7 @@ impl Core {
                         &args.password,
                         &args.jmap_url,
                         crate::jmap::client::SessionAccount::Own(None),
+                        &mut None,
                     ),
                 )
                 .await?
