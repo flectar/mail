@@ -87,7 +87,7 @@ pub(crate) use platform::click_argument;
 /// The app id this copy's taskbar button and shortcuts carry, and the picture
 /// its notifications show.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{Unpackaged, unpackaged, write_picture};
+pub(crate) use platform::{Unpackaged, has_picture, unpackaged, write_picture};
 #[cfg(all(desktop, not(target_os = "windows")))]
 pub(crate) fn click_argument(_argument: &std::ffi::OsStr) -> bool {
     false
