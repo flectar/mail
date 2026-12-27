@@ -210,6 +210,7 @@ Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstell
 | [Rahmenloses Fenster](../features.md#frameless-window) | Fenstersteuerelemente in der Werkzeugleiste, die sich wie auf der jeweiligen Plattform üblich verhalten. |
 | [Kalender, Kontakte und Dateien](../features.md#calendar-contacts-and-files) | Synchronisierung über CalDAV und CardDAV, Dateien über JMAP und WebDAV, Suche in Anhängen, Offline-Dateien und Vorschauen. |
 | [Signaturen und OpenPGP](../features.md#signatures-and-openpgp) | Benannte Signaturen sowie Signieren und Verschlüsseln mit OpenPGP/MIME auf dem Desktop über GnuPG. |
+| [Übersetzung](../features.md#translation) | Übersetzt Nachrichten mit einem Dienst deiner Wahl, zum Beispiel mit Google Übersetzer über die [Cloud Translation API](https://cloud.google.com/translate). |
 | [Speicher und Sicherungen](../features.md#storage-and-backups) | Speicherbelegung nach Datentyp, Datenbank-Snapshots, Kontosicherungen und Löschregeln für POP3-Server. |
 | [Konten und E-Mails importieren](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook-`.msg`, Maildir, Apple Mail und ZIP-Archive. |
 | [HTML-Darstellung](../features.md#html-rendering) | Rendert E-Mail-HTML in Rust mit Blitz, wahlweise auf der CPU oder der GPU. |
