@@ -27,6 +27,8 @@ use std::cell::Cell;
 mod activation;
 #[cfg(linux_desktop)]
 mod linux;
+#[cfg(linux_desktop)]
+pub(crate) use linux::ask;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -246,7 +248,7 @@ pub(crate) fn prepare(startup: WindowFrame) {
     windows::prepare(startup);
 }
 
-pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
+pub(crate) fn register(app: &AppWindow, #[cfg(linux_desktop)] asked: linux::Asked) {
     let chrome = app.global::<WindowChrome>();
     chrome.set_platform(PLATFORM.into());
 
@@ -270,13 +272,11 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     });
 
     #[cfg(linux_desktop)]
-    linux::register(app, runtime);
+    linux::register(app, asked);
     #[cfg(target_os = "windows")]
     windows::register(app);
     #[cfg(target_os = "macos")]
     macos::register(app);
-    #[cfg(not(linux_desktop))]
-    let _ = runtime;
     apply_preference(app, STARTUP_FRAME.get());
 
     #[cfg(desktop)]
