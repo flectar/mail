@@ -1137,8 +1137,9 @@ async fn read_along(
 pub(super) fn opens_long(conversation: &MailConversation) -> bool {
     let opens_on = conversation.messages.get(conversation.opening_index());
     opens_on.is_some_and(|message| {
-        let body = message.html.as_deref().or(message.text.as_deref());
-        body.is_some_and(|body| body.len() > LONG_BODY)
+        let html = message.html.as_ref().map(MessagePage::whole_len);
+        let body = html.or(message.text.as_ref().map(String::len));
+        body.is_some_and(|length| length > LONG_BODY)
     })
 }
 

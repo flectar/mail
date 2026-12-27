@@ -1159,7 +1159,7 @@ fn open_shown_message_in_browser(
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| "selected message is no longer available".to_owned())?;
     let html = crate::mail_render_projection::html_source(&message);
-    let page = crate::email_document::export_html(&html);
+    let page = crate::email_document::export_html(html.short());
     let failed = |error| UiMessage::detail("Could not open message in browser: {}", error);
     open_temporary_html(MESSAGE_FILE, &page, tell_later(app, failed))
 }

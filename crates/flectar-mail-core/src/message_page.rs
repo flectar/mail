@@ -1,0 +1,267 @@
+//! A message's page as the reader holds it, with the pictures of its
+//! attachments left in their files.
+//!
+//! In the page a short address stands for each of them. Whoever needs the page
+//! with its pictures in it asks [`Core::whole_page`], which reads the files.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+
+use crate::error::{CoreError, Result};
+use crate::{Core, MAX_INLINE_CID_BYTES_PER_IMAGE};
+
+const START: &str = "data:image/";
+/// No short address is longer than this, in bytes.
+const LONGEST: usize = 128;
+
+/// A picture that a page has a short address for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureFile {
+    pub attachment_id: i64,
+    /// The Content-ID that the message itself names it by.
+    pub content_id: String,
+    /// A plain `image/` type.
+    pub mime_type: String,
+    /// How many bytes the file has. One with another length isn't it any more.
+    pub len: usize,
+    pub path: PathBuf,
+}
+
+impl PictureFile {
+    /// How long the address is that holds the picture itself.
+    fn whole_len(&self) -> usize {
+        let encoded = base64::encoded_len(self.len, true).unwrap_or(usize::MAX);
+        encoded.saturating_add("data:;base64,".len() + self.mime_type.len())
+    }
+
+    fn write_whole(&self, page: &mut String, bytes: &[u8]) {
+        page.push_str("data:");
+        page.push_str(&self.mime_type);
+        page.push_str(";base64,");
+        base64::engine::general_purpose::STANDARD.encode_string(bytes, page);
+    }
+}
+
+/// The files of a page's pictures, by the short addresses in it. Only the core
+/// makes one, so a page can't name a file.
+pub type PictureFiles = Arc<HashMap<String, PictureFile>>;
+
+/// See the top of this file. One without files is just its HTML.
+#[derive(Debug, Clone)]
+pub struct MessagePage {
+    short: Arc<str>,
+    files: PictureFiles,
+    whole_len: usize,
+}
+
+impl MessagePage {
+    pub fn new(short: Arc<str>, files: PictureFiles) -> Self {
+        let longer = places(&short, &files)
+            .map(|(place, file)| file.whole_len().saturating_sub(place.len()))
+            .fold(0, usize::saturating_add);
+        let whole_len = short.len().saturating_add(longer);
+        Self {
+            short,
+            files,
+            whole_len,
+        }
+    }
+
+    /// The page with its short addresses: to lay out, or to take its text.
+    pub fn short(&self) -> &Arc<str> {
+        &self.short
+    }
+
+    pub fn files(&self) -> &PictureFiles {
+        &self.files
+    }
+
+    /// How many bytes [`Core::whole_page`] has.
+    pub fn whole_len(&self) -> usize {
+        self.whole_len
+    }
+
+    /// The page as it names its pictures in the message, for when they can't be
+    /// had.
+    pub fn without_pictures(&self) -> String {
+        let mut page = String::with_capacity(self.short.len());
+        self.write(&mut page, |page, _, file| {
+            page.push_str("cid:");
+            page.push_str(&file.content_id);
+        });
+        page
+    }
+
+    /// The page with its pictures in it, read from `bytes` by their addresses.
+    fn filled(&self, bytes: &HashMap<String, Vec<u8>>) -> String {
+        let mut page = String::with_capacity(self.whole_len);
+        self.write(&mut page, |page, address, file| {
+            file.write_whole(page, &bytes[address]);
+        });
+        page
+    }
+
+    /// Writes the page, and `picture` what it has for each short address.
+    fn write(&self, page: &mut String, picture: impl Fn(&mut String, &str, &PictureFile)) {
+        let mut copied = 0;
+        for (place, file) in places(&self.short, &self.files) {
+            page.push_str(&self.short[copied..place.start]);
+            picture(page, &self.short[place.clone()], file);
+            copied = place.end;
+        }
+        page.push_str(&self.short[copied..]);
+    }
+}
+
+impl From<Arc<str>> for MessagePage {
+    fn from(html: Arc<str>) -> Self {
+        Self::new(html, PictureFiles::default())
+    }
+}
+
+impl From<String> for MessagePage {
+    fn from(html: String) -> Self {
+        Self::from(Arc::<str>::from(html))
+    }
+}
+
+impl From<&str> for MessagePage {
+    fn from(html: &str) -> Self {
+        Self::from(Arc::<str>::from(html))
+    }
+}
+
+/// Where `page` has the addresses of `files`, and which file each stands for.
+fn places<'a>(
+    page: &'a str,
+    files: &'a HashMap<String, PictureFile>,
+) -> impl Iterator<Item = (Range<usize>, &'a PictureFile)> {
+    let page = if files.is_empty() { "" } else { page };
+    page.match_indices(START).filter_map(|(start, _)| {
+        let address = &page.as_bytes()[start..];
+        let address = &address[..address.len().min(LONGEST)];
+        let end = start + address.iter().position(|&byte| byte == b',')? + 1;
+        Some((start..end, files.get(&page[start..end])?))
+    })
+}
+
+impl Core {
+    /// `page` with its pictures in it, byte for byte as [`Core::get_body`] gives
+    /// it. A file that is gone, or is another one by now, is fetched again. An
+    /// error when that fails, as nothing would tell that a picture is missing.
+    pub async fn whole_page(&self, page: &MessagePage) -> Result<Arc<str>> {
+        if page.files.is_empty() {
+            return Ok(Arc::clone(&page.short));
+        }
+        let mut bytes = HashMap::with_capacity(page.files.len());
+        for (address, file) in page.files.iter() {
+            bytes.insert(address.clone(), self.picture_bytes(file).await?);
+        }
+        let page = page.clone();
+        // Encoding large pictures takes the processor for a while.
+        tokio::task::spawn_blocking(move || page.filled(&bytes).into())
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))
+    }
+
+    async fn picture_bytes(&self, file: &PictureFile) -> Result<Vec<u8>> {
+        let read = async |path: &Path| {
+            let bytes =
+                crate::file_io::read(path, MAX_INLINE_CID_BYTES_PER_IMAGE, "inline image").await;
+            bytes.ok().filter(|bytes| bytes.len() == file.len)
+        };
+        if let Some(bytes) = read(&file.path).await {
+            return Ok(bytes);
+        }
+        let path = PathBuf::from(self.get_attachment(file.attachment_id).await?);
+        read(&path)
+            .await
+            .ok_or_else(|| CoreError::NotFound("a picture of the message".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Paths;
+
+    fn file(dir: &Path, id: i64, bytes: &[u8]) -> PictureFile {
+        let path = dir.join(id.to_string());
+        std::fs::write(&path, bytes).unwrap();
+        PictureFile {
+            attachment_id: id,
+            content_id: format!("{id}@x"),
+            mime_type: "image/png".into(),
+            len: bytes.len(),
+            path,
+        }
+    }
+
+    fn address(number: usize) -> String {
+        format!("data:image/png;picture={number:016x}-3,")
+    }
+
+    async fn core(dir: &Path) -> Core {
+        Core::start_mail_ui(Paths::for_tests(dir)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_whole_page_has_its_pictures_wherever_it_names_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = core(temp.path()).await;
+        let files = HashMap::from([
+            (address(1), file(temp.path(), 1, b"one")),
+            (address(2), file(temp.path(), 2, b"other")),
+        ]);
+        let text = |one: &str, two: &str, unknown: &str| {
+            format!(
+                "<img src=\"{one}\" data-attachment=\"1\"><p style=\"background:url({two})\">é\
+                 data:image/ data:image/png;base64,AA {unknown}</p><img src='{one}'>data:image/"
+            )
+        };
+        let short = text(&address(1), &address(2), &address(3));
+        let page = MessagePage::new(short.as_str().into(), Arc::new(files));
+        let whole = text(
+            "data:image/png;base64,b25l",
+            "data:image/png;base64,b3RoZXI=",
+            &address(3),
+        );
+        assert_eq!(&*core.whole_page(&page).await.unwrap(), whole);
+        assert_eq!(page.whole_len(), whole.len());
+        assert_eq!(&**page.short(), short);
+        assert_eq!(
+            page.without_pictures(),
+            text("cid:1@x", "cid:2@x", &address(3))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_without_files_is_its_html() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = core(temp.path()).await;
+        let html: Arc<str> = format!("<img src=\"{}\">", address(1)).into();
+        let page = MessagePage::from(Arc::clone(&html));
+        assert_eq!(page.whole_len(), html.len());
+        assert!(Arc::ptr_eq(&core.whole_page(&page).await.unwrap(), &html));
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_can_not_be_had_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = core(temp.path()).await;
+        for (id, change) in [(1, None), (2, Some(&b"longer"[..])), (3, Some(b""))] {
+            let picture = file(temp.path(), id, b"one");
+            match change {
+                Some(bytes) => std::fs::write(&picture.path, bytes).unwrap(),
+                None => std::fs::remove_file(&picture.path).unwrap(),
+            }
+            let files = HashMap::from([(address(1), picture)]);
+            let page = MessagePage::new(address(1).into(), Arc::new(files));
+            assert!(core.whole_page(&page).await.is_err(), "{id}");
+        }
+    }
+}

@@ -343,12 +343,12 @@ pub(super) fn shown_sender(sender: &str) -> String {
 
 /// The HTML of a message: its own, a page of its text, or one of its preview
 /// while its body isn't here.
-pub(super) fn html_source(email: &MailMessage) -> Arc<str> {
+pub(super) fn html_source(email: &MailMessage) -> MessagePage {
     let text = || email.text.as_deref().filter(|text| !text.trim().is_empty());
     email
         .html
         .clone()
-        .or_else(|| text().map(mail::text_page))
+        .or_else(|| text().map(|text| mail::text_page(text).into()))
         .unwrap_or_else(|| preview_document(&email.preview).into())
 }
 
@@ -428,7 +428,7 @@ pub(super) fn apply_email(
 
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
-    let translation = crate::translation::shown_html(i64::from(email.id));
+    let translation = crate::translation::shown_html(i64::from(email.id)).map(MessagePage::from);
     email_renderer
         .borrow_mut()
         .set_appearance(crate::message_appearance::EmailAppearance::of(
@@ -463,7 +463,7 @@ pub(super) fn apply_email(
         .is_none()
         .then(|| crate::plain_text_view::shown_html(&email, repeated_end.text.as_deref()))
         .flatten()
-        .map(Arc::from);
+        .map(MessagePage::from);
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
     reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
@@ -472,10 +472,10 @@ pub(super) fn apply_email(
         reader.set_default_view_applied(true);
         reader.set_reader_mode(reader.get_opens_in_reader_mode());
     }
-    let html = translation.or(plain).unwrap_or_else(|| html_source(&email));
+    let page = translation.or(plain).unwrap_or_else(|| html_source(&email));
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    html.hash(&mut hash);
+    page.short().hash(&mut hash);
     let key = (hash.finish(), allow_remote_images);
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
         // Reader mode came on just now if the body reads as its preview did.
@@ -484,7 +484,7 @@ pub(super) fn apply_email(
         }
         return Ok(());
     }
-    let scanned = ScannedHtml::of(html);
+    let scanned = ScannedHtml::of(Arc::clone(page.short()));
     let blocked =
         cfg!(feature = "remote-content") && !allow_remote_images && scanned.has_remote_images();
     if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
@@ -496,7 +496,7 @@ pub(super) fn apply_email(
     }
     // The source is the message's own, translated or not.
     if ui.get_source_mode() {
-        ui.set_selected_source(html_source(&email).as_ref().into());
+        ui.set_selected_source(html_source(&email).short().as_ref().into());
     }
     ui.set_remote_images_blocked(blocked);
     ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
@@ -933,7 +933,7 @@ mod tests {
         let show = |id: i32, html: String| {
             let email = MailMessage::from(MailContent {
                 id,
-                html: Some(html),
+                html: Some(html.into()),
                 ..Default::default()
             });
             apply_email(&host, email, &renderer, false, false).unwrap();

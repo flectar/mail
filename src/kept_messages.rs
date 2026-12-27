@@ -187,11 +187,12 @@ impl KeptMessages {
 /// The message as the reader would show it: its translation, its plain text
 /// laid out for reading, its body, or a stand-in made of its preview while the
 /// body loads.
-pub(super) fn shown_html(message: &MailMessage) -> Arc<str> {
+pub(super) fn shown_html(message: &MailMessage) -> MessagePage {
     crate::translation::shown_html(i64::from(message.id))
+        .map(MessagePage::from)
         .or_else(|| {
             crate::plain_text_view::shown_html(message, message.repeated_end.text.as_deref())
-                .map(Arc::from)
+                .map(MessagePage::from)
         })
         .unwrap_or_else(|| mail_render_projection::html_source(message))
 }
@@ -201,6 +202,12 @@ pub(super) fn body_number(html: Option<&str>, text: Option<&str>) -> u64 {
     let mut hasher = DefaultHasher::new();
     (html, text).hash(&mut hasher);
     hasher.finish()
+}
+
+/// The [`body_number`] of the body that `message` holds.
+fn message_number(message: &MailMessage) -> u64 {
+    let html = message.html.as_ref().map(|page| &**page.short());
+    body_number(html, message.text.as_deref())
 }
 
 /// Of the ends of the message that repeat an earlier one, that of the version
@@ -214,7 +221,7 @@ pub(super) fn shown_end(
 ) -> Option<Arc<str>> {
     if end.look != look.number()
         || end.messages.is_empty()
-        || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
+        || end.shown != message_number(message)
         || crate::translation::shown_html(i64::from(message.id)).is_some()
     {
         None
@@ -258,9 +265,9 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             continue;
         }
         let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
-        let html = shown_html(message);
+        let page = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        html.hash(&mut hash);
+        page.short().hash(&mut hash);
         let key = (hash.finish(), allow_remote);
         let position = match state
             .kept
@@ -292,7 +299,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         }
         kept.renderer.prepare_for(width, height, scale);
         match kept.renderer.prepare_scanned_html(
-            &ScannedHtml::of(html),
+            &ScannedHtml::of(Arc::clone(page.short())),
             allow_remote,
             &renderer::Repeated {
                 end: shown_end(message, &message.repeated_end, appearance),

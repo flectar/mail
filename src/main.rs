@@ -282,6 +282,7 @@ use favicon::{
 };
 use filed::Filed;
 use flectar_mail_core::config::Paths;
+use flectar_mail_core::message_page::MessagePage;
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
