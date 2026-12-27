@@ -1,6 +1,6 @@
 use crate::node::RasterImageData;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
 #[derive(Clone, Copy, Debug)]
@@ -455,40 +455,48 @@ fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Reduce an image to `target`, the size `target_size` gives its source.
-/// Colour is averaged premultiplied, so fully transparent pixels do not
-/// darken the edges of translucent images.
-fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) -> DynamicImage {
-    if image.width() <= target_width && image.height() <= target_height {
+/// Reduce an image to `target`, the size `target_size` gives its source. A
+/// JPEG comes at less than twice that, where giving each of its pixels to one
+/// of the target's shows as a pattern of lines.
+fn downscale(image: DynamicImage, target: (u32, u32)) -> DynamicImage {
+    let (width, height) = image.dimensions();
+    if width <= target.0 && height <= target.1 {
         return image;
     }
-    if !image.color().has_alpha() {
-        return image.thumbnail_exact(target_width, target_height);
-    }
-    let mut rgba = image.into_rgba8();
-    for pixel in rgba.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+    let target = (target.0.min(width), target.1.min(height));
+    let mut reducer = RowReducer::new((width, height), target);
+    let pixels = width as usize;
+    match &image {
+        DynamicImage::ImageLuma8(image) => {
+            for row in image.chunks_exact(pixels) {
+                reducer.push(row.iter().map(|&gray| [gray, gray, gray, 255]));
+            }
         }
-    }
-    let mut reduced = DynamicImage::ImageRgba8(rgba)
-        .thumbnail_exact(target_width, target_height)
-        .into_rgba8();
-    for pixel in reduced.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            if let Some(value) = (u16::from(*channel) * 255 + alpha / 2).checked_div(alpha) {
-                *channel = value.min(255) as u8;
+        DynamicImage::ImageRgb8(image) => {
+            for row in image.chunks_exact(pixels * 3) {
+                let row = row.as_chunks::<3>().0;
+                reducer.push(row.iter().map(|&[r, g, b]| [r, g, b, 255]));
+            }
+        }
+        DynamicImage::ImageRgba8(image) => {
+            for row in image.chunks_exact(pixels * 4) {
+                reducer.push(row.as_chunks::<4>().0.iter().copied());
+            }
+        }
+        image => {
+            for y in 0..height {
+                reducer.push((0..width).map(|x| image.get_pixel(x, y).0));
             }
         }
     }
-    DynamicImage::ImageRgba8(reduced)
+    let reduced = image::RgbaImage::from_raw(target.0, target.1, reducer.pixels);
+    DynamicImage::ImageRgba8(reduced.expect("each row was reduced"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageDecodeLimits, cmyk_to_rgb};
+    use super::{ImageDecodeLimits, cmyk_to_rgb, downscale};
+    use image::DynamicImage;
     use png::{BitDepth, ColorType};
     use std::cell::Cell;
 
@@ -665,6 +673,62 @@ mod tests {
                     "{color:?} {depth:?}, transparency {has_trns}, to {target:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_whole_image_is_averaged_as_png_rows_are() {
+        let (width, height) = (11_u32, 7_u32);
+        let target = (8, 5);
+        let samples: Vec<u8> = (1..=width * height * 4).map(|i| (i * 37) as u8).collect();
+        let rgba = image::RgbaImage::from_raw(width, height, samples).unwrap();
+        let translucent = DynamicImage::ImageRgba8(rgba);
+        for (whole, color) in [
+            (translucent.clone(), ColorType::Rgba),
+            (translucent.to_rgb8().into(), ColorType::Rgb),
+            (translucent.to_luma8().into(), ColorType::Grayscale),
+            (
+                translucent.to_luma_alpha8().into(),
+                ColorType::GrayscaleAlpha,
+            ),
+        ] {
+            let bytes = png(
+                (width, height),
+                color,
+                BitDepth::Eight,
+                |_| (),
+                whole.as_bytes(),
+            );
+            let reduced = downscale(whole, target).into_rgba8();
+            assert_eq!(reduced.dimensions(), target);
+            assert_eq!(reduced.into_raw(), averaged(&bytes, target), "{color:?}");
+        }
+    }
+
+    #[test]
+    fn an_even_pattern_shows_no_lines_when_it_is_made_a_little_smaller() {
+        // As a JPEG comes from its own reduction, 1.33 times too large.
+        let (width, target) = (400_usize, 300_usize);
+        let reduced = |row: Vec<u8>| -> Vec<u8> {
+            let image = image::GrayImage::from_raw(width as u32, 4, row.repeat(4)).unwrap();
+            let image = downscale(DynamicImage::ImageLuma8(image), (target as u32, 3));
+            let pixels = image.into_rgba8().into_raw();
+            let row = &pixels[..target * 4];
+            assert!(pixels.chunks_exact(target * 4).all(|other| other == row));
+            row.iter().step_by(4).copied().collect()
+        };
+        // Columns that are light and dark in turns. One that took a single
+        // column would be as light or as dark as that.
+        let columns = reduced((0..width).map(|x| (x % 2) as u8 * 255).collect());
+        assert!(
+            columns.iter().all(|column| (63..=192).contains(column)),
+            "{columns:?}"
+        );
+        // Each column counts the same in the result, wherever it is.
+        for light in 0..12 {
+            let columns = reduced((0..width).map(|x| u8::from(x == light) * 240).collect());
+            let sum: u32 = columns.into_iter().map(u32::from).sum();
+            assert_eq!(sum, 240 * target as u32 / width as u32, "column {light}");
         }
     }
 
