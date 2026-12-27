@@ -6,7 +6,7 @@ use super::sync_cycle_tests::{
     deleted_mail_context, meanwhile, spawn_actor, stored_uids, tls_acceptor,
 };
 use super::*;
-use crate::sync::outage::{settle_with, until};
+use crate::sync::outage::{at_this_moment, settle_with, until};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -334,15 +334,25 @@ impl Account {
         self.commands.try_send(SyncCmd::RunActions).unwrap();
     }
 
+    /// Reads the store while the clock stands still. Otherwise the wait for it
+    /// could have the next check begin.
+    async fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> T {
+        at_this_moment(self.ctx.db.read(read)).await.unwrap()
+    }
+
     async fn state(&self) -> Option<String> {
-        let db = &self.ctx.db;
-        db.read(|conn| repo::accounts::sync_state(conn, 1))
-            .await
-            .unwrap()
+        self.read(|conn| repo::accounts::sync_state(conn, 1)).await
     }
 
     async fn stored(&self) -> Vec<i64> {
-        stored_uids(&self.ctx, self.inbox).await
+        self.stored_in(self.inbox).await
+    }
+
+    async fn stored_in(&self, folder: i64) -> Vec<i64> {
+        at_this_moment(stored_uids(&self.ctx, folder)).await
     }
 }
 
@@ -423,14 +433,8 @@ async fn an_inbox_numbered_anew_after_the_sync_is_read_again() {
     .await;
     account.waits_after(2).await;
     let inbox = account.inbox;
-    let folder = account
-        .ctx
-        .db
-        .read(move |conn| repo::folders::get(conn, inbox))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(folder.uidvalidity, Some(8));
+    let folder = account.read(move |conn| repo::folders::get(conn, inbox));
+    assert_eq!(folder.await.unwrap().uidvalidity, Some(8));
 }
 
 /// The server tells of it with the answer to IDLE, when no wait runs yet.
@@ -617,17 +621,12 @@ async fn mail_in_another_folder_shows_in_time_while_the_server_keeps_idle_alive(
     tokio::time::advance(STILL_HERE + Duration::from_secs(1)).await;
     account.waits_after(2).await;
 
-    let folders = account
-        .ctx
-        .db
-        .read(|conn| repo::folders::list(conn, None))
-        .await
-        .unwrap();
+    let folders = account.read(|conn| repo::folders::list(conn, None)).await;
     let filed = folders
         .iter()
         .find(|folder| folder.path == "Filed")
         .unwrap();
-    assert_eq!(stored_uids(&account.ctx, filed.id).await, [1]);
+    assert_eq!(account.stored_in(filed.id).await, [1]);
 }
 
 /// Each job wakes the store's thread and the account's worker. A pass that
@@ -719,9 +718,8 @@ async fn an_inbox_numbered_anew_during_a_pass_is_read_again() {
     account.check_again();
     account.waits_after(2).await;
     let inbox = account.inbox;
-    let db = &account.ctx.db;
-    let folder = db.read(move |conn| repo::folders::get(conn, inbox)).await;
-    assert_eq!(folder.unwrap().unwrap().uidvalidity, Some(8));
+    let folder = account.read(move |conn| repo::folders::get(conn, inbox));
+    assert_eq!(folder.await.unwrap().uidvalidity, Some(8));
 }
 
 /// What the app stores of the Inbox while the server answers makes the pass
@@ -771,13 +769,8 @@ async fn a_folder_that_goes_during_a_pass_ends_neither_the_pass_nor_the_wait() {
     account.check_again();
     account.waits_after(2).await;
     assert_eq!(account.count("SELECT FILED"), 2);
-    let listed = account.ctx.db.read(|conn| repo::folders::list(conn, None));
-    let paths: Vec<_> = listed
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|it| it.path)
-        .collect();
+    let listed = account.read(|conn| repo::folders::list(conn, None)).await;
+    let paths: Vec<_> = listed.into_iter().map(|it| it.path).collect();
     assert_eq!(paths, ["INBOX"]);
     assert_eq!(account.state().await.as_deref(), Some("idle"));
 }

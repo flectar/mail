@@ -100,7 +100,7 @@ impl Running {
 
     /// Something to download that no one tells the worker of.
     async fn leave_unsaid(&self, worker: Worker) {
-        leave(worker, &self.unfollowed(), self.config.id).await;
+        at_this_moment(leave(worker, &self.unfollowed(), self.config.id)).await;
     }
 
     /// The same store, with a count of writes of its own.
@@ -283,7 +283,8 @@ async fn changed_settings_wake_a_worker_with_nothing_left() {
         let mut config = running.config.clone();
         config.settings.unsynced_folders.clear();
         config.settings.download = DownloadPolicy::Messages;
-        crate::db::testutil::store_settings(&running.unfollowed(), &config).await;
+        let store = running.unfollowed();
+        at_this_moment(crate::db::testutil::store_settings(&store, &config)).await;
         running.settings.send(config.settings.clone()).unwrap();
         until(|| running.server.connections() > 0).await;
     }
