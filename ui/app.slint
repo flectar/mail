@@ -2806,8 +2806,14 @@ export component AppWindow inherits Window {
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
+            // The page behind it has the keyboard again.
+            let mail = root.active_view == "mail";
+            if !FormFocus.composer-closed(mail) && mail { Notice.keys-back += 1; }
         }
     }
+    // Follows only once a message is up, so not in one go with its opening.
+    private property <bool> composer-covers: ComposerUi.open && !ComposerUi.minimized;
+    changed composer-covers => { FormFocus.composer-covers = root.composer-covers; }
 
     changed theme-mode => {
         Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark
@@ -3902,6 +3908,7 @@ export component AppWindow inherits Window {
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
             attachment-picker-supported: root.document_apis_supported;
+            covered: root.question-open || root.store-damage-shown || MailAttachments.open || AccountMailPreferences.reader-open;
             notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
             x: 0px;
             y: 0px;
