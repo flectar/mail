@@ -14,6 +14,7 @@ use crate::retained_model::sync_rows;
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
 use flectar_mail_core::tasks::SpawnTask as _;
+use std::io::Write as _;
 use std::path::Path;
 use std::rc::Weak;
 
@@ -21,7 +22,7 @@ use std::rc::Weak;
 const MAX_TABS: usize = 32;
 /// Closed tabs that can be reopened, the newest last.
 const MAX_CLOSED: usize = 16;
-const SAVE_DELAY: Duration = Duration::from_millis(500);
+const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// How often, and for how long, a shown tab's reader looks for its laid-out
 /// message to scroll back to.
 const READER_POLL: Duration = Duration::from_millis(50);
@@ -642,7 +643,7 @@ fn write_file(path: &Path, tabs: &SavedTabs) -> Result<(), Box<dyn std::error::E
     let parent = path.parent().ok_or("tab state has no parent directory")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, tabs)?;
+    file.write_all(&serde_json::to_vec(tabs)?)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())

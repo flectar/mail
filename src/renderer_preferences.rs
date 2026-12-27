@@ -69,8 +69,9 @@ fn save(path: &Path, mode: RendererMode) -> Result<(), Box<dyn std::error::Error
         .ok_or("renderer preference has no parent directory")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, &Preference { renderer: mode })?;
-    file.write_all(b"\n")?;
+    let mut bytes = serde_json::to_vec(&Preference { renderer: mode })?;
+    bytes.push(b'\n');
+    file.write_all(&bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())

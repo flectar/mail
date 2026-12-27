@@ -128,8 +128,9 @@ fn save(path: &Path, look: &str, stopped: &str) -> Result<(), Box<dyn std::error
         look: look.into(),
         stopped: stopped.into(),
     };
-    serde_json::to_writer(&mut file, &choice)?;
-    file.write_all(b"\n")?;
+    let mut bytes = serde_json::to_vec(&choice)?;
+    bytes.push(b'\n');
+    file.write_all(&bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
