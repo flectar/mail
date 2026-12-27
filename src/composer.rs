@@ -1123,13 +1123,19 @@ fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
     0..end
 }
 
-/// `text` without its signature: the `signature` block the composer put in, or one it doesn't
-/// know, such as an edited one, from its `-- ` line. An original in the text stays, with the
-/// signature that a forwarded message has.
-fn without_signature(text: &str, signature: Option<&str>) -> String {
+/// What a new template takes from the message in `document`: its text without the signature, as
+/// plain text writes its links, pictures and tables. That is without the `signature` block
+/// the composer put in, or one it doesn't know, such as an edited one, from its `-- ` line. An
+/// original in the text stays, with the signature that a forwarded message has.
+fn template_text(document: &RichComposeDocument, signature: Option<&str>) -> String {
+    let text = document.text();
     match find::signature_in(text, signature) {
-        Some(range) => [text[..range.start].trim_end(), &text[range.end..]].concat(),
-        None => text.to_owned(),
+        Some(range) => [
+            document.plain_text_in(0..range.start).trim_end(),
+            &document.plain_text_in(range.end..text.len()),
+        ]
+        .concat(),
+        None => document.plain_text_in(0..text.len()),
     }
 }
 
@@ -3803,11 +3809,12 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_template_body(move |body| match weak.upgrade() {
-            Some(session) => {
-                without_signature(&body, session.signature.borrow().as_deref()).into()
-            }
-            None => body,
+        ui.on_template_body(move || {
+            let Some(session) = weak.upgrade() else {
+                return SharedString::default();
+            };
+            let signature = session.signature.borrow();
+            template_text(&session.document.borrow(), signature.as_deref()).into()
         });
         ui.on_splice_text(|text, start, end, insert| {
             placeholders::splice(&text, start, end, &insert).into()
@@ -9724,7 +9731,9 @@ mod tests {
             ),
             ("Hi Pat\n\nAlex".into(), None, "Hi Pat\n\nAlex".into()),
         ] {
-            assert_eq!(without_signature(&text, signature), expected, "{text:?}");
+            let mut document = RichComposeDocument::default();
+            document.load(&text, 0, 0);
+            assert_eq!(template_text(&document, signature), expected, "{text:?}");
         }
     }
 
@@ -10108,6 +10117,54 @@ mod tests {
         assert_eq!(template.get_body(), "Hi Pat\n\nThe plan works.");
         // The message keeps it.
         assert_eq!(text(), "Hi Pat\n\nThe plan works.\n\n-- \nAlex");
+    }
+
+    /// A template holds only text, and a picture in the message's is a character that says
+    /// nothing outside it.
+    #[test]
+    fn a_new_template_has_the_words_for_links_pictures_and_tables() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("friend@example.com".into());
+        let session = composers.in_app().unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let logo = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+        *session.signatures.borrow_mut() = vec![signature(&format!(
+            "<div><img src=\"data:image/png;base64,{logo}\" alt=\"Logo\"></div>"
+        ))];
+        let link = "See <a href=\"https://example.org/plan\">the plan</a>.";
+        let table = "<table><tr><td>Door</td><td>100</td></tr></table>";
+        session.edit(|document| {
+            document.paste_html(link, PastedLayout::Merge).unwrap();
+            document.insert_text("\n");
+            document.paste_html(table, PastedLayout::Keep).unwrap()
+        });
+        assert_eq!(session.document.borrow().layouts().count(), 1);
+        for alt in ["Chart", ""] {
+            session.edit(|document| {
+                document.insert_image(
+                    crate::rich_compose::InlineImage::from_file_bytes(png.clone(), alt).unwrap(),
+                )
+            });
+        }
+        session.choose_signature(1);
+        assert!(session.signature.borrow().is_some());
+        let host = session.host().unwrap();
+        let body = host.ui().invoke_template_body();
+        assert!(
+            body.starts_with("See the plan <https://example.org/plan>.\n"),
+            "{body:?}"
+        );
+        assert!(body.contains("Door") && body.contains("100"), "{body:?}");
+        assert!(body.ends_with("Chart"), "{body:?}");
+        assert!(!body.contains(crate::rich_compose::OBJECT_PLACEHOLDER));
     }
 
     /// Where a template is made from a message (#1668) there is no composer:
