@@ -24,9 +24,6 @@ use crate::{Core, SyncCmd, by_itself};
 /// one that nobody waits for, such as after a restart without a network.
 const LATE_MS: i64 = crate::SEND_START_TIMEOUT.as_millis() as i64;
 
-/// How often such a message is looked at.
-const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The conversation to archive with the answer to it, as it was when the
 /// answer was begun.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +115,11 @@ fn write_carried(conn: &Connection, send: i64, carried: &Carried) -> Result<()> 
     Ok(())
 }
 
+/// When a message that still waits is late, for an app that started at `since`.
+fn late_at(carried: &Carried, since: i64) -> i64 {
+    carried.due.max(since) + LATE_MS
+}
+
 fn step(conn: &Connection, send: i64, carried: &Carried, now: i64, since: i64) -> Result<Step> {
     let (state, taken, asks) = conn.query_row(
         &format!(
@@ -141,7 +143,7 @@ fn step(conn: &Connection, send: i64, carried: &Carried, now: i64, since: i64) -
         "pending" if carried.actions.is_none() => Step::Wait,
         "pending" if asks => Step::TakeBackForNow,
         "pending"
-            if now >= carried.due.max(since) + LATE_MS
+            if now >= late_at(carried, since)
                 && !repo::actions::behind_another_send(conn, send)? =>
         {
             Step::TakeBackForNow
@@ -362,27 +364,36 @@ fn unfinished(conn: &Connection) -> Result<BTreeSet<i64>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Those of `sends` with something to do now, and those that go on.
-fn steps(
-    conn: &Connection,
-    sends: &BTreeSet<i64>,
-    since: i64,
-) -> Result<(Vec<(i64, Carried, Step)>, BTreeSet<i64>)> {
-    let now = now_ms();
-    let (mut due, mut open) = (Vec::new(), BTreeSet::new());
+/// What a look at the open sends found.
+#[derive(Default)]
+struct Look {
+    /// Those with something to do now.
+    due: Vec<(i64, Carried, Step)>,
+    /// Those that go on.
+    open: BTreeSet<i64>,
+    /// When the first of them is late. Of all else an event tells, also of the
+    /// end of another send that holds up a late one.
+    next: Option<i64>,
+}
+
+fn look(conn: &Connection, sends: &BTreeSet<i64>, now: i64, since: i64) -> Result<Look> {
+    let mut look = Look::default();
     for &send in sends {
         let Some(carried) = carried(conn, send)?.filter(|carried| !carried.ended) else {
             continue;
         };
         let step = step(conn, send, &carried, now, since)?;
         if matches!(step, Step::Wait | Step::TakeBackForNow) {
-            open.insert(send);
+            look.open.insert(send);
         }
         if step != Step::Wait {
-            due.push((send, carried, step));
+            look.due.push((send, carried, step));
+        } else if carried.actions.is_some() {
+            let late = Some(late_at(&carried, since)).filter(|&late| late > now);
+            look.next = look.next.into_iter().chain(late).min();
         }
     }
-    Ok((due, open))
+    Ok(look)
 }
 
 impl Core {
@@ -457,41 +468,47 @@ impl Core {
     }
 
     /// Archives or brings back the conversations of the sends that ended or
-    /// that wait for the user.
-    pub(crate) async fn settle_answered_archives(&self) {
+    /// that wait for the user. Returns when to look again, if no event tells of
+    /// it.
+    pub(crate) async fn settle_answered_archives(&self) -> Option<i64> {
         let mut open = self.answered_archives.open.lock().await;
         if open.is_empty() {
-            return;
+            return None;
         }
         match self.settle_these(open.clone()).await {
-            Ok((left, threads)) => {
-                *open = left;
+            Ok((found, threads)) => {
+                *open = found.open;
                 drop(open);
                 self.tell_answered(threads).await;
+                found.next
             }
             Err(error) => {
                 tracing::warn!(%error, "archiving answered conversations failed");
+                Some(now_ms() + LATE_MS)
             }
         }
     }
 
-    async fn settle_these(&self, sends: BTreeSet<i64>) -> Result<(BTreeSet<i64>, Vec<i64>)> {
+    async fn settle_these(&self, sends: BTreeSet<i64>) -> Result<(Look, Vec<i64>)> {
         let since = self.answered_archives.since;
-        let look = sends.clone();
-        let (due, open) = self.db.read(move |conn| steps(conn, &look, since)).await?;
-        if due.is_empty() {
-            return Ok((open, Vec::new()));
+        let all = sends.clone();
+        let found = self
+            .db
+            .read(move |conn| look(conn, &all, now_ms(), since))
+            .await?;
+        if found.due.is_empty() {
+            return Ok((found, Vec::new()));
         }
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                let (due, open) = steps(&tx, &sends, since)?;
+                let mut found = look(&tx, &sends, now_ms(), since)?;
                 let mut threads = Vec::new();
-                for (send, carried, step) in due {
+                for (send, carried, step) in std::mem::take(&mut found.due) {
                     threads.extend(end(&tx, send, carried, step)?);
                 }
                 tx.commit()?;
-                Ok((open, threads))
+                Ok((found, threads))
             })
             .await
     }
@@ -501,8 +518,14 @@ impl Core {
         use tokio::sync::broadcast::error::RecvError;
         let mut events = self.bus.subscribe();
         loop {
-            self.settle_answered_archives().await;
-            let open = !self.answered_archives.open.lock().await.is_empty();
+            let next = self.settle_answered_archives().await;
+            let late = async {
+                match next {
+                    Some(at) => crate::wall_clock::until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(late);
             loop {
                 tokio::select! {
                     event = events.recv() => match event {
@@ -515,7 +538,7 @@ impl Core {
                         Ok(_) => {}
                         Err(RecvError::Closed) => return,
                     },
-                    _ = tokio::time::sleep(LOOK_AGAIN), if open => break,
+                    () = &mut late => break,
                 }
             }
         }
