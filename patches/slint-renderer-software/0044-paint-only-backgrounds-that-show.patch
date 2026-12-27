@@ -1,0 +1,895 @@
+diff --git a/crates/i-slint-renderer-software/kept_fills.rs b/crates/i-slint-renderer-software/kept_fills.rs
+new file mode 100644
+index 000000000..0ccd2c2e2
+--- /dev/null
++++ b/crates/i-slint-renderer-software/kept_fills.rs
+@@ -0,0 +1,154 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Backgrounds that aren't painted yet. Most of them end up below another one: a window's below a
++//! pane's, a pane's below a row's or a picture. What nothing covers is painted right before
++//! something is drawn on it, line by line, or at the end of the frame.
++
++use super::PhysicalRect;
++use alloc::vec::Vec;
++use i_slint_core::lengths::PhysicalPx;
++
++type PhysicalBox = euclid::Box2D<i16, PhysicalPx>;
++
++/// More fills than this aren't kept, so that looking through them for each letter stays quick.
++const MAX_FILLS: usize = 16;
++
++/// Fills of one pixel value each. They don't overlap.
++pub(super) struct KeptFills<P> {
++    fills: Vec<(PhysicalBox, P)>,
++    /// Holds all fills.
++    bounds: PhysicalBox,
++}
++
++impl<P> Default for KeptFills<P> {
++    fn default() -> Self {
++        Self { fills: Vec::new(), bounds: Default::default() }
++    }
++}
++
++impl<P: Copy> KeptFills<P> {
++    /// Whether one of the fills may be in `rect`.
++    #[inline]
++    pub fn may_touch(&self, rect: &PhysicalRect) -> bool {
++        !self.fills.is_empty() && self.bounds.intersects(&rect.to_box2d())
++    }
++
++    /// Adds a fill, which hides those below it.
++    pub fn add(&mut self, fill: PhysicalBox, pixel: P) {
++        if fill.is_empty() {
++            return;
++        }
++        self.hide(fill);
++        self.bounds = if self.fills.is_empty() { fill } else { self.bounds.union(&fill) };
++        self.fills.push((fill, pixel));
++    }
++
++    /// Cuts away what an opaque `cover` hides.
++    pub fn hide(&mut self, cover: PhysicalBox) {
++        let mut at = 0;
++        while let Some(&(fill, pixel)) = self.fills.get(at) {
++            let Some(hidden) = fill.intersection(&cover) else {
++                at += 1;
++                continue;
++            };
++            self.fills.swap_remove(at);
++            // Above and below as wide as the fill, and what is left beside the cover.
++            let parts = [
++                PhysicalBox::new(fill.min, euclid::point2(fill.max.x, hidden.min.y)),
++                PhysicalBox::new(euclid::point2(fill.min.x, hidden.max.y), fill.max),
++                PhysicalBox::new(
++                    euclid::point2(fill.min.x, hidden.min.y),
++                    euclid::point2(hidden.min.x, hidden.max.y),
++                ),
++                PhysicalBox::new(
++                    euclid::point2(hidden.max.x, hidden.min.y),
++                    euclid::point2(fill.max.x, hidden.max.y),
++                ),
++            ];
++            self.fills.extend(parts.iter().filter(|p| !p.is_empty()).map(|part| (*part, pixel)));
++        }
++    }
++
++    /// Takes the lines of a fill that have to be painted before something is drawn in `rect`, as
++    /// wide as the fill, so that what follows on the same lines, such as the next letter, finds
++    /// nothing left there. The lines above and below them stay.
++    pub fn take_below(&mut self, rect: &PhysicalRect) -> Option<(PhysicalBox, P)> {
++        let rect = rect.to_box2d();
++        let at = self.fills.iter().position(|(fill, _)| fill.intersects(&rect))?;
++        let (fill, pixel) = self.fills.swap_remove(at);
++        let (top, bottom) = (fill.min.y.max(rect.min.y), fill.max.y.min(rect.max.y));
++        let lines = |top, bottom| {
++            PhysicalBox::new(euclid::point2(fill.min.x, top), euclid::point2(fill.max.x, bottom))
++        };
++        let rest = [lines(fill.min.y, top), lines(bottom, fill.max.y)];
++        self.fills.extend(rest.iter().filter(|p| !p.is_empty()).map(|part| (*part, pixel)));
++        Some((lines(top, bottom), pixel))
++    }
++
++    /// Takes the smallest fill if there are too many to keep.
++    pub fn take_surplus(&mut self) -> Option<(PhysicalBox, P)> {
++        if self.fills.len() <= MAX_FILLS {
++            return None;
++        }
++        let area = |fill: &PhysicalBox| fill.width() as i32 * fill.height() as i32;
++        let smallest = (0..self.fills.len()).min_by_key(|at| area(&self.fills[*at].0))?;
++        Some(self.fills.swap_remove(smallest))
++    }
++
++    /// Takes any fill.
++    pub fn take(&mut self) -> Option<(PhysicalBox, P)> {
++        self.fills.pop()
++    }
++}
++
++#[cfg(test)]
++fn test_box(left: i16, top: i16, right: i16, bottom: i16) -> PhysicalBox {
++    PhysicalBox::new(euclid::point2(left, top), euclid::point2(right, bottom))
++}
++
++#[test]
++fn covered_fills_are_never_painted() {
++    let mut kept = KeptFills::default();
++    kept.add(test_box(0, 0, 100, 100), 1);
++    kept.add(test_box(0, 0, 100, 100), 2);
++    assert_eq!(kept.fills, [(test_box(0, 0, 100, 100), 2)]);
++
++    // A cover in the middle leaves a frame around it, whose parts don't overlap.
++    kept.hide(test_box(20, 30, 60, 50));
++    assert_eq!(kept.fills.len(), 4);
++    assert_eq!(kept.fills.iter().map(|(fill, _)| fill.area()).sum::<i16>(), 10000 - 800);
++    assert!(kept.take_below(&test_box(20, 30, 60, 50).to_rect()).is_none());
++    assert!(kept.take_below(&test_box(59, 49, 61, 50).to_rect()).is_some());
++    assert!(kept.take_below(&test_box(59, 49, 61, 50).to_rect()).is_none());
++}
++
++#[test]
++fn only_the_lines_below_something_are_painted() {
++    let mut kept = KeptFills::default();
++    kept.add(test_box(10, 0, 90, 100), 1);
++    // A letter that begins left of the fill.
++    let letter = test_box(5, 40, 15, 52).to_rect();
++    assert_eq!(kept.take_below(&letter), Some((test_box(10, 40, 90, 52), 1)));
++    assert_eq!(kept.take_below(&letter), None);
++    assert_eq!(kept.take_below(&test_box(70, 40, 80, 52).to_rect()), None);
++    assert_eq!(kept.fills, [(test_box(10, 0, 90, 40), 1), (test_box(10, 52, 90, 100), 1)]);
++    // Something that reaches past the end of a fill takes what is there.
++    assert_eq!(kept.take_below(&test_box(0, 90, 20, 120).to_rect()).unwrap().0.height(), 10);
++    assert_eq!(kept.fills.len(), 2);
++}
++
++#[test]
++fn the_largest_fills_are_kept() {
++    let mut kept = KeptFills::default();
++    // Taller than an i16 can multiply, and the third one is the smallest.
++    let height = |at: i16| if at == 2 { 900 } else { 1000 + at };
++    for at in 0..MAX_FILLS as i16 {
++        kept.add(test_box(at * 100, 0, at * 100 + 99, height(at)), at);
++        assert_eq!(kept.take_surplus(), None);
++    }
++    kept.add(test_box(5000, 0, 5099, 2000), 500);
++    assert_eq!(kept.take_surplus(), Some((test_box(200, 0, 299, 900), 2)));
++    assert_eq!(kept.take_surplus(), None);
++    assert_eq!(kept.fills.len(), MAX_FILLS);
++}
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 9abbbc000..56b7379ef 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -512,6 +512,7 @@ fn region_line_ranges(
+     next_validity
+ }
+ 
++mod kept_fills;
+ mod target_pixel_buffer;
+ 
+ #[cfg(not(feature = "experimental"))]
+@@ -534,7 +535,7 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
+         self.data.len() / self.pixel_stride
+     }
+ 
+-    fn may_draw_textures(&self) -> bool {
++    fn may_draw(&self) -> bool {
+         false
+     }
+ }
+@@ -583,6 +584,7 @@ impl SoftwareRenderer {
+             "buffer of size {} with {pixels_per_line} pixels per line is too small to handle a window of size {size:?}",
+             buffer_pixel_count
+         );
++        let keeps_fills = !buffer.may_draw();
+         let buffer_renderer = SceneBuilder::new(
+             size,
+             factor,
+@@ -595,6 +597,8 @@ impl SoftwareRenderer {
+                 clips: Vec::new(),
+                 #[cfg(feature = "systemfonts")]
+                 letters: Default::default(),
++                keeps_fills,
++                kept: Default::default(),
+             },
+             rotation,
+             #[cfg(feature = "systemfonts")]
+@@ -629,12 +633,10 @@ impl SoftwareRenderer {
+                         if gradient_background.is_none() {
+                             TargetPixel::blend(&mut bg, background.color().into());
+                         }
+-                        renderer.actual_renderer.processor.foreach_ranges(
+-                            &dirty_region.bounding_rect(),
+-                            |_, buffer, _, _| {
+-                                buffer.fill(bg);
+-                            },
+-                        );
++                        renderer
++                            .actual_renderer
++                            .processor
++                            .fill(dirty_region.bounding_rect().to_box2d(), bg);
+                     }
+                     if let Some(gradient) = gradient_background {
+                         renderer.actual_renderer.draw_window_background_gradient(gradient);
+@@ -660,6 +662,7 @@ impl SoftwareRenderer {
+                 }
+ 
+                 self.measure_frame_rendered(&mut renderer);
++                renderer.actual_renderer.processor.paint_kept_fills();
+ 
+                 dirty_region
+             })
+@@ -1694,7 +1697,6 @@ fn shape_clips<'a>(
+ 
+ /// The squares of the clip's rounded corners. A command outside of them isn't cut, as with
+ /// [`ShapeClip::touches_corner`].
+-#[cfg(feature = "systemfonts")]
+ fn corner_boxes(clip: &RoundedClip) -> impl Iterator<Item = euclid::Box2D<i32, PhysicalPx>> {
+     let rect = clip.rect.to_box2d().cast::<i32>();
+     let radius = clip.radius;
+@@ -1712,6 +1714,27 @@ fn corner_boxes(clip: &RoundedClip) -> impl Iterator<Item = euclid::Box2D<i32, P
+     })
+ }
+ 
++/// The part of `lines` in which no rounded corner cuts a command in `geometry`.
++fn lines_between_corners(
++    rounded_clips: &[RoundedClip],
++    geometry: &PhysicalRect,
++    mut lines: core::ops::Range<i16>,
++) -> core::ops::Range<i16> {
++    let area = geometry.to_box2d().cast::<i32>();
++    for corner in rounded_clips.iter().flat_map(corner_boxes).filter(|c| c.intersects(&area)) {
++        // Below the corner or above it, whichever has more lines. Both ends stay within the
++        // geometry, so they fit.
++        let below = corner.max.y.max(lines.start as i32)..lines.end as i32;
++        let above = lines.start as i32..corner.min.y.min(lines.end as i32);
++        let longer = if below.end - below.start >= above.end - above.start { below } else { above };
++        if longer.is_empty() {
++            return lines.start..lines.start;
++        }
++        lines = longer.start as i16..longer.end as i16;
++    }
++    lines
++}
++
+ /// Whether the `TargetPixelBuffer` hooks may draw a command in `geometry`.
+ /// They can't clip to a rounded shape.
+ fn hook_can_draw(rounded_clips: &[RoundedClip], geometry: impl FnOnce() -> PhysicalRect) -> bool {
+@@ -1956,8 +1979,8 @@ fn gradient_commands(
+     }
+ }
+ 
+-struct RenderToBuffer<'a, TargetPixelBuffer> {
+-    buffer: &'a mut TargetPixelBuffer,
++struct RenderToBuffer<'a, B: target_pixel_buffer::TargetPixelBuffer> {
++    buffer: &'a mut B,
+     dirty_range_cache: Vec<core::ops::Range<i16>>,
+     dirty_region: PhysicalRegion,
+     scale_factor: ScaleFactor,
+@@ -1965,6 +1988,19 @@ struct RenderToBuffer<'a, TargetPixelBuffer> {
+     clips: Vec<ShapeClip>,
+     #[cfg(feature = "systemfonts")]
+     letters: LetterAreas,
++    /// Whether opaque fills wait in `kept` for what covers them.
++    keeps_fills: bool,
++    kept: kept_fills::KeptFills<B::TargetPixel>,
++}
++
++/// Something opaque with fewer pixels between its rounded corners isn't worth the parts it's drawn
++/// in, nor those it cuts from what it hides.
++const PIXELS_WORTH_PARTS: i32 = 64 * 64;
++
++/// Whether so many `lines` of something opaque in `geometry` are worth drawing them on their own.
++fn is_worth_parts(geometry: &PhysicalRect, lines: &core::ops::Range<i16>) -> bool {
++    let lines = lines.end as i32 - lines.start as i32;
++    lines > 0 && lines * geometry.width() as i32 >= PIXELS_WORTH_PARTS
+ }
+ 
+ /// Where the letters of a run may be drawn, worked out once for all of them.
+@@ -1975,6 +2011,8 @@ struct LetterAreas {
+     areas: Vec<euclid::Box2D<i32, PhysicalPx>>,
+     /// The squares of the rounded corners that cut into the run's clip.
+     corners: Vec<euclid::Box2D<i32, PhysicalPx>>,
++    /// Whether fills in the run's clip aren't painted yet.
++    over_kept_fills: bool,
+ }
+ 
+ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+@@ -2022,6 +2060,48 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+         }
+     }
+ 
++    /// Fills `area` with an opaque color, or with the window's background, now or once something is
++    /// drawn on it.
++    fn fill(&mut self, area: euclid::Box2D<i16, PhysicalPx>, pixel: B::TargetPixel) {
++        if !self.keeps_fills {
++            self.paint_fill(area, pixel);
++            return;
++        }
++        let repainted = self.dirty_region.iter_box().filter_map(|dirty| dirty.intersection(&area));
++        if let Some(area) = repainted.reduce(|a, b| a.union(&b)) {
++            self.kept.add(area, pixel);
++            self.paint_surplus_fills();
++        }
++    }
++
++    fn paint_fill(&mut self, area: euclid::Box2D<i16, PhysicalPx>, pixel: B::TargetPixel) {
++        self.foreach_ranges(&area.to_rect(), |_, buffer, _, _| buffer.fill(pixel));
++    }
++
++    /// Paints the lines of the fills that something in `geometry` will be drawn on.
++    #[inline]
++    fn show_below(&mut self, geometry: &PhysicalRect) {
++        if self.kept.may_touch(geometry) {
++            while let Some((area, pixel)) = self.kept.take_below(geometry) {
++                self.paint_fill(area, pixel);
++            }
++            self.paint_surplus_fills();
++        }
++    }
++
++    fn paint_surplus_fills(&mut self) {
++        while let Some((area, pixel)) = self.kept.take_surplus() {
++            self.paint_fill(area, pixel);
++        }
++    }
++
++    /// Paints what is still kept. Has to come before anyone sees the buffer.
++    fn paint_kept_fills(&mut self) {
++        while let Some((area, pixel)) = self.kept.take() {
++            self.paint_fill(area, pixel);
++        }
++    }
++
+     fn draw_clipped(
+         &mut self,
+         geometry: PhysicalRect,
+@@ -2029,8 +2109,28 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+         own_clip: Option<ShapeClip>,
+         cmd: &impl draw_functions::LineCommand<B::TargetPixel>,
+     ) {
++        self.draw_clipped_lines(geometry, geometry.y_range(), rounded_clips, own_clip, cmd);
++    }
++
++    /// Draws only the `lines` of a command in `geometry`.
++    fn draw_clipped_lines(
++        &mut self,
++        geometry: PhysicalRect,
++        lines: core::ops::Range<i16>,
++        rounded_clips: &[RoundedClip],
++        own_clip: Option<ShapeClip>,
++        cmd: &impl draw_functions::LineCommand<B::TargetPixel>,
++    ) {
++        let drawn = PhysicalRect::new(
++            euclid::point2(geometry.min_x(), lines.start),
++            euclid::size2(geometry.width(), lines.end - lines.start),
++        );
++        if drawn.is_empty() {
++            return;
++        }
++        self.show_below(&drawn);
+         if rounded_clips.is_empty() && own_clip.is_none() {
+-            self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
++            self.foreach_ranges(&drawn, |line, buffer, extra_left_clip, extra_right_clip| {
+                 cmd.draw_line(
+                     &geometry,
+                     PhysicalLength::new(line),
+@@ -2044,7 +2144,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+         let mut clips = core::mem::take(&mut self.clips);
+         clips.clear();
+         clips.extend(shape_clips(rounded_clips, &geometry).chain(own_clip));
+-        self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
++        self.foreach_ranges(&drawn, |line, buffer, extra_left_clip, extra_right_clip| {
+             draw_functions::draw_clipped_line(
+                 &geometry,
+                 PhysicalLength::new(line),
+@@ -2101,15 +2201,27 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+             return;
+         };
+ 
++        if self.kept.may_touch(&geometry) && texture.is_opaque() {
++            let lines = lines_between_corners(rounded_clips, &geometry, geometry.y_range());
++            if is_worth_parts(&geometry, &lines) {
++                self.kept.hide(euclid::Box2D::new(
++                    euclid::point2(geometry.min_x(), lines.start),
++                    euclid::point2(geometry.max_x(), lines.end),
++                ));
++                self.paint_surplus_fills();
++            }
++        }
++
+         self.draw_clipped(geometry, rounded_clips, None, &texture);
+     }
+ 
+     #[cfg(feature = "systemfonts")]
+     fn begin_letters(&mut self, clip: PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
+-        if self.buffer.may_draw_textures() {
++        if self.buffer.may_draw() {
+             return false;
+         }
+-        let LetterAreas { areas, corners } = &mut self.letters;
++        let LetterAreas { areas, corners, over_kept_fills } = &mut self.letters;
++        *over_kept_fills = self.kept.may_touch(&clip);
+         areas.clear();
+         let mut line = clip.min_y();
+         while line < clip.max_y()
+@@ -2139,8 +2251,11 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+             return false;
+         }
+         let width = rect.width() as usize;
+-        for area in &self.letters.areas {
+-            let Some(part) = area.intersection(&letter) else { continue };
++        for at in 0..self.letters.areas.len() {
++            let Some(part) = self.letters.areas[at].intersection(&letter) else { continue };
++            if self.letters.over_kept_fills {
++                self.show_below(&part.to_rect().cast());
++            }
+             let left = (part.min.x - letter.min.x) as usize;
+             let rows = coverage.chunks_exact(width).skip((part.min.y - letter.min.y) as usize);
+             for (line, row) in (part.min.y..part.max.y).zip(rows) {
+@@ -2183,6 +2298,26 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         rr: RoundedRectangle,
+         rounded_clips: &[RoundedClip],
+     ) {
++        if self.keeps_fills
++            && let Some((lines, columns)) = rr.opaque_middle(&geometry)
++        {
++            let lines = lines_between_corners(rounded_clips, &geometry, lines);
++            if is_worth_parts(&geometry, &lines) {
++                for (from, to, color) in columns {
++                    self.fill(
++                        euclid::Box2D::new(
++                            euclid::point2(from, lines.start),
++                            euclid::point2(to, lines.end),
++                        ),
++                        TargetPixel::from_rgb(color.red, color.green, color.blue),
++                    );
++                }
++                for lines in [geometry.min_y()..lines.start, lines.end..geometry.max_y()] {
++                    self.draw_clipped_lines(geometry, lines, rounded_clips, None, &rr);
++                }
++                return;
++            }
++        }
+         self.draw_clipped(geometry, rounded_clips, None, &rr);
+     }
+ 
+@@ -2192,7 +2327,25 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         color: PremultipliedRgbaColor,
+         rounded_clips: &[RoundedClip],
+     ) {
+-        self.draw_clipped(geometry, rounded_clips, None, &draw_functions::SolidColor(color));
++        let cmd = draw_functions::SolidColor(color);
++        if self.keeps_fills && color.alpha == u8::MAX && !geometry.is_empty() {
++            let all = geometry.y_range();
++            let lines = lines_between_corners(rounded_clips, &geometry, all.clone());
++            if lines == all || is_worth_parts(&geometry, &lines) {
++                self.fill(
++                    euclid::Box2D::new(
++                        euclid::point2(geometry.min_x(), lines.start),
++                        euclid::point2(geometry.max_x(), lines.end),
++                    ),
++                    TargetPixel::from_rgb(color.red, color.green, color.blue),
++                );
++                for lines in [all.start..lines.start, lines.end..all.end] {
++                    self.draw_clipped_lines(geometry, lines, rounded_clips, None, &cmd);
++                }
++                return;
++            }
++        }
++        self.draw_clipped(geometry, rounded_clips, None, &cmd);
+     }
+ 
+     fn process_linear_gradient(
+@@ -2241,6 +2394,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         fill_rule: FillRule,
+         rounded_clips: &[RoundedClip],
+     ) {
++        if let Some(drawn) = path_geometry.intersection(&clip_geometry) {
++            self.show_below(&drawn);
++        }
+         path::render_filled_path(
+             &commands,
+             &path_geometry,
+@@ -2263,6 +2419,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         stroke_style: path::StrokeStyle<'_>,
+         rounded_clips: &[RoundedClip],
+     ) {
++        if let Some(drawn) = path_geometry.intersection(&clip_geometry) {
++            self.show_below(&drawn);
++        }
+         path::render_stroked_path(
+             &commands,
+             &path_geometry,
+@@ -4063,6 +4222,18 @@ fn render_region(
+     region: &[PhysicalRect],
+     scale_factor: ScaleFactor,
+     draw: impl FnOnce(&mut dyn ProcessScene),
++) -> Vec<PremultipliedRgbaColor> {
++    render_region_keeping(true, screen_size, region, scale_factor, draw)
++}
++
++/// Like [`render_region`], and keeps fills back until something is drawn on them, or not.
++#[cfg(test)]
++fn render_region_keeping(
++    keeps_fills: bool,
++    screen_size: PhysicalSize,
++    region: &[PhysicalRect],
++    scale_factor: ScaleFactor,
++    draw: impl FnOnce(&mut dyn ProcessScene),
+ ) -> Vec<PremultipliedRgbaColor> {
+     let pixel_count = screen_size.width as usize * screen_size.height as usize;
+     let mut data = alloc::vec![PremultipliedRgbaColor::default(); pixel_count];
+@@ -4079,8 +4250,11 @@ fn render_region(
+         clips: Vec::new(),
+         #[cfg(feature = "systemfonts")]
+         letters: Default::default(),
++        keeps_fills,
++        kept: Default::default(),
+     };
+     draw(&mut processor);
++    processor.paint_kept_fills();
+     data
+ }
+ 
+@@ -4233,6 +4407,260 @@ fn letters_of_a_run_match_textures() {
+     assert!(direct > 1000 && cut > 100, "{direct} letters directly, {cut} not");
+ }
+ 
++/// Draws what `numbers` choose: backgrounds, cards and pictures, and what lies on them.
++#[cfg(test)]
++fn draw_something(
++    numbers: &mut TestNumbers,
++    processor: &mut dyn ProcessScene,
++    screen: PhysicalSize,
++) {
++    let rounded_clips: Vec<_> = (0..numbers.within(0..3))
++        .map(|_| {
++            let rect = numbers.rect(screen);
++            let mut corner = || numbers.within(0..rect.width().min(rect.height()) / 2 + 1);
++            let radius = PhysicalBorderRadius::new(corner(), corner(), corner(), corner());
++            RoundedClip { rect, radius }
++        })
++        .collect();
++    let rect = numbers.rect(screen);
++    let Some(clip) = clip_to_rounded_clips(&rounded_clips, PhysicalRect::from_size(screen)) else {
++        return;
++    };
++    let Some(clipped) = rect.intersection(&clip) else { return };
++    let kind = numbers.within(0..13);
++    let mut color = |alpha| {
++        let mut channel = || numbers.within(0..256) as u8;
++        Color::from_argb_u8(alpha, channel(), channel(), channel())
++    };
++    match kind {
++        0..4 => {
++            let color = color(if kind == 0 { 120 } else { 255 });
++            processor.process_simple_rectangle(clipped, color.into(), &rounded_clips);
++        }
++        4..8 => {
++            let (inner, border) = (color(255), color([0, 90, 255, 255][kind as usize - 4]));
++            let mut radius = || numbers.within(0..30.min(rect.width().min(rect.height()) / 2 + 1));
++            let args = target_pixel_buffer::DrawRectangleArgs {
++                x: rect.min_x() as f32 - 20.,
++                y: rect.min_y() as f32 - 20.,
++                width: rect.width() as f32 + 25.,
++                height: rect.height() as f32 + 25.,
++                top_left_radius: radius() as f32,
++                top_right_radius: radius() as f32,
++                bottom_right_radius: radius() as f32,
++                bottom_left_radius: radius() as f32,
++                border_width: numbers.within(0..9) as f32 / 2.,
++                background: Brush::SolidColor(inner),
++                border: Brush::SolidColor(border),
++                alpha: 255,
++                rotation: RenderingRotation::NoRotation,
++            };
++            // Cut on some of the sides, on all of them or on none.
++            let clip = numbers.rect(screen).intersection(&clip).unwrap_or(clip);
++            processor.process_rectangle(&args, clip, &rounded_clips);
++        }
++        12 => {
++            let rectangle = RoundedRectangle {
++                shape: RoundedShape {
++                    radius: PhysicalBorderRadius::new_uniform(4),
++                    ..Default::default()
++                },
++                width: PhysicalLength::new(5),
++                border_color: color(90).into(),
++                inner_color: color(255).into(),
++            };
++            processor.process_rounded_rectangle(clipped, rectangle, &rounded_clips);
++        }
++        #[cfg(feature = "systemfonts")]
++        10 => {
++            let color = color(255);
++            if processor.begin_letters(clip, &rounded_clips) {
++                for x in 0..5 {
++                    let place = rect.origin + euclid::vec2(x * 12 - 30, 0);
++                    let letter = PhysicalRect::new(place, euclid::size2(9, 11));
++                    processor.process_letter(letter.cast(), &[200; 99], color);
++                }
++            }
++        }
++        #[cfg(feature = "path")]
++        11 => {
++            let size = rect.size.cast::<f32>();
++            let commands = alloc::vec![
++                path::Command::MoveTo(zeno::Point::new(size.width / 2., 0.)),
++                path::Command::LineTo(zeno::Point::new(size.width, size.height)),
++                path::Command::LineTo(zeno::Point::new(0., size.height)),
++                path::Command::Close,
++            ];
++            let paint = path::Paint::Solid(color(255).into());
++            let rule = FillRule::default();
++            processor.process_filled_path(rect, clip, commands, paint, rule, &rounded_clips);
++        }
++        _ => {
++            // A picture, opaque or as a letter is.
++            let opaque = kind == 8;
++            let alpha = if clipped.min_x() % 3 == 0 { 130 } else { 255 };
++            let size = rect.size;
++            let pixels = size.width as u32 * size.height as u32;
++            let buffer = if opaque {
++                let bytes: Vec<u8> = (0..pixels * 3).map(|n| (n * 7) as u8).collect();
++                SharedBufferData::SharedImage(SharedImageBuffer::RGB8(
++                    SharedPixelBuffer::clone_from_slice(
++                        &bytes,
++                        size.width as u32,
++                        size.height as u32,
++                    ),
++                ))
++            } else {
++                let bytes: alloc::rc::Rc<[u8]> = (0..pixels).map(|n| (n * 7) as u8).collect();
++                SharedBufferData::AlphaMap {
++                    data: bytes.into(),
++                    width: size.width as u16,
++                    sdf: false,
++                }
++            };
++            let texture = target_pixel_buffer::DrawTextureArgs {
++                data: target_pixel_buffer::TextureDataContainer::Shared {
++                    buffer,
++                    source_rect: PhysicalRect::from_size(size),
++                },
++                colorize: (!opaque).then(|| color(255)),
++                alpha,
++                dst_x: rect.origin.x as _,
++                dst_y: rect.origin.y as _,
++                dst_width: size.width as _,
++                dst_height: size.height as _,
++                rotation: RenderingRotation::NoRotation,
++                tiling: None,
++            };
++            processor.process_target_texture(&texture, clip, &rounded_clips);
++        }
++    }
++}
++
++#[test]
++fn kept_fills_leave_the_same_picture() {
++    let screen = PhysicalSize::new(120, 200);
++    for seed in 0..1200 {
++        let draw = |keeps_fills| {
++            let mut numbers = TestNumbers(seed);
++            let mut region: Vec<_> =
++                (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
++            if seed % 2 == 0 {
++                region = alloc::vec![PhysicalRect::from_size(screen)];
++            }
++            let one = ScaleFactor::new(1.);
++            render_region_keeping(keeps_fills, screen, &region, one, |processor| {
++                for _ in 0..numbers.within(1..60) {
++                    draw_something(&mut numbers, processor, screen);
++                }
++            })
++        };
++        let (found, expected) = (draw(true), draw(false));
++        for (at, (found, expected)) in found.iter().zip(&expected).enumerate() {
++            assert_eq!(
++                bytemuck::bytes_of(found),
++                bytemuck::bytes_of(expected),
++                "pixel {} of line {} with {seed}",
++                at % 120,
++                at / 120
++            );
++        }
++    }
++}
++
++#[test]
++fn a_picture_hides_only_what_its_corners_leave() {
++    let screen = PhysicalSize::new(100, 90);
++    let whole = PhysicalRect::from_size(screen);
++    for radius in [0, 6, 20] {
++        for rect in [euclid::rect(5, 5, 90, 80), euclid::rect(0, 0, 100, 60)] {
++            let picture = PhysicalRect::from_size(euclid::size2(90, 80));
++            let pixels = SharedPixelBuffer::clone_from_slice(&[77; 90 * 80 * 3], 90, 80);
++            let texture = target_pixel_buffer::DrawTextureArgs {
++                data: target_pixel_buffer::TextureDataContainer::Shared {
++                    buffer: SharedBufferData::SharedImage(SharedImageBuffer::RGB8(pixels)),
++                    source_rect: picture,
++                },
++                colorize: None,
++                alpha: 255,
++                dst_x: 5,
++                dst_y: 5,
++                dst_width: 90,
++                dst_height: 80,
++                rotation: RenderingRotation::NoRotation,
++                tiling: None,
++            };
++            let radius = PhysicalBorderRadius::new_uniform(radius);
++            let draw = |keeps_fills| {
++                let one = ScaleFactor::new(1.);
++                render_region_keeping(keeps_fills, screen, &[whole], one, |processor| {
++                    let red = Color::from_rgb_u8(255, 0, 0).into();
++                    processor.process_simple_rectangle(whole, red, &[]);
++                    processor.process_target_texture(
++                        &texture,
++                        rect,
++                        &[RoundedClip { rect, radius }],
++                    );
++                })
++            };
++            let (found, expected) = (draw(true), draw(false));
++            assert!(
++                bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
++                "{radius:?} in {rect:?}"
++            );
++        }
++    }
++}
++
++#[test]
++fn an_opaque_card_is_drawn_in_parts() {
++    let screen = PhysicalSize::new(90, 130);
++    let whole = PhysicalRect::from_size(screen);
++    let one = ScaleFactor::new(1.);
++    for radius in [0., 1., 7., 12.5, 30.] {
++        for border_width in [0., 1., 2.6, 20.] {
++            for border_alpha in [0, 128, 255] {
++                for (left, top, right, bottom) in [
++                    (0, 0, 0, 0),
++                    (15, 0, 0, 0),
++                    (0, 9, 0, 0),
++                    (0, 0, 22, 0),
++                    (0, 0, 0, 11),
++                    (3, 40, 5, 2),
++                ] {
++                    let args = target_pixel_buffer::DrawRectangleArgs {
++                        x: 4.3,
++                        y: 5.8,
++                        width: 80.,
++                        height: 118.5,
++                        top_left_radius: radius,
++                        top_right_radius: radius / 2.,
++                        bottom_right_radius: radius,
++                        bottom_left_radius: 3.,
++                        border_width,
++                        background: Brush::SolidColor(Color::from_rgb_u8(250, 240, 230)),
++                        border: Brush::SolidColor(Color::from_argb_u8(border_alpha, 10, 120, 200)),
++                        alpha: 255,
++                        rotation: RenderingRotation::NoRotation,
++                    };
++                    let clip = euclid::rect(left, top, 90 - left - right, 130 - top - bottom);
++                    let draw = |keeps_fills| {
++                        render_region_keeping(keeps_fills, screen, &[whole], one, |processor| {
++                            processor.process_rectangle(&args, clip, &[])
++                        })
++                    };
++                    let (found, expected) = (draw(true), draw(false));
++                    assert!(
++                        bytemuck::cast_slice::<_, u8>(&found)
++                            == bytemuck::cast_slice::<_, u8>(&expected),
++                        "{args:?} in {clip:?}"
++                    );
++                }
++            }
++        }
++    }
++}
++
+ #[cfg(feature = "path")]
+ #[test]
+ fn path_partial_render_stays_in_dirty_region() {
+diff --git a/crates/i-slint-renderer-software/scene.rs b/crates/i-slint-renderer-software/scene.rs
+index 182334175..e245a5c5a 100644
+--- a/crates/i-slint-renderer-software/scene.rs
++++ b/crates/i-slint-renderer-software/scene.rs
+@@ -406,6 +406,19 @@ impl<'a> SceneTexture<'a> {
+         }
+     }
+ 
++    /// Whether every pixel it's drawn in takes the color of the texture alone.
++    pub fn is_opaque(&self) -> bool {
++        let opaque_format = match self.format {
++            TexturePixelFormat::Rgb => true,
++            #[cfg(feature = "image-pixel-format-rgb565")]
++            TexturePixelFormat::Rgb565 => true,
++            #[cfg(feature = "image-pixel-format-gray8")]
++            TexturePixelFormat::Gray8 => true,
++            _ => false,
++        };
++        opaque_format && self.extra.alpha == u8::MAX && self.extra.colorize.alpha() == 0
++    }
++
+     pub fn from_target_texture(
+         texture: &'a super::target_pixel_buffer::DrawTextureArgs,
+         clip: &PhysicalRect,
+@@ -730,6 +743,55 @@ pub struct RoundedRectangle {
+     pub inner_color: PremultipliedRgbaColor,
+ }
+ 
++/// From where to where on a line a color goes.
++pub type Column = (i16, i16, PremultipliedRgbaColor);
++
++impl RoundedRectangle {
++    /// The lines between the corners of an opaque rectangle drawn in `geometry`, and what each of
++    /// them is made of from left to right: the border, the middle and the border again.
++    /// `None` if it isn't opaque or has no such lines.
++    pub fn opaque_middle(
++        &self,
++        geometry: &PhysicalRect,
++    ) -> Option<(core::ops::Range<i16>, [Column; 3])> {
++        let border = self.width.get() as i32;
++        let is_opaque = self.inner_color.alpha == u8::MAX
++            && (border == 0 || self.border_color.alpha == u8::MAX);
++        if !is_opaque {
++            return None;
++        }
++        // The clips can be as far away as an `i16` reaches.
++        let RoundedShape { radius, left_clip, right_clip, top_clip, bottom_clip } = &self.shape;
++        let shape = euclid::Box2D::<i32, PhysicalPx>::new(
++            euclid::point2(
++                geometry.min_x() as i32 - left_clip.get() as i32,
++                geometry.min_y() as i32 - top_clip.get() as i32,
++            ),
++            euclid::point2(
++                geometry.max_x() as i32 + right_clip.get() as i32,
++                geometry.max_y() as i32 + bottom_clip.get() as i32,
++            ),
++        );
++        let top = shape.min.y + border.max(radius.top_left.max(radius.top_right) as i32);
++        let bottom = shape.max.y - border.max(radius.bottom_left.max(radius.bottom_right) as i32);
++        let within = |value: i32, min: i16, max: i16| value.clamp(min as i32, max as i32) as i16;
++        let line = |y| within(y, geometry.min_y(), geometry.max_y());
++        let column = |x| within(x, geometry.min_x(), geometry.max_x());
++        let (from, to) = (shape.min.x + border, shape.max.x - border);
++        if line(top) >= line(bottom) || from > to {
++            return None;
++        }
++        Some((
++            line(top)..line(bottom),
++            [
++                (column(shape.min.x), column(from), self.border_color),
++                (column(from), column(to), self.inner_color),
++                (column(to), column(shape.max.x), self.border_color),
++            ],
++        ))
++    }
++}
++
+ pub enum AnyGradientCommand {
+     Linear(LinearGradientCommand),
+     Radial(RadialGradientCommand),
+diff --git a/crates/i-slint-renderer-software/target_pixel_buffer.rs b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+index bdf5b2a09..1e6fcc4d7 100644
+--- a/crates/i-slint-renderer-software/target_pixel_buffer.rs
++++ b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+@@ -256,10 +256,10 @@ pub trait TargetPixelBuffer {
+         false
+     }
+ 
+-    /// Whether `draw_texture` is asked for letters too. A buffer that doesn't implement it draws
+-    /// them faster without.
++    /// Whether the buffer may draw something itself, in one of the functions above. The renderer
++    /// draws a buffer that doesn't with less work.
+     #[doc(hidden)]
+-    fn may_draw_textures(&self) -> bool {
++    fn may_draw(&self) -> bool {
+         true
+     }
+ }

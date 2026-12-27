@@ -256,10 +256,10 @@ pub trait TargetPixelBuffer {
         false
     }
 
-    /// Whether `draw_texture` is asked for letters too. A buffer that doesn't implement it draws
-    /// them faster without.
+    /// Whether the buffer may draw something itself, in one of the functions above. The renderer
+    /// draws a buffer that doesn't with less work.
     #[doc(hidden)]
-    fn may_draw_textures(&self) -> bool {
+    fn may_draw(&self) -> bool {
         true
     }
 }
