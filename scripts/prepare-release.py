@@ -22,7 +22,14 @@ def _ios_release():
 ios_release = _ios_release()
 
 
-def prepare(source: Path, destination: Path, version: str, repository: str, date: str) -> None:
+def prepare(source: Path, destination: Path, version: str, repository: str, date: str) -> str:
+    """Stage the downloads and return the macOS signing for the release notes."""
+    # Even if the Team ID and every signing secret disappear together, the
+    # two ad-hoc builds must never become Flectar's release downloads.
+    macos = macos_signing(source)
+    if repository.casefold() == "flectar/mail" and macos != "developer-id":
+        raise ValueError("Both macOS builds need Developer ID signing and notarization. See docs/macos-signing.md.")
+
     # build-deb.sh names the package by its Debian version, in which '~' sorts
     # previews before the final release. The download is named like the other
     # Linux packages instead, since GitHub lists a release's files by name and
@@ -72,6 +79,7 @@ def prepare(source: Path, destination: Path, version: str, repository: str, date
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         checksums.append(f"{digest}  {output.name}\n")
     (destination / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8")
+    return macos
 
 
 # What each macOS artifact's macos-signing.txt may say: package-macos.sh's
@@ -149,7 +157,5 @@ def release_notes(version: str, macos: str) -> str:
 if __name__ == "__main__":
     version = os.environ["RELEASE_VERSION"]
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Checked first, so a mismatch stops the release before anything is staged.
-    macos = macos_signing(Path("release-assets"))
-    prepare(Path("release-assets"), Path("dist"), version, os.environ["GITHUB_REPOSITORY"], published)
+    macos = prepare(Path("release-assets"), Path("dist"), version, os.environ["GITHUB_REPOSITORY"], published)
     Path("release-notes.md").write_text(release_notes(version, macos), encoding="utf-8")

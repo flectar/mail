@@ -269,10 +269,11 @@ again. Never add these secrets by hand.
 | `FLECTAR_MACOS_TEAM_ID` | Repository variable | The Team ID read from the certificate |
 
 The job signs only when all six are set, and fails when only some are. The
-certificate must carry the Team ID in `FLECTAR_MACOS_TEAM_ID`. That one is a
-repository variable, not an environment one. Where it is set, a release fails
-unless all five secrets are there, so this repository can't ship an ad-hoc
-build by accident. Forks don't have it and keep the ad-hoc build.
+certificate must carry the Team ID in the repository variable
+`FLECTAR_MACOS_TEAM_ID`. If all six are missing, both builds keep their
+ad-hoc signatures. Forks can publish those builds. For `flectar/mail`,
+`scripts/prepare-release.py` stops before staging any download unless both
+signing jobs recorded `developer-id` after checking the ZIP and disk image.
 
 ## Renewal and loss
 

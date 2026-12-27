@@ -2204,7 +2204,21 @@ for name in {ios_release.LICENSE_FILES!r}:
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").parent.mkdir()
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").write_text("{}")
             dist = root / "dist"
-            prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
+            # Without any signing settings both jobs leave their ad-hoc
+            # downloads in place. Only a fork may publish those.
+            records = [source / f"flectar-mail-macos-{arch}/macos-signing.txt" for arch in ("arm64", "x64")]
+            for record in records:
+                record.write_text("ad-hoc\n")
+            for repository in ("flectar/mail", "Flectar/Mail"):
+                with self.subTest(repository=repository), self.assertRaisesRegex(ValueError, "Developer ID"):
+                    prepare(source, dist, "0.1.0-beta.1", repository, "2026-11-20T10:00:00Z")
+                self.assertFalse(dist.exists())
+            fork = prepare(source, root / "fork", "0.1.0-beta.1", "example/mail", "2026-11-20T10:00:00Z")
+            self.assertEqual(fork, "ad-hoc")
+            for record in records:
+                record.write_text("developer-id\n")
+            signing = prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
+            self.assertEqual(signing, "developer-id")
             self.assertEqual(len(list(dist.iterdir())), 20)
             self.assertTrue((dist / "flectar-mail-0.1.0-beta.1-android-arm64.apk").is_file())
             self.assertEqual((dist / ios_release.ipa_name("0.1.0-beta.1")).read_bytes(), ipa.read_bytes())
