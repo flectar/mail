@@ -2578,7 +2578,7 @@ impl ShapeLine {
                                     number_of_blanks = 0;
                                     word_range_width = 0.;
 
-                                    fitting_start = WordGlyphPos::new(i, 0);
+                                    fitting_start = WordGlyphPos::new(i + 1, 0);
                                     total_line_count += 1;
                                     total_line_height += line_height;
                                     if try_ellipsize_last_line(
