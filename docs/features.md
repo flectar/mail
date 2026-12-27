@@ -1646,8 +1646,8 @@ one asks once to send it as it is.
 with the message's subject and what its sender wrote, without the messages it
 quotes and the signature, for you to change before you save it. A forwarded
 message keeps the text it forwards. A template keeps only text, so the editor
-says when the message had formatting, pictures or files. An encrypted message can't become a template, as templates are
-stored unencrypted.
+says when the message had formatting, pictures or files. An encrypted message
+can't become a template, as templates are stored unencrypted.
 
 **Large files** go by link. In Settings → General → Composing, turn on a Gmail
 account's Google Drive or a Microsoft account's OneDrive, which asks the account

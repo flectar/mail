@@ -6389,6 +6389,16 @@ pub(crate) fn is_forward_subject(subject: &str) -> bool {
             .any(|word| strip_word(subject, word).is_some_and(prefixed))
 }
 
+/// Whether a subject says that its message answers or forwards another: a
+/// prefix follows any tags, as in "[team] Re: Lunch".
+pub(crate) fn has_reply_prefix(subject: &str) -> bool {
+    let mut subject = subject.trim();
+    while let Some(rest) = strip_tag(subject) {
+        subject = rest;
+    }
+    strip_reply_prefix(subject).is_some()
+}
+
 /// The Italian reply and forward prefixes. Being a single letter, each
 /// counts only as mail apps write it, in upper case with the colon right
 /// after, as it could start a real subject otherwise.

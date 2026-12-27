@@ -3428,10 +3428,11 @@ fn a_windows_message_opens_in_the_template_editor() {
     write(
         &inbox,
         "INSERT INTO message_bodies (message_id,text_body,html_body)
-         VALUES (1,NULL,'<p>Here is the plan.</p><img src=\"cid:plan\"><blockquote>Hi</blockquote>'),
+         VALUES (1,'Here is the plan.'||char(10)||'Hi','<p>Here is the plan.</p><img src=\"cid:plan\"><blockquote>Hi</blockquote>'),
                 (2,'-----BEGIN PGP MESSAGE-----',NULL);
          INSERT INTO attachments (message_id,filename,mime_type,size)
-         VALUES (1,'plan.pdf','application/pdf',3);",
+         VALUES (1,'plan.pdf','application/pdf',3);
+         UPDATE messages SET subject='Re: Quarterly plan' WHERE id=1;",
     );
     let mut rows = inbox.state.borrow().messages.clone();
     rows.sort_by_key(|row| row.thread_id);

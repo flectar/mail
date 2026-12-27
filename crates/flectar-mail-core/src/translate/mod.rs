@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
-pub(crate) use detect::{is_quote, is_reply_header, own_text, starts_quote};
+pub(crate) use detect::{WROTE, own_text, starts_quote};
 mod languages;
 mod parts;
 mod service;

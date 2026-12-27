@@ -52,7 +52,7 @@ fn detected(words: &str) -> Option<&'static str> {
 /// the quote header and signature with `moz-cite-prefix` and `moz-signature`,
 /// and Outlook puts the reply header in `divRplyFwdMsg` with the quote
 /// after it.
-pub(crate) fn is_quote(element: &Element) -> bool {
+fn is_quote(element: &Element) -> bool {
     let class = |name| {
         element
             .attrs
@@ -159,7 +159,7 @@ fn visible_text(html: &str, own: bool) -> Option<String> {
 
 /// Words that say a quoted message follows ("… wrote:"), in the languages
 /// mail apps write that line in.
-const WROTE: &[&str] = &[
+pub(crate) const WROTE: &[&str] = &[
     "wrote",
     "writes",
     "schrieb",
@@ -191,7 +191,7 @@ const WROTE: &[&str] = &[
     "كتب",
 ];
 
-pub(crate) fn is_reply_header(line: &str) -> bool {
+fn is_reply_header(line: &str) -> bool {
     let line = line.trim();
     if !(line.ends_with(':') || line.ends_with('：')) {
         return false;
