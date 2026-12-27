@@ -512,11 +512,15 @@ fn deletes(kind: &str) -> bool {
 }
 
 /// Whether `action`, which deletes a message for good, still does so now that
-/// the message is in `folder`: that is the folder it was deleted from, and
-/// Trash or Junk. What somebody took out of there since stays.
-fn still_deletes(action: &repo::actions::PendingAction, folder: &repo::folders::Folder) -> bool {
-    matches!(folder.role.as_deref(), Some(roles::TRASH | roles::SPAM))
-        && action.payload["folderId"].as_i64() == Some(folder.id)
+/// the message is in the folder `id` with `role`. That is the folder it was
+/// deleted from, and Trash, or Junk for a message that was named: a whole
+/// conversation is deleted from Trash alone (#1793), which one that has waited
+/// since an earlier version may not know. What somebody took out of there
+/// since stays.
+fn still_deletes(action: &repo::actions::PendingAction, id: i64, role: Option<&str>) -> bool {
+    let named = action.payload["messageOnly"].as_bool() == Some(true);
+    (role == Some(roles::TRASH) || named && role == Some(roles::SPAM))
+        && action.payload["folderId"].as_i64() == Some(id)
 }
 
 /// Whether a message leaves its folder on the server with an action of this
@@ -851,7 +855,9 @@ async fn execute_on_imap(
                 .read(move |conn| repo::folders::get(conn, folder_id))
                 .await?
                 .ok_or_else(|| CoreError::NotFound("folder of the message".into()))?;
-            if folder.account_id != config.id || !still_deletes(action, &folder) {
+            if folder.account_id != config.id
+                || !still_deletes(action, folder.id, folder.role.as_deref())
+            {
                 return Err(CoreError::NotFound(
                     "message in the folder it was deleted from".into(),
                 ));
