@@ -1267,6 +1267,53 @@ fn a_reply_quotes_the_chosen_message() {
     app.hide().unwrap();
 }
 
+/// A label's key leaves none of the rows it was pressed for checked, nor the
+/// one that had the label already.
+#[test]
+fn a_label_key_unchecks_the_row_that_had_the_label() {
+    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    mail.write("INSERT INTO labels (id, name, keyword) VALUES (90, 'Receipts', 'receipts')");
+    mail.write("INSERT INTO message_labels (message_id, label_id) VALUES (29, 90)");
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+    crate::label_keys::register(&mail.app, &mail.state);
+    let label = flectar_mail_core::models::Label {
+        id: 90,
+        name: "Receipts".into(),
+        color: String::new(),
+        keyword: "receipts".into(),
+        position: 0,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    // The key puts the label on row 30 too, and 0 takes it off both.
+    for (key, had) in [(1, 29), (0, 28)] {
+        {
+            let mut state = mail.state.borrow_mut();
+            state.labels = vec![label.clone()];
+            state.checked_ids = [30, had].into();
+            let has = |id| {
+                let row = state.messages.iter().find(|row| row.id == id);
+                row.unwrap().labels.contains(&90)
+            };
+            assert_eq!((has(30), has(had)), (key == 0, key == 1));
+        }
+        mail.app.global::<LabelKeys>().invoke_press(key, -1);
+        for _ in 0..400 {
+            mail.app.invoke_drain_action_updates();
+            if !mail.state.borrow().checked_ids.contains(&30) {
+                break;
+            }
+            mail.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        }
+        assert!(mail.state.borrow().checked_ids.is_empty(), "key {key}");
+        mail.settle();
+    }
+    mail.app.hide().unwrap();
+}
+
 /// The first words of a message that is still loading would pass for all of it on paper.
 #[test]
 fn a_message_prints_once_its_body_is_here() {
