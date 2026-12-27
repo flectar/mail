@@ -564,6 +564,11 @@ shown again is drawn whole, as the first one is.
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
 
+`0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
+the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
+it when the app comes back, as work that iOS rejected in the background leaves
+stale entries, and draws nothing in between.
+
 ## Verification and removal
 
 ```sh
@@ -645,6 +650,7 @@ Patch 0038 goes with patch 0007.
 Patch 0040 goes with patch 0040 of the software renderer, and its test is in
 `tests/fades.rs`. Patch 0041 goes with the patched softbuffer and patch 0042.
 Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
-Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0066 goes
-with the core's 0076.
+Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0054
+stays until a Slint release empties the cache when the app leaves. Patch 0066
+goes with the core's 0076.
 Remove the vendored crate when none is left.
