@@ -25,8 +25,8 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
-    import { WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
-    export { WhenUi, WhenChoice }
+    import { WhenChoice, WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
+    export { WhenChoice, WhenUi }
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountRow, EmailTemplateRow } from "../ui/models.slint";
