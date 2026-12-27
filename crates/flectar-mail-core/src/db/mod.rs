@@ -244,6 +244,9 @@ pub struct Db {
     /// Counts the writes, each once it is done, and the opening of a store
     /// that opens later.
     written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    /// How many jobs its threads were given.
+    #[cfg(test)]
+    jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -802,6 +805,8 @@ impl Db {
             damage: Damage::new(kind),
             path: path.into(),
             written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         }
     }
 
@@ -1016,6 +1021,8 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -1046,6 +1053,8 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -1077,6 +1086,8 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -1188,6 +1199,8 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
+        #[cfg(test)]
+        self.jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         let damage = self.damage.clone();
         tx.send(Command::Run(Box::new(move |conn| {
@@ -1198,6 +1211,11 @@ impl Db {
         reply_rx
             .await
             .map_err(|_| CoreError::Other("db call dropped".into()))?
+    }
+
+    #[cfg(test)]
+    pub(crate) fn jobs(&self) -> usize {
+        self.jobs.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Run a write (or transactional) closure on the writer connection.
