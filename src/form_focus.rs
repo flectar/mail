@@ -100,6 +100,12 @@ where
         }
     });
     let weak = window.as_weak();
+    forms.on_step_on(move || {
+        if let Some(window) = weak.upgrade() {
+            WindowInner::from_pub(window.window()).focus_next_item();
+        }
+    });
+    let weak = window.as_weak();
     forms.on_finish_word(move || {
         weak.upgrade()
             .is_some_and(|window| crate::input_method::finish_word(window.window()))
