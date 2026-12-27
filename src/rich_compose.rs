@@ -321,7 +321,7 @@ impl LayoutBlock {
             .zip(document(other))
             .is_some_and(|(own, other)| {
                 let end = own.text.trim_end().len();
-                own.reads_as_before(end, &other)
+                own.reads_as_before(end, &other, false)
                     .is_some_and(|start| own.text[..start].trim().is_empty())
             })
     }
@@ -1707,10 +1707,12 @@ impl RichComposeDocument {
             forms.push(form);
         }
         let end = self.text.get(..end)?.trim_end().len();
+        // Versions differ in how they part the text of a table's cells.
+        let by_words = html.contains("<table");
         forms
             .iter()
             .filter_map(|form| {
-                let start = self.reads_as_before(end, form)?;
+                let start = self.reads_as_before(end, form, by_words)?;
                 self.signature_opening(start, has_separator_line(&form.text))
             })
             .min()
@@ -1719,9 +1721,10 @@ impl RichComposeDocument {
 
     /// Where the text before `end` starts to read as the whole of `other`: the same words with
     /// the same links, pictures and layout blocks, however they are formatted. The spaces that
-    /// end a line don't count, as mail on its way loses them, nor what kind a space is.
-    fn reads_as_before(&self, end: usize, other: &Self) -> Option<usize> {
-        let blank = |character: char| character != '\n' && character.is_whitespace();
+    /// end a line don't count, as mail on its way loses them, nor what kind a space is, and
+    /// `by_words` no other white space either.
+    fn reads_as_before(&self, end: usize, other: &Self, by_words: bool) -> Option<usize> {
+        let blank = |character: char| (by_words || character != '\n') && character.is_whitespace();
         let read = other.text.trim();
         let before = other.text.len() - other.text.trim_start().len();
         let mut own = self.text[..end].char_indices().rev().peekable();
@@ -1746,7 +1749,7 @@ impl RichComposeDocument {
                 return None;
             }
             start = at;
-            line_end = expected == '\n';
+            line_end = expected == '\n' || by_words && blank(expected);
         }
     }
 
@@ -1754,15 +1757,16 @@ impl RichComposeDocument {
     /// unless it `has_line` of its own, and at the blank line above. `None` when it isn't set
     /// off from the text above it, as only a signature the composer put in is.
     fn signature_opening(&self, start: usize, has_line: bool) -> Option<usize> {
-        let above = &self.text[..start];
+        // The first cells of its table can be empty, and its first rows.
+        let above = self.text[..start].trim_end_matches([' ', '\t']);
         if !above.is_empty() && !above.ends_with('\n') {
             return None;
         }
         let line = above
             .strip_suffix('\n')
-            .map(|above| above.rfind('\n').map_or(0, |at| at + 1))
+            .map(|above| above.trim_end().rfind('\n').map_or(0, |at| at + 1))
             .filter(|line| !has_line && above[*line..].trim_end() == "--");
-        let above = &above[..line.unwrap_or(start)];
+        let above = &above[..line.unwrap_or(above.len())];
         let written = above.trim_end().len();
         let mut breaks = above[written..]
             .rmatch_indices('\n')
@@ -5394,9 +5398,13 @@ fn matches_draft_text(expected: &str, imported: &str, whole: bool) -> bool {
 /// quotes, so it isn't the text its HTML imports as. When it is what sending
 /// writes from that HTML, word for word, the two hold the same message, and
 /// the HTML reopens as it is. The same differences match as in
-/// [`saved_styles`].
+/// [`saved_styles`], and with a layout block any in white space: versions
+/// differ in how they part the text of its cells.
 fn sent_document(body: &ImportedBody, text: &str, whole: bool) -> Option<usize> {
     let sent = with_plain_text_quotes(&plain_text_of(&body.text, &body.styles, true, 0).0);
+    if body.styles.iter().any(|run| run.style.layout().is_some()) {
+        return after_words(text, &sent, whole);
+    }
     [Indents::Kept, Indents::Spaced]
         .into_iter()
         .find_map(|indents| {
@@ -5409,6 +5417,25 @@ fn sent_document(body: &ImportedBody, text: &str, whole: bool) -> Option<usize> 
             }
             Some(offsets[expected_from[sent_kept.len()]])
         })
+}
+
+/// Where `text` goes on after `words`, whatever white space is between them:
+/// at its end, or before a line break when `whole` is false. It may lack the
+/// marks of a quote's blank lines.
+fn after_words(text: &str, words: &str, whole: bool) -> Option<usize> {
+    let mut rest = text;
+    for word in words.split_whitespace() {
+        let next = rest.trim_start();
+        let (next, after) = next.split_at(next.find(char::is_whitespace).unwrap_or(next.len()));
+        if next == word {
+            rest = after;
+        } else if word != ">" {
+            return None;
+        }
+    }
+    rest = rest.trim_start_matches([' ', '\t']);
+    let ends = rest.trim().is_empty() || !whole && rest.starts_with(['\r', '\n']);
+    ends.then(|| text.len() - rest.len())
 }
 
 /// How [`text_as_html_reads_it`] reads the tabs a line starts with.
@@ -9409,6 +9436,72 @@ mod tests {
                 .load_html(&html, &changed)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_draft_reopens_where_another_version_read_its_layout_block_otherwise() {
+        for (signature, read) in [
+            (
+                "<table><tr><td><b>Ana</b></td><td><p>List</p><p>moderator</p></td></tr></table>",
+                "Ana\n\nList\n\nmoderator",
+            ),
+            (
+                "<table><tr><td>Logo</td><td><div>Ada</div><div>Sales</div></td></tr></table>",
+                "Logo\nAda\nSales",
+            ),
+            (
+                "<table><tr><td>Ada</td><td><blockquote>one<br><br>two</blockquote></td></tr></table>",
+                "Ada\n> one\n\n> two",
+            ),
+        ] {
+            let mut message = RichComposeDocument::default();
+            message.load("Thanks", 6, 6);
+            message.replace_signature(None, 6, Some(signature), false, true);
+            assert!(message.layouts().next().is_some());
+            let html = message.body_html().unwrap();
+            let saved = format!("Thanks\n\n-- \n{read}");
+            assert_ne!(message.plain_text(), saved);
+            let reopen = |text: &str| RichComposeDocument::default().load_html(&html, text);
+            assert!(reopen(&saved).is_some(), "{signature}");
+            assert!(reopen(&saved.replace("Thanks", "Cheers")).is_none());
+            assert!(reopen(&saved.replace(char::is_whitespace, "")).is_none());
+
+            let reply = format!("{saved}\n\nBob wrote:\n> Hi");
+            assert!(reopen(&reply).is_none());
+            let mut start = RichComposeDocument::default();
+            assert_eq!(start.load_html_start(&html, &reply), Some(saved.len()));
+        }
+    }
+
+    #[test]
+    fn a_plain_draft_holds_the_signature_that_another_version_read_otherwise() {
+        let signature =
+            "<table><tr><td>Logo</td><td><div>Ada</div><div>Sales</div></td></tr></table>";
+        let mut draft = RichComposeDocument::default();
+        // Its first cell can be empty, as without a logo from the web.
+        let corner =
+            "<table><tr><td></td><td>Ada</td></tr><tr><td>Tel</td><td>123</td></tr></table>";
+        for (read, signature) in [
+            ("Logo\tAda\nSales", signature),
+            ("Logo\nAda\nSales", signature),
+            ("Logo\n\nAda\n\nSales", signature),
+            ("\tAda\nTel\t123", corner),
+            ("Ada\nTel\t123", corner),
+            // So can its first row, and either held a space.
+            (" \tAda\nTel\t123", corner),
+            ("\nAda\nTel\t123", corner),
+            (" \t \n\n \tAda\nTel\t123", corner),
+        ] {
+            let saved = format!("Thanks\n\n-- \n{read}");
+            draft.load(&saved, 0, 0);
+            let found = draft.signature_before(saved.len(), signature);
+            assert_eq!(found, Some("Thanks".len()..saved.len()), "{read:?}");
+        }
+        for other in ["Logo\nEve\nSales", "LogoAda\nSales", "Ada\nSales"] {
+            let saved = format!("Thanks\n\n-- \n{other}");
+            draft.load(&saved, 0, 0);
+            assert_eq!(draft.signature_before(saved.len(), signature), None);
+        }
     }
 
     #[test]

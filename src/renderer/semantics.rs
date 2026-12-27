@@ -1,10 +1,18 @@
 use super::*;
 use crate::email_document::append_escaped;
 use crate::remote::{ResourceState, resource_key};
-use std::collections::HashMap;
+use blitz_dom::node::{
+    ListItemLayout, ListItemLayoutPosition, Marker, SpecialElementData, TextLayout,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
-use style::values::computed::LengthPercentage;
+use style::counter_style::CounterStyle;
+use style::values::computed::{FontStyle, LengthPercentage, TextDecorationLine};
 use style::values::generics::length::{MaxSize, Size};
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
 fn reads_rtl(node: &blitz_dom::Node) -> bool {
     if let Some(inline) = node
@@ -692,68 +700,578 @@ impl GpuEmailRenderer {
     }
 }
 
-/// The only inline markup emitted to the clipboard. Use computed
-/// directions, including resolved auto direction, even for partial copies.
-#[derive(PartialEq)]
-enum CopyTag {
-    Isolate(bool),
-    Link(String),
-    Bold,
-    Italic,
+/// A tag of the only markup emitted to the clipboard, made for an element. Use
+/// computed directions, including resolved auto direction, even for partial
+/// copies.
+#[derive(Clone)]
+struct CopyTag {
+    element: NodeId,
+    name: &'static str,
+    /// Whether it reads from the right, where it names its direction.
+    rtl: Option<bool>,
+    attributes: String,
+    /// The number that an item shows.
+    number: Option<i64>,
+    /// How many columns a cell takes.
+    columns: usize,
+    /// How many empty cells go before a cell, to keep it in its column.
+    empty_before: usize,
 }
 
 impl CopyTag {
-    fn open(&self, out: &mut String) {
-        match self {
-            Self::Isolate(true) => out.push_str(r#"<bdi dir="rtl">"#),
-            Self::Isolate(false) => out.push_str(r#"<bdi dir="ltr">"#),
-            Self::Link(url) => {
-                out.push_str(r#"<a href=""#);
-                append_escaped(out, url);
-                out.push_str(r#"">"#);
-            }
-            Self::Bold => out.push_str("<strong>"),
-            Self::Italic => out.push_str("<em>"),
+    fn new(element: NodeId, name: &'static str, rtl: Option<bool>) -> Self {
+        Self {
+            element,
+            name,
+            rtl,
+            attributes: String::new(),
+            number: None,
+            columns: 1,
+            empty_before: 0,
         }
     }
 
+    /// One that text stands in, with its spaces as they are.
+    fn with_text(element: NodeId, name: &'static str, rtl: Option<bool>) -> Self {
+        Self {
+            attributes: r#" style="white-space:pre-wrap""#.to_owned(),
+            ..Self::new(element, name, rtl)
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        (self.element, self.name) == (other.element, other.name)
+    }
+
+    fn is_cell(&self) -> bool {
+        matches!(self.name, "td" | "th")
+    }
+
+    /// Whether what is in it is bold by itself.
+    fn is_bold(&self) -> bool {
+        self.name == "th" || HEADINGS.contains(&self.name)
+    }
+
+    fn open(&self, out: &mut String) {
+        out.push_str(&"<td></td>".repeat(self.empty_before));
+        out.push('<');
+        out.push_str(self.name);
+        match self.rtl {
+            Some(true) => out.push_str(r#" dir="rtl""#),
+            Some(false) => out.push_str(r#" dir="ltr""#),
+            None => {}
+        }
+        out.push_str(&self.attributes);
+        out.push('>');
+    }
+
     fn close(&self, out: &mut String) {
-        out.push_str(match self {
-            Self::Isolate(_) => "</bdi>",
-            Self::Link(_) => "</a>",
-            Self::Bold => "</strong>",
-            Self::Italic => "</em>",
-        });
+        out.push_str("</");
+        out.push_str(self.name);
+        out.push('>');
     }
 }
 
-fn copy_tags(document: &HtmlDocument, root: NodeId, source: NodeId) -> Vec<(NodeId, CopyTag)> {
-    let mut tags = Vec::new();
-    for id in document.node_chain(source).into_iter().rev() {
+const HEADINGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// The copied part of a paragraph, a table's cell or another line.
+struct CopiedLine {
+    root: NodeId,
+    rtl: bool,
+    /// Its text, by the elements it is in.
+    text: Vec<(String, NodeId)>,
+}
+
+impl CopiedLine {
+    fn new(document: &HtmlDocument, root: NodeId, mut copied: Range<usize>) -> Option<Self> {
+        let inline = text::inline(document, root)?;
+        // A bullet or number inside its line is laid out as part of the text.
+        let element = document.get_node(root)?.element_data()?;
+        if let Some(ListItemLayout {
+            marker,
+            position: ListItemLayoutPosition::Inside,
+        }) = element.list_item_data.as_deref()
+        {
+            let end = match marker {
+                Marker::Char(bullet) => marker_end(&inline.text, &format!("{bullet} ")),
+                Marker::String(number) => marker_end(&inline.text, number),
+            };
+            copied.start = copied.start.max(end);
+        }
+        let text: Vec<_> = text::spans(inline, copied)
+            .into_iter()
+            .filter(|(_, source)| document.get_node(*source).is_some_and(visible))
+            .map(|(range, source)| (copied_text(inline, range), source))
+            .filter(|(text, _)| !text.is_empty())
+            .collect();
+        (!text.is_empty()).then(|| Self {
+            root,
+            rtl: inline.layout.is_rtl(),
+            text,
+        })
+    }
+
+    /// Spaces don't count, as a selection by words leaves out the last one.
+    fn letters(&self) -> usize {
+        let text = self.text.iter().flat_map(|(text, _)| text.chars());
+        text.filter(|c| !c.is_whitespace()).count()
+    }
+
+    /// Leaves out the line break that ends a paragraph and doesn't show.
+    fn trim_end(&mut self) {
+        while self.letters() > 0
+            && let Some((text, _)) = self.text.last_mut()
+        {
+            text.truncate(text.trim_end_matches('\n').len());
+            if !text.is_empty() {
+                break;
+            }
+            self.text.pop();
+        }
+    }
+}
+
+/// Where `marker` ends, which a line starts with. As in any text, its spaces
+/// may have been collapsed there.
+fn marker_end(line: &str, marker: &str) -> usize {
+    let mut rest = line;
+    for character in marker.chars() {
+        let after = rest.strip_prefix(|shown: char| {
+            shown == character || shown.is_ascii_whitespace() && character.is_ascii_whitespace()
+        });
+        rest = after.unwrap_or(rest);
+    }
+    line.len() - rest.len()
+}
+
+/// The number that a list item shows, and the `type` of a list that shows it
+/// so: in letters, as a Roman numeral, or else in digits.
+fn shown_number(item: &blitz_dom::Node, shown: &str) -> (Option<i64>, &'static str) {
+    let style = item.primary_styles().map(|s| s.clone_list_style_type().0);
+    let name = match &style {
+        Some(CounterStyle::Name(name)) => &*name.0,
+        _ => "",
+    };
+    let (kind, letters) = match name {
+        "lower-alpha" | "lower-latin" => ("a", "abcdefghijklmnopqrstuvwxyz"),
+        "upper-alpha" | "upper-latin" => ("A", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        "lower-roman" => ("i", ""),
+        "upper-roman" => ("I", ""),
+        "lower-greek" => ("1", "αβγδεζηθικλμνξοπρστυφχψω"),
+        _ => ("1", ""),
+    };
+    // All show some numbers in digits, such as 0.
+    let number = shown.parse().ok().or_else(|| match (kind, letters) {
+        ("i" | "I", _) => {
+            let mut before = 0;
+            Some(shown.bytes().fold(0, |number, numeral| {
+                let value = match numeral.to_ascii_lowercase() {
+                    b'i' => 1,
+                    b'v' => 5,
+                    b'x' => 10,
+                    b'l' => 50,
+                    b'c' => 100,
+                    b'd' => 500,
+                    _ => 1000,
+                };
+                // A lower one before it counts against it.
+                let less = if before < value { 2 * before } else { 0 };
+                before = value;
+                number + value - less
+            }))
+        }
+        (_, "") => None,
+        _ => {
+            let count = letters.chars().count();
+            let number = shown.chars().try_fold(0, |number, letter| {
+                let place = letters.chars().position(|own| own == letter)?;
+                Some(number * count + place + 1)
+            });
+            number?.try_into().ok()
+        }
+    });
+    (number, kind)
+}
+
+/// The text of `range`, with a tab where one is laid out as spaces.
+fn copied_text(inline: &TextLayout, range: Range<usize>) -> String {
+    let mut text = String::new();
+    let mut at = range.start;
+    for tab in &inline.tabs {
+        if at < tab.end && tab.start < range.end {
+            text.extend(inline.document_text(at..tab.start.max(at)));
+            text.push('\t');
+            at = tab.end.min(range.end);
+        }
+    }
+    text.extend(inline.document_text(at..range.end));
+    text
+}
+
+fn display_inside(document: &HtmlDocument, id: NodeId) -> Option<DisplayInside> {
+    let node = document.get_node(id)?;
+    Some(node.primary_styles()?.clone_display().inside())
+}
+
+/// The tables with copied cells side by side. As for the plain text, others
+/// only lay out what is in them.
+fn copied_tables(document: &HtmlDocument, lines: &[CopiedLine]) -> HashSet<NodeId> {
+    let parent = |id| document.get_node(id)?.parent;
+    // The next of these around an element.
+    let around = |id, insides: &[DisplayInside]| {
+        let chain = document.node_chain(id).into_iter();
+        chain
+            .filter_map(|id| Some((id, display_inside(document, id)?)))
+            .find(|(_, inside)| insides.contains(inside))
+    };
+    lines
+        .windows(2)
+        .filter_map(|lines| {
+            let (cell, _) = around(lines[0].root, &[DisplayInside::TableCell])?;
+            let (next, _) = around(lines[1].root, &[DisplayInside::TableCell])?;
+            let row = parent(cell).filter(|row| cell != next && parent(next) == Some(*row))?;
+            let (table, inside) = around(row, &[DisplayInside::Table, DisplayInside::TableCell])?;
+            (inside == DisplayInside::Table).then_some(table)
+        })
+        .collect()
+}
+
+/// The lists, quotes and `tables` a line is in, from the outermost.
+fn copy_blocks(document: &HtmlDocument, tables: &HashSet<NodeId>, root: NodeId) -> Vec<CopyTag> {
+    let mut blocks: Vec<CopyTag> = Vec::new();
+    let mut lists: Vec<CopyTag> = Vec::new();
+    for id in document.node_chain(root).into_iter().rev() {
         let Some(node) = document.get_node(id) else {
             continue;
         };
         let Some(element) = node.element_data() else {
             continue;
         };
-        if id != root
-            && node.primary_styles().is_some_and(|style| {
-                style.clone_display().outside()
-                    == style::values::specified::box_::DisplayOutside::Inline
-                    && style.clone_unicode_bidi() != UnicodeBidi::Normal
-            })
-        {
-            tags.push((id, CopyTag::Isolate(reads_rtl(node))));
-        }
-        match element.name.local.as_str() {
-            "a" => {
-                if let Some(url) = node.data.attr(local_name!("href")).and_then(browser_url) {
-                    tags.push((id, CopyTag::Link(url)));
-                }
+        let name = element.name.local.as_str();
+        let rtl = Some(reads_rtl(node));
+        let around = blocks.last().map(|tag| tag.name);
+        match display_inside(document, id) {
+            Some(DisplayInside::Table) if tables.contains(&id) => {
+                blocks.push(CopyTag::new(id, "table", rtl));
             }
-            "b" | "strong" => tags.push((id, CopyTag::Bold)),
-            "i" | "em" => tags.push((id, CopyTag::Italic)),
+            Some(DisplayInside::TableRow) if around == Some("table") => {
+                blocks.push(CopyTag::new(id, "tr", None));
+            }
+            Some(DisplayInside::TableCell) if matches!(around, Some("table" | "tr")) => {
+                // Style sheets can lay cells side by side without a row.
+                if around == Some("table") {
+                    blocks.push(CopyTag::new(node.parent.unwrap_or(id), "tr", None));
+                }
+                let is_heading = name == "th" && is_bold(node);
+                let name = if is_heading { "th" } else { "td" };
+                let mut cell = CopyTag::with_text(id, name, rtl);
+                let columns = node.data.attr(local_name!("colspan"));
+                if let Some(columns) = columns.and_then(|value| value.trim().parse::<u16>().ok())
+                    && columns > 1
+                {
+                    cell.columns = columns.into();
+                    cell.attributes
+                        .push_str(&format!(r#" colspan="{columns}""#));
+                }
+                blocks.push(cell);
+            }
             _ => {}
+        }
+        match name {
+            "ul" | "menu" | "dir" => lists.push(CopyTag::new(id, "ul", rtl)),
+            "ol" => lists.push(CopyTag::new(id, "ol", rtl)),
+            "li" => {
+                // Without a bullet or number it is a list in name only, such
+                // as a row of links.
+                let Some(item) = &element.list_item_data else {
+                    lists.pop();
+                    continue;
+                };
+                let Some(list) = lists.last_mut() else {
+                    continue;
+                };
+                let number = match &item.marker {
+                    Marker::String(number) => number.strip_suffix(". "),
+                    Marker::Char(_) => None,
+                };
+                list.name = if number.is_some() { "ol" } else { "ul" };
+                let mut tag = CopyTag::with_text(id, "li", rtl);
+                if let Some(number) = number {
+                    let (number, kind) = shown_number(node, number);
+                    tag.number = number;
+                    if kind != "1" {
+                        list.attributes = format!(r#" type="{kind}""#);
+                    }
+                    // The numbers stay when the first items aren't copied.
+                    if let Some(number) = number.filter(|number| *number != 1) {
+                        list.attributes.push_str(&format!(r#" start="{number}""#));
+                    }
+                }
+                blocks.append(&mut lists);
+                blocks.push(tag);
+            }
+            "blockquote" => blocks.push(CopyTag::new(id, "blockquote", None)),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// Keeps the numbers that items show where they don't go on from the item
+/// before, as after one that only holds a picture.
+fn keep_numbers(lines: &mut [Vec<CopyTag>]) {
+    let mut last: HashMap<NodeId, (NodeId, i64)> = HashMap::new();
+    for tags in lines {
+        for index in 1..tags.len() {
+            let (list, item) = (tags[index - 1].element, tags[index].element);
+            let Some(number) = tags[index].number else {
+                // A list whose first item isn't copied can begin with a list in
+                // it, and then counts from 1.
+                last.entry(list).or_insert((list, 0));
+                continue;
+            };
+            if let Some((before, last)) = last.insert(list, (item, number))
+                && before != item
+                && last.checked_add(1) != Some(number)
+            {
+                let value = format!(r#" value="{number}""#);
+                tags[index].attributes.push_str(&value);
+            }
+        }
+    }
+}
+
+/// Keeps cells in their columns, from the first that is copied. Empty ones
+/// stand for those without text, and below a cell that spans several rows.
+fn keep_columns(document: &HtmlDocument, lines: &mut [Vec<CopyTag>]) {
+    /// No table is wider than this, but for one made to use up memory.
+    const MOST: usize = 100;
+    let mut columns: HashMap<NodeId, usize> = HashMap::new();
+    let mut grids: HashSet<NodeId> = HashSet::new();
+    let mut first: HashMap<NodeId, usize> = HashMap::new();
+    for tags in &*lines {
+        for tags in tags.windows(3).filter(|tags| tags[2].is_cell()) {
+            // The rows of a table can have a grid of their own, as where a
+            // style sheet makes its body a block that scrolls.
+            let cell = document.get_node(tags[2].element);
+            let grid = cell.and_then(|cell| cell.layout_parent.get());
+            if let Some(grid) = grid.filter(|grid| grids.insert(*grid))
+                && let Some(node) = document.get_node(grid)
+                && let Some(element) = node.element_data()
+                && let SpecialElementData::TableRoot(grid) = &element.special_data
+            {
+                let cells = grid.cells.iter();
+                columns.extend(cells.map(|cell| (cell.node_id, usize::from(cell.column))));
+            }
+            let column = columns.get(&tags[2].element).copied().unwrap_or(0);
+            let first = first.entry(tags[0].element).or_insert(column);
+            *first = column.min(*first);
+        }
+    }
+    let mut next: HashMap<NodeId, usize> = HashMap::new();
+    for tags in lines {
+        for index in 2..tags.len() {
+            if tags[index].is_cell() {
+                let (table, row) = (tags[index - 2].element, tags[index - 1].element);
+                let next = next.entry(row).or_insert(first[&table]);
+                let cell = &mut tags[index];
+                let column = columns.get(&cell.element).copied().unwrap_or(*next);
+                cell.empty_before = column.saturating_sub(*next).min(MOST);
+                *next = (column + cell.columns).max(*next);
+            }
+        }
+    }
+}
+
+/// The paragraph or heading a line is in, up to the item or cell `within`.
+fn copied_paragraph(
+    document: &HtmlDocument,
+    root: NodeId,
+    within: Option<NodeId>,
+) -> Option<(NodeId, &'static str)> {
+    let chain = document.node_chain(root).into_iter();
+    chain.take_while(|id| Some(*id) != within).find_map(|id| {
+        let node = document.get_node(id)?;
+        let name = node.element_data()?.name.local.as_str();
+        if name == "p" {
+            // Without a gap around it, it is a line as any other. Outlook writes
+            // gaps that don't show, of 0.0001pt.
+            let margin = node.final_layout().margin;
+            let has_gap = margin.top >= 1. || margin.bottom >= 1.;
+            return Some((id, if has_gap { "p" } else { "div" }));
+        }
+        let heading = HEADINGS.into_iter().find(|heading| *heading == name)?;
+        Some((id, heading))
+    })
+}
+
+/// What encloses each copied line, from the outermost to what its text stands
+/// in. As in web engines, what holds the whole copy stays behind, but for a
+/// table, and for a list when several of its items or all of one are copied.
+/// Part of a heading, an item or a paragraph is only words.
+fn copied_blocks(document: &HtmlDocument, lines: &[CopiedLine]) -> Vec<Vec<CopyTag>> {
+    let copied_letters: usize = lines.iter().map(CopiedLine::letters).sum();
+    let is_whole = |element: NodeId| {
+        let letters: usize = details::inline_roots(document)
+            .into_iter()
+            .filter(|&root| document.node_chain(root).contains(&element))
+            .filter_map(|root| CopiedLine::new(document, root, 0..usize::MAX))
+            .map(|line| line.letters())
+            .sum();
+        letters == copied_letters
+    };
+    let tables = copied_tables(document, lines);
+    let mut blocks: Vec<_> = lines
+        .iter()
+        .map(|line| copy_blocks(document, &tables, line.root))
+        .collect();
+    keep_numbers(&mut blocks);
+    keep_columns(document, &mut blocks);
+    let first = blocks.first().cloned().unwrap_or_default();
+    let mut around = blocks
+        .iter()
+        .map(|blocks| {
+            let pairs = first.iter().zip(blocks);
+            pairs.take_while(|(a, b)| a.is_same(b)).count()
+        })
+        .min()
+        .unwrap_or(0);
+    if let Some(table) = first[..around].iter().position(|tag| tag.name == "table") {
+        around = table;
+    }
+    if let Some(tag) = first[..around].last()
+        && tag.name == "li"
+        && is_whole(tag.element)
+    {
+        around -= 1;
+    }
+    if let Some(tag) = first[..around].last()
+        && matches!(tag.name, "ul" | "ol")
+    {
+        around -= 1;
+    }
+    for (blocks, line) in blocks.iter_mut().zip(lines) {
+        blocks.drain(..around);
+        let within = blocks.last().map(|tag| tag.element);
+        // An item or cell can hold text of its own.
+        let mut chain = document.node_chain(line.root).into_iter();
+        let own = chain.find(|id| {
+            let node = document.get_node(*id);
+            node.is_some_and(|node| !node.is_anonymous())
+        });
+        if own == within
+            && blocks
+                .last()
+                .is_some_and(|tag| tag.name == "li" || tag.is_cell())
+        {
+            continue;
+        }
+        let paragraph = copied_paragraph(document, line.root, within).filter(|&(element, name)| {
+            lines.len() > 1 || !HEADINGS.contains(&name) || is_whole(element)
+        });
+        let is_heading = paragraph.is_some_and(|(_, name)| HEADINGS.contains(&name));
+        blocks.push(if lines.len() > 1 || within.is_some() || is_heading {
+            let (element, name) = paragraph.unwrap_or((line.root, "div"));
+            let rtl = document.get_node(element).map(reads_rtl);
+            CopyTag::with_text(element, name, rtl)
+        } else {
+            // It becomes part of the line it is pasted in, and names its
+            // direction only where its letters don't tell.
+            let outside: String = line
+                .text
+                .iter()
+                .filter(|(_, source)| {
+                    let tags = copy_tags(document, line.root, *source, &[]);
+                    tags.iter().all(|tag| tag.name != "bdi")
+                })
+                .map(|(text, _)| text.as_str())
+                .collect();
+            let told = unicode_bidi::get_base_direction(outside.as_str());
+            let is_told = (told == unicode_bidi::Direction::Rtl) == line.rtl;
+            CopyTag::with_text(line.root, "span", (!is_told).then_some(line.rtl))
+        });
+    }
+    blocks
+}
+
+fn is_bold(node: &blitz_dom::Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|style| style.clone_font_weight().is_bold())
+}
+
+/// The links, marks and directions of the text in `source`, as they show in
+/// `blocks`. The names of tags don't tell. Text from an editor can stand in a
+/// `<b>` that isn't bold.
+fn copy_tags(
+    document: &HtmlDocument,
+    root: NodeId,
+    source: NodeId,
+    blocks: &[CopyTag],
+) -> Vec<CopyTag> {
+    let mut tags: Vec<CopyTag> = Vec::new();
+    let in_bold = blocks.iter().any(CopyTag::is_bold);
+    let (mut was_bold, mut was_italic) = (in_bold, false);
+    let weight = if in_bold { "span" } else { "strong" };
+    // Words from a heading go into another line, without its weight.
+    let is_words = blocks.iter().all(|tag| tag.name == "span");
+    for id in document.node_chain(source).into_iter().rev() {
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
+        let (Some(element), Some(style)) = (node.element_data(), node.primary_styles()) else {
+            continue;
+        };
+        let name = element.name.local.as_str();
+        if id != root
+            && style.clone_display().outside() == DisplayOutside::Inline
+            && style.clone_unicode_bidi() != UnicodeBidi::Normal
+        {
+            tags.push(CopyTag::new(id, "bdi", Some(reads_rtl(node))));
+        }
+        let is_bold = is_bold(node);
+        let is_italic = style.clone_font_style() != FontStyle::NORMAL;
+        let lines = style.clone_text_decoration_line();
+        if is_bold == in_bold {
+            tags.retain(|tag| tag.name != weight);
+        }
+        if !is_italic {
+            tags.retain(|tag| tag.name != "em");
+        }
+        let is_heading = is_words && (name == "th" || HEADINGS.contains(&name));
+        // A link has its line.
+        let is_link = name == "a" || tags.iter().any(|tag| tag.name == "a");
+        for (mark, is_on) in [
+            (
+                weight,
+                is_bold != in_bold && is_bold != was_bold && !is_heading,
+            ),
+            ("em", is_italic && !was_italic),
+            (
+                "u",
+                lines.contains(TextDecorationLine::UNDERLINE) && !is_link,
+            ),
+            ("s", lines.contains(TextDecorationLine::LINE_THROUGH)),
+            ("code", matches!(name, "code" | "kbd" | "samp" | "tt")),
+        ] {
+            if is_on {
+                let mut tag = CopyTag::new(id, mark, None);
+                if mark == "span" {
+                    tag.attributes = r#" style="font-weight:normal""#.to_owned();
+                }
+                tags.push(tag);
+            }
+        }
+        (was_bold, was_italic) = (is_bold, is_italic);
+        if name == "a"
+            && let Some(url) = node.data.attr(local_name!("href")).and_then(browser_url)
+        {
+            // In a cell, a link can stand in another.
+            tags.retain(|tag| tag.name != "a");
+            let mut link = CopyTag::new(id, "a", None);
+            link.attributes.push_str(r#" href=""#);
+            append_escaped(&mut link.attributes, &url);
+            link.attributes.push('"');
+            tags.push(link);
         }
     }
     tags
@@ -767,46 +1285,55 @@ impl GpuEmailRenderer {
             return String::new();
         };
         let doc = &email.document;
+        let mut lines: Vec<_> = doc
+            .get_text_selection_ranges()
+            .into_iter()
+            .filter_map(|(root, start, end)| CopiedLine::new(doc, root, start..end))
+            .collect();
+        if let [line] = &mut lines[..] {
+            line.trim_end();
+        }
+        let all_blocks = copied_blocks(doc, &lines);
         let mut html = String::new();
-        for (root, start, end) in doc.get_text_selection_ranges() {
-            let Some(inline) = text::inline(doc, root) else {
-                continue;
-            };
-            let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
-            let before = html.len();
-            for (range, source) in text::spans(inline, start..end) {
-                if !doc.get_node(source).is_some_and(visible) {
-                    continue;
+        let mut open: Vec<CopyTag> = Vec::new();
+        let mut last = Vec::new();
+        for (line, blocks) in lines.iter().zip(&all_blocks) {
+            let holders: Vec<_> = blocks.iter().map(|tag| tag.element).collect();
+            // In the same paragraph, item or cell nothing else ends the line.
+            let mut breaks_line = holders == last && !html.ends_with("<br>");
+            last = holders;
+            let rtl = blocks.last().and_then(|tag| tag.rtl);
+            for (text, source) in &line.text {
+                // A direction boundary or a link can enclose several styles,
+                // and a list several lines. Keep its scope intact across
+                // those changes.
+                let mut tags = blocks.clone();
+                if rtl.is_some_and(|rtl| rtl != line.rtl) {
+                    tags.push(CopyTag::new(line.root, "bdi", Some(line.rtl)));
                 }
-                let Some(content) = inline.document_text(range).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if html.len() == before {
-                    html.push_str(if inline.layout.is_rtl() {
-                        r#"<p dir="rtl" style="white-space:pre-wrap">"#
-                    } else {
-                        r#"<p dir="ltr" style="white-space:pre-wrap">"#
-                    });
-                }
-                // A direction boundary or a link can enclose several styles.
-                // Keep its scope intact across those changes.
-                let tags = copy_tags(doc, root, source);
-                let common = open.iter().zip(&tags).take_while(|(a, b)| a == b).count();
-                for (_, tag) in open[common..].iter().rev() {
+                tags.extend(copy_tags(doc, line.root, *source, blocks));
+                let pairs = open.iter().zip(&tags);
+                let common = pairs.take_while(|(a, b)| a.is_same(b)).count();
+                for tag in open[common..].iter().rev() {
                     tag.close(&mut html);
                 }
-                for (_, tag) in &tags[common..] {
+                if std::mem::take(&mut breaks_line) {
+                    html.push_str("<br>");
+                }
+                for tag in &tags[common..] {
                     tag.open(&mut html);
                 }
                 open = tags;
-                append_escaped(&mut html, &content);
-            }
-            if html.len() != before {
-                for (_, tag) in open.iter().rev() {
-                    tag.close(&mut html);
+                for (index, text) in text.split('\n').enumerate() {
+                    if index > 0 {
+                        html.push_str("<br>");
+                    }
+                    append_escaped(&mut html, text);
                 }
-                html.push_str("</p>");
             }
+        }
+        for tag in open.iter().rev() {
+            tag.close(&mut html);
         }
         html
     }
