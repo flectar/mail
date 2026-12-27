@@ -116,6 +116,12 @@ function Install-ManagedPackage([string] $Path) {
     & "$PSScriptRoot\install-managed-msix.ps1" -Bundle $Path -Publisher $info.Publisher -Version $info.Version
 }
 
+function Test-Marker {
+    # cmdkey also echoes the query on a miss. Match an actual target row.
+    $target = '^\s*Target:\s+.*' + [regex]::Escape($marker) + '\s*$'
+    return [bool] (cmdkey.exe "/list:$marker" | Select-String -Pattern $target)
+}
+
 function Invoke-Setup([string] $Path) {
     $result = Start-Process -FilePath $Path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "$Path exited with $($result.ExitCode)" }
@@ -190,6 +196,8 @@ $trustedCertificate = "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprin
 $installed = $null
 $processId = $null
 $marker = "FlectarTest-$([guid]::NewGuid())"
+$written = $false
+$upgradeError = $null
 try {
     $certificateFile = Join-Path $work 'package-test.cer'
     Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
@@ -237,10 +245,26 @@ try {
         if ($process.HasExited) { throw 'The update closed a running application' }
         Write-Host "The app stayed open during the update to $($identity.Version)"
         Stop-TestApp $processId
+        $process.Dispose()
+        $processId = $null
+        # Registration is asynchronous. Let Windows finish after the last
+        # process exits, or complete the request on the next activation.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Seconds 1
+            $registered = Get-AppxPackage -Name $identity.Name
+        } while ([version] $registered.Version -ne [version] $identity.Version -and $watch.Elapsed.TotalSeconds -lt 45)
+        Write-Host "Before activation after $($watch.Elapsed): registered $($registered.Version)"
         $processId = [PackagedApp]::Start($appId)
         Start-Sleep -Seconds 5
         $installed = Get-AppxPackage -Name $identity.Name
-        Assert-AppVersion $installed $processId $identity.Version
+        try {
+            Assert-AppVersion $installed $processId $identity.Version
+        } catch {
+            # Still test the independent migration scenario on this machine.
+            $upgradeError = $_
+            Write-Warning $_
+        }
         if (-not (Test-Path $database)) { throw 'The update lost the private database' }
         Stop-TestApp $processId
         $processId = $null
@@ -251,29 +275,33 @@ try {
         Test-SetupMigration (Resolve-Path $Setup).Path $signed
 
         # Use a unique dummy entry under the package identity. No mail account is needed.
+        if (Test-Marker) { throw 'Unexpected pre-existing test entry' }
         Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId FlectarMail `
             -Command "$env:SystemRoot\System32\cmdkey.exe" -Args "/generic:$marker /user:test /pass:placeholder"
         $deadline = (Get-Date).AddSeconds(30)
-        while (-not (cmdkey.exe "/list:$marker" | Select-String -SimpleMatch $marker)) {
+        while (-not (Test-Marker)) {
             if ((Get-Date) -gt $deadline) { throw 'The test entry was not written to Credential Manager' }
             Start-Sleep -Milliseconds 500
         }
+        $written = $true
+        Write-Host 'The package created the Credential Manager test entry'
     }
 } finally {
     try {
         if ($processId) { Stop-TestApp $processId }
         if ($installed) { Get-AppxPackage -Name $identity.Name | Remove-AppxPackage }
-        if ($Setup -and (cmdkey.exe "/list:$marker" | Select-String -SimpleMatch $marker)) {
+        if ($written -and (Test-Marker)) {
             Write-Host 'The Credential Manager test entry survived package removal'
         }
     } finally {
-        if ($Setup) { cmdkey.exe "/delete:$marker" | Out-Null }
+        if ($written) { cmdkey.exe "/delete:$marker" | Out-Null }
         Remove-Item $trustedCertificate -ErrorAction SilentlyContinue
         Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
+if ($upgradeError) { throw $upgradeError }
 if (Get-AppxPackage -Name $identity.Name) { throw "$($identity.Name) is still installed" }
 if (Test-Path $packageData) { throw "Removing the package left $packageData behind" }
 Write-Host "Installed, started and removed $(Split-Path $Package -Leaf)"
