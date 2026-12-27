@@ -1616,6 +1616,42 @@ fn a_new_contact_starts_with_its_name() {
     app.app.hide().unwrap();
 }
 
+/// On a phone too a new contact shows the top of its form, where the one
+/// before it was scrolled down.
+#[test]
+fn a_new_contact_shows_its_top_without_a_keyboard() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app
+        .on_new_contact(move || weak.unwrap().set_contact_has_selection(true));
+    app.app.global::<FormFocus>().set_on_screen_keyboard(true);
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(1320, 500));
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    app.press("New contact").unwrap();
+    let top = || {
+        let name = app.find(|item| label(item).as_deref() == Some("FIRST NAME"));
+        let name = name.unwrap();
+        name.map_to_window(name.geometry().origin).y
+    };
+    let first = top();
+    app.app
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1000.0, 300.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    app.settle();
+    assert_ne!(top(), first, "it is scrolled");
+    app.press("New contact").unwrap();
+    assert_eq!(top(), first, "the top shows");
+    assert!(!app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
 /// Escape closes the email templates whichever of their buttons was used
 /// (#1609).
 #[test]

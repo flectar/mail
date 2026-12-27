@@ -188,7 +188,10 @@ export component ComposerFromRow inherits Rectangle {
                 root.changed(root.selected-account-id);
             }
         } else if (root.sender-names.length > root.most-senders) {
+            // This control has the focus again before the picker takes it.
+            from-popup.close();
             root.more-senders();
+            return;
         } else if (index - root.accounts.length < root.sender-names.length) {
             root.sender-chosen(index - root.accounts.length);
         }

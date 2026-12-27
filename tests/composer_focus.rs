@@ -1,6 +1,7 @@
 //! Where the keyboard goes in a message: from the subject to the text with Tab
 //! (#1807), through the toolbar, which is one stop with arrow keys inside, and
-//! back to the field with the cursor as the email templates close.
+//! back to where it was as the email templates or the addresses to send from
+//! close.
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
@@ -24,8 +25,10 @@ slint::slint! {
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
-    export { EmailTemplateRow } from "../ui/models.slint";
+    export { AccountRow, EmailTemplateRow } from "../ui/models.slint";
     export { FormFocus } from "../ui/form-focus.slint";
+    export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
+    export { SearchChoice } from "../ui/components/search-picker.slint";
     export { ComposerUi }
 
     export component Message inherits Window {
@@ -99,6 +102,17 @@ impl Writing {
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
         self.settle();
+    }
+
+    /// Presses the key until this control has the focus.
+    fn go(&self, key: Key, name: &str) {
+        for _ in 0..40 {
+            if self.focused() == name {
+                return;
+            }
+            self.key(key);
+        }
+        panic!("{key:?} doesn't come to {name:?}");
     }
 
     /// What screen readers call the control with the focus. The part of a
@@ -295,19 +309,96 @@ fn the_cursor_is_back_as_the_templates_close() {
             };
             assert_eq!(written, typed, "{at}");
             // Back in the text for the next one.
-            while writing.focused() != TEXT {
-                writing.key(Key::Tab);
-            }
+            writing.go(Key::Tab, TEXT);
         }
     }
     // From the keyboard the toolbar had the focus, and the text gets it.
     writing.key(Key::Backtab);
-    while writing.focused() != "Insert" {
-        writing.key(Key::RightArrow);
-    }
+    writing.go(Key::RightArrow, "Insert");
     writing.key(Key::Return);
     writing.choose("Email template…");
     assert_eq!(writing.focused(), "Email templates");
     writing.key(Key::Escape);
     assert_eq!(writing.focused(), TEXT);
+}
+
+/// The text gets a cursor back on a phone too, but no keyboard comes up where
+/// none was.
+#[test]
+fn closing_the_templates_brings_up_no_keyboard() {
+    let writing = Writing::new("new");
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(true);
+    writing.click("Insert");
+    writing.choose("Email template…");
+    assert_eq!(writing.focused(), "Email templates");
+    writing.key(Key::Escape);
+    assert_eq!(writing.focused(), TEXT);
+    writing.key(Key::Backtab);
+    writing.go(Key::RightArrow, "Insert");
+    writing.key(Key::Return);
+    writing.choose("Email template…");
+    assert_eq!(writing.focused(), "Email templates");
+    writing.key(Key::Escape);
+    assert_eq!(writing.focused(), "Insert");
+}
+
+/// The picker of an account with many addresses gives the focus back to the
+/// menu it opened from, after a choice and without one.
+#[test]
+fn the_focus_is_back_as_the_addresses_close() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    composer.set_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        name: "Alex Morgan".into(),
+        email: "alex@example.com".into(),
+        ..Default::default()
+    }])));
+    composer.set_account_id(1);
+    let names: Vec<SharedString> = (0..12)
+        .map(|index| slint::format!("alias{index}@example.com"))
+        .collect();
+    let rows: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| SearchChoice {
+            index: index as i32,
+            label: name.clone(),
+        })
+        .collect();
+    let preferences = writing.ui.global::<AccountMailPreferences>();
+    preferences.set_composer_sender_names(ModelRc::new(VecModel::from(names)));
+    preferences.set_composer_sender_matches(ModelRc::new(VecModel::from(rows)));
+    preferences.set_composer_sender_match_count(12);
+    preferences.set_composer_preferences_ready(true);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    preferences.on_composer_sender({
+        let chosen = chosen.clone();
+        move |index| chosen.borrow_mut().push(index)
+    });
+    writing.settle();
+    for phone in [false, true] {
+        writing
+            .ui
+            .global::<FormFocus>()
+            .set_on_screen_keyboard(phone);
+        for chooses in [false, true] {
+            let at = format!("phone {phone}, an address chosen {chooses}");
+            writing.click("From");
+            writing.choose("Choose another address…");
+            assert!(preferences.get_composer_sender_picker_open(), "{at}");
+            assert_ne!(writing.focused(), "From", "{at}");
+            if chooses {
+                writing.choose("alias3@example.com");
+            } else {
+                writing.key(Key::Escape);
+            }
+            assert!(!preferences.get_composer_sender_picker_open(), "{at}");
+            assert_eq!(writing.focused(), "From", "{at}");
+        }
+    }
+    assert_eq!(*chosen.borrow(), [3, 3]);
 }
