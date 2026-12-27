@@ -6494,11 +6494,11 @@ fn display_thread_subject(subject: &str) -> String {
 /// nothing to archive, star or answer. Drafts for which `sent` holds count as
 /// mail. Trash also lists a conversation for a draft thrown away there, so its
 /// newest message can be one, as can that of a conversation of drafts alone.
-fn newest_mail<'a>(
+fn newest_mail(
     listed_for: ListedFor,
-    messages: &'a [MessageDetail],
+    messages: &[MessageDetail],
     sent: impl Fn(&MessageDetail) -> bool,
-) -> Option<&'a MessageDetail> {
+) -> Option<&MessageDetail> {
     messages
         .iter()
         .rfind(|message| listed_for == ListedFor::Trash || !message.is_draft || sent(message))
