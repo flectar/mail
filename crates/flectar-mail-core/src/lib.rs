@@ -8077,6 +8077,59 @@ impl Core {
             .await
     }
 
+    /// The columns of the mail lists, by the app's keys, as the app wrote
+    /// them. An empty key is for every list that isn't here.
+    pub async fn list_columns(&self) -> Result<Vec<(String, String)>> {
+        self.db.read(|conn| repo::list_columns::all(conn)).await
+    }
+
+    /// Show the mail list with the app's `key` with `columns` from now on.
+    /// `owner` is what the list belongs to; the saved columns go with it.
+    pub async fn set_list_columns(
+        &self,
+        key: String,
+        owner: ListOwner,
+        columns: String,
+    ) -> Result<()> {
+        self.db
+            .write(move |conn| repo::list_columns::set(conn, &key, owner, &columns))
+            .await
+    }
+
+    /// Show every mail list with `columns` from now on, whatever each had.
+    pub async fn set_every_list_columns(&self, columns: String) -> Result<()> {
+        self.db
+            .write(move |conn| repo::list_columns::set_every(conn, &columns))
+            .await
+    }
+
+    /// The folders of `accounts` whose mail Archive lists, those for its
+    /// years and months included.
+    pub async fn archived_folders(&self, accounts: Vec<i64>) -> Result<Vec<i64>> {
+        self.db
+            .read(move |conn| {
+                let mut folders = Vec::new();
+                for account in accounts {
+                    folders.extend(repo::folders::archived(conn, account)?);
+                }
+                Ok(folders)
+            })
+            .await
+    }
+
+    /// What only the columns of a mail list of `listed` show of the rows
+    /// `ids`, read at once for them all. A row that is gone is left out.
+    pub async fn row_details(
+        &self,
+        grouping: MailGrouping,
+        ids: Vec<i64>,
+        listed: ListedMail,
+    ) -> Result<HashMap<i64, RowDetails>> {
+        self.db
+            .read(move |conn| repo::threads::row_details(conn, grouping, &ids, &listed))
+            .await
+    }
+
     /// Rewrite `src="cid:…"` references in a message body to `data:` URIs built
     /// from its inline attachments so embedded images render in the native
     /// HTML renderer. No-op when the body has no cid: references. On any

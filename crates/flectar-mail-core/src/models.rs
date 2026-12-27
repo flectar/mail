@@ -3102,9 +3102,9 @@ impl ListOrder {
     }
 }
 
-/// What a mail list's saved order belongs to. The order goes when its
+/// What a mail list's saved order and columns belong to. They go when its
 /// account, folder or label does, so a later one that takes the same id
-/// starts newest first.
+/// starts newest first and without columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListOwner {
     /// A list across accounts, such as a unified mailbox or an inbox half.
@@ -3112,6 +3112,32 @@ pub enum ListOwner {
     Account(i64),
     Folder(i64),
     Label(i64),
+}
+
+/// Which messages of a conversation a mail list is of.
+#[derive(Debug, Clone, Default)]
+pub struct ListedMail {
+    /// Those in these folders.
+    pub folders: Vec<i64>,
+    /// Drafts that wait for their time too, wherever they are, as in
+    /// Scheduled.
+    pub scheduled: bool,
+    /// Its rows stand for nothing but them, as in Drafts.
+    pub alone: bool,
+}
+
+/// What only the columns of a mail list show of a row. A conversation has the
+/// recipients and the folder of the latest message the list is of, or else of
+/// its latest, and the size of all the messages its row stands for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowDetails {
+    pub to: Vec<Address>,
+    pub folder_id: Option<i64>,
+    /// In bytes, of the messages whose size the server told.
+    pub size: Option<i64>,
+    /// The recipients and the folder are of a message the list is of, which
+    /// Gmail and JMAP can have there through another folder.
+    pub listed: bool,
 }
 
 /// Stable keyset cursor for the thread timeline, in either order. Timestamps
@@ -4857,6 +4883,10 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// How wide that pane was before the mail list became a table and needed
+    /// more room, which it gives back. `None` once somebody drags it.
+    #[serde(default)]
+    pub list_pane_width_before_table: Option<i64>,
     /// The width somebody dragged the sidebar of Mail, Calendar, Contacts and
     /// Files to on a computer. `None` is the look's own width.
     #[serde(default)]
@@ -5427,6 +5457,7 @@ impl Default for Settings {
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            list_pane_width_before_table: None,
             workspace_sidebar_width: None,
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
