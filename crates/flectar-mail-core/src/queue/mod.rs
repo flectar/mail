@@ -847,21 +847,22 @@ async fn execute_on_imap(
             let Some(row) = row else {
                 return Ok(());
             };
-            let folder_id = row
-                .folder_id
-                .ok_or_else(|| CoreError::NotFound("folder of the message".into()))?;
             let folder = ctx
                 .db
-                .read(move |conn| repo::folders::get(conn, folder_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("folder of the message".into()))?;
-            if folder.account_id != config.id
-                || !still_deletes(action, folder.id, folder.role.as_deref())
-            {
-                return Err(CoreError::NotFound(
-                    "message in the folder it was deleted from".into(),
-                ));
-            }
+                .read(move |conn| match row.folder_id {
+                    Some(folder_id) => repo::folders::get(conn, folder_id),
+                    None => Ok(None),
+                })
+                .await?;
+            let still = folder.filter(|folder| {
+                folder.account_id == config.id
+                    && still_deletes(action, folder.id, folder.role.as_deref())
+            });
+            // Whoever took it out of there sees where it is, so there is
+            // nothing to tell, as with JMAP.
+            let Some(folder) = still else {
+                return Ok(());
+            };
             let uid = valid_uid(row.uid)
                 .ok_or_else(|| CoreError::Other("message is waiting for its UID".into()))?;
             let selected = imap::select(session, &folder.path).await?;
