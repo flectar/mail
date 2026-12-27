@@ -268,6 +268,10 @@ fn bring_back(tx: &Transaction, actions: &[i64]) -> Result<Vec<i64>> {
     if let Some(error) = reverted.failed {
         tracing::warn!(%error, "an answered conversation couldn't be brought back");
     }
+    if reverted.kept {
+        // Mail may leave the Inbox of a shared mailbox and not go back.
+        tracing::warn!("an answered conversation may not go back to where it was");
+    }
     Ok(reverted.threads)
 }
 
