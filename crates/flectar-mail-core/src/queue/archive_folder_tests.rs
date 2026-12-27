@@ -106,6 +106,7 @@ impl Accounts {
             &self.core.sync_ctx(),
             &self.accounts[account].0,
             &mut session,
+            None,
         )
         .await
     }

@@ -1757,7 +1757,7 @@ async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
     .await
     .unwrap();
     let mut session = connect(&ctx, &config).await.unwrap();
-    crate::queue::execute_due(&ctx, &config, &mut session)
+    crate::queue::execute_due(&ctx, &config, &mut session, None)
         .await
         .unwrap();
     assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
