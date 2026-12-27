@@ -110,8 +110,7 @@ impl Tile {
         };
         let mut pixels = Pixels::new(self.size.0, self.size.1);
         let bytes = pixels.make_mut_bytes();
-        let unpacked = lz4_flex::block::decompress_into(packed, bytes);
-        debug_assert!(unpacked.is_ok_and(|length| length == bytes.len()));
+        crate::packed_pixels::unpack(packed, bytes);
         *held = Held::Pixels(pixels.clone());
         self.list_unpacked();
         // Not every frame follows input, which has the idle step come too.
@@ -130,12 +129,8 @@ impl Tile {
         if bytes.is_empty() {
             return;
         }
-        let most = lz4_flex::block::get_maximum_output_size(bytes.len());
-        room.resize(room.len().max(most), 0);
-        if let Ok(length) = lz4_flex::block::compress_into(bytes, room)
-            && length <= bytes.len() / 2
-        {
-            *held = Held::Packed(Box::from(&room[..length]));
+        if let Some(packed) = crate::packed_pixels::pack(bytes, room) {
+            *held = Held::Packed(packed);
         }
     }
 }
