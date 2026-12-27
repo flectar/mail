@@ -71,6 +71,9 @@ async fn a_jmap_folder_synced_again_is_completed_after_a_restart() {
         let server = app_server;
         let account_id = add_account(core, MailProtocol::Jmap, server.port).await;
         complete(core, account_id, &["Inbox", "Lists"], &server.subjects()).await;
+        // The check that the account's interval asked for is over too. One that
+        // still runs would take the folder along.
+        core.sync_accounts(Some(&[account_id])).await.unwrap();
         let lists = folder_id(core, "Lists").await;
         core.set_folder_synced(lists, false).await.unwrap();
         for (subject, days_old) in [("list-1", 8), ("list-2", 7), ("list-3", 6), ("list-4", 5)] {
