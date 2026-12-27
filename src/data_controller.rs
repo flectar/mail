@@ -1740,6 +1740,7 @@ pub(super) fn register_data_management_callbacks(
                     {
                         let mut contacts = data_reset_contacts.borrow_mut();
                         contacts.contacts.clear();
+                        contacts.photos.clear();
                         contacts.close_form();
                         contacts.query.clear();
                         contacts.scope = "All contacts".to_owned();

@@ -121,6 +121,13 @@ export component ContactsView inherits Rectangle {
     private property <bool> name-editable: !root.read-only && !root.conflict;
     in property <image> photo;
     in property <bool> has-photo;
+    // Photos are made at the size they have on this screen, and only while
+    // avatars are on.
+    in property <bool> show-avatars: true;
+    private property <float> pixels-per-point: 1px / 1phx;
+    callback photos-outdated();
+    changed show-avatars => { root.photos-outdated(); }
+    changed pixels-per-point => { root.photos-outdated(); }
     callback resolve-conflict(bool);
     in property <string> edit-initials: "?";
     // The open contact's avatar color, as in the list; -1 for a new contact.

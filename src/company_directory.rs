@@ -338,10 +338,8 @@ impl Controller {
                     .await
                 {
                     for (i, bytes) in photos {
-                        if let Ok(images_for_row) =
-                            favicon::decode_profile_avatars(bytes, 72, 72).await
-                        {
-                            images.push((i, images_for_row.small));
+                        if let Ok(image) = favicon::decode_profile_avatar(bytes, 72).await {
+                            images.push((i, image));
                         }
                     }
                 }
