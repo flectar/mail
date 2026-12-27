@@ -14,6 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use flectar_mail_core::managed_settings::{self, Policy};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use reqwest::header::ACCEPT;
 use semver::Version;
@@ -56,8 +57,9 @@ fn from_microsoft_store() -> bool {
 /// What the window shows about updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UpdateView {
-    /// The user wants the app to check.
+    /// The effective choice, including the administrator's setting.
     pub enabled: bool,
+    pub policy: Policy<bool>,
     pub checking: bool,
     /// The last check this run failed.
     pub failed: bool,
@@ -89,11 +91,14 @@ type Fetch = Box<
 /// test's stand-in.
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
+type ReadPolicy = Box<dyn Fn() -> Policy<bool> + Send + Sync>;
+
 struct Updates {
     file: PathBuf,
     running: Version,
     fetch: Fetch,
     clock: Clock,
+    policy: ReadPolicy,
     found: Mutex<Found>,
     view: Mutex<UpdateView>,
     /// Whether the user wants checks: `None` until the settings are read.
@@ -127,6 +132,7 @@ pub(crate) fn start(
         running,
         fetch,
         Box::new(now_ms),
+        Box::new(managed_settings::check_for_updates),
         show,
     );
     match ENABLED.load(Ordering::Relaxed) {
@@ -146,9 +152,23 @@ pub(crate) fn set_enabled(enabled: bool) {
     }
 }
 
+/// Reuse the worker's settings notification. Windows can change a policy
+/// while the app is in the background, including while checks are off.
+pub(crate) fn refresh_policy() {
+    if cfg!(windows)
+        && let Some(updates) = UPDATES.get()
+    {
+        updates.refresh_policy();
+    }
+}
+
 /// The page of the newer release found, for the window to open.
 pub(crate) fn release_page() -> Option<String> {
     let updates = UPDATES.get()?;
+    if !updates.allowed_now() {
+        updates.refresh_policy();
+        return None;
+    }
     let view = updates.view.lock().unwrap_or_else(PoisonError::into_inner);
     view.available.as_ref().map(|release| release.page.clone())
 }
@@ -173,6 +193,7 @@ impl Updates {
         running: Version,
         fetch: Fetch,
         clock: Clock,
+        policy: ReadPolicy,
         show: impl Fn(UpdateView) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let found = std::fs::read(&file)
@@ -184,6 +205,7 @@ impl Updates {
             running,
             fetch,
             clock,
+            policy,
             found: Mutex::new(found),
             view: Mutex::new(UpdateView::default()),
             enabled: watch::Sender::new(None),
@@ -206,39 +228,59 @@ impl Updates {
         self.publish(|_| {});
     }
 
+    fn refresh_policy(&self) {
+        self.enabled.send_modify(|_| {});
+    }
+
+    fn allowed_now(&self) -> bool {
+        let policy = (self.policy)();
+        self.enabled
+            .borrow()
+            .is_some_and(|saved| policy.enabled(saved))
+    }
+
     async fn run(self: Arc<Self>) {
         let mut enabled = self.enabled.subscribe();
         let started = Instant::now();
         // After a failed check, when to try again, on the wall clock.
         let mut retry_at = None;
+        let mut shown = None;
         loop {
-            let on = *enabled.borrow_and_update() == Some(true);
-            self.publish(|view| view.enabled = on);
-            if !on {
-                if enabled.changed().await.is_err() {
-                    return;
-                }
-                continue;
+            let policy = (self.policy)();
+            let on = enabled
+                .borrow_and_update()
+                .is_some_and(|saved| policy.enabled(saved));
+            if shown != Some((policy, on)) {
+                self.publish(|view| {
+                    view.policy = policy;
+                    view.enabled = on;
+                });
+                shown = Some((policy, on));
             }
             let wait = self.wait(started, retry_at);
             tokio::select! {
-                // First, so that a check asked for earlier is used up by
-                // this one rather than repeating it.
+                // Consume stale button presses while policy blocks the request.
                 biased;
-                () = self.check_now.notified() => {}
+                () = self.check_now.notified(), if on || policy.locked() => {
+                    if !on {
+                        continue;
+                    }
+                }
                 changed = enabled.changed() => {
                     if changed.is_err() {
                         return;
                     }
                     continue;
                 }
-                () = tokio::time::sleep(wait.min(LOOK_AGAIN_AFTER)) => {
+                () = tokio::time::sleep(wait.min(LOOK_AGAIN_AFTER)), if on => {
                     if wait > LOOK_AGAIN_AFTER {
                         continue;
                     }
                 }
             }
-            if *enabled.borrow() != Some(true) {
+            // A new policy can arrive while a timer is running or the computer
+            // sleeps. This covers the button, the daily check and every retry.
+            if !self.allowed_now() {
                 continue;
             }
             self.publish(|view| view.checking = true);
@@ -299,7 +341,8 @@ impl Updates {
             change(&mut view);
             // A release the app has since been updated to is no news.
             view.available = found.newest.clone().filter(|release| {
-                Version::parse(&release.version).is_ok_and(|version| version > self.running)
+                view.enabled
+                    && Version::parse(&release.version).is_ok_and(|version| version > self.running)
             });
             view.current =
                 found.checked_at > 0 && view.available.is_none() && !view.checking && !view.failed;
@@ -367,7 +410,7 @@ pub(crate) struct Release {
 }
 
 /// Ask GitHub for the newest release after `current` on its channel.
-pub(crate) async fn newest_release(current: &Version) -> Result<Option<Release>, String> {
+async fn newest_release(current: &Version) -> Result<Option<Release>, String> {
     let client =
         flectar_mail_core::net::proxy::http_builder(flectar_mail_core::net::proxy::Owner::App)
             // GitHub wants every request to name its client. Nothing else about the
@@ -480,6 +523,49 @@ mod tests {
 
     type Views = Arc<Mutex<Vec<UpdateView>>>;
 
+    #[test]
+    fn windows_template_defines_the_machine_and_user_switch() {
+        let admx =
+            roxmltree::Document::parse(include_str!("../platform/windows/policy/FlectarMail.admx"))
+                .unwrap();
+        let adml = roxmltree::Document::parse(include_str!(
+            "../platform/windows/policy/en-US/FlectarMail.adml"
+        ))
+        .unwrap();
+        let template = |tag: &str| admx.descendants().find(|n| n.has_tag_name(tag)).unwrap();
+        assert_eq!(
+            template("target").attribute("namespace"),
+            Some("Flectar.Mail.Policies")
+        );
+        let switch = admx
+            .descendants()
+            .find(|n| n.has_tag_name("policy") && n.attribute("name") == Some("CheckForUpdates"))
+            .unwrap();
+        assert_eq!(switch.attribute("class"), Some("Both"));
+        assert_eq!(
+            switch.attribute("key"),
+            Some(r"Software\Policies\Flectar\Mail")
+        );
+        assert_eq!(switch.attribute("valueName"), Some("CheckForUpdates"));
+        for (tag, value) in [("enabledValue", "1"), ("disabledValue", "0")] {
+            let setting = switch.children().find(|n| n.has_tag_name(tag)).unwrap();
+            let number = setting.first_element_child().unwrap();
+            assert!(number.has_tag_name("decimal"));
+            assert_eq!(number.attribute("value"), Some(value));
+        }
+        for attribute in admx.descendants().flat_map(|node| node.attributes()) {
+            if let Some(id) = attribute.value().strip_prefix("$(string.") {
+                let id = id.strip_suffix(')').unwrap();
+                assert!(
+                    adml.descendants().any(|n| n.has_tag_name("string")
+                        && n.attribute("id") == Some(id)
+                        && n.text().is_some_and(|s| !s.is_empty())),
+                    "missing English policy text for {id}"
+                );
+            }
+        }
+    }
+
     /// A wall clock that moves with the paused test clock, and further on
     /// when a test skips time, as for a computer that slept.
     #[derive(Clone)]
@@ -513,6 +599,22 @@ mod tests {
         running: &str,
         answers: Vec<Result<Option<Release>, String>>,
     ) -> (Arc<Updates>, Views, Arc<AtomicUsize>) {
+        controller_with_policy(
+            dir,
+            clock,
+            running,
+            answers,
+            Box::new(|| Policy::UserChoice),
+        )
+    }
+
+    fn controller_with_policy(
+        dir: &Path,
+        clock: &TestClock,
+        running: &str,
+        answers: Vec<Result<Option<Release>, String>>,
+        policy: ReadPolicy,
+    ) -> (Arc<Updates>, Views, Arc<AtomicUsize>) {
         let views = Views::default();
         let asked = Arc::new(AtomicUsize::new(0));
         let answers = Mutex::new(VecDeque::from(answers));
@@ -529,6 +631,7 @@ mod tests {
             version(running),
             fetch,
             Box::new(move || clock.now()),
+            policy,
             move |view| shown.lock().unwrap().push(view),
         );
         (updates, views, asked)
@@ -625,6 +728,117 @@ mod tests {
         // The check asked for while they were off comes now.
         assert_eq!(asked.load(SeqCst), 1);
         assert!(last(&views).current);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn policy_can_stop_a_button_press_or_retry_before_the_next_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::new();
+        let (admin, current) = watch::channel(Policy::UserChoice);
+        let (updates, views, asked) = controller_with_policy(
+            dir.path(),
+            &clock,
+            "1.0.0",
+            vec![Err("offline".into())],
+            Box::new(move || *current.borrow()),
+        );
+        updates.set_enabled(true);
+        tokio::spawn(Arc::clone(&updates).run());
+        settle().await;
+
+        // A click can beat the next visible refresh. Check at the request too.
+        admin.send_replace(Policy::Unavailable);
+        updates.check_now.notify_one();
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 0);
+        assert_eq!(last(&views).policy, Policy::Unavailable);
+        assert!(!last(&views).enabled);
+
+        tokio::time::advance(FIRST_CHECK_AFTER).await;
+        admin.send_replace(Policy::UserChoice);
+        updates.refresh_policy();
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 1);
+        assert!(last(&views).failed);
+        admin.send_replace(Policy::Forced(false));
+        tokio::time::advance(RETRY_AFTER).await;
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 1);
+        assert!(!last(&views).enabled);
+        admin.send_replace(Policy::UserChoice);
+        updates.refresh_policy();
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn removing_a_policy_restores_the_saved_choice_even_when_it_was_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::new();
+        let (admin, current) = watch::channel(Policy::Forced(false));
+        let (updates, views, asked) = controller_with_policy(
+            dir.path(),
+            &clock,
+            "1.0.0",
+            Vec::new(),
+            Box::new(move || *current.borrow()),
+        );
+        updates.set_enabled(true);
+        tokio::spawn(Arc::clone(&updates).run());
+        settle().await;
+        updates.check_now.notify_one();
+        tokio::time::advance(CHECK_EVERY).await;
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 0);
+        assert!(last(&views).policy.locked());
+
+        updates.set_enabled(false);
+        admin.send_replace(Policy::Forced(true));
+        settle().await;
+        assert!(last(&views).enabled);
+        assert_eq!(asked.load(SeqCst), 1);
+        admin.send_replace(Policy::UserChoice);
+        updates.refresh_policy();
+        settle().await;
+        assert!(!last(&views).policy.locked());
+        assert!(!last(&views).enabled);
+        tokio::time::advance(CHECK_EVERY).await;
+        settle().await;
+        assert_eq!(asked.load(SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabled_policy_hides_cached_releases_and_does_not_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::new();
+        let (admin, current) = watch::channel(Policy::UserChoice);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let (updates, views, asked) = controller_with_policy(
+            dir.path(),
+            &clock,
+            "1.0.0",
+            vec![Ok(Some(found("1.0.1")))],
+            Box::new(move || {
+                counted.fetch_add(1, SeqCst);
+                *current.borrow()
+            }),
+        );
+        updates.set_enabled(true);
+        tokio::spawn(Arc::clone(&updates).run());
+        updates.check_now.notify_one();
+        settle().await;
+        assert_eq!(last(&views).available, Some(found("1.0.1")));
+        admin.send_replace(Policy::Forced(false));
+        assert!(!updates.allowed_now());
+        updates.refresh_policy();
+        settle().await;
+        assert_eq!(last(&views).available, None);
+        let before = reads.load(SeqCst);
+        tokio::time::advance(2 * CHECK_EVERY).await;
+        settle().await;
+        assert_eq!(reads.load(SeqCst), before);
+        assert_eq!(asked.load(SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]

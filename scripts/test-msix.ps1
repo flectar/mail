@@ -135,6 +135,15 @@ try {
     Start-Sleep -Seconds 5
     if ($process.HasExited) { throw "The packaged app exited with code $($process.ExitCode) after startup" }
     Write-Host "The packaged app is running and keeps its data in $packageData"
+    $trial = Get-Content -Raw (Join-Path (Split-Path $database -Parent) 'trial.txt')
+    Write-Host $trial
+    $expected = "family=$($installed.PackageFamilyName) offered=false decision=Forced($env:EXPECTED_FORCED)"
+    if (-not $trial.Contains($expected) -or
+        -not $trial.Contains("CheckForUpdates ($env:EXPECTED_SCOPE): not applicable") -or
+        -not $trial.Contains("Unknown policy (user): CheckForUpdate") -or
+        -not $trial.Contains("Other unknown policies (user): 2") -or
+        $trial.Contains("private")) { throw "Unexpected packaged policy, expected $expected" }
+
 } finally {
     if ($processId) {
         Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue

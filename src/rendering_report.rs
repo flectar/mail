@@ -268,6 +268,8 @@ pub(crate) fn diagnostics() -> String {
         std::env::consts::ARCH,
         distribution().as_deref(),
     );
+    #[cfg(windows)]
+    let app = app + &flectar_mail_core::managed_settings::diagnostics(crate::updates::offered());
     format!("{app}\n\n{}", crate::app_log::recent())
 }
 

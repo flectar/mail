@@ -65,19 +65,30 @@ pub(super) fn register_update_callbacks(
     let state_for_updates = Rc::clone(state);
     let runtime_for_updates = runtime.clone();
     updates.on_set_enabled(move |enabled| {
-        crate::updates::set_enabled(enabled);
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        let updates = app.global::<Updates>();
+        if updates.get_managed() {
+            return;
+        }
         let Some(core) = state_for_updates.borrow().core.clone() else {
+            updates.set_enabled(!enabled);
             return;
         };
         match runtime_for_updates.block_on(core.set_check_for_updates(enabled)) {
-            Ok(()) => app.set_sync_status(UiMessage::plain("Update preference saved.")),
-            Err(error) => app.set_sync_status(UiMessage::detail(
-                "Could not save the update preference: {}",
-                error,
-            )),
+            Ok(()) => {
+                crate::updates::set_enabled(enabled);
+                app.set_sync_status(UiMessage::plain("Update preference saved."));
+            }
+            Err(error) => {
+                updates.set_enabled(!enabled);
+                crate::updates::refresh_policy();
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save the update preference: {}",
+                    error,
+                ));
+            }
         }
     });
     updates.on_check_now(crate::updates::check_now);
@@ -96,6 +107,10 @@ pub(super) fn register_update_callbacks(
                 return;
             };
             let updates = app.global::<Updates>();
+            updates.set_managed(view.policy.locked());
+            updates.set_policy_error(
+                view.policy == flectar_mail_core::managed_settings::Policy::Unavailable,
+            );
             updates.set_enabled(view.enabled);
             updates.set_checking(view.checking);
             updates.set_failed(view.failed);

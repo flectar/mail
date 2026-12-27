@@ -7,7 +7,9 @@ permissions:
 jobs:
   registry:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 105
+    env:
+      FLECTAR_UPDATE_CHECKS: github
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -62,3 +64,44 @@ jobs:
               if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
             }
           }
+
+      - name: Build the desktop app and package the CPU-only executable with the Store manifest
+        shell: pwsh
+        run: |
+          cargo build --locked -p flectar-mail --bin flectar-mail --no-default-features --features remote-content
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+          New-Item target/layout -ItemType Directory | Out-Null
+          Copy-Item target/debug/flectar-mail.exe target/layout/
+          python scripts/build-msix.py pack --arch x64 --version 1.100.1234.0 target/layout target/policy.msix
+          if ($LASTEXITCODE -ne 0) { throw 'Package failed' }
+      - name: Verify the registry under the installed package identity in Windows PowerShell
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $user = 'HKCU:\Software\Policies\Flectar\Mail'
+          $machine = 'HKLM:\Software\Policies\Flectar\Mail'
+          if ((Test-Path $user) -or (Test-Path $machine)) { throw 'Expected an empty runner' }
+          try {
+            New-Item $user -Force | Out-Null
+            New-Item $machine -Force | Out-Null
+            New-ItemProperty $user -Name CheckForUpdates -PropertyType DWord -Value 1 | Out-Null
+            New-ItemProperty $user -Name CheckForUpdate -PropertyType String -Value private | Out-Null
+            New-ItemProperty $user -Name 'private@invalid' -PropertyType String -Value private | Out-Null
+            New-ItemProperty $user -Name ('private' * 12) -PropertyType DWord -Value 0 | Out-Null
+            New-ItemProperty $machine -Name CheckForUpdates -PropertyType DWord -Value 0 | Out-Null
+            $env:EXPECTED_FORCED = 'false'
+            $env:EXPECTED_SCOPE = 'machine'
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-msix.ps1 -Package target/policy.msix
+            if ($LASTEXITCODE -ne 0) { throw "MSIX test failed for $env:EXPECTED_SCOPE policy" }
+            Remove-ItemProperty $machine -Name CheckForUpdates
+            $env:EXPECTED_FORCED = 'true'
+            $env:EXPECTED_SCOPE = 'user'
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-msix.ps1 -Package target/policy.msix
+            if ($LASTEXITCODE -ne 0) { throw "MSIX test failed for $env:EXPECTED_SCOPE policy" }
+          } finally {
+            foreach ($path in $user,$machine) {
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+            }
+          }
+      - name: Exercise automatic and manual update requests and recovery
+        run: cargo test --locked -p flectar-mail --no-default-features --features remote-content --lib updates::tests

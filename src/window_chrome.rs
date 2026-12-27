@@ -402,6 +402,7 @@ fn register_desktop_events(app: &AppWindow) {
                     FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
                 }
                 if *focused {
+                    crate::updates::refresh_policy();
                     crate::default_email_app::window_focused(&app);
                     crate::notifications::ui::refresh_availability();
                 }

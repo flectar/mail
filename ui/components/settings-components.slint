@@ -125,6 +125,11 @@ export component SettingsSwitchRow inherits Rectangle {
     // when another account's settings load.
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
+    // Keep the reason readable even though the switch itself is disabled.
+    in property <bool> managed: false;
+    in property <bool> policy-error: false;
+    private property <string> reason: root.policy-error ? @tr("Your organization's settings couldn't be read.")
+        : root.managed ? @tr("Managed by your organization") : "";
     in property <color> title-color;
     in property <color> description-color;
     // Lowers the switch, as onto the title's line where select rows put
@@ -159,8 +164,8 @@ export component SettingsSwitchRow inherits Rectangle {
             }
             description-text := Text {
                 height: max(root.compact ? root.compact-description-height : 17px, self.preferred-height);
-                text: root.description;
-                color: root.description-color;
+                text: root.reason != "" ? root.reason : root.description;
+                color: root.reason != "" ? AppTheme.secondary : root.description-color;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
@@ -173,8 +178,8 @@ export component SettingsSwitchRow inherits Rectangle {
             alignment: start;
             SettingsSwitch {
                 checked <=> root.checked;
-                enabled: root.enabled;
-                control-label: root.title;
+                enabled: root.enabled && !root.managed && !root.policy-error;
+                control-label: root.reason != "" ? root.title + ". " + root.reason : root.title;
                 toggled => { root.toggled(self.checked); }
             }
         }

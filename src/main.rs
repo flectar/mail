@@ -2621,6 +2621,16 @@ fn about_names_the_commit_of_the_build() {
 }
 
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if let Some(family) = crate::platform::windows_install::package_family_name() {
+        let data = flectar_mail_core::config::Paths::default_dirs()?.data_dir;
+        std::fs::create_dir_all(&data)?;
+        let offered = crate::updates::offered();
+        let decision = flectar_mail_core::managed_settings::check_for_updates();
+        let details = flectar_mail_core::managed_settings::diagnostics(offered);
+        std::fs::write(data.join("trial.txt"),
+            format!("family={family} offered={offered} decision={decision:?}{details}"))?;
+    }
     #[cfg(desktop)]
     app_log::install();
     let startup_metrics = StartupMetrics::from_environment();
@@ -6764,6 +6774,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             crate::memory::release_free_heap();
         });
         if view == "settings" {
+            crate::updates::refresh_policy();
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
                 let (calendar, contacts, jmap_contacts) = tokio::join!(
