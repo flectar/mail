@@ -894,6 +894,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     package = root / f"target/deb/flectar-mail_0.1.0~alpha.1_{debian}.deb"
                     self.assertTrue(package.is_file())
+                    self.assertIn(b"data.tar.xz", package.read_bytes())
                     for field, expected in (("Version", "0.1.0~alpha.1"), ("Architecture", debian)):
                         value = subprocess.check_output(["dpkg-deb", "--field", str(package), field], text=True)
                         self.assertEqual(value.strip(), expected)
