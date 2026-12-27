@@ -2547,6 +2547,16 @@ fn opaque_pixels(
     rgb
 }
 
+/// The text `html` shows in the reader, for a message whose reader shows
+/// something else. Nothing is loaded for it.
+pub(crate) fn text_shown(html: &str) -> Option<String> {
+    GpuEmailRenderer::default()
+        .prepare_email_html(html, false)
+        .inspect_err(|error| tracing::warn!(%error, "a message's own text could not be read"))
+        .ok()
+        .map(|email| email.plain_text.clone())
+}
+
 /// Parse sanitized email HTML into a retained Blitz DOM. The DOM is painted
 /// later by `GpuEmailRenderer` after Slint exposes its WGPU device and queue.
 #[cfg(test)]
