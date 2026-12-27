@@ -226,6 +226,13 @@ pub fn sent_as(
     Ok(out.then_some(gone))
 }
 
+/// The server takes no second Email with the draft's Message-ID, and its message
+/// [`went_out`]. The draft gets another one, so that it is on the server at all,
+/// unless a send of it waits. Returns whether it did.
+pub fn part_from_sent(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(went_out(conn, draft_id)? && super::messages::set_apart_unless_sending(conn, draft_id)?)
+}
+
 /// What scheduling a draft whose message [`went_out`] ends with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Parted {

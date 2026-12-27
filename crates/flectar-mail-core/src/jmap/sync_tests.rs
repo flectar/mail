@@ -195,6 +195,8 @@ struct MockJmap {
     /// The server takes no second Email with a Message-ID (RFC 8621 section
     /// 4.8). It takes the last by its id for the one that is there.
     one_per_message: bool,
+    /// The uploads with a Message-ID that none of its Emails had at the start.
+    own_ids: std::sync::Mutex<HashSet<String>>,
     /// It doesn't say which one is there, though it must.
     hides_existing: bool,
     /// Its search doesn't know the Emails that it took since the start.
@@ -349,6 +351,7 @@ impl Default for MockJmap {
             imported: None,
             lose_import: Arc::default(),
             one_per_message: false,
+            own_ids: std::sync::Mutex::default(),
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
@@ -652,6 +655,10 @@ impl MockJmap {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
                 let uploads = calls.iter().filter(|(name, _)| name == "upload").count();
+                if !String::from_utf8_lossy(&body).contains("<plans@mail.example>") {
+                    let own = format!("uploaded-{uploads}");
+                    self.own_ids.lock().unwrap().insert(own);
+                }
                 json!({
                     "accountId": account, "type": "message/rfc822",
                     "blobId": format!("uploaded-{uploads}"), "size": body.len()
@@ -958,6 +965,7 @@ impl MockJmap {
                     if let Some(imported) = &self.imported {
                         let mut places = self.places.lock().unwrap();
                         if self.one_per_message
+                            && !self.own_ids.lock().unwrap().contains(blob)
                             && let Some((id, _)) = places
                                 .iter()
                                 .filter(|(_, place)| !place.is_null())

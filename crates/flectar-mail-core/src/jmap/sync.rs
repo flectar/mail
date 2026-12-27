@@ -5360,7 +5360,7 @@ async fn save_draft_action(
     let replaces = existing_remote
         .as_deref()
         .filter(|_| matches!(standing, Standing::Draft | Standing::Scheduled));
-    let Some(new) = drafts::add_version(
+    let added = drafts::add_version(
         ctx,
         config.id,
         c,
@@ -5376,9 +5376,11 @@ async fn save_draft_action(
         },
         replaces,
     )
-    .await?
-    else {
-        return Ok(());
+    .await?;
+    let new = match added {
+        drafts::Added::Version(new) => new,
+        drafts::Added::Cancelled => return Ok(()),
+        drafts::Added::Apart => return Box::pin(save_draft_action(ctx, config, c, action)).await,
     };
     let remote = new.id.clone();
     if !action_is_inflight(ctx, action.id).await? {
