@@ -117,10 +117,13 @@ although `start` is documented to depend on the direction of the text. The left
 arrow key goes to the letter before in every text, which is on the right in
 Arabic ([Slint #7841](https://github.com/slint-ui/slint/issues/7841)).
 
+A text with `letter-spacing` has that space between the letters of an Arabic
+word as well. They join, so it tears them apart.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-seven patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -459,6 +462,12 @@ Android. The keys that delete go on by the order of the letters. In a wrapped
 line with both directions the cursor also shows on the line it is in, where the
 text library took the one above or below.
 
+`0064-joined-letters-stay-together.patch` leaves letters that join out of a text's
+`letter-spacing`, as
+[CSS Text](https://drafts.csswg.org/css-text-4/#cursive-tracking) asks. The space
+between two such words still gets its share. The text library of Slint 1.20 does
+this itself ([parley #1001](https://github.com/linebender/parley/pull/1001)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -474,26 +483,26 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
-read-only text, shows an image the application draws at the size it takes, lets
-the application choose its own motion preference, stops blinking the text cursor
-after a while, doesn't repaint an input of which nothing shows, gives a list's
-rows the swipes across them and a list the quick drags over its scroll bar,
-keeps a touch when the mouse pointer leaves, lets the application ask for the
-keyboard, clicks nothing with two fingers, gives the hover to what is under the
-mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
-and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
+eighteenth, the twenty-second and the thirty-eighth patch. The thirteenth and the
+fourteenth only save memory and time, and don't have to outlive the others. When
+a Slint release keeps flings with reduced motion, scrolls a `Flickable` for a
+drag near its edge, reports a reliable layer texture limit, places the Android
+text menu of read-only text, shows an image the application draws at the size it
+takes, lets the application choose its own motion preference, stops blinking the
+text cursor after a while, doesn't repaint an input of which nothing shows, gives
+a list's rows the swipes across them and a list the quick drags over its scroll
+bar, keeps a touch when the mouse pointer leaves, lets the application ask for
+the keyboard, clicks nothing with two fingers, gives the hover to what is under
+the mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
+line of a tall text input in view, tells the backend when an input is pressed and
+which part of it shows, lets a list on iOS give at its top, taps nothing with a
+finger that stops a list, takes a swipe by the finger's own times, asks the
+application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break, asks the
 font for emoji first for an emoji, shows an interface from right to left, keeps
 the values of a translated text apart from its words, puts the paragraphs of a
 long text on their own side and moves the cursor to the side of its arrow key in
 text from right to left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update
+the three lockfiles and `packaging/flatpak/cargo-sources.json`.
