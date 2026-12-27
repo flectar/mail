@@ -1241,6 +1241,16 @@ fn decode_base64_transfer(input: &[u8]) -> Option<Vec<u8>> {
         .ok()
 }
 
+/// Whether `input` has only what Base64 is written with. HTML has something
+/// else in its first letter.
+fn may_be_base64(input: &[u8]) -> bool {
+    input.iter().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'+' | b'/' | b'=')
+            || byte.is_ascii_whitespace()
+    })
+}
+
 fn decoded_looks_like_html(decoded: &[u8]) -> bool {
     let decoded = decoded.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(decoded);
     let start = decoded
@@ -1429,7 +1439,9 @@ impl TextSection<'_> {
             } else {
                 // Legacy callers may not yet pass BODYSTRUCTURE metadata. Infer only
                 // strong structured signatures; never guess for arbitrary plain text.
-                decode_base64_transfer(self.encoded_body)
+                (self.kind != TextSectionKind::Plain && may_be_base64(self.encoded_body))
+                    .then(|| decode_base64_transfer(self.encoded_body))
+                    .flatten()
                     .filter(|decoded| decoded_matches_kind(self.kind, decoded))
             };
         let fixed_header = || {
@@ -1479,7 +1491,7 @@ impl TextSection<'_> {
         })
         .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
         Ok(SectionText {
-            encoding: text_encoding::section_encoding(&raw, &read.value, reading, self.country),
+            encoding: read.section.map(|section| section.of(&read.value)),
             content: read.value,
             repair_differs: read.repair_differs,
         })
@@ -1490,8 +1502,7 @@ impl TextSection<'_> {
 /// complete RFC 5322 message.
 pub fn decode_attachment_section(mime_header: &[u8], encoded_body: &[u8]) -> Result<Vec<u8>> {
     let raw = section_entity(mime_header, encoded_body);
-    let part = ReadPart::Section { country: None };
-    text_encoding::parsed(&raw, Reading::AsNamed, part, |msg| {
+    text_encoding::parsed(&raw, Reading::AsNamed, ReadPart::Whole, |msg| {
         msg.root_part().contents().to_vec()
     })
     .map(|read| read.value)
