@@ -828,7 +828,7 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
         crate::look::apple::settings::copy(window);
     }
     #[cfg(target_os = "windows")]
-    crate::window_chrome::follow_theme(window.window());
+    crate::window_chrome::follow_app(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());

@@ -47,6 +47,18 @@ pub(crate) fn from_the_left(window: &slint::Window, x: f32, width: f32) -> f32 {
     }
 }
 
+/// The same direction for a part of AppKit's, which goes the way of the Mac's
+/// language otherwise.
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit() -> objc2_app_kit::NSUserInterfaceLayoutDirection {
+    use objc2_app_kit::NSUserInterfaceLayoutDirection as Direction;
+    if i_slint_core::mirroring::is_right_to_left() {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    }
+}
+
 /// The parts of a line, such as a file's sender and subject, with `separator`
 /// between them. It leaves out empty ones.
 pub(crate) fn join(parts: &[&str], separator: &str) -> SharedString {

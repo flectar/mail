@@ -60,6 +60,8 @@ where
 /// system's there.
 pub(crate) fn turn(app: &crate::AppWindow) {
     show(app);
+    #[cfg(appkit_look)]
+    sidebar::turn();
 }
 
 /// Draw with what the user chose in the system's settings, and give a Mac's
