@@ -427,6 +427,8 @@ async fn a_message_is_translated_once_and_then_kept() {
         .await
         .unwrap();
     assert_eq!(again.html.as_deref(), Some(out.as_str()));
+    assert_eq!(again.service, translation.service);
+    assert_eq!(again.service, MODEL);
     assert_eq!(requests.lock().unwrap().len(), asked);
 
     // It goes with its message.
