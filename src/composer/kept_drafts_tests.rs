@@ -462,6 +462,54 @@ fn the_notice_of_a_message_that_may_be_out_ends_with_its_draft_open() {
     );
 }
 
+/// The notice of refused recipients opens the message again for them alone, each
+/// in their own field, and ends with that. The rest of the message comes along.
+#[test]
+fn a_message_is_edited_as_new_for_those_the_server_refused() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    a_sent_message(&setup, &core);
+    // No list shows it.
+    setup.composers.state.borrow_mut().messages.clear();
+    let store = core.file_core();
+    let write = |sql: &'static str| {
+        let written = store.db.write(move |conn| Ok(conn.execute_batch(sql)?));
+        setup._runtime.block_on(written).unwrap();
+    };
+    write(
+        "UPDATE messages SET
+             to_json = '[{\"name\":\"Ana\",\"email\":\"ana@example.test\"},
+                         {\"email\":\"ben@example.test\"}]',
+             cc_json = '[{\"email\":\"cem@example.test\"}]',
+             bcc_json = '[{\"email\":\"eva@example.test\"},{\"email\":\"fay@example.test\"}]';
+         INSERT INTO refused_recipients (message_id, recipient, reason)
+         VALUES (50, 'ana@example.test', '550 a'), (50, 'eva@example.test', '550 a');",
+    );
+    let notice = setup.app.global::<Notice>();
+    crate::undo::recipients_refused(&setup.app);
+    assert_eq!(notice.get_action(), "edit-as-new");
+    notice.invoke_act();
+    assert!(!notice.get_shown());
+    let ui = setup.app.global::<ComposerUi>();
+    assert_eq!(ui.get_to(), "Ana <ana@example.test>");
+    assert_eq!(
+        (ui.get_cc(), ui.get_bcc()),
+        ("".into(), "eva@example.test".into())
+    );
+    assert_eq!(ui.get_subject(), "Plans");
+    let session = setup.composers.in_app().unwrap();
+    assert_eq!(session.document.borrow().text(), "Bring the plan");
+    let missing = session.missing_files();
+    assert_eq!(missing.len(), 1, "its file comes along");
+    crate::undo::recipients_refused(&setup.app);
+    assert!(!notice.get_shown(), "it was told");
+}
+
 #[test]
 fn a_forward_waits_for_files_that_could_not_be_fetched() {
     let (setup, core) = setup_with_core();
