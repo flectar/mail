@@ -2812,6 +2812,7 @@ pub(super) fn make_mailbox_rows(
                 status: AccountStatus::default(),
                 refused: Default::default(),
                 opens_shared_mailboxes: false,
+                favorite: false,
             }
         })
         .collect()

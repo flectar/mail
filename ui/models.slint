@@ -33,6 +33,10 @@ export global MailDragApi {
     // dropped or not.
     callback drag-started();
     callback drag-finished(bool);
+    // Mail, or a folder of the sidebar, is being dragged. Escape gives the
+    // drag up.
+    in-out property <bool> dragging;
+    callback cancel-drag();
     pure callback can-drop-on-mailbox(data-transfer, string, int, int) -> bool;
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
@@ -128,6 +132,8 @@ export struct MailboxRow {
     // Account rows only: a work or school Outlook account or a JMAP account,
     // whose menu adds shared mailboxes.
     opens_shared_mailboxes: bool,
+    // The folder is one of the favorites.
+    favorite: bool,
 }
 
 // How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
@@ -186,6 +192,7 @@ export enum SidebarRowKind {
     categories-section, important, other, category, snoozed, scheduled,
     global-labels-section, global-label,
     saved-searches-section, saved-search,
+    favorites-section, favorite, favorite-label,
     accounts-heading, account, folder, account-labels-section, account-label,
     // Shows a Gmail account's labels that its label list hides, or hides
     // them again.
