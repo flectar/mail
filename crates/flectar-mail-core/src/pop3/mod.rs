@@ -441,6 +441,10 @@ impl Session {
     /// Message numbers and unique ids of every message (RFC 1939 UIDL).
     pub async fn unique_ids(&mut self) -> Result<Vec<(u32, String)>> {
         self.send_line("UIDL").await?;
+        self.read_unique_ids().await
+    }
+
+    async fn read_unique_ids(&mut self) -> Result<Vec<(u32, String)>> {
         self.expect_ok("UIDL").await?;
         let lines = self.read_lines(MAX_LISTING).await?;
         lines
@@ -464,12 +468,28 @@ impl Session {
     /// Message numbers and sizes in octets of every message.
     pub async fn sizes(&mut self) -> Result<Vec<(u32, u64)>> {
         self.send_line("LIST").await?;
+        self.read_sizes().await
+    }
+
+    async fn read_sizes(&mut self) -> Result<Vec<(u32, u64)>> {
         self.expect_ok("LIST").await?;
         let lines = self.read_lines(MAX_LISTING).await?;
         lines
             .iter()
             .map(|line| response::parse_size(line))
             .collect()
+    }
+
+    /// [`Self::unique_ids`] and [`Self::sizes`], asked for together when the
+    /// server allows it. An error may leave a response unread, so the session
+    /// is of no use after one.
+    pub async fn listing(&mut self) -> Result<(Vec<(u32, String)>, Vec<(u32, u64)>)> {
+        if !self.capabilities.pipelining {
+            return Ok((self.unique_ids().await?, self.sizes().await?));
+        }
+        self.send_line("UIDL").await?;
+        self.send_line("LIST").await?;
+        Ok((self.read_unique_ids().await?, self.read_sizes().await?))
     }
 
     /// The header section of each message, with requests pipelined when the
