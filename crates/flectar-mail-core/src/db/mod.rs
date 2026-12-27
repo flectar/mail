@@ -1213,7 +1213,7 @@ impl Db {
             .map_err(|_| CoreError::Other("db call dropped".into()))?
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, desktop))]
     pub(crate) fn jobs(&self) -> usize {
         self.jobs.load(std::sync::atomic::Ordering::Relaxed)
     }
