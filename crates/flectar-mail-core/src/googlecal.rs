@@ -548,6 +548,8 @@ fn has_color(status: u16, body: &str, color: &str) -> Result<bool> {
             response_excerpt(body)
         )));
     }
+    // A 404 too, unlike a CalDAV server's: the next list drops a calendar that
+    // is gone at Google, and its color with it.
     if !(200..300).contains(&status) {
         tracing::warn!(status, "Google Calendar refused the color of a calendar");
         return Ok(false);
