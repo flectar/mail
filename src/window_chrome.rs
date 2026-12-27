@@ -90,6 +90,17 @@ thread_local! {
     static FOCUS_LOST: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
+/// The system gave the main window the focus, or took it.
+#[cfg(desktop)]
+fn focus_changed(app: &AppWindow, focused: bool) {
+    let chrome = app.global::<WindowChrome>();
+    // X11 and macOS also call a new window inactive that never had it.
+    if !focused && chrome.get_active() {
+        FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
+    }
+    chrome.set_active(focused);
+}
+
 /// Whether the main window has the focus, or had it a moment ago.
 pub(crate) fn recently_focused(app: &AppWindow) -> bool {
     focus_is_recent(
@@ -292,6 +303,8 @@ pub(crate) fn undo_key(
 #[cfg(desktop)]
 fn register_desktop_events(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
+    // Wayland and Windows say nothing of a window that never gets the focus.
+    chrome.set_active(false);
     let weak = app.as_weak();
     chrome.on_title_bar_gesture(move |gesture, x, y| {
         let Some(app) = weak.upgrade() else {
@@ -402,19 +415,15 @@ fn register_desktop_events(app: &AppWindow) {
                 crate::look::windows::settings::pointer_moved(&app);
             }
             winit::event::WindowEvent::Focused(focused) => {
-                let chrome = app.global::<WindowChrome>();
-                chrome.set_active(*focused);
+                focus_changed(&app, *focused);
                 #[cfg(appkit_look)]
                 crate::look::apple::settings::set_in_front(&app, *focused);
-                if !*focused {
-                    FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
-                }
                 if *focused {
                     crate::default_email_app::window_focused(&app);
                     crate::notifications::ui::refresh_availability();
                 }
                 #[cfg(linux_desktop)]
-                if *focused && chrome.get_integrated() {
+                if *focused && app.global::<WindowChrome>().get_integrated() {
                     linux::refresh(&app);
                 }
                 report_minimized(&app);
@@ -669,6 +678,11 @@ pub(crate) fn before_show(app: &AppWindow) {
     windows::rearm();
     #[cfg(appkit_look)]
     crate::look::apple::sidebar::before_show(app);
+    // The new window doesn't have the focus the one before was closed with.
+    #[cfg(desktop)]
+    if !app.window().has_winit_window() {
+        app.global::<WindowChrome>().set_active(false);
+    }
     let _ = app;
 }
 
@@ -714,5 +728,47 @@ mod focus_tests {
             now
         ));
         assert!(!focus_is_recent(false, Some(now - RECENT_FOCUS), now));
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod active_tests {
+    use super::*;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use std::rc::Rc;
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// New mail is told of, and the tray icon brings the window to the front,
+    /// unless the user is looking at the window.
+    #[test]
+    fn a_window_without_the_focus_yet_is_not_the_active_one() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let active = || app.global::<WindowChrome>().get_active();
+
+        register_desktop_events(&app);
+        assert!(!active());
+        focus_changed(&app, false);
+        assert!(!recently_focused(&app), "it never had the focus");
+        focus_changed(&app, true);
+        assert!(active());
+
+        // Closed with the focus, and shown again without it.
+        before_show(&app);
+        assert!(!active() && !recently_focused(&app));
+        focus_changed(&app, true);
+        focus_changed(&app, false);
+        assert!(!active() && recently_focused(&app));
     }
 }
