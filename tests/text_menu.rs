@@ -14,6 +14,7 @@ use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
     rc::Rc,
+    time::Duration,
 };
 
 #[path = "../src/popup_place.rs"]
@@ -122,6 +123,33 @@ looks!(
 
 use flectar::{RecipientChip, RecipientChips};
 
+/// The text of an event below another field.
+mod event {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[library_path(look) = "ui/looks/flectar"]
+        import { CalendarDescription, CalendarDescriptionEditor } from "../ui/components/calendar-description.slint";
+        import { LineEdit } from "../ui/components/controls.slint";
+        import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+        export { CalendarDescription, PopupMenuSpace }
+
+        export component Event inherits Window {
+            preferred-width: 520px;
+            preferred-height: 700px;
+
+            LineEdit {
+                y: 0px;
+                height: 40px;
+            }
+
+            CalendarDescriptionEditor {
+                y: 60px;
+                width: 520px;
+            }
+        }
+    }
+}
+
 struct Headless(Rc<MinimalSoftwareWindow>, Rc<RefCell<String>>);
 
 impl Platform for Headless {
@@ -168,6 +196,12 @@ fn click(ui: &impl ComponentHandle, button: PointerEventButton, x: f32, y: f32) 
     send(ui, WindowEvent::PointerMoved { position });
     send(ui, WindowEvent::PointerPressed { position, button });
     send(ui, WindowEvent::PointerReleased { position, button });
+}
+
+/// Lets what glides come to rest.
+fn rest() {
+    std::thread::sleep(Duration::from_millis(300));
+    slint::platform::update_timers_and_animations();
 }
 
 /// Right-clicks the field at a height in the window.
@@ -318,6 +352,50 @@ fn the_menu_cuts_copies_and_pastes() {
     }
     assert_eq!(ui.get_note(), "one\ntwo");
     assert_eq!(ui.get_guests(), "ada@example.com");
+}
+
+/// The text of an event shows what is selected in it while the cursor is elsewhere too. A
+/// right click has a menu for that, and leaves the text where it is scrolled to.
+#[test]
+fn the_menu_is_for_what_an_event_shows_as_selected() {
+    let clipboard = platform();
+    let ui = event::Event::new().unwrap();
+    let space = ui.global::<event::PopupMenuSpace>();
+    space.set_window_width(520.0);
+    space.set_window_height(700.0);
+    ui.show().unwrap();
+    ui.window().set_size(PhysicalSize::new(520, 700));
+    let text = ui.global::<event::CalendarDescription>();
+    text.set_text("A line of an event\n".repeat(40).into());
+    text.set_content_height(800.0);
+    text.set_anchor(0);
+    text.set_cursor("A line".len() as i32);
+    slint::platform::update_timers_and_animations();
+
+    click(&ui, PointerEventButton::Left, 200.0, 200.0);
+    send(
+        &ui,
+        WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(200.0, 200.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        },
+    );
+    rest();
+    let there = text.get_scroll_y();
+    assert!(there > 100.0, "it scrolled to {there}");
+
+    for (choice, copied) in [("Copy", "A line"), ("Paste", "Each")] {
+        click(&ui, PointerEventButton::Left, 200.0, 20.0);
+        right_click(&ui, 200.0);
+        rest();
+        assert_eq!(text.get_scroll_y(), there);
+        assert_eq!(offers(&ui)[..2], menu(&[("Cut", true), ("Copy", true)]));
+        choose(&ui, choice);
+        assert_eq!(*clipboard.borrow(), copied);
+        *clipboard.borrow_mut() = "Each".into();
+    }
+    assert!(text.get_text().starts_with("Each of an event\n"));
 }
 
 #[test]
