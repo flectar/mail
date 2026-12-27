@@ -5385,6 +5385,9 @@ struct Shelved {
     sent: u32,
 }
 
+/// What the test does while the server waits with an answer.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 /// The folders of a server that other programs change between checks, each
 /// with its UIDVALIDITY, its UIDNEXT and its mail.
 #[derive(Default)]
@@ -5398,7 +5401,7 @@ struct Shelves {
     /// Turn down opening this folder.
     refused: Option<&'static str>,
     /// What happens before the answer to a command that holds this.
-    meanwhile: Option<(&'static str, Box<dyn FnOnce() + Send>)>,
+    meanwhile: Option<(&'static str, Meanwhile)>,
     commands: Vec<String>,
 }
 
