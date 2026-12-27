@@ -35,6 +35,8 @@ mod plain_text;
 mod reader_reply;
 #[cfg(all(test, desktop))]
 mod reader_reply_tests;
+#[cfg(all(test, desktop))]
+mod send_question_tests;
 mod signature_search;
 mod suggestions;
 mod text_field;
@@ -96,6 +98,15 @@ struct EditedQuote {
 }
 
 type WaitingChange = Box<dyn FnOnce(&Rc<ComposeSession>)>;
+
+/// What sending asks before the message goes, and what it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SendQuestion {
+    /// "subject" or "attachment", as [`ComposeSession::send_check`] says.
+    check: &'static str,
+    /// The time picked for the message, or `None` to send it now.
+    send_at: Option<i64>,
+}
 
 /// One message being written.
 pub(super) struct ComposeSession {
@@ -222,9 +233,8 @@ pub(super) struct ComposeSession {
     plain_as_original: Cell<bool>,
     /// Closed, and waiting for the event loop to let its window go.
     disposed: Cell<bool>,
-    /// When the message goes out, once Schedule send picked a time; taken
-    /// by the save that schedules it.
-    send_at: Cell<Option<i64>>,
+    /// What sending asks, while its question is open.
+    send_question: Cell<Option<SendQuestion>>,
     /// When the message reminds the user unless someone replies.
     remind_at: Cell<Option<i64>>,
     /// What to do with a reply from the reader once the account's settings
@@ -1287,7 +1297,7 @@ impl Composers {
             format_pending: Cell::new(Some(false)),
             plain_as_original: Cell::new(false),
             disposed: Cell::new(false),
-            send_at: Cell::new(None),
+            send_question: Cell::new(None),
             remind_at: Cell::new(None),
             reply_step: Cell::new(None),
             under: RefCell::default(),
@@ -2901,6 +2911,11 @@ impl ComposeSession {
     /// Ask when the message goes out, or when it reminds the user, in the
     /// window that shows it.
     fn ask_time(self: &Rc<Self>, what: TimeFor) {
+        self.ask_time_saying(what, "");
+    }
+
+    /// As [`Self::ask_time`], with what was wrong with the time picked before.
+    fn ask_time_saying(self: &Rc<Self>, what: TimeFor, error: &str) {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
@@ -2916,13 +2931,17 @@ impl ComposeSession {
         match &host {
             HostRef::Main(main) => {
                 if let Some(picker) = when_picker::main_picker() {
-                    when_picker::ask(&main.global::<WhenUi>(), &picker, asking, droppable);
+                    let ui = main.global::<WhenUi>();
+                    when_picker::ask(&ui, &picker, asking, droppable);
+                    ui.set_error(error.into());
                 }
             }
             #[cfg(desktop)]
             HostRef::Window(window) => {
                 if let Some(picker) = self.window_picker.borrow().as_ref() {
-                    when_picker::ask(&window.global::<WhenUi>(), picker, asking, droppable);
+                    let ui = window.global::<WhenUi>();
+                    when_picker::ask(&ui, picker, asking, droppable);
+                    ui.set_error(error.into());
                 }
             }
         }
@@ -2961,17 +2980,7 @@ impl ComposeSession {
                     );
                     return;
                 }
-                self.send_at.set(Some(at.timestamp_millis()));
-                self.save(
-                    ui.get_account_id(),
-                    &ui.get_to(),
-                    &ui.get_cc(),
-                    &ui.get_bcc(),
-                    &ui.get_subject(),
-                    &ui.get_body(),
-                    true,
-                );
-                self.send_at.set(None);
+                self.send_shown(&ui, Some(at.timestamp_millis()));
             }
             (TimeFor::Send, None) => {}
         }
@@ -4591,29 +4600,43 @@ impl ComposeSession {
             .map(|keyword| ("attachment", keyword))
     }
 
+    /// Sends the message as `ui` shows it, now or at `send_at`.
+    fn send_shown(self: &Rc<Self>, ui: &ComposerUi<'_>, send_at: Option<i64>) {
+        self.save_or_send(
+            ui.get_account_id(),
+            &ui.get_to(),
+            &ui.get_cc(),
+            &ui.get_bcc(),
+            &ui.get_subject(),
+            &ui.get_body(),
+            true,
+            send_at,
+        );
+    }
+
     /// Sends on, attaches files, or goes back to the message, as the user
     /// answered what sending asked.
     fn answer_send_check(self: &Rc<Self>, answer: &str) {
         let Some(host) = self.host() else {
             return;
         };
-        let ui = host.ui();
+        let Some(question) = self.send_question.take() else {
+            return;
+        };
         match answer {
             "send" => {
-                if ui.get_send_check() == "subject" {
+                if question.check == "subject" {
                     self.subject_confirmed.set(true);
                 } else {
                     self.attachment_confirmed.set(true);
                 }
-                self.save(
-                    ui.get_account_id(),
-                    &ui.get_to(),
-                    &ui.get_cc(),
-                    &ui.get_bcc(),
-                    &ui.get_subject(),
-                    &ui.get_body(),
-                    true,
-                );
+                // The clock may have passed the time while the question was open.
+                let now = chrono::Local::now().timestamp_millis();
+                if question.send_at.is_some_and(|at| at <= now) {
+                    self.ask_time_saying(TimeFor::Send, "past");
+                    return;
+                }
+                self.send_shown(&host.ui(), question.send_at);
             }
             "attach" => {
                 self.reset_send_checks();
@@ -4626,6 +4649,7 @@ impl ComposeSession {
     fn reset_send_checks(&self) {
         self.subject_confirmed.set(false);
         self.attachment_confirmed.set(false);
+        self.send_question.set(None);
     }
 
     fn pick_attachments(self: &Rc<Self>) {
@@ -5197,8 +5221,22 @@ impl ComposeSession {
         body: &str,
         send: bool,
     ) {
-        // Set by Schedule send just before, for this save alone.
-        let send_at = self.send_at.take().filter(|_| send);
+        self.save_or_send(account_id, to, cc, bcc, subject, body, send, None);
+    }
+
+    /// Saves the message, or with `send` sends it: now, or at `send_at`.
+    #[allow(clippy::too_many_arguments)]
+    fn save_or_send(
+        self: &Rc<Self>,
+        account_id: i32,
+        to: &str,
+        cc: &str,
+        bcc: &str,
+        subject: &str,
+        body: &str,
+        send: bool,
+        send_at: Option<i64>,
+    ) {
         // A picture that waited for a word goes along.
         let waited = !self.waiting_changes.borrow().is_empty();
         self.make_waiting_changes();
@@ -5276,6 +5314,7 @@ impl ComposeSession {
             ui.set_send_check(check.into());
             ui.set_send_check_keyword(keyword.into());
             ui.set_send_check_open(true);
+            self.send_question.set(Some(SendQuestion { check, send_at }));
             return;
         }
         let Some(core) = composers.core() else {
@@ -8287,7 +8326,7 @@ mod tests {
         );
         assert!(popped.ui().get_notice_is_error());
         assert!(popped.ui().get_open(), "the message stays to choose again");
-        assert!(first.send_at.get().is_none());
+        assert!(first.send_question.get().is_none());
     }
 
     #[test]
@@ -9160,7 +9199,7 @@ mod tests {
     }
 
     /// The main window on screen, as the app shows it.
-    fn on_screen(app: &AppWindow) {
+    pub(super) fn on_screen(app: &AppWindow) {
         crate::window_controller::follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
         app.global::<crate::MotionSettings>().set_enabled(false);
         app.set_startup_ready(true);
