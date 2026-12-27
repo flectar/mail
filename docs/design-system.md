@@ -129,7 +129,9 @@ button of an open menu closes it. The profile switcher is one
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
-so each one has at least one of the two.
+so each one has at least one of the two. Longer text scrolls with the caret,
+sideways in a text field (`line-input.slint`), which shows the start of its
+text while another part of the window has the keyboard.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field

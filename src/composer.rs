@@ -2877,10 +2877,11 @@ impl ComposeSession {
                 }
                 _ => {}
             }
-            #[cfg(appkit_look)]
             if let WindowEvent::Focused(focused) = event
                 && let Some(window) = help.upgrade()
             {
+                window.global::<crate::WindowChrome>().set_active(*focused);
+                #[cfg(appkit_look)]
                 crate::look::apple::settings::set_in_front(&window, *focused);
             }
             #[cfg(system_material)]
