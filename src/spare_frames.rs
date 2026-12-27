@@ -6,7 +6,8 @@
 //! see: 4 MB for a small window and 32 MB for one of 4K. The idle step of
 //! [`crate::memory`] returns its pages, and the next frame starts with a copy
 //! of what is shown. On macOS there are up to two such pictures, of 17 MB
-//! each for a small window on a Retina screen.
+//! each for a small window on a Retina screen. On X11 and Windows a frame is
+//! drawn into one picture and shown from another, and the first is returned.
 
 use slint::winit_030::WinitWindowAccessor;
 use std::{

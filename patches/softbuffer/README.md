@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus three patches, which are ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus four patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -41,6 +41,13 @@ empties, which nobody does.
 can't see used: `wayland-backend` and `wayland-sys`, which only the features
 name, and six for tests and examples that the published archive leaves out.
 
+`0043-x11-no-buffer-at-rest.patch` has `Surface::release_spare_memory` give back
+the whole buffer on X11, once the X server says that it has read the last frame.
+The server has a copy of its own, so nothing changes on screen. The next frame
+finds zeros in the buffer and presents only what it drew. Slint covers all it
+draws over first, so it never reads what was there. Without shared memory the
+buffer stays.
+
 The copy asks for pages 256 KB at a time (`MADV_POPULATE_WRITE`, Linux 5.14) and
 fills them right away, and from 10 MB on a second thread takes half of it.
 
@@ -66,7 +73,8 @@ the root, Android and OHOS workspaces patch the crate and that their lockfiles
 resolve it locally. The test copies and gives back pages and compares frames
 drawn into either buffer with whole ones. The other draws thousands of frames
 on an Xvfb of its own, resizes and drops surfaces, and checks that no memory is
-kept.
+kept and that a window shows the same when its buffer is given back between
+frames.
 
 Patch 0041 goes once a softbuffer release keeps the cookie from being dropped.
 When a release also draws into a released front buffer and can give back

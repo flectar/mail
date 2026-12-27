@@ -1,0 +1,79 @@
+diff --git a/crates/softbuffer/src/backends/x11.rs b/crates/softbuffer/src/backends/x11.rs
+index e1a74715c..05e7b598c 100644
+--- a/crates/softbuffer/src/backends/x11.rs
++++ b/crates/softbuffer/src/backends/x11.rs
+@@ -385,6 +385,24 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
+             ))
+         }
+     }
++
++    #[cfg(target_os = "linux")]
++    fn release_spare_memory(&mut self) -> bool {
++        // The X server may still read the last frame. What it showed stays with it.
++        if self.buffer.finish_wait(self.display.connection()).is_err() {
++            return false;
++        }
++        match &self.buffer {
++            Buffer::Shm(ShmBuffer {
++                seg: Some((seg, _)),
++                ..
++            }) => {
++                seg.release_pages();
++                true
++            }
++            _ => false,
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -743,6 +761,19 @@ impl ShmSegment {
+         })
+     }
+ 
++    /// Give all of its pages back to the system. Whoever has it mapped reads zeros from now on.
++    #[cfg(target_os = "linux")]
++    fn release_pages(&self) {
++        use rustix::fs::{fallocate, FallocateFlags};
++
++        let _ = fallocate(
++            &self.id,
++            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
++            0,
++            self.size as u64,
++        );
++    }
++
+     /// Get this shared memory segment as a reference.
+     ///
+     /// # Safety
+diff --git a/crates/softbuffer/src/lib.rs b/crates/softbuffer/src/lib.rs
+index 2d20a803f..45f683ba2 100644
+--- a/crates/softbuffer/src/lib.rs
++++ b/crates/softbuffer/src/lib.rs
+@@ -128,8 +128,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
+     }
+ 
+     /// Gives memory back to the system that only the next frames need. What the window shows
+-    /// stays, and the next frame still finds the last one in its buffer. Call it when no frame
+-    /// was drawn for a while.
++    /// stays. Call it when no frame was drawn for a while.
+     ///
+     /// Returns whether the next frame takes such memory again, which makes another call after it
+     /// worthwhile.
+@@ -137,7 +136,14 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
+     /// ## Platform Dependent Behavior
+     ///
+     /// On Wayland on Linux, this gives back the pages of the buffer that isn't shown, and those a
+-    /// larger window left. Elsewhere it does nothing.
++    /// larger window left. The next frame still finds the last one in its buffer.
++    ///
++    /// On X11 on Linux with shared memory, it gives back the whole buffer, as the X server has a
++    /// copy of its own. The buffer then holds zeros except where the next frames draw, though
++    /// [`Buffer::age`] stays 1, so a frame may still draw and present its damage alone, as long as
++    /// it doesn't read what was there.
++    ///
++    /// Elsewhere it does nothing.
+     pub fn release_spare_memory(&mut self) -> bool {
+         self.surface_impl.release_spare_memory()
+     }

@@ -385,6 +385,24 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             ))
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn release_spare_memory(&mut self) -> bool {
+        // The X server may still read the last frame. What it showed stays with it.
+        if self.buffer.finish_wait(self.display.connection()).is_err() {
+            return false;
+        }
+        match &self.buffer {
+            Buffer::Shm(ShmBuffer {
+                seg: Some((seg, _)),
+                ..
+            }) => {
+                seg.release_pages();
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -741,6 +759,19 @@ impl ShmSegment {
             size,
             buffer_size,
         })
+    }
+
+    /// Give all of its pages back to the system. Whoever has it mapped reads zeros from now on.
+    #[cfg(target_os = "linux")]
+    fn release_pages(&self) {
+        use rustix::fs::{fallocate, FallocateFlags};
+
+        let _ = fallocate(
+            &self.id,
+            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+            0,
+            self.size as u64,
+        );
     }
 
     /// Get this shared memory segment as a reference.
