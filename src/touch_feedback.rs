@@ -34,13 +34,29 @@ pub(crate) fn watch(app: &AppWindow) {
         move || feel(Touch::Begun)
     });
     feedback.on_armed(move |on| feel(Touch::Armed(on)));
-    let weak = app.as_weak();
+    tell_presses(app);
+    refresh(app);
+}
+
+/// Answer when `window` was pressed last, and how long ago that was.
+pub(crate) fn tell_presses<T>(window: &T)
+where
+    T: ComponentHandle + 'static,
+    for<'a> TouchFeedback<'a>: slint::Global<'a, T>,
+{
+    let feedback = window.global::<TouchFeedback>();
+    let weak = window.as_weak();
     feedback.on_since_press(move || {
-        weak.upgrade().map_or(0, |app| {
-            milliseconds(WindowInner::from_pub(app.window()).time_since_press())
+        weak.upgrade().map_or(0, |window| {
+            milliseconds(WindowInner::from_pub(window.window()).time_since_press())
         })
     });
-    refresh(app);
+    let weak = window.as_weak();
+    feedback.on_press_time(move || {
+        weak.upgrade()
+            .and_then(|window| WindowInner::from_pub(window.window()).time_of_press())
+            .map_or(0, |time| milliseconds(time.into()))
+    });
 }
 
 fn milliseconds(time: Duration) -> i64 {

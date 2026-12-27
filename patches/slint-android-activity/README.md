@@ -65,6 +65,10 @@ In a search the Return key of the keyboard was the same as in any other text
 input. A keyboard can send a sign to an input for numbers. Slint then refused
 the digits as well, as they came together.
 
+Slint tells the core when a finger did something, but not when a mouse did. It
+counts how long a finger is held from when the application gets to it, which a
+busy one does late.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
@@ -263,6 +267,10 @@ numbers it leaves out what isn't a digit and has the keyboard go on from there,
 as Android's own fields do
 ([`NumberKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/NumberKeyListener.java)).
 
+`0019-when-a-mouse-clicked.patch` tells that too, for the core's
+`0037-when-a-press-was-made.patch`, and counts a long press from when the finger
+came down.
+
 ## Verification and removal
 
 ```sh
@@ -304,11 +312,13 @@ first and a long press goes by the text that was pressed,
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
 such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
 word before the finger lifts, `0017-magnify-the-letters-at-a-handle.patch` when
-one shows a magnifier, and `0018-search-key-and-numbers.patch` when one asks for
-that key and leaves out what isn't a digit. When no patch is left, because
-Flectar Mail also takes Back as a key itself, remove the vendored crate, this
-directory, the manifest patch, the root workspace exclusion, the `.gitignore`
-and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
-`android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
-until a Slint release takes one Back press once on Android 16.
+one shows a magnifier, `0018-search-key-and-numbers.patch` when one asks for
+that key and leaves out what isn't a digit, and
+`0019-when-a-mouse-clicked.patch` when one tells when a mouse was pressed. When
+no patch is left, because Flectar Mail also takes Back as a key itself, remove
+the vendored crate, this directory, the manifest patch, the root workspace
+exclusion, the `.gitignore` and `.gitattributes` entries, the verifier, its CI
+step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the Android
+lockfile. The `android:enableOnBackInvokedCallback` attribute in
+`AndroidManifest.xml` stays until a Slint release takes one Back press once on
+Android 16.

@@ -260,19 +260,23 @@ pub enum BackendMouseEvent {
     Exit,
 }
 
-impl From<BackendMouseEvent> for MouseEvent {
-    fn from(event: BackendMouseEvent) -> Self {
+impl MouseEvent {
+    /// The event a backend delivered, sampled at `event_time` if the backend knows it.
+    pub fn from_backend(
+        event: BackendMouseEvent,
+        event_time: Option<crate::animations::Instant>,
+    ) -> Self {
         match event {
             BackendMouseEvent::Pressed { position, button, click_count, touch_finger_id } => {
-                Self::Pressed { position, button, click_count, touch_finger_id, event_time: None }
+                Self::Pressed { position, button, click_count, touch_finger_id, event_time }
             }
             BackendMouseEvent::Released { position, button, click_count, touch_finger_id } => {
-                Self::Released { position, button, click_count, touch_finger_id, event_time: None }
+                Self::Released { position, button, click_count, touch_finger_id, event_time }
             }
             BackendMouseEvent::Moved { position, touch_finger_id } => Self::Moved {
                 position,
                 touch_finger_id,
-                event_time: None,
+                event_time,
                 history: TouchHistory { history: Default::default() },
             },
             BackendMouseEvent::Wheel { position, delta_x, delta_y, phase } => {
@@ -1418,11 +1422,9 @@ impl ClickState {
         }
     }
 
-    /// How long ago the last press was counted, unless that was cancelled.
-    pub(crate) fn time_since_press(&self, ctx: &crate::SlintContext) -> Duration {
-        self.click_count_time_stamp.get().map_or(Duration::ZERO, |time_stamp| {
-            crate::animations::Instant::now(ctx).duration_since(time_stamp)
-        })
+    /// When the last press was counted, unless that was cancelled.
+    pub(crate) fn time_of_press(&self) -> Option<crate::animations::Instant> {
+        self.click_count_time_stamp.get()
     }
 
     /// Whether a press there goes on with the click before.
@@ -1450,7 +1452,9 @@ impl ClickState {
             MouseEvent::Pressed { position, button, touch_finger_id, event_time, .. } => {
                 self.pressed.set(true);
                 self.last_press_position.set(position);
-                let instant_now = crate::animations::Instant::now(ctx);
+                // A backend can tell when it was made, as a busy application gets to it later.
+                let instant_now =
+                    event_time.unwrap_or_else(|| crate::animations::Instant::now(ctx));
 
                 if self.repeats(position, button, touch_finger_id != 0, instant_now, ctx) {
                     self.click_count.set(self.click_count.get().wrapping_add(1));

@@ -940,6 +940,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     };
     copy_appearance(app, &window);
     crate::motion::blink_as_the_system_does(&window);
+    crate::touch_feedback::tell_presses(&window);
     crate::form_focus::connect(&window);
     // Menus show their keys as this platform names them.
     window
@@ -4428,6 +4429,7 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        let waited = i_slint_core::window::WindowInner::from_pub(host.window()).time_since_press();
         let dragged =
             self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
                 editor.handle_pointer(
@@ -4442,6 +4444,7 @@ impl ComposeSession {
                     kind,
                     shift,
                     touch,
+                    waited,
                 )
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);

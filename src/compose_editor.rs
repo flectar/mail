@@ -42,9 +42,12 @@ pub(crate) const UI_FONT_DATA: &[u8] = include_bytes!(
 const TILE_HEIGHT_LOGICAL: f32 = 2.0 * LINE_HEIGHT_LOGICAL;
 /// How many tiles are kept beyond each edge of the view, so a scroll has them ready to draw.
 const TILE_OVERSCAN: u32 = 5;
-/// How soon a second click or tap counts as a double one.
-pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(450);
+/// How soon a second click or tap counts as a double one, and how far from the first one. A finger
+/// is slower and less exact than a mouse, and has as much as in the app's other text fields.
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(450);
+pub(crate) const DOUBLE_TAP_INTERVAL: Duration = i_slint_core::input::DEFAULT_CLICK_INTERVAL;
 const MULTI_CLICK_DISTANCE: f32 = 5.0;
+const MULTI_TAP_DISTANCE: f32 = i_slint_core::input::TAP_DISTANCE;
 /// What an object's place holds in the layout: a zero-width space as wide and tall as the image
 /// or layout block, which then wraps, lines up and takes the caret as text does. It's as long as
 /// the object placeholder, so places in the text stay the same.
@@ -537,6 +540,7 @@ impl CosmicComposeEditor {
         kind: &str,
         shift: bool,
         touch: bool,
+        waited: Duration,
     ) -> Option<ComposeSelection> {
         let scale_factor = scale_factor.max(1.0);
         self.ensure_layout(
@@ -559,7 +563,7 @@ impl CosmicComposeEditor {
         match kind {
             "down" => {
                 self.pointer_down = true;
-                self.click_count = self.next_click_count(x, y);
+                self.click_count = self.next_click_count(x, y, touch, waited);
                 self.pressed = None;
                 let press = if shift {
                     drag
@@ -1217,15 +1221,30 @@ impl CosmicComposeEditor {
         })
     }
 
-    fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
+    /// Counts a press that follows another within a moment. A busy app gets to one only after it
+    /// has `waited`.
+    fn next_click_count(&mut self, x: f32, y: f32, touch: bool, waited: Duration) -> u8 {
+        let (interval, distance) = if touch {
+            (DOUBLE_TAP_INTERVAL, MULTI_TAP_DISTANCE)
+        } else {
+            (DOUBLE_CLICK_INTERVAL, MULTI_CLICK_DISTANCE)
+        };
         let now = Instant::now();
-        let repeated = self.last_pointer_down.is_some_and(|(previous, px, py)| {
-            now.duration_since(previous) <= DOUBLE_CLICK_INTERVAL
-                && (x - px).abs() <= MULTI_CLICK_DISTANCE
-                && (y - py).abs() <= MULTI_CLICK_DISTANCE
+        let made = now.checked_sub(waited).unwrap_or(now);
+        let first = self.last_pointer_down.filter(|(previous, px, py)| {
+            made.duration_since(*previous) <= interval
+                && if touch {
+                    (x - px).hypot(y - py) < distance
+                } else {
+                    (x - px).abs() <= distance && (y - py).abs() <= distance
+                }
         });
-        self.last_pointer_down = Some((now, x, y));
-        if repeated {
+        // Each tap may be so far from the first one, as in the app's other text fields.
+        let place = first
+            .filter(|_| touch)
+            .map_or((x, y), |(_, px, py)| (px, py));
+        self.last_pointer_down = Some((made, place.0, place.1));
+        if first.is_some() {
             self.click_count.saturating_add(1).min(3)
         } else {
             1
@@ -2386,6 +2405,7 @@ mod tests {
                 "down",
                 false,
                 false,
+                Duration::ZERO,
             )
             .unwrap();
         let next = document.text().find("next").unwrap() as i32;
@@ -2456,6 +2476,7 @@ mod tests {
                     kind,
                     false,
                     self.touch,
+                    Duration::ZERO,
                 )
                 .unwrap();
             self.document
@@ -2468,6 +2489,54 @@ mod tests {
                 spelling_style(),
             );
             (selection.start, selection.end)
+        }
+    }
+
+    /// A busy app gets to them late.
+    #[test]
+    fn clicks_count_by_when_they_were_made() {
+        for (first_waited, second_waited, count) in [(200, 0, 2), (900, 700, 2), (900, 0, 1)] {
+            for touch in [false, true] {
+                let mut editor = CosmicComposeEditor::default();
+                let mut click = |waited| {
+                    editor.click_count =
+                        editor.next_click_count(5.0, 5.0, touch, Duration::from_millis(waited));
+                    editor.click_count
+                };
+                click(first_waited);
+                assert_eq!(
+                    click(second_waited),
+                    count,
+                    "{first_waited} ms and {second_waited} ms, touch {touch}"
+                );
+            }
+        }
+    }
+
+    /// A finger doesn't come down twice at one place.
+    #[test]
+    fn the_second_of_two_taps_may_be_beside_the_first() {
+        let near = MULTI_TAP_DISTANCE - 1.0;
+        for (touch, (right, down), count) in [
+            (true, (near, 0.0), 2),
+            (true, (0.0, -near), 2),
+            (true, (near + 2.0, 0.0), 1),
+            (true, (near, near), 1),
+            (false, (near, 0.0), 1),
+        ] {
+            let mut editor = CosmicComposeEditor::default();
+            let mut tap = |right: f32, down: f32| {
+                editor.click_count =
+                    editor.next_click_count(50.0 + right, 50.0 + down, touch, Duration::ZERO);
+                editor.click_count
+            };
+            tap(0.0, 0.0);
+            let about = format!("{right}, {down} px, touch {touch}");
+            assert_eq!(tap(right, down), count, "{about}");
+            // The third one counts from the first as well.
+            if count == 2 {
+                assert_eq!(tap(right * 2.0, down * 2.0), 1, "{about}, and again");
+            }
         }
     }
 
@@ -4676,6 +4745,7 @@ mod tests {
                 "down",
                 false,
                 false,
+                Duration::ZERO,
             )
             .unwrap();
         assert_eq!(selection, ComposeSelection { start: 1, end: 4 });

@@ -40,7 +40,8 @@ export component TextPressArea inherits TouchArea {
     private property <Point> finger-origin;
     private property <PointerEvent> finger-press;
     private property <duration> hold-time;
-    private property <bool> just-tapped;
+    // When the finger came down for the last tap, unless the text was pressed since.
+    private property <duration> tapped-at;
 
     pure function in-window(at: Point) -> Point {
         return { x: root.absolute-position.x + at.x, y: root.absolute-position.y + at.y };
@@ -73,19 +74,16 @@ export component TextPressArea inherits TouchArea {
         }
     }
 
-    // As long as the editor waits for the second tap of a double tap.
-    Timer {
-        interval: 450ms;
-        running: root.just-tapped;
-        triggered => { root.just-tapped = false; }
-    }
-
     pointer-event(event) => {
         let at: Point = { x: root.mouse-x, y: root.mouse-y };
         let by-finger = event.touch-finger-id != 0;
         if by-finger && event.kind == PointerEventKind.down {
-            let double-tap = root.just-tapped && root.near(at, root.finger-start);
-            root.just-tapped = false;
+            // As in Slint's own fields, whenever the app gets to the two.
+            let right = (at.x - root.finger-start.x) / 1px;
+            let down = (at.y - root.finger-start.y) / 1px;
+            let double-tap = root.tapped-at > 0ms && TouchFeedback.press-time() - root.tapped-at < 500ms
+                && right * right + down * down < 40 * 40;
+            root.tapped-at = 0ms;
             root.finger-start = at;
             root.finger-origin = root.in-window(at);
             root.finger-press = event;
@@ -119,7 +117,7 @@ export component TextPressArea inherits TouchArea {
             }
             root.pointed(lifts ? "up" : "cancel", at, event);
             if taps {
-                root.just-tapped = true;
+                root.tapped-at = TouchFeedback.press-time();
                 root.tapped(at);
             }
             return;

@@ -1,12 +1,12 @@
 //! Two quick taps with a finger count as a double click, as two clicks of a mouse do. No finger is
 //! on the window between them, and a page that scrolls holds each press back for a moment.
 
-use i_slint_core::input::TouchPhase;
+use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use slint::ComponentHandle;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -69,7 +69,7 @@ impl Platform for Headless {
     }
 }
 
-/// The page, and a finger on it.
+/// The page, and a finger on it, or a mouse.
 struct Finger(Page);
 
 impl Finger {
@@ -82,13 +82,18 @@ impl Finger {
     }
 
     fn is(&self, phase: TouchPhase, x: f32, y: f32) {
+        self.was(phase, x, y, None);
+    }
+
+    /// The finger did this at a time that its phone tells.
+    fn was(&self, phase: TouchPhase, x: f32, y: f32, at: Option<Duration>) {
         self.0
             .window()
             .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                 id: 0,
                 position: LogicalPoint::new(x, y),
                 phase,
-                event_time: None,
+                event_time: at.map(Into::into),
                 history: Default::default(),
             }));
     }
@@ -99,6 +104,34 @@ impl Finger {
         wait(rests);
         self.is(TouchPhase::Ended, x, y);
         wait(100);
+    }
+
+    /// The same for a mouse.
+    fn mouse(&self, is_down: bool, x: f32, y: f32, at: Option<Duration>) {
+        let (position, button) = (LogicalPoint::new(x, y), PointerEventButton::Left);
+        let (click_count, touch_finger_id) = (0, 0);
+        let event = if is_down {
+            BackendMouseEvent::Pressed {
+                position,
+                button,
+                click_count,
+                touch_finger_id,
+            }
+        } else {
+            BackendMouseEvent::Released {
+                position,
+                button,
+                click_count,
+                touch_finger_id,
+            }
+        };
+        let event_time = at.map(Into::into);
+        self.0
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Mouse {
+                event,
+                event_time,
+            }));
     }
 
     fn selected(&self, scrolls: bool) -> (i32, i32) {
@@ -135,6 +168,32 @@ fn two_taps_select_a_word_and_three_a_paragraph() {
             finger.taps(3., y, rests);
             let (anchor, cursor) = finger.selected(scrolls);
             assert_eq!(anchor, cursor, "a later one, {what}");
+        }
+    }
+}
+
+/// A busy phone may get to a tap or a click late.
+#[test]
+fn they_count_by_when_they_were_made() {
+    let finger = Finger::new();
+    for (made, handled, doubles) in [(200, 800, 1), (800, 200, 0)] {
+        for by_mouse in [false, true] {
+            finger.0.set_double_clicks(0);
+            wait(2000);
+            let first = CLOCK.get();
+            for (waits, at) in [(0, 0), (handled, made)] {
+                wait(waits);
+                for (phase, rests) in [(TouchPhase::Started, 0), (TouchPhase::Ended, 20)] {
+                    let at = Some(first + Duration::from_millis(at + rests));
+                    if by_mouse {
+                        finger.mouse(phase == TouchPhase::Started, 150., 60., at);
+                    } else {
+                        finger.was(phase, 150., 60., at);
+                    }
+                }
+            }
+            let what = format!("mouse {by_mouse}, {made} ms apart, handled {handled} ms apart");
+            assert_eq!(finger.0.get_double_clicks(), doubles, "{what}");
         }
     }
 }

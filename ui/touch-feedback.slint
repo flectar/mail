@@ -7,6 +7,8 @@ export global TouchFeedback {
     // How long ago the last press reached the window. A page that scrolls keeps
     // a finger's to itself at first.
     callback since-press() -> duration;
+    // When that was, by the window's clock.
+    callback press-time() -> duration;
     // How long what has just been pressed has to be held still from now on. The
     // time of a mouse is another one, as people also click slowly.
     public function left-to-hold(event: PointerEvent, by-mouse: duration) -> duration {

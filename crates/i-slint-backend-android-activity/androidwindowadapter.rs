@@ -14,10 +14,12 @@ use i_slint_core::animations::Instant;
 use i_slint_core::api::{
     LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError, Window,
 };
-use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType, TouchHistory, TouchPhase};
+use i_slint_core::input::{
+    BackendMouseEvent, InternalKeyEvent, KeyEvent, KeyEventType, TouchHistory, TouchPhase,
+};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::PopupClosePolicy;
-use i_slint_core::lengths::{LogicalPoint, PhysicalEdges};
+use i_slint_core::lengths::{LogicalPoint, PhysicalEdges, logical_point_from_api};
 use i_slint_core::platform::{
     InternalEvent, Key, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult,
     WindowProperties,
@@ -533,9 +535,7 @@ impl AndroidWindowAdapter {
                     let offset = self.offset.get();
                     let scale = self.window.scale_factor();
                     let touch_pos = |x: f32, y: f32| {
-                        i_slint_core::lengths::logical_point_from_api(pointer_logical_position(
-                            x, y, offset, scale,
-                        ))
+                        logical_point_from_api(pointer_logical_position(x, y, offset, scale))
                     };
                     let touch_pos_pointer =
                         |p: &android_activity::input::Pointer<'_>| touch_pos(p.x(), p.y());
@@ -589,12 +589,18 @@ impl AndroidWindowAdapter {
                                 }
                                 touch => {
                                     self.held_touch.set(None);
+                                    // A busy app gets to a finger that has rested for a while.
+                                    let rested = touch.map_or(Duration::ZERO, |touch| {
+                                        let ctx = WindowInner::from_pub(&self.window).context();
+                                        Instant::now(ctx).duration_since(touch.event_time)
+                                    });
                                     let timer = Timer::default();
                                     timer.start(
                                         TimerMode::SingleShot,
                                         self.java_helper
                                             .long_press_timeout()
-                                            .unwrap_or_else(|e| print_jni_error(&self.app, e)),
+                                            .unwrap_or_else(|e| print_jni_error(&self.app, e))
+                                            .saturating_sub(rested),
                                         long_press_timeout,
                                     );
                                     self.long_press.replace(Some(LongPressDetection {
@@ -781,9 +787,11 @@ impl AndroidWindowAdapter {
                         }
                         MotionAction::HoverMove | MotionAction::Move => {
                             let position = position_for_event(motion_event, offset, scale);
-                            let window_event = WindowEvent::PointerMoved { position };
-                            result =
-                                self.window.dispatch_event_with_result(window_event).map(|_| ());
+                            let event = BackendMouseEvent::Moved {
+                                position: logical_point_from_api(position),
+                                touch_finger_id: 0,
+                            };
+                            result = self.dispatch_mouse_event(motion_event, event);
                             InputStatus::Handled
                         }
                         MotionAction::Cancel if from_pressed_mouse => {
@@ -1141,13 +1149,26 @@ impl AndroidWindowAdapter {
         let Some(button) = button_for_event(motion_event, &self.last_pressed_state) else {
             return Ok(());
         };
+        let position = logical_point_from_api(position);
+        let (click_count, touch_finger_id) = (0, 0);
         let event = match motion_event.action() {
             MotionAction::Down | MotionAction::ButtonPress => {
-                WindowEvent::PointerPressed { position, button }
+                BackendMouseEvent::Pressed { position, button, click_count, touch_finger_id }
             }
-            _ => WindowEvent::PointerReleased { position, button },
+            _ => BackendMouseEvent::Released { position, button, click_count, touch_finger_id },
         };
-        self.window.dispatch_event_with_result(event).map(|_| ())
+        self.dispatch_mouse_event(motion_event, event)
+    }
+
+    /// Passes on what a mouse did and when, as a busy application gets to it later.
+    fn dispatch_mouse_event(
+        &self,
+        motion_event: &MotionEvent,
+        event: BackendMouseEvent,
+    ) -> Result<(), PlatformError> {
+        let event_time = self.java_helper.input_timestamp(motion_event.event_time(), &self.window);
+        let event = InternalEvent::Mouse { event, event_time: Some(event_time) };
+        self.window.dispatch_event_with_result(WindowEvent::internal(event)).map(|_| ())
     }
 
     /// Whether a press at `position` closes the popup on top, as a tap outside

@@ -115,6 +115,9 @@ there is none any more once a finger has lifted. Two taps on a word in a text
 input moved the cursor there twice. It also asks for both within 10 logical
 pixels, as with a mouse, and a finger often misses that.
 
+Slint also counts by when the application gets to a press. A slow phone gets to
+quick clicks late, so three of them could count as one (Mail #1544).
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -399,6 +402,14 @@ allow 100 and
 [HarmonyOS](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-arkui/arkui-ts/ts-basic-gestures-tapgesture.md)
 60, and a text field of iOS took them up to 55 apart in a simulator.
 
+`0037-when-a-press-was-made.patch` counts by the time that the backend tells
+with a press, as Android's own
+[`GestureDetector`](https://developer.android.com/reference/android/view/GestureDetector)
+does. A touch has had one in Slint 1.19 already. How a backend tells that of a
+mouse is from [Slint #15678](https://github.com/slint-ui/slint/pull/15678),
+which Slint 1.20 has, without its part for wheels. An application that counts
+the taps on a text it draws itself can ask for the time of the last press.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -432,8 +443,8 @@ with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
-an emoji and takes a finger's second tap beside the first, remove the vendored
-crate, this directory, the three manifest patches, the root workspace exclusion,
-the `.gitattributes` entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+an emoji, takes a finger's second tap beside the first and counts clicks by when
+they were made, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
+its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
+three lockfiles and `packaging/flatpak/cargo-sources.json`.
