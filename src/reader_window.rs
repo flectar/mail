@@ -355,10 +355,7 @@ fn open_row(
     copy_appearance(&app, &window);
     crate::form_focus::connect(&window);
     #[cfg(system_symbols)]
-    {
-        crate::look::apple::show(&window);
-        crate::look::apple::serve(&window);
-    }
+    crate::look::apple::serve(&window);
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
@@ -847,7 +844,10 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     #[cfg(system_material)]
     crate::look::windows::settings::copy(app, window);
     #[cfg(appkit_look)]
-    crate::look::apple::settings::copy(window);
+    {
+        crate::look::apple::show(window);
+        crate::look::apple::settings::copy(window);
+    }
     #[cfg(target_os = "windows")]
     crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());

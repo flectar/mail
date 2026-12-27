@@ -45,6 +45,14 @@ normal application builds do not require Python or network access for icons.
 Custom alternatives use the `-flectar` suffix, such as `filled/inbox-flectar.svg`,
 and are generated from `solid_recipes.py` alongside the Lucide variants.
 
+## Right to left
+
+The files in `rtl` show in a language that reads from right to left
+(docs/design-system.md, Right to left). They are reflections of the icons with a
+direction, which `scripts/check-looks.py --fix` writes. Only
+`rtl/list-ordered.svg` is drawn by hand, as a reflection would turn its numbers
+around.
+
 ## Generation
 
 From the repository root, using the Python standard library:
