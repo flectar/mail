@@ -129,9 +129,11 @@ impl<T> ItemCache<T> {
     /// Clears the cache if the window's scale factor has changed since the last call.
     pub fn clear_cache_if_scale_factor_changed(&self, window: &crate::api::Window) {
         if self.window_scale_factor_tracker.is_dirty() {
-            self.window_scale_factor_tracker
-                .as_ref()
-                .evaluate_as_dependency_root(|| window.scale_factor());
+            self.window_scale_factor_tracker.as_ref().evaluate_as_dependency_root(|| {
+                // The corners and sides of what is drawn change with it
+                crate::mirroring::track_direction();
+                window.scale_factor()
+            });
             self.clear_all();
         }
     }
@@ -287,7 +289,9 @@ pub fn render_item_children(
                 let size = item_size.unwrap_or_else(|| {
                     crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
                 });
-                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
+                crate::mirroring::draw_item(&item_rc, size.width, || {
+                    item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
+                })
             } else {
                 RenderingResult::ContinueRenderingChildren
             };
@@ -633,7 +637,7 @@ pub fn text_alignment_anchor(
     horizontal: TextHorizontalAlignment,
     vertical: TextVerticalAlignment,
 ) -> euclid::Point2D<f32, PhysicalPx> {
-    let x = match horizontal {
+    let x = match crate::mirroring::drawn_text_side(horizontal) {
         TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
         TextHorizontalAlignment::Center => size.width / 2.0,
         TextHorizontalAlignment::End | TextHorizontalAlignment::Right => size.width,
@@ -978,6 +982,7 @@ where
     };
 
     cache.get_or_update_cache_entry(item_rc, || {
+        crate::mirroring::track_direction();
         // Don't track dependencies of the bounding rect here: the actual
         // rendering below will track them as it walks the children.
         let bounding_rect = crate::properties::evaluate_no_tracking(|| compute_bounds(renderer));

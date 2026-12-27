@@ -104,10 +104,14 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+Slint 1.19 shows an interface from left to right only
+([Slint #2294](https://github.com/slint-ui/slint/issues/2294)). For Arabic an
+application has to place everything by hand a second time.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -371,6 +375,34 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0060-an-interface-from-right-to-left.patch` adds
+`mirroring::set_right_to_left()`, which shows the interface the other way around.
+`ItemRc::geometry()` changes the sides over. Painting, hit testing, clipping,
+repainting, accessibility and the places of popups and of the input method all
+take where something is from there. Layouts, bindings and `.slint` files go on
+counting from the side where the interface starts, as with `FlowDirection` in
+[WPF](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/bidirectional-features-in-wpf-overview)
+and with [mirrored
+windows](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#window-layout-and-mirroring)
+in Windows. What their code asks for is turned back for them, such as the
+pointer's place, the arrow keys, `absolute-position` and the safe area. A
+renderer asks an item for its corners, its gradient and the side of its text
+without saying where the item is, so those are turned while it is drawn. No
+renderer changes for this, so FemtoVG and Skia draw it unpatched. A page that the
+application lays out itself counts from the left in every language. An element
+with `cache-rendering-hint: false` keeps the sides of what is inside it. That is
+the property's default, so Slint's own tools take such a file as well. Such an
+element shows nothing itself, so only what is inside it is painted again when it
+moves. A popup hangs at the corner where the interface starts, so an open one
+follows when it or its window gets another width. A drop shadow's offset, what a
+`Path` draws, the pixels of an image, transforms, conic gradients and a gradient
+that fills the window stay as they are. A text that starts at the right edge of
+its input has the cursor past that edge, where it would be cut off, so the cursor
+is drawn inside of the input. That is all that changes from left to right. The
+cursor also shows there at the end of a line that is full, and at the edge where a
+text goes on beyond its input. The winit backend's
+`0060-accessibility-from-right-to-left.patch` goes together with it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -401,9 +433,9 @@ line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break and asks
-the font for emoji first for an emoji, remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+selection beside its own letter, pastes a line without its line break, asks the
+font for emoji first for an emoji and shows an interface from right to left,
+remove the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

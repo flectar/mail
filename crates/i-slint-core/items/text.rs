@@ -2152,6 +2152,9 @@ impl TextInput {
                 self.preferred_x_pos.set(pos.x);
             }
             if trigger_callbacks == TextChangeNotify::TriggerCallbacks {
+                // It's drawn inside the input, at whose right edge a text can start
+                let mut pos = self_rc.mirror_rect(cursor_rect).origin;
+                pos.x = pos.x.max(0 as Coord);
                 Self::FIELD_OFFSETS
                     .cursor_position_changed()
                     .apply_pin(self)
