@@ -1407,6 +1407,23 @@ pub fn follow_move(
     Ok(followed)
 }
 
+/// About how many of the account's messages on the server have no header here
+/// yet, going by the server's last counts. A folder without one counts by the
+/// UIDs that are left, which can be far more than its messages.
+pub fn history_left(conn: &Connection, account_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(MAX(0, MIN(
+           COALESCE(f.backfill_cursor, 1) - 1,
+           COALESCE(f.server_messages
+             - (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id), f.backfill_cursor)))), 0)
+         FROM folders f
+         WHERE f.account_id = ?1 AND f.selectable AND NOT f.backfill_done
+           AND COALESCE(f.role, '') <> 'all'",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Records how many unread messages a JMAP mailbox or the Gmail Inbox holds
 /// on the server, read once the account's sync has caught up with all of
 /// its mail history; returns whether what is only there changed.
@@ -1645,6 +1662,29 @@ mod tests {
         let full = FolderPermissions::FULL;
         upsert_discovered(&conn, 1, "INBOX", Some("/"), Some("inbox"), true, full).unwrap();
         assert_eq!(rights(), MailRights::ALL);
+    }
+
+    #[test]
+    fn the_history_that_is_left_goes_by_what_the_server_has() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        for index in 0..3 {
+            testutil::seed_message(&conn, "a@test.dev", &format!("m{index}"), false);
+        }
+        // Nothing is known before the first look into the folder.
+        assert_eq!(history_left(&conn, 1).unwrap(), 0);
+        set_backfill(&conn, 1, Some(5_000), false).unwrap();
+        assert_eq!(history_left(&conn, 1).unwrap(), 4_999);
+        set_server_counts(&conn, 1, Some(40), None, None).unwrap();
+        assert_eq!(history_left(&conn, 1).unwrap(), 37);
+        // No more than there are UIDs left, and never less than nothing.
+        set_backfill(&conn, 1, Some(11), false).unwrap();
+        assert_eq!(history_left(&conn, 1).unwrap(), 10);
+        set_server_counts(&conn, 1, Some(1), None, None).unwrap();
+        assert_eq!(history_left(&conn, 1).unwrap(), 0);
+        set_server_counts(&conn, 1, Some(40), None, None).unwrap();
+        set_backfill(&conn, 1, Some(1), true).unwrap();
+        assert_eq!(history_left(&conn, 1).unwrap(), 0);
     }
 
     #[test]

@@ -2234,6 +2234,7 @@ dependencies = [
  "deunicode",
  "dirs",
  "encoding_rs",
+ "flate2",
  "flectar-mail-sync-client",
  "flectar-mail-sync-crypto",
  "futures",

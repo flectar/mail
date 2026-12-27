@@ -30,7 +30,7 @@ use crate::db::Db;
 use crate::db::repo::{self, folders::Folder};
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus, SyncProgress};
-use crate::imap::{self, FetchedFlags, FetchedHeader, ImapCredentials, Session};
+use crate::imap::{self, FetchedFlags, FetchedHeader, ImapCredentials, Session, Traffic};
 use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
@@ -114,6 +114,12 @@ const MAX_MICROSOFT_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 /// connections per account, well under common server caps (Gmail allows 15).
 const BODY_POOL_CONNS: usize = 2;
 const HISTORY_CHUNK: u32 = 500;
+/// From how many headers, and from how many texts, a connection has them
+/// compressed where the server offers it. Both are about 512 KB: a header with
+/// its flags takes 1 KB, and the texts of usual mail and newsletters together
+/// 16 KB each.
+const HEADERS_WORTH_PACKING: i64 = 500;
+const TEXTS_WORTH_PACKING: usize = 32;
 /// How long the folder list stays current before LIST reads it again, as in
 /// K-9 Mail (Geary: 15 minutes). A folder the server refuses to open has it
 /// read at once.
@@ -1773,7 +1779,7 @@ async fn run_actor(
         // 1. Ensure a connection.
         let connects = session.is_none();
         if connects {
-            match connect_offered(&ctx, &config).await {
+            match connect_offered(&ctx, &config, Traffic::Little).await {
                 Ok((mut s, offered)) => {
                     // Read once per connection, as it signs in; on error
                     // assume neither push nor LIST-STATUS.
@@ -3000,16 +3006,18 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
-    let (session, _) = connect_offered(ctx, config).await?;
+    let (session, _) = connect_offered(ctx, config, Traffic::Little).await?;
     Ok(session)
 }
 
-/// [`connect`], with what the server offers, unless it didn't say.
+/// [`connect`] for `traffic`, with what the server offers, unless it didn't
+/// say.
 async fn connect_offered(
     ctx: &SyncCtx,
     config: &AccountConfig,
+    traffic: Traffic,
 ) -> Result<(Session, Option<imap::ServerCapabilities>)> {
-    let session = sign_in(ctx, config).await;
+    let session = sign_in(ctx, config, traffic).await;
     // How signing in went decides when work in the background signs in again.
     let pace = ctx.pace.account(config.id);
     match &session {
@@ -3023,22 +3031,44 @@ async fn connect_offered(
 /// [`connect`] for work in the background. After the server refused the
 /// account's sign-in, only one connection signs in again, once the wait is
 /// over; the rest give up for now as if refused too.
-async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+async fn connect_in_background(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    traffic: Traffic,
+) -> Result<Session> {
     if !ctx.pace.account(config.id).may_sign_in() {
         return Err(CoreError::NeedsReauth);
     }
-    connect(ctx, config).await
+    let (session, _) = connect_offered(ctx, config, traffic).await?;
+    Ok(session)
+}
+
+/// [`connect_in_background`] for the headers of older mail.
+async fn connect_for_history(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    let account_id = config.id;
+    let left = ctx
+        .db
+        .read(move |conn| repo::folders::history_left(conn, account_id))
+        .await?;
+    let traffic = if left >= HEADERS_WORTH_PACKING {
+        Traffic::Bulk
+    } else {
+        Traffic::Little
+    };
+    connect_in_background(ctx, config, traffic).await
 }
 
 async fn sign_in(
     ctx: &SyncCtx,
     config: &AccountConfig,
+    traffic: Traffic,
 ) -> Result<(Session, Option<imap::ServerCapabilities>)> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
     let used_token = creds.access_token().map(str::to_owned);
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
     match imap::connect_offered(
+        traffic,
         config.proxy_owner(),
         &config.incoming_host,
         config.incoming_port,
@@ -3065,6 +3095,7 @@ async fn sign_in(
             }
             let creds = imap_credentials(ctx, config).await?;
             match imap::connect_offered(
+                traffic,
                 config.proxy_owner(),
                 &config.incoming_host,
                 config.incoming_port,
@@ -5244,7 +5275,7 @@ async fn run_history_backfill(
                     continue;
                 }
                 if session.is_none() {
-                    match connect_in_background(&ctx, &config).await {
+                    match connect_for_history(&ctx, &config).await {
                         Ok(s) => session = Some(s),
                         Err(e) => {
                             tracing::warn!(account_id, error = %e, "history backfill: connect failed");
@@ -5430,7 +5461,7 @@ async fn relink_waiting_mail(
     since: chrono::NaiveDate,
 ) -> Result<()> {
     if session.is_none() {
-        *session = Some(connect_in_background(ctx, config).await?);
+        *session = Some(connect_for_history(ctx, config).await?);
     }
     let Some(s) = session.as_mut() else {
         return Ok(());
@@ -5612,7 +5643,7 @@ async fn retry_one_header_failure(
         Vec::new()
     };
     if session.is_none() {
-        *session = Some(connect_in_background(ctx, config).await?);
+        *session = Some(connect_for_history(ctx, config).await?);
     }
     let s = session
         .as_mut()
@@ -7940,6 +7971,12 @@ async fn download_missing_bodies(
         // Nor more than the server lets the account open: one that waits for
         // the place of another would only make that one sign off.
         let workers = cap.min(chunks.len()).min(pace.bulk_allowed());
+        let texts: usize = chunks.iter().map(|chunk| chunk.items.len()).sum();
+        let traffic = if texts >= workers * TEXTS_WORTH_PACKING {
+            Traffic::Bulk
+        } else {
+            Traffic::Little
+        };
         let queue = Arc::new(tokio::sync::Mutex::new(chunks));
         let persisted = Arc::new(AtomicU64::new(0));
         // Dropping this set on account removal aborts its workers instead of
@@ -7962,6 +7999,7 @@ async fn download_missing_bodies(
                     worker_ctx,
                     worker_config,
                     connection,
+                    traffic,
                     worker_queue,
                     worker_persisted,
                     worker_settings,
@@ -8015,6 +8053,7 @@ async fn body_worker(
     ctx: SyncCtx,
     config: AccountConfig,
     connection: Option<BodyConnection>,
+    traffic: Traffic,
     queue: Arc<tokio::sync::Mutex<std::collections::VecDeque<BodyChunk>>>,
     persisted: Arc<std::sync::atomic::AtomicU64>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
@@ -8038,7 +8077,7 @@ async fn body_worker(
     }
     let mut session = match session {
         Some(session) => session,
-        None => match connect_in_background(&ctx, &config).await {
+        None => match connect_in_background(&ctx, &config, traffic).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(account_id, error = %e, "body worker: connect failed");
@@ -8102,7 +8141,7 @@ async fn body_worker(
                         pending.push_front(retry);
                     }
                     drop(session);
-                    match connect_in_background(&ctx, &config).await {
+                    match connect_in_background(&ctx, &config, traffic).await {
                         Ok(fresh) => {
                             session = fresh;
                             selected = None;
@@ -8125,7 +8164,7 @@ async fn body_worker(
                     if queue.lock().await.is_empty() {
                         return Ok(None);
                     }
-                    session = connect_in_background(&ctx, &config).await?;
+                    session = connect_in_background(&ctx, &config, traffic).await?;
                     selected = None;
                     continue;
                 } else if matches!(error, CoreError::ImapRefused(_)) {
