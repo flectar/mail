@@ -173,6 +173,20 @@ export component ComposerFind inherits FocusScope {
             root.start();
             return accept;
         }
+        // Tab passes a hidden row by. The focus shows it.
+        if root.short && (event.text == Key.Tab || event.text == Key.Backtab)
+            && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+            let back = event.text == Key.Backtab || event.modifiers.shift;
+            if !back && sought.has-focus && !sought.composing {
+                substitute.focus();
+                substitute.select-all();
+                return accept;
+            }
+            if back && substitute.has-focus && !substitute.composing {
+                root.start();
+                return accept;
+            }
+        }
         reject
     }
     key-pressed(event) => {

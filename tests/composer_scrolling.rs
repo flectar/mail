@@ -11,7 +11,7 @@ use i_slint_core::lengths::{LogicalLength, LogicalPoint};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, PlatformError, VecModel};
@@ -1075,6 +1075,31 @@ fn the_find_bar_fits_a_low_and_narrow_page() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Tab gets to the row that isn't there, as in a small window no keyboard closes for it.
+#[test]
+fn tab_goes_to_the_other_row_of_a_low_find_bar() {
+    let phone = Harness::phone(320, 340);
+    phone.set_text_size(18.0);
+    phone.write();
+    phone.ui.global::<FindInText>().invoke_show();
+    phone.settle();
+    phone.frame();
+    for (key, field, other) in [
+        (None, "Find in message", "Replace with"),
+        (Some(Key::Tab), "Replace with", "Find in message"),
+        (Some(Key::Backtab), "Find in message", "Replace with"),
+    ] {
+        if let Some(key) = key {
+            phone.type_in(&slint::SharedString::from(key));
+            phone.settle();
+            phone.frame();
+        }
+        phone.assert_cursor_in(field);
+        assert!(phone.item(field).is_visible(), "no {field}");
+        assert!(!phone.item(other).is_visible(), "{other} is there too");
+    }
 }
 
 /// With the largest text a narrow phone has no room for both buttons in a row, in English
