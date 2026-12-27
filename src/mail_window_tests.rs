@@ -927,6 +927,19 @@ impl Mailbox {
         });
     }
 
+    /// Until the action on the checked row `id` is done.
+    fn until_unchecked(&self, id: i32) {
+        for _ in 0..400 {
+            self.app.invoke_drain_action_updates();
+            if !self.state.borrow().checked_ids.contains(&id) {
+                return;
+            }
+            self.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        }
+        panic!("row {id} is still checked");
+    }
+
     /// Until the mail store answered, and the message is in the reader.
     fn settle(&self) {
         settle(&self.app, &self.runtime, &self.state);
@@ -1300,15 +1313,48 @@ fn a_label_key_unchecks_the_row_that_had_the_label() {
             assert_eq!((has(30), has(had)), (key == 0, key == 1));
         }
         mail.app.global::<LabelKeys>().invoke_press(key, -1);
-        for _ in 0..400 {
-            mail.app.invoke_drain_action_updates();
-            if !mail.state.borrow().checked_ids.contains(&30) {
-                break;
-            }
-            mail.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
-        }
+        mail.until_unchecked(30);
         assert!(mail.state.borrow().checked_ids.is_empty(), "key {key}");
+        mail.settle();
+    }
+    mail.app.hide().unwrap();
+}
+
+/// So does a move, from the picker or dragged, with a row whose mail was there
+/// already.
+#[test]
+fn a_move_unchecks_the_row_that_was_there_already() {
+    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+    let folder = Scope::Folder(2);
+    for (moving, drags) in [(30, false), (28, true)] {
+        let rows = {
+            let mut state = mail.state.borrow_mut();
+            state.mailboxes = vec![crate::mail_drop_tests::mailbox(folder, 2, "Projects")];
+            state.checked_ids = [moving, 29].into();
+            let checked = state.messages.iter();
+            let checked = checked.filter(|row| [moving, 29].contains(&row.id));
+            checked.cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(rows.len(), 2);
+        let filed = rows.iter().map(|row| {
+            let folder = if row.id == 29 { 2 } else { 1 };
+            (MailTarget::of(row).unwrap(), vec![folder])
+        });
+        let filed = Filed::of(filed);
+        let moved = if drags {
+            let payload = dragged_mail(&mail.state.borrow(), moving, 1);
+            payload.filed.set(filed).unwrap();
+            let handle = mail.runtime.handle();
+            perform_mail_drop(&mail.app, &mail.state, handle, &payload, folder, 1, 2)
+        } else {
+            perform_mail_move(&mail.state, &rows, None, &filed, (folder, 1, 2))
+        };
+        moved.unwrap();
+        mail.until_unchecked(moving);
+        let left = mail.state.borrow().checked_ids.clone();
+        assert!(left.is_empty(), "dragged {drags}: {left:?}");
         mail.settle();
     }
     mail.app.hide().unwrap();

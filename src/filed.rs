@@ -30,6 +30,8 @@ impl Filed {
         if let Some(core) = core
             && !unknown.is_empty()
         {
+            // Nothing comes back when the read fails. Then every folder is
+            // offered, and the core leaves alone what is there already.
             let folders = runtime.block_on(core.folders_of_all(&unknown));
             filed.extend(unknown.into_iter().zip(folders));
         }
@@ -53,6 +55,21 @@ impl Filed {
         self.0
             .get(&mail)
             .is_some_and(|folders| lie_in(&state.mailboxes, folders, scope, folder_id))
+    }
+
+    /// The rows among `rows` for which that goes.
+    pub(crate) fn held<'a>(
+        &self,
+        state: &InboxState,
+        rows: impl Iterator<Item = &'a MailMessage>,
+        scope: Scope,
+        folder_id: i64,
+    ) -> Vec<i32> {
+        rows.filter(|row| {
+            MailTarget::of(row).is_some_and(|mail| self.holds(state, mail, scope, folder_id))
+        })
+        .map(|row| row.id)
+        .collect()
     }
 
     /// Whether that goes for every piece of the mail.

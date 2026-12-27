@@ -13,7 +13,7 @@ impl Platform for Headless {
     }
 }
 
-fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
+pub(super) fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
     MailboxEntry {
         account_id: 1,
         folder_id,

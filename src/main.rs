@@ -1611,7 +1611,7 @@ fn perform_mail_move(
     filed: &Filed,
     (target_scope, target_account_id, target_folder_id): (Scope, i32, i32),
 ) -> Result<(), String> {
-    let (core, operations) = {
+    let (core, operations, there) = {
         let state = state.borrow();
         if !state.using_core {
             return Err("mail account is not ready".to_owned());
@@ -1645,9 +1645,15 @@ fn perform_mail_move(
             (stays, operation)
         });
         let operations = without_mail_that_stays(moves, false)?;
-        (core, operations)
+        let there = filed.held(
+            &state,
+            rows.iter(),
+            target_scope,
+            i64::from(target_folder_id),
+        );
+        (core, operations, there)
     };
-    mail_work::enqueue(state, core, operations)
+    mail_work::enqueue_beside(state, core, operations, there)
 }
 
 fn perform_mail_drop(
@@ -1659,7 +1665,7 @@ fn perform_mail_drop(
     target_account_id: i32,
     target_folder_id: i32,
 ) -> Result<(), String> {
-    let (core, operations) = {
+    let (core, operations, there) = {
         let state = state.borrow();
         let operations = resolve_mail_drop(
             &state,
@@ -1668,16 +1674,25 @@ fn perform_mail_drop(
             target_account_id,
             target_folder_id,
         )?;
+        let dragged = state
+            .messages
+            .iter()
+            .filter(|row| payload.items.iter().any(|item| item.message_id == row.id));
+        let there = payload.filed.get().map(|filed| {
+            let folder_id = i64::from(target_folder_id);
+            filed.held(&state, dragged, target_scope, folder_id)
+        });
         (
             state
                 .core
                 .clone()
                 .ok_or_else(|| "mail core is unavailable".to_owned())?,
             operations,
+            there.unwrap_or_default(),
         )
     };
 
-    mail_work::enqueue(state, core, operations)
+    mail_work::enqueue_beside(state, core, operations, there)
 }
 
 /// Shows the mail list's rows as dense as `settings` keep them, with as many
