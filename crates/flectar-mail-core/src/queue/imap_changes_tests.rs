@@ -731,7 +731,7 @@ async fn a_message_in_junk_is_deleted_by_itself() {
         .read(|conn| repo::actions::due_except_send(conn, 1, now_ms(), 10));
     let due = due.await.unwrap();
     assert_eq!(due.len(), 1);
-    let target = super::super::ActionTarget::Imap(&world.config, &mut world.session);
+    let target = super::super::ActionTarget::Imap(&world.config, &mut world.session, None);
     let mut turn = batch::Turn::begin(&ctx, &world.config);
     turn.one_by_one(target, due).await.unwrap();
     assert_eq!(world.mail_in("Junk"), [2]);

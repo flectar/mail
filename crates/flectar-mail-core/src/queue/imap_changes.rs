@@ -59,11 +59,12 @@ pub(super) async fn execute(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    server: Option<imap::ServerCapabilities>,
 ) -> Result<ActionSliceResult> {
     let mut on_imap = OnImap {
         turn: batch::Turn::begin(ctx, config),
         session,
-        server: None,
+        server,
         away: false,
     };
     on_imap.run().await?;
@@ -76,6 +77,7 @@ pub(super) async fn move_alone(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    server: Option<imap::ServerCapabilities>,
     action: &PendingAction,
     (folder, uid): (Folder, u32),
     target: &Folder,
@@ -83,7 +85,7 @@ pub(super) async fn move_alone(
     let mut on_imap = OnImap {
         turn: batch::Turn::begin(ctx, config),
         session,
-        server: None,
+        server,
         away: false,
     };
     let server = on_imap.server().await?;
@@ -255,7 +257,7 @@ fn on_server(
 struct OnImap<'a> {
     turn: batch::Turn<'a>,
     session: &'a mut Session,
-    /// What the server offers, once asked.
+    /// What the server offers, once known.
     server: Option<imap::ServerCapabilities>,
     /// The folder that is changed isn't open since a look into another.
     away: bool,
@@ -287,7 +289,7 @@ impl OnImap<'_> {
     }
 
     async fn one_by_one(&mut self, actions: Vec<PendingAction>) -> Result<()> {
-        let target = ActionTarget::Imap(self.turn.config, self.session);
+        let target = ActionTarget::Imap(self.turn.config, self.session, self.server);
         self.turn.one_by_one(target, actions).await
     }
 
