@@ -120,6 +120,9 @@ struct InboxBaseline {
     /// Whether to look for removed mail once the scan for new mail caught up,
     /// until that went through.
     removals_due: bool,
+    /// How many messages the server had in it as its last sync ended. Unknown
+    /// once the app moved mail after that.
+    messages: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +173,20 @@ impl PushedChanges {
             imap::MailboxChange::Arrival => {}
         }
     }
+
+    fn add_all(&mut self, unasked: &imap::Unasked) {
+        self.flags |= unasked.flags;
+        self.removals |= unasked.removals;
+    }
+}
+
+/// How the Inbox stood when it wasn't as its last sync left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Difference {
+    /// The newest message the sync hasn't seen, or 0 if there is none.
+    newest: u32,
+    /// How many messages the server has in it.
+    messages: u32,
 }
 
 #[derive(Debug)]
@@ -1582,6 +1599,9 @@ async fn run_actor(
     let mut cycle: u64 = 0;
     let mut immediate_follow_up = false;
     let mut inbox_baseline: Option<InboxBaseline> = None;
+    // The difference the last cycle was made for before a wait, see
+    // [`before_waiting`].
+    let mut synced_for: Option<Difference> = None;
     let mut listing = FolderListing::default();
     let mut sync_waiters: Vec<oneshot::Sender<std::result::Result<(), String>>> = Vec::new();
     // When the next cycle is due, or `None` when the account checks only
@@ -1878,14 +1898,24 @@ async fn run_actor(
                         capabilities = None;
                         continue;
                     };
-                    match imap::select(&mut s, &inbox.path).await {
-                        Ok(_) => {
-                            // Cap IDLE at the next full cycle so the selected
-                            // correctness backstop is preserved (a message that
-                            // slipped in just before IDLE started is still
-                            // caught by the timed-out cycle), clamped to
-                            // IDLE_MAX as an upper safety bound. Checks
-                            // further apart than that IDLE again until due.
+                    let messages = inbox_baseline.and_then(|baseline| baseline.messages);
+                    let looked = before_waiting(&mut s, &inbox, messages, synced_for).await;
+                    match looked {
+                        Ok((difference, unasked)) if difference.is_some() => {
+                            tracing::info!(
+                                account_id,
+                                "receive: the Inbox changed since its sync, syncing again",
+                            );
+                            synced_for = difference;
+                            inbox_pushed.add_all(&unasked);
+                            session = Some(s);
+                        }
+                        Ok((_, mut unasked)) => {
+                            // Cap IDLE at the next full cycle, which looks
+                            // into every folder and at what no push tells of,
+                            // clamped to IDLE_MAX as an upper safety bound.
+                            // Checks further apart than that IDLE again until
+                            // due.
                             let waited = loop {
                                 let max = cycle_due
                                     .map_or(IDLE_MAX, |due| {
@@ -1900,21 +1930,30 @@ async fn run_actor(
                                 );
                                 let returns =
                                     |command: &SyncCmd| matches!(command, SyncCmd::NetworkBack);
-                                match imap::idle_wait(s, &mut rx, max, returns).await {
+                                let wait =
+                                    imap::idle_wait(s, &mut rx, max, returns, Some(&mut unasked));
+                                match wait.await {
                                     Ok((again, imap::IdleOutcome::Timeout))
-                                        if cycle_due.is_none_or(|due| {
-                                            due > tokio::time::Instant::now()
-                                                + std::time::Duration::from_secs(1)
-                                        }) =>
+                                        if unasked.news().is_none()
+                                            && cycle_due.is_none_or(|due| {
+                                                due > tokio::time::Instant::now()
+                                                    + std::time::Duration::from_secs(1)
+                                            }) =>
                                     {
                                         s = again;
                                     }
                                     waited => break waited,
                                 }
                             };
+                            synced_for = unasked.before_wait.then_some(Difference {
+                                newest: 0,
+                                messages: unasked.messages,
+                            });
                             match waited {
                                 Ok((s, outcome)) => {
                                     session = Some(s);
+                                    // With the answer to DONE too.
+                                    inbox_pushed.add_all(&unasked);
                                     match outcome {
                                         // A change pushed by the server: fall
                                         // through, next iteration syncs now.
@@ -1977,6 +2016,7 @@ async fn run_actor(
                         }
                         Err(e) => {
                             tracing::warn!(account_id, error = %e, "select inbox for idle failed");
+                            note_limit(&ctx, account_id, &e);
                             imap::logout(s).await;
                             capabilities = None;
                         }
@@ -2700,6 +2740,9 @@ async fn run_cycle(
             .await?
     {
         action_slice = queue::execute_due(ctx, config, session).await?;
+        if let Some(baseline) = inbox_baseline.as_mut() {
+            baseline.messages = None;
+        }
     }
 
     // A manual Sync Now resolves at the foreground Inbox boundary. Finish any
@@ -3372,7 +3415,11 @@ async fn sync_folder(
             uid_validity: selected.uid_validity,
             first_live_uid: mailbox_high.unwrap_or(0).saturating_add(1).max(1),
             removals_due: false,
+            messages: None,
         });
+    }
+    if is_inbox && let Some(baseline) = inbox_baseline.as_mut() {
+        baseline.messages = Some(selected.exists);
     }
 
     let mut forward_remaining = false;
@@ -3408,6 +3455,16 @@ async fn sync_folder(
         } else {
             Vec::new()
         };
+        // Those that came since the SELECT aren't in its count.
+        if is_inbox
+            && let Some(high) = selected_high
+            && let Some(messages) = inbox_baseline
+                .as_mut()
+                .and_then(|baseline| baseline.messages.as_mut())
+        {
+            let since = new_uids.iter().filter(|uid| **uid > high).count();
+            *messages = messages.saturating_add(u32::try_from(since).unwrap_or(u32::MAX));
+        }
         // One search serves for as much of the mail as fits in a slice. The
         // next cycle goes on from there, so that the account's other folders
         // and the user's changes have their turn.
@@ -3557,6 +3614,69 @@ async fn sync_folder(
         }
     }
     Ok(forward_remaining)
+}
+
+/// Select the Inbox to wait for new mail in it, and see whether it is still as
+/// its last sync left it, with `messages` in it: the cycle may have been in
+/// other folders for a while since. Returns the difference that calls for
+/// another sync, if any, and what the server says unasked from here on.
+///
+/// What came in shows in UIDNEXT, which rises with each new message (RFC 9051
+/// section 2.3.1.1). It may be left out, and it says nothing of whether the
+/// message is still there, so SEARCH decides. That one was removed shows in
+/// EXISTS, as SELECT reports it, with what came in taken off. UIDVALIDITY
+/// tells whether the UIDs are still the same. HIGHESTMODSEQ isn't asked for:
+/// a server has to report it only once CONDSTORE is enabled, and it rises
+/// with every flag too (RFC 7162 section 3.1.2).
+///
+/// A sync that leaves the very difference it was made for, `synced_for`,
+/// can't settle it, and isn't made again.
+async fn before_waiting(
+    session: &mut Session,
+    inbox: &Folder,
+    messages: Option<u32>,
+    synced_for: Option<Difference>,
+) -> Result<(Option<Difference>, imap::Unasked)> {
+    let selected = imap::select(session, &inbox.path).await?;
+    let mut unasked = imap::Unasked::since(session, &selected);
+    let renumbered = matches!(
+        (inbox.uidvalidity, selected.uid_validity),
+        (Some(stored), Some(remote)) if stored != remote
+    );
+    let last_seen = u32::try_from(inbox.last_seen_uid.max(0)).unwrap_or(u32::MAX);
+    let high = selected_highest_uid(&selected);
+    let new = if !renumbered && selected.exists > 0 && high.is_none_or(|high| high > last_seen) {
+        match imap::uid_search_after_noting(session, last_seen, &mut unasked).await {
+            // The next check asks again.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(%reply, "search before the wait refused");
+                Vec::new()
+            }
+            found => found?,
+        }
+    } else {
+        Vec::new()
+    };
+    let arrived = new
+        .iter()
+        .filter(|uid| high.is_none_or(|high| **uid <= high))
+        .count();
+    if !renumbered
+        && let Some(messages) = messages
+        && u64::from(selected.exists) < u64::from(messages) + arrived as u64
+    {
+        unasked.removals = true;
+    }
+    let difference = Difference {
+        newest: new.last().copied().unwrap_or(0),
+        messages: unasked.messages,
+    };
+    let differs = renumbered || !new.is_empty() || unasked.change().is_some();
+    let settled = synced_for == Some(difference);
+    if settled || synced_for.is_some_and(|before| before.newest == 0) {
+        unasked.synced_for = synced_for.map(|before| before.messages);
+    }
+    Ok(((differs && !settled).then_some(difference), unasked))
 }
 
 fn selected_highest_uid(selected: &imap::SelectedFolder) -> Option<u32> {
@@ -7197,6 +7317,10 @@ mod sync_cycle_tests;
 #[cfg(all(test, desktop))]
 #[path = "network_return_tests.rs"]
 mod network_return_tests;
+
+#[cfg(all(test, desktop))]
+#[path = "before_waiting_tests.rs"]
+mod before_waiting_tests;
 
 #[cfg(test)]
 mod sent_identity_tests {
