@@ -14,6 +14,7 @@ use crate::models::{
     AccountConfig, Address, DownloadPolicy, Importance, MailProtocol, MailRights,
     SenderDeliveryStatus, ServerRulesState, ServerSearchCursor, now_ms, roles,
 };
+use crate::open_drafts::OpenDrafts;
 use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
@@ -2030,6 +2031,7 @@ pub(super) async fn read_again(
     if gone.is_empty() {
         return Ok(());
     }
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, stale_paths) = ctx
         .db
         .write(move |conn| {
@@ -2038,6 +2040,7 @@ pub(super) async fn read_again(
             let mut stale_paths = Vec::new();
             delete_destroyed(
                 &tx,
+                &open_drafts,
                 account_id,
                 gone,
                 &mut changed_threads,
@@ -2199,6 +2202,7 @@ async fn persist_emails(
     let shared = config.jmap_shared_mailbox();
     let Page { emails, asked } = page;
     let sends = ctx.jmap_sends.clone();
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, notified_threads, stale_paths, waiting, left) = ctx
         .db
         .write(move |conn| {
@@ -2256,6 +2260,7 @@ async fn persist_emails(
                     // that is listed.
                     delete_destroyed(
                         &tx,
+                        &open_drafts,
                         account_id,
                         vec![remote_id],
                         &mut changed_threads,
@@ -2457,7 +2462,11 @@ async fn persist_emails(
                 let goes_out = !is_draft
                     || primary_folder.role.as_deref() == Some(roles::SCHEDULED);
                 let existing = match existing {
-                    Some(row) if same_email && goes_out && kept_as_draft(&tx, row.id)? => {
+                    Some(row)
+                        if same_email
+                            && goes_out
+                            && kept_as_draft(&tx, &open_drafts, row.id)? =>
+                    {
                         changed_threads.extend(row.thread_id);
                         None
                     }
@@ -2820,6 +2829,7 @@ async fn finish_email_sync(
     let cutoff = mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
     let sends = ctx.jmap_sends.clone();
+    let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, stale_paths, left, stands) = ctx
         .db
         .write(move |conn| {
@@ -2829,6 +2839,7 @@ async fn finish_email_sync(
             let mut left = Vec::new();
             delete_destroyed(
                 &tx,
+                &open_drafts,
                 account_id,
                 destroyed,
                 &mut changed_threads,
@@ -2872,7 +2883,7 @@ async fn finish_email_sync(
                         if let Some(thread_id) = thread_id {
                             changed_threads.insert(thread_id);
                         }
-                        if kept_as_draft(&tx, id)? {
+                        if kept_as_draft(&tx, &open_drafts, id)? {
                             continue;
                         }
                         if let Some(path) = path {
@@ -2957,11 +2968,19 @@ fn changed_here(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
 }
 
 /// Whether the message, whose Email is gone or went out, stays as a draft that
-/// is only here (see [`changed_here`]).
-fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+/// is only here (see [`changed_here`]). For one that goes, `open_drafts` keeps the
+/// Message-ID while someone has it open.
+fn kept_as_draft(
+    tx: &rusqlite::Transaction<'_>,
+    open_drafts: &OpenDrafts,
+    id: i64,
+) -> Result<bool> {
     let changed = changed_here(tx, id)?;
     if changed {
         repo::messages::forget_jmap_remote(tx, id)?;
+    } else if open_drafts.is_open(id) {
+        let row = repo::messages::get_row(tx, id)?;
+        open_drafts.note_gone(id, row.and_then(|row| row.message_id));
     }
     Ok(changed)
 }
@@ -2970,6 +2989,7 @@ fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
 /// no longer has, but those still waiting to be created there.
 fn delete_destroyed(
     tx: &rusqlite::Transaction<'_>,
+    open_drafts: &OpenDrafts,
     account_id: i64,
     destroyed: Vec<String>,
     changed_threads: &mut HashSet<i64>,
@@ -2982,7 +3002,7 @@ fn delete_destroyed(
             if let Some(thread_id) = row.thread_id {
                 changed_threads.insert(thread_id);
             }
-            if kept_as_draft(tx, row.id)? {
+            if kept_as_draft(tx, open_drafts, row.id)? {
                 continue;
             }
             if let Some(path) = row.raw_path {
