@@ -2703,6 +2703,12 @@ pub async fn expunge_all(session: &mut Session) -> Result<()> {
 pub(crate) const NO_SAFE_DELETION: &str =
     "this IMAP server does not support safe permanent deletion";
 
+pub(crate) fn no_safe_deletion() -> CoreError {
+    CoreError::Imap(format!(
+        "{NO_SAFE_DELETION} of individual messages (UIDPLUS)"
+    ))
+}
+
 /// Expunge only the selected UID. A mailbox-wide EXPUNGE could also erase
 /// messages another client has marked deleted, so UIDPLUS is required.
 pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<()> {
@@ -2712,9 +2718,7 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
         }
         let capabilities = session.capabilities().await.map_err(command_error)?;
         if !capabilities.has_str("UIDPLUS") {
-            return Err(CoreError::Imap(format!(
-                "{NO_SAFE_DELETION} of individual messages (UIDPLUS)"
-            )));
+            return Err(no_safe_deletion());
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
         uid_expunge_checked(session, uid).await

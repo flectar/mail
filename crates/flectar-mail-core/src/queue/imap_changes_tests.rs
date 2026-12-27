@@ -677,6 +677,8 @@ async fn old_mail_a_server_cant_delete_is_asked_for_once() {
     assert_eq!(world.mail_in("Junk"), [1, 2]);
     let refused = outcome("delete_permanently", "failed", 2);
     assert!(world.outcomes().await.contains(&refused));
+    // Its capabilities say so for all of them.
+    assert_eq!(world.server.commands(), ["SELECT \"Junk\""]);
 
     assert_eq!(world.core.empty_old_mail().await.unwrap(), 0);
     assert!(world.outcomes().await.contains(&refused));
