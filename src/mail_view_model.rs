@@ -596,12 +596,15 @@ pub(super) fn select_message(
 }
 
 /// Reads ahead the stored conversations of the rows above and below the
-/// selected one, for `select_message` to open at once.
+/// selected one, for `select_message` to open at once, while mail shows.
 pub(super) fn prefetch_neighbours(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    if !mail_shows(app) {
+        return;
+    }
     let ids = [app.get_next_email_id(), app.get_previous_email_id()];
     let Ok(state) = state.try_borrow() else {
         return;

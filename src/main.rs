@@ -6069,8 +6069,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (selected_thread, selected_body_changed) =
             reader_host::mail_changed(&mail_update_state, &changed);
-        // A change behind another view waits for mail to show.
-        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
+        // A change behind another view, or while the window is hidden, waits
+        // for mail to show.
+        let mail_shown = mail_update_app
+            .upgrade()
+            .is_some_and(|app| mail_view_model::mail_shows(&app));
+        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_shown) {
             return;
         }
 
