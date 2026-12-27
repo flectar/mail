@@ -129,6 +129,24 @@ fn texts(window: &slint::Window) -> Vec<(String, Color, Color)> {
     found
 }
 
+/// What a screen reader says after a control's name.
+fn described(window: &slint::Window, label: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let root = ItemRc::new_root(WindowInner::from_pub(window).component());
+    root.visit_descendants(|item| {
+        let text = |property| item.accessible_string_property(property);
+        if item.is_visible()
+            && text(AccessibleStringProperty::Label).is_some_and(|text| text == label)
+        {
+            found.extend(
+                text(AccessibleStringProperty::Description).map(|description| description.to_string()),
+            );
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
+
 /// Checks a look's calendar in both themes and in each of `presets`.
 macro_rules! check_look {
     ($look:ident, $presets:expr) => {{
@@ -279,6 +297,15 @@ macro_rules! check_look {
                     .map(|(_, ink, ground)| (ink, ground))
                     .collect();
                 assert_eq!(written.len(), times, "{case}");
+                // Whose event it is can also be heard where only its color
+                // says it.
+                if view != "agenda" {
+                    let heard = described(ui.window(), "View details for Title 3.");
+                    assert!(!heard.is_empty(), "{case}");
+                    for heard in heard {
+                        assert!(heard.starts_with("Cancelled · Calendar 3."), "{heard}: {case}");
+                    }
+                }
                 for (ink, ground) in written {
                     let ground = over(ground, surface);
                     assert_ne!(ground, colors.invoke_fill(every[3]), "{case}");

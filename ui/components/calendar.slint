@@ -71,8 +71,8 @@ export component CalendarEvent inherits Rectangle {
     // Declined or cancelled: its title struck through. The caller leaves out
     // the fill and picks quieter words that can still be read.
     in property <bool> faded: false;
-    // How the event stands, for screen readers.
-    in property <string> state;
+    // How the event stands and its calendar's name, for screen readers.
+    in property <string> spoken;
     // Shown before the title, such as where a timed event starts.
     in property <string> time-label;
     // An event that goes on past a row or day draws past the clipped edge
@@ -136,7 +136,7 @@ export component CalendarEvent inherits Rectangle {
     event-hit := TouchArea {
         accessible-role: button;
         accessible-label: @tr("View details for {}", root.title);
-        accessible-description: root.state;
+        accessible-description: root.spoken;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
         mouse-cursor: ControlMetrics.press-cursor;
@@ -755,6 +755,12 @@ export component FunctionalCalendarView inherits Rectangle {
             : root.pending(event) ? @tr("Not answered yet") : "";
     }
 
+    // That and the event's calendar, which only its color says in sight.
+    pure function spoken(event: CalendarEventRow) -> string {
+        return (root.state(event) != "" ? root.state(event) + " · " : "")
+            + (event.calendar != "" ? event.calendar : @tr("Local calendar"));
+    }
+
     pure function answer-label(answer: string) -> string {
         return answer == "ACCEPTED" ? @tr("Accepted")
             : answer == "TENTATIVE" ? @tr("Maybe")
@@ -1001,7 +1007,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         inset-left: bar.continues-before ? root.overhang + 4px : 0px;
                         pending: root.pending(bar.event);
                         faded: root.faded(bar.event);
-                        state: root.state(bar.event);
+                        spoken: root.spoken(bar.event);
                         fill-color: root.event-fill(bar.event);
                         event-border-color: root.event-color(bar.event);
                         title-color: root.event-ink(bar.event, root.title-color);
@@ -1089,7 +1095,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     inset-top: block.continues-before ? root.overhang : 0px;
                     pending: root.pending(block.event);
                     faded: root.faded(block.event);
-                    state: root.state(block.event);
+                    spoken: root.spoken(block.event);
                     fill-color: root.event-fill(block.event);
                     event-border-color: root.event-color(block.event);
                     title-color: root.event-ink(block.event, root.title-color);
@@ -1162,7 +1168,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 bar-hit := TouchArea {
                     accessible-role: button;
                     accessible-label: @tr("View details for {}", bar.event.title);
-                    accessible-description: root.state(bar.event) != "" ? root.state(bar.event) + " · " + bar.event.detail : bar.event.detail;
+                    accessible-description: root.spoken(bar.event) + (bar.event.detail != "" ? " · " + bar.event.detail : "");
                     accessible-action-default => { root.show-event(bar.event); }
                     clicked => { root.show-event(bar.event); }
                     mouse-cursor: ControlMetrics.press-cursor;
@@ -1415,7 +1421,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     TouchArea {
                         accessible-role: button;
                         accessible-label: @tr("View details for {}", event.title);
-                        accessible-description: root.state(event);
+                        accessible-description: root.spoken(event);
                         accessible-action-default => { root.show-event(event); }
                         clicked => { root.show-event(event); }
                         mouse-cursor: ControlMetrics.press-cursor;
@@ -1566,7 +1572,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         day-list-hit := TouchArea {
                             accessible-role: button;
                             accessible-label: @tr("View details for {}", event.title);
-                            accessible-description: root.state(event);
+                            accessible-description: root.spoken(event);
                             accessible-action-default => { day-list.close(); root.show-event(event); }
                             clicked => { day-list.close(); root.show-event(event); }
                             mouse-cursor: ControlMetrics.press-cursor;
