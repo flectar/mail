@@ -462,6 +462,7 @@ impl ComposeSession {
             }
             self.set_quote(&host.ui(), Some(header));
             self.apply_document(&host);
+            self.place_field_cursor();
         }
         *self.late_text.borrow_mut() = Some(LateText {
             missing: missing.clone(),
