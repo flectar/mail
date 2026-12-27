@@ -3988,6 +3988,16 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+#: ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr ""
 
@@ -7921,6 +7931,7 @@ msgid "Edit draft"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/components/notice-toast.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Edit as new"

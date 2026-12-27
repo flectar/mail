@@ -13,6 +13,7 @@ export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
+export { RefusedRecipients, RefusedForReason } from "refused-recipients.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
@@ -1190,6 +1191,8 @@ export global I18n {
         if (key == "Message sent.") { return @tr("Message sent."); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.", argument); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.", argument); }
+        if (key == "Not delivered to {}") { return @tr("Not delivered to {}", argument); }
+        if (key == "Not delivered to {}: {}") { return @tr("Not delivered to {}: {}", argument, second-argument); }
         if (key == "Message was not sent: {} Your draft is preserved.") { return @tr("Message was not sent: {} Your draft is preserved.", argument); }
         if (key == "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept."); }
         if (key == "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.", argument); }
