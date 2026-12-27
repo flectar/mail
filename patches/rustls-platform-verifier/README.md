@@ -14,8 +14,8 @@ finds it there less than 1 ms (medians of 20 checks each).
 `crates/rustls-platform-verifier` is the published 0.7.1 archive, revision
 `252e25161a91af476cbea620e29d277592d27ec7`, plus two patches, which are ours.
 
-`0001-release-the-chain-engine.patch` changes `src/verification/windows.rs`
-alone. The verifier makes an engine for a check, and checks at the same time
+`0001-release-the-chain-engine.patch` changes `src/verification/windows.rs`,
+and asks for three more parts of `windows-sys` in `Cargo.toml`. The verifier makes an engine for a check, and checks at the same time
 share it. `Verifier::release_system_engine` lets go of it, and a check that
 runs then keeps it until its end. If Windows makes none, the check uses the
 process's own as before. The app calls it a minute after a check
@@ -51,9 +51,22 @@ was measured on Windows Server 2025, with a root that was added and removed and
 a certificate that was distrusted and trusted again. The process's own engine
 decided by each change at once. So did a new engine of ours, each time as the
 process's own. One of ours that lived on noticed none of them within 65
-seconds. So a check never takes an engine older than a minute. A certificate
-that was installed, removed or distrusted counts after a minute at the latest,
-also while checks follow each other all the time.
+seconds.
+
+So the verifier watches the
+[registry keys with the stores](https://learn.microsoft.com/windows/win32/seccrypto/system-store-locations)
+for as long as it keeps an engine, and the first check after a change makes a
+new one. With that, checks decided as the process's own engine right after each
+of 18 changes, in the computer's stores and the user's. All watches share one
+event that Windows sets
+([`RegNotifyChangeKeyValue`](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue)).
+Setting them up takes 0.05 ms, a look at the event less than 0.001 ms, and they
+add no private memory that could be measured. Two other ways cost more.
+`CertResyncCertificateChainEngine` before each check takes 30 ms. The stores'
+own change events need the stores open, which takes 20 ms and 1.4 MB.
+
+A key that doesn't exist, such as that of a policy nobody set, can't be
+watched. For such cases, a check never takes an engine older than a minute.
 
 The archive's lockfile is kept, so its tests run with `--locked`.
 

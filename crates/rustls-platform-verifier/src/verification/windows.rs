@@ -36,8 +36,9 @@ use rustls::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_INVALID_NAME, CERT_E_UNTRUSTEDROOT,
-        CERT_E_WRONG_USAGE, CRYPT_E_REVOKED, FILETIME, TRUE,
+        CloseHandle, CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_INVALID_NAME, CERT_E_UNTRUSTEDROOT,
+        CERT_E_WRONG_USAGE, CRYPT_E_REVOKED, ERROR_SUCCESS, FALSE, FILETIME, HANDLE, TRUE,
+        WAIT_TIMEOUT,
     },
     Security::Cryptography::{
         CertAddEncodedCertificateToStore, CertCloseStore, CertCreateCertificateChainEngine,
@@ -53,6 +54,14 @@ use windows_sys::Win32::{
         CERT_STRONG_SIGN_PARA, CERT_TRUST_IS_PARTIAL_CHAIN, CERT_TRUST_IS_UNTRUSTED_ROOT,
         CERT_USAGE_MATCH, CRYPT_INTEGER_BLOB, CTL_USAGE, HCERTSTORE, USAGE_MATCH_TYPE_AND,
         X509_ASN_ENCODING,
+    },
+    System::{
+        Registry::{
+            RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+            HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_WOW64_64KEY, REG_NOTIFY_CHANGE_LAST_SET,
+            REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC,
+        },
+        Threading::{CreateEventW, WaitForSingleObject},
     },
 };
 
@@ -561,6 +570,95 @@ pub struct Verifier {
     system_engine: Mutex<Option<SystemEngine>>,
 }
 
+/// The registry keys with the certificates that the system trusts and distrusts.
+/// <https://learn.microsoft.com/windows/win32/seccrypto/system-store-locations>
+const STORE_KEYS: &[(HKEY, &str)] = &[
+    (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\SystemCertificates"),
+    (
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\SystemCertificates",
+    ),
+    (
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\EnterpriseCertificates",
+    ),
+    (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\SystemCertificates"),
+    (
+        HKEY_CURRENT_USER,
+        r"SOFTWARE\Policies\Microsoft\SystemCertificates",
+    ),
+];
+
+/// Knows whether a certificate was installed, removed or distrusted since this
+/// was made. An engine of our own doesn't notice that by itself.
+#[derive(Debug)]
+struct StoreWatch {
+    /// An event that Windows sets with the first change, and that stays set.
+    changed: HANDLE,
+    keys: Vec<HKEY>,
+}
+
+impl StoreWatch {
+    /// `None` if Windows has no event to spare. A key that isn't there, as most
+    /// computers have no such policies, is left out.
+    fn new(keys: &[(HKEY, &str)]) -> Option<Self> {
+        // SAFETY: Neither attributes nor a name are needed.
+        let changed = unsafe { CreateEventW(ptr::null(), TRUE, FALSE, ptr::null()) };
+        // SAFETY: A handle may be zero, the value for none.
+        if changed == unsafe { mem::zeroed() } {
+            return None;
+        }
+        let mut watch = Self {
+            changed,
+            keys: Vec::with_capacity(keys.len()),
+        };
+        for (parent, name) in keys {
+            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: As above.
+            let mut key = unsafe { mem::zeroed() };
+            // SAFETY: `name` ends with a zero, and `key` is valid to be written to.
+            let opened = unsafe {
+                RegOpenKeyExW(
+                    *parent,
+                    name.as_ptr(),
+                    0,
+                    KEY_NOTIFY | KEY_WOW64_64KEY,
+                    &mut key,
+                )
+            };
+            if opened != ERROR_SUCCESS {
+                continue;
+            }
+            watch.keys.push(key);
+            // Without the last flag the event would be set as this thread ends.
+            let what =
+                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC;
+            // SAFETY: The key and the event stay open for as long as `watch`.
+            unsafe { RegNotifyChangeKeyValue(key, TRUE, what, changed, TRUE) };
+        }
+        Some(watch)
+    }
+
+    fn has_changed(&self) -> bool {
+        // SAFETY: The event is open until this is dropped.
+        unsafe { WaitForSingleObject(self.changed, 0) != WAIT_TIMEOUT }
+    }
+}
+
+impl Drop for StoreWatch {
+    fn drop(&mut self) {
+        for key in &self.keys {
+            // SAFETY: The key was opened for this alone.
+            unsafe { RegCloseKey(*key) };
+        }
+        // SAFETY: The event was made for this alone, and nothing sets it any more.
+        unsafe { CloseHandle(self.changed) };
+    }
+}
+
+// SAFETY: The handles belong to the process, not to a thread, and only `Drop` closes them.
+unsafe impl Send for StoreWatch {}
+
 /// The engine that checks against the system's trust stores, and when it was made.
 ///
 /// Windows makes one for the process when it gets none, and keeps it and its
@@ -569,10 +667,18 @@ pub struct Verifier {
 struct SystemEngine {
     engine: Arc<CertEngine>,
     made: Instant,
+    stores: Option<StoreWatch>,
 }
 
-/// The longest that a new check takes the engine of an earlier one, so that a
-/// certificate that is installed, or no longer trusted, soon counts.
+impl SystemEngine {
+    fn is_current(&self) -> bool {
+        self.made.elapsed() < SYSTEM_ENGINE_AGE
+            && !self.stores.as_ref().is_some_and(StoreWatch::has_changed)
+    }
+}
+
+/// The longest that a new check takes the engine of an earlier one, for changes
+/// that [`StoreWatch`] doesn't learn of.
 const SYSTEM_ENGINE_AGE: Duration = Duration::from_secs(60);
 
 impl Verifier {
@@ -642,14 +748,17 @@ impl Verifier {
         // holds the lock while it checks, which can ask servers.
         let mut held = self.lock_system_engine();
         if let Some(held) = held.as_ref() {
-            if held.made.elapsed() < SYSTEM_ENGINE_AGE {
+            if held.is_current() {
                 return Some(Arc::clone(&held.engine));
             }
         }
+        // First the watch, so that a change while the engine is made counts too.
+        let stores = StoreWatch::new(STORE_KEYS);
         let engine = CertEngine::new_with_system_roots().map(Arc::new).ok();
         *held = engine.clone().map(|engine| SystemEngine {
             engine,
             made: Instant::now(),
+            stores,
         });
         engine
     }
@@ -942,5 +1051,52 @@ mod tests {
         let new = verifier.system_engine().unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
         assert!(Arc::ptr_eq(&new, &verifier.system_engine().unwrap()));
+    }
+
+    /// Changes a key of its own, since the computer's trust is no test's to change.
+    #[test]
+    fn a_change_in_the_stores_makes_a_new_engine() {
+        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteTreeW};
+        let path = format!(r"SOFTWARE\rustls-platform-verifier-{}", std::process::id());
+        let create = |name: &str| {
+            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `name` ends with a zero, and `key` is valid to be written to.
+            unsafe {
+                let mut key = mem::zeroed();
+                assert_eq!(
+                    RegCreateKeyW(HKEY_CURRENT_USER, name.as_ptr(), &mut key),
+                    ERROR_SUCCESS
+                );
+                RegCloseKey(key);
+            }
+        };
+        create(&path);
+        let keys = [
+            (HKEY_CURRENT_USER, path.as_str()),
+            (HKEY_CURRENT_USER, r"SOFTWARE\no such key"),
+        ];
+        // The thread that made a watch may end.
+        let watch = std::thread::scope(|scope| {
+            let made = scope.spawn(|| StoreWatch::new(&keys).unwrap());
+            made.join().unwrap()
+        });
+        assert_eq!(watch.keys.len(), 1);
+
+        let verifier = verifier();
+        let old = verifier.system_engine().unwrap();
+        verifier.lock_system_engine().as_mut().unwrap().stores = Some(watch);
+        assert!(Arc::ptr_eq(&old, &verifier.system_engine().unwrap()));
+        create(&format!(r"{path}\Disallowed\Certificates"));
+        let new = verifier.system_engine().unwrap();
+        let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `name` ends with a zero.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr()) };
+        assert!(!Arc::ptr_eq(&old, &new));
+    }
+
+    #[test]
+    fn the_stores_are_watched_where_windows_has_them() {
+        let watch = StoreWatch::new(STORE_KEYS).unwrap();
+        assert!(watch.keys.len() >= 2, "{watch:?}");
     }
 }

@@ -149,6 +149,9 @@ package = "rustls-webpki"
 version = ">=0.52.0, <0.62.0"
 features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
 ]
 default-features = false
