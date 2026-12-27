@@ -475,6 +475,9 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
 export component FunctionalCalendarView inherits Rectangle {
     private property <bool> toolbar-roomy: true;
     private property <bool> toolbar-tabs: true;
+    // The menu button in place of the tabs has the keyboard's focus, or gets
+    // it as it is made.
+    private property <bool> view-focus-visible: false;
     // From Monday, as DateTimeFields.first-weekday counts.
     private property <[string]> weekday-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
     private property <[string]> weekday-initials: [
@@ -921,7 +924,16 @@ export component FunctionalCalendarView inherits Rectangle {
             private property <length> date-room: 1.02 * date-width.preferred-width;
             private property <bool> tabs-now: self.title-room >= self.date-room;
             private property <bool> roomy-now: self.title-room >= self.date-room + max(42px, week-text.preferred-width);
-            changed tabs-now => { root.toolbar-tabs = self.tabs-now; }
+            // The keyboard's focus goes to what takes the place of the other.
+            changed tabs-now => {
+                if self.tabs-now {
+                    root.toolbar-tabs = true;
+                    if root.view-focus-visible { view-tabs.focus(); }
+                } else {
+                    root.view-focus-visible = view-tabs.focus-visible;
+                    root.toolbar-tabs = false;
+                }
+            }
             changed roomy-now => { root.toolbar-roomy = self.roomy-now; }
             init => {
                 root.toolbar-tabs = self.tabs-now;
@@ -967,6 +979,8 @@ export component FunctionalCalendarView inherits Rectangle {
                         }
                     }
                     if !root.toolbar-tabs : MenuButton {
+                        init => { if root.view-focus-visible { self.focus(); } }
+                        changed focus-visible => { root.view-focus-visible = self.focus-visible; }
                         toolbar: true;
                         width: self.content-width;
                         height: LayoutMetrics.sidebar-action-height;
