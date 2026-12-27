@@ -141,7 +141,8 @@ of fonts and styles for each letter, hashed again for each letter drawn.
 Where a run of letters is cut and what of it is repainted is worked out once for
 the run, and each letter goes straight into the window's buffer. Letters at a
 rounded corner, rotated screens and buffers with their own way to draw pictures
-take the way from before.
+take the way from before. The font of a run works out its height and the like only
+when it's asked for them, which drawing doesn't do.
 
 `0044-paint-only-backgrounds-that-show.patch` is ours. The renderer painted the
 window's background, a pane's on it, a card's on that and a picture's on top,

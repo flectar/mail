@@ -207,7 +207,7 @@ index fffbb78fc..53787f1c7 100644
  
  #[cfg(feature = "systemfonts")]
 diff --git a/crates/i-slint-renderer-software/fonts/vectorfont.rs b/crates/i-slint-renderer-software/fonts/vectorfont.rs
-index 3a41512b5..a3a7c4487 100644
+index 3a41512b5..b5cbc7eff 100644
 --- a/crates/i-slint-renderer-software/fonts/vectorfont.rs
 +++ b/crates/i-slint-renderer-software/fonts/vectorfont.rs
 @@ -3,8 +3,10 @@
@@ -294,7 +294,7 @@ index 3a41512b5..a3a7c4487 100644
  struct RenderableGlyphWeightScale;
  
  impl clru::WeightScale<GlyphCacheKey, RenderableVectorGlyph> for RenderableGlyphWeightScale {
-@@ -83,27 +116,62 @@ impl clru::WeightScale<GlyphCacheKey, RenderableVectorGlyph> for RenderableGlyph
+@@ -83,27 +116,70 @@ impl clru::WeightScale<GlyphCacheKey, RenderableVectorGlyph> for RenderableGlyph
      }
  }
  
@@ -368,19 +368,110 @@ index 3a41512b5..a3a7c4487 100644
 +        let next_kind = cache.next_kind;
 +        *cache = GlyphCache { next_kind, ..GlyphCache::new() };
 +    });
++}
++
++struct VectorFontMetrics {
++    ascender: TextLength,
++    descender: TextLength,
++    height: TextLength,
++    x_height: TextLength,
++    cap_height: TextLength,
  }
  
  pub struct VectorFont {
-@@ -213,7 +281,7 @@ impl VectorFont {
+@@ -111,12 +187,9 @@ pub struct VectorFont {
+     font_blob: fontique::Blob<u8>,
+     swash_key: swash::CacheKey,
+     swash_offset: u32,
+-    ascender: TextLength,
+-    descender: TextLength,
+-    height: TextLength,
+     pixel_size: PhysicalLength,
+-    x_height: TextLength,
+-    cap_height: TextLength,
++    /// Worked out when it's first asked for. Drawing text doesn't need it.
++    metrics: core::cell::OnceCell<VectorFontMetrics>,
+     /// Normalized variation coordinates (F2Dot14, fvar axis order) for variable font rendering.
+     normalized_coords: Vec<i16>,
+     /// Hash of normalized_coords for use in the glyph cache key.
+@@ -177,43 +250,51 @@ impl VectorFont {
+         pixel_size: PhysicalLength,
+         normalized_coords: &[i16],
+     ) -> Self {
+-        let face = skrifa::FontRef::from_index(font_blob.data(), font_index).unwrap();
+-
+-        let skrifa_coords: Vec<skrifa::instance::NormalizedCoord> = normalized_coords
+-            .iter()
+-            .map(|&c| skrifa::instance::NormalizedCoord::from_bits(c))
+-            .collect();
+-        let location = skrifa::instance::LocationRef::new(&skrifa_coords);
+-
+-        let metrics = face.metrics(skrifa::instance::Size::unscaled(), location);
+-
+-        let ascender = FontLength::new(metrics.ascent as _);
+-        let descender = FontLength::new(metrics.descent as _);
+-        let height = FontLength::new((metrics.ascent - metrics.descent) as _);
+-        let x_height = FontLength::new(metrics.x_height.unwrap_or_default() as _);
+-        let cap_height = FontLength::new(metrics.cap_height.unwrap_or_default() as _);
+-        let units_per_em = metrics.units_per_em;
+-        let scale = FontScaleFactor::new(pixel_size.get() as f32 / units_per_em as f32);
+-        let coords_hash = hash_coords(normalized_coords);
+         Self {
+             font_index,
+             font_blob,
+             swash_key,
+             swash_offset,
+-            ascender: (ascender.cast() * scale).cast(),
+-            descender: (descender.cast() * scale).cast(),
+-            height: (height.cast() * scale).cast(),
+             pixel_size,
+-            x_height: (x_height.cast() * scale).cast(),
+-            cap_height: (cap_height.cast() * scale).cast(),
++            metrics: Default::default(),
+             normalized_coords: normalized_coords.to_vec(),
+-            coords_hash,
++            coords_hash: hash_coords(normalized_coords),
+             synthesis: fontique::Synthesis::default(),
+         }
      }
  
++    fn metrics(&self) -> &VectorFontMetrics {
++        self.metrics.get_or_init(|| {
++            let face = skrifa::FontRef::from_index(self.font_blob.data(), self.font_index).unwrap();
++
++            let skrifa_coords: Vec<skrifa::instance::NormalizedCoord> = self
++                .normalized_coords
++                .iter()
++                .map(|&c| skrifa::instance::NormalizedCoord::from_bits(c))
++                .collect();
++            let location = skrifa::instance::LocationRef::new(&skrifa_coords);
++
++            let metrics = face.metrics(skrifa::instance::Size::unscaled(), location);
++
++            let ascender = FontLength::new(metrics.ascent as _);
++            let descender = FontLength::new(metrics.descent as _);
++            let height = FontLength::new((metrics.ascent - metrics.descent) as _);
++            let x_height = FontLength::new(metrics.x_height.unwrap_or_default() as _);
++            let cap_height = FontLength::new(metrics.cap_height.unwrap_or_default() as _);
++            let units_per_em = metrics.units_per_em;
++            let scale = FontScaleFactor::new(self.pixel_size.get() as f32 / units_per_em as f32);
++            VectorFontMetrics {
++                ascender: (ascender.cast() * scale).cast(),
++                descender: (descender.cast() * scale).cast(),
++                height: (height.cast() * scale).cast(),
++                x_height: (x_height.cast() * scale).cast(),
++                cap_height: (cap_height.cast() * scale).cast(),
++            }
++        })
++    }
++
      /// Attaches fontique's synthesis suggestions (currently only faux-italic skew is applied,
 -    /// see [`render_vector_glyph`](Self::render_vector_glyph)) to use when rasterizing glyphs.
 +    /// see [`glyph_run`](Self::glyph_run)) to use when rasterizing glyphs.
      /// Only meaningful for a font instance used to render (as opposed to shape) text, since
      /// synthesis changes the glyph outline, not its advance width.
      pub fn with_synthesis(mut self, synthesis: fontique::Synthesis) -> Self {
-@@ -221,141 +289,150 @@ impl VectorFont {
+@@ -221,141 +302,150 @@ impl VectorFont {
          self
      }
  
@@ -655,7 +746,36 @@ index 3a41512b5..a3a7c4487 100644
          })
      }
  }
-@@ -434,15 +511,15 @@ impl super::GlyphRenderer for VectorFont {
+@@ -407,23 +497,23 @@ impl TextShaper for VectorFont {
+ 
+ impl i_slint_core::textlayout::FontMetrics<TextLength> for VectorFont {
+     fn ascent(&self) -> TextLength {
+-        self.ascender
++        self.metrics().ascender
+     }
+ 
+     fn height(&self) -> TextLength {
+-        self.height
++        self.metrics().height
+     }
+ 
+     fn descent(&self) -> TextLength {
+-        self.descender
++        self.metrics().descender
+     }
+ 
+     fn x_height(&self) -> TextLength {
+-        self.x_height
++        self.metrics().x_height
+     }
+ 
+     fn cap_height(&self) -> TextLength {
+-        self.cap_height
++        self.metrics().cap_height
+     }
+ }
+ 
+@@ -434,15 +524,15 @@ impl super::GlyphRenderer for VectorFont {
          slint_context: &i_slint_core::SlintContext,
      ) -> Option<super::RenderableGlyph> {
          // A coverage map, like the bitmap fonts' glyphs this path also draws.
@@ -675,7 +795,7 @@ index 3a41512b5..a3a7c4487 100644
                  sdf: false,
              })
          })
-@@ -452,3 +529,54 @@ impl super::GlyphRenderer for VectorFont {
+@@ -452,3 +542,54 @@ impl super::GlyphRenderer for VectorFont {
          super::Fixed::from_integer(1)
      }
  }
