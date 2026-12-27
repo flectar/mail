@@ -196,6 +196,7 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod saved_start;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
@@ -305,14 +306,15 @@ use renderer_input_controller::{
     paint_margin_later, paint_reader, register_renderer_input_callbacks,
 };
 use rich_compose::{ComposeSelection, RichComposeDocument};
+use saved_start::{FirstList, List, SavedStart};
 use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, SettingsChange, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
-    WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
-    apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
-    load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
+    PendingCoreUpdates, SavedList, SettingsChange, StartupCalendarSnapshot, StartupSnapshot,
+    StartupUpdate, WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot,
+    apply_settings, apply_warm_start_snapshot, load_startup_calendar_snapshot,
+    load_startup_mail_metadata, load_startup_snapshot, spawn_core_event_listener,
 };
 use startup_metrics::StartupMetrics;
 use std::{
@@ -2369,6 +2371,7 @@ fn spawn_startup_load(
     oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
     startup_tx: UiSender<StartupUpdate>,
     metrics: StartupMetrics,
+    first_list: FirstList,
 ) {
     runtime.spawn(async move {
         for obsolete in paths.obsolete_warm_start_files() {
@@ -2380,55 +2383,46 @@ fn spawn_startup_load(
                 }
             }
         }
-        // Rows saved in the other grouping would be replaced at once.
-        let grouping = flectar_mail_core::startup_presentation(&paths).grouping;
-        let warm = load_warm_start_snapshot(&paths.warm_start_file())
-            .await
-            .filter(|snapshot| snapshot.grouping == grouping);
-        let preferred_scope = warm
-            .as_ref()
-            .map_or(Scope::UNIFIED_INBOX, |snapshot| snapshot.scope);
-        metrics.emit(
-            "warm_cache_loaded",
-            serde_json::json!({
-                "hit": warm.is_some(),
-            }),
-        );
-        // The store opens while the window paints the saved rows. What it
-        // holds waits until they had the time of a frame on the screen.
-        let painted = async {
-            let Some(warm) = warm else {
-                return true;
-            };
-            let (applied_tx, applied_rx) = tokio::sync::oneshot::channel();
-            if startup_tx
-                .send(StartupUpdate::Warm {
-                    snapshot: Box::new(warm),
-                    applied: applied_tx,
-                })
-                .await
-                .is_err()
-            {
-                return false;
-            }
-            // The timeout preserves startup progress if a platform suspends
-            // or tears down the window.
-            let _ = tokio::time::timeout(Duration::from_millis(250), applied_rx).await;
-            true
+        let loaded = |hit: bool| {
+            metrics.emit("warm_cache_loaded", serde_json::json!({ "hit": hit }));
         };
-        let (window_open, result) = tokio::join!(
-            painted,
+        let (scope, painted) = match first_list {
+            FirstList::Shown { scope, painted } => {
+                loaded(true);
+                (Some(scope), painted)
+            }
+            FirstList::NotYet(list) => {
+                let snapshot = list.to_show(&paths).await;
+                loaded(snapshot.is_some());
+                let scope = snapshot.as_ref().map(|snapshot| snapshot.scope);
+                // Without a list there is nothing to wait for: the sender is
+                // gone at once.
+                let (applied, painted) = tokio::sync::oneshot::channel();
+                if let Some(snapshot) = snapshot
+                    && startup_tx
+                        .send(StartupUpdate::Warm { snapshot, applied })
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+                (scope, painted)
+            }
+        };
+        // The store opens while the window paints the saved rows. What it
+        // holds waits until they had the time of a frame on the screen. The
+        // timeout preserves startup progress if a platform suspends or tears
+        // down the window.
+        let (_, result) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(250), painted),
             load_startup_snapshot(
                 paths,
                 credentials,
                 oauth_redirects,
-                preferred_scope,
+                scope.unwrap_or(Scope::UNIFIED_INBOX),
                 &metrics,
             ),
         );
-        if !window_open {
-            return;
-        }
         metrics.emit(
             "local_startup_loaded",
             serde_json::json!({
@@ -2458,6 +2452,37 @@ fn spawn_startup_load(
                 account_controller::delete_left_temporary_html(&std::env::temp_dir());
             });
         }
+    });
+}
+
+/// Puts the list the last run saved into the window, and calls `painted` once
+/// it had the time of a frame on the screen.
+fn show_saved_list(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    metrics: &StartupMetrics,
+    snapshot: WarmStartSnapshot,
+    painted: tokio::sync::oneshot::Sender<()>,
+) {
+    let saved_at_ms = snapshot.saved_at_ms;
+    apply_warm_start_snapshot(app, state, runtime, snapshot);
+    metrics.emit_once(
+        "warm_cache_applied",
+        serde_json::json!({
+            "saved_at_ms": saved_at_ms,
+            "accounts": app.get_connected_accounts().row_count(),
+            "rows": state.borrow().messages.len(),
+        }),
+    );
+    metrics.schedule_rendered_frame(app.as_weak(), "warm_cache_frame");
+    // The first timer runs with the event loop, which makes the window.
+    Timer::single_shot(Duration::ZERO, move || {
+        next_frame::after_next_frame(move || {
+            Timer::single_shot(Duration::from_millis(16), move || {
+                let _ = painted.send(());
+            });
+        });
     });
 }
 
@@ -2543,6 +2568,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let benchmark_disable_background =
         std::env::var("FLECTAR_BENCHMARK_DISABLE_SYNC").as_deref() == Ok("1");
     normalize_appimage_environment();
+    // Threads read the environment, so they come after the line above.
+    let mut saved_start = SavedStart::read(&platform.paths);
     #[cfg(linux_desktop)]
     launch_code::read_ahead();
     // Overlaps the system's font lookups with the rest of startup.
@@ -2646,7 +2673,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Read before the backend is selected: native frame attributes are fixed
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
-    let mut startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
+    let mut startup_presentation = saved_start.settings();
     let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
@@ -6188,22 +6215,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             match update {
                 StartupUpdate::Warm { snapshot, applied } => {
-                    let snapshot = *snapshot;
-                    let saved_at_ms = snapshot.saved_at_ms;
-                    apply_warm_start_snapshot(&app, &startup_state, &startup_runtime, snapshot);
-                    startup_metrics_for_ui.emit_once(
-                        "warm_cache_applied",
-                        serde_json::json!({
-                            "saved_at_ms": saved_at_ms,
-                            "accounts": app.get_connected_accounts().row_count(),
-                            "rows": startup_state.borrow().messages.len(),
-                        }),
+                    show_saved_list(
+                        &app,
+                        &startup_state,
+                        &startup_runtime,
+                        &startup_metrics_for_ui,
+                        *snapshot,
+                        applied,
                     );
-                    startup_metrics_for_ui
-                        .schedule_rendered_frame(app.as_weak(), "warm_cache_frame");
-                    Timer::single_shot(Duration::from_millis(16), move || {
-                        let _ = applied.send(());
-                    });
                 }
                 StartupUpdate::Ready(result) => {
                     let snapshot = match result {
@@ -6708,6 +6727,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             retry_oauth_redirects.clone(),
             retry_tx.clone(),
             retry_metrics.clone(),
+            FirstList::NotYet(SavedStart::read(&retry_paths).list(Duration::ZERO)),
         );
     });
     // The launch failure screen repairs the damaged mail database (#948).
@@ -6857,10 +6877,28 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             },
         );
     });
+    // The saved list, for the window's first picture.
+    let mut list_to_show = None;
     if flectar_mail_core::start_over::asked(&platform.paths) {
         // The launch waits for it: nothing reads the database meanwhile.
         app.invoke_start_over_startup();
     } else {
+        let first_list = if start_hidden {
+            FirstList::NotYet(saved_start.list(Duration::ZERO))
+        } else {
+            match saved_start.list(saved_start::LONGEST_WAIT) {
+                List::Read(SavedList {
+                    snapshot: Some(snapshot),
+                    ..
+                }) => {
+                    let scope = snapshot.scope;
+                    let (shown, painted) = tokio::sync::oneshot::channel();
+                    list_to_show = Some((snapshot, shown));
+                    FirstList::Shown { scope, painted }
+                }
+                list => FirstList::NotYet(list),
+            }
+        };
         spawn_startup_load(
             &runtime,
             platform.paths.clone(),
@@ -6868,10 +6906,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             platform.oauth_redirects.clone(),
             startup_tx,
             startup_metrics.clone(),
+            first_list,
         );
     }
 
     render_current(&app, &state, &runtime)?;
+    let list_state = Rc::clone(&state);
 
     let ui_task_rx = Rc::new(RefCell::new(ui_task_rx));
     let ui_task_state = Rc::clone(&state);
@@ -10345,6 +10385,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 window_controller::ask_about_unsaved_changes(&app, window_controller::Ending::App)
             })
         });
+    }
+
+    // The window is made and drawn once the event loop runs, so its first
+    // picture has the list. By now every callback the list needs is set.
+    if let Some((snapshot, painted)) = list_to_show {
+        show_saved_list(
+            &app,
+            &list_state,
+            &runtime,
+            &startup_metrics,
+            *snapshot,
+            painted,
+        );
     }
 
     // iOS may keep the app waiting here before it runs it, with nothing

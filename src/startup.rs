@@ -31,11 +31,11 @@ use slint::ComponentHandle;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    io::Read as _,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use tokio::io::AsyncReadExt;
 
 // Version 4 keys account mailboxes by id instead of display name. Version 5
 // stores the provider and mail protocol names of the current account model.
@@ -571,26 +571,29 @@ impl WarmStartCacheWriter {
     }
 }
 
-pub(crate) async fn load_warm_start_snapshot(path: &Path) -> Option<WarmStartSnapshot> {
-    let file = tokio::fs::File::open(path).await.ok()?;
-    let mut bytes = Vec::with_capacity(MAX_WARM_START_BYTES as usize);
-    if file
-        .take(MAX_WARM_START_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .is_err()
-        || bytes.len() as u64 > MAX_WARM_START_BYTES
-    {
-        let _ = clear_warm_start_snapshot(path).await;
-        return None;
-    }
-    let snapshot = serde_json::from_slice::<WarmStartSnapshot>(&bytes).ok();
-    match snapshot.filter(WarmStartSnapshot::is_valid) {
-        Some(snapshot) => Some(snapshot),
-        None => {
-            let _ = clear_warm_start_snapshot(path).await;
-            None
-        }
+/// The list of mail the last run saved.
+#[derive(Default)]
+pub(crate) struct SavedList {
+    pub(crate) snapshot: Option<Box<WarmStartSnapshot>>,
+    /// There is a file, but nothing in it that this version can show.
+    pub(crate) broken: bool,
+}
+
+/// Reads the list and leaves the file as it is.
+pub(crate) fn read_saved_list(path: &Path) -> SavedList {
+    let Ok(file) = std::fs::File::open(path) else {
+        return SavedList::default();
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_WARM_START_BYTES + 1).read_to_end(&mut bytes);
+    let snapshot = (read.is_ok() && bytes.len() as u64 <= MAX_WARM_START_BYTES)
+        .then(|| serde_json::from_slice::<WarmStartSnapshot>(&bytes).ok())
+        .flatten()
+        .filter(WarmStartSnapshot::is_valid)
+        .map(Box::new);
+    SavedList {
+        broken: snapshot.is_none(),
+        snapshot,
     }
 }
 
@@ -630,7 +633,7 @@ async fn write_warm_start_snapshot(
         .map_err(|error| error.to_string())
 }
 
-async fn clear_warm_start_snapshot(path: &Path) -> Result<(), String> {
+pub(crate) async fn clear_warm_start_snapshot(path: &Path) -> Result<(), String> {
     match tokio::fs::remove_file(path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1512,7 +1515,7 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 }
 
 #[cfg(test)]
-mod warm_start_tests {
+pub(crate) mod warm_start_tests {
     use super::*;
     use flectar_mail_core::models::{AuthKind, MailProtocol, Provider};
     use slint::platform::{
@@ -1604,6 +1607,17 @@ mod warm_start_tests {
                 self.runtime.handle(),
                 single_account_snapshot(),
             );
+        }
+
+        /// The next frame at the time it is now.
+        fn render_once(&self) -> Vec<Rgb8Pixel> {
+            let size = self.app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            slint::platform::update_timers_and_animations();
+            self.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            pixels
         }
 
         /// Paint a settled frame, saved as `<name>.png` when
@@ -1743,6 +1757,31 @@ mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
         })
+    }
+
+    /// The saved list as the last run left it.
+    pub(crate) fn write_saved_list(paths: &Paths, grouping: MailGrouping) {
+        let mut snapshot = single_account_snapshot();
+        snapshot.grouping = grouping;
+        std::fs::write(
+            paths.warm_start_file(),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A list that is there before the event loop runs is in the window's
+    /// first picture as it stays, with nothing of the loading view.
+    #[test]
+    fn the_first_picture_has_the_saved_list() {
+        let harness = Harness::new();
+        harness.apply_single_account_snapshot();
+        let first = harness.render_once();
+        let later = harness.render("saved-list-first");
+        let width = harness.app.window().size().width as usize;
+        // The window's buttons above the list may still fade in.
+        let below_title = 60 * width;
+        assert!(first[below_title..] == later[below_title..]);
     }
 
     #[test]
@@ -2198,7 +2237,7 @@ mod warm_start_tests {
         assert!(!json.contains("48291375"));
         assert!(!json.contains("cached-file-name"));
 
-        let restored = load_warm_start_snapshot(&path).await.unwrap();
+        let restored = read_saved_list(&path).snapshot.unwrap();
         assert_eq!(restored.scope, PERSON_INBOX);
         assert_eq!(restored.grouping, MailGrouping::Messages);
         assert_eq!(
@@ -2219,31 +2258,19 @@ mod warm_start_tests {
         assert!(restored_message.account_uses_labels);
     }
 
-    #[tokio::test]
-    async fn invalid_warm_start_is_ignored_and_removed() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("warm.json");
-        tokio::fs::write(&path, br#"{"format_version":999}"#)
-            .await
-            .unwrap();
-
-        assert!(load_warm_start_snapshot(&path).await.is_none());
-        assert!(!path.exists());
-    }
-
     /// Version 3 keyed account mailboxes by display name; such a cache is a
     /// miss rather than a selection of the wrong mailbox.
-    #[tokio::test]
-    async fn previous_format_warm_start_is_ignored_and_removed() {
+    #[test]
+    fn a_list_in_the_previous_format_is_not_shown() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("warm.json");
         let mut json = serde_json::to_value(single_account_snapshot()).unwrap();
         json["format_version"] = 3.into();
         json["scope"] = "Person / Inbox".into();
-        tokio::fs::write(&path, json.to_string()).await.unwrap();
+        std::fs::write(&path, json.to_string()).unwrap();
 
-        assert!(load_warm_start_snapshot(&path).await.is_none());
-        assert!(!path.exists());
+        let list = read_saved_list(&path);
+        assert!(list.snapshot.is_none() && list.broken);
     }
 
     #[tokio::test]
