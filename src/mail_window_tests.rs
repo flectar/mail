@@ -1151,7 +1151,7 @@ fn the_source_of_a_message_has_the_pictures_that_are_in_files() {
 
     let key = ReaderKey::Main;
     let shown = crate::reader_host::shown_message(&mail.state, key).unwrap();
-    let page = shown.html.unwrap();
+    let page = shown.html.as_ref().unwrap();
     assert!(page.short().len() < 200, "{}", page.short());
     assert_eq!(html_source(&mail.state, key), None);
 
