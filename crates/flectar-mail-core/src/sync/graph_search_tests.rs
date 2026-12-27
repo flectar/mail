@@ -42,7 +42,16 @@ async fn searched_in(
     ctx: SyncCtx,
     replies: Vec<Response>,
 ) -> Fixture<MockGraph> {
-    let mut all = vec![
+    let replies = replies.into_iter().map(|reply| (reply, Pace::AtOnce));
+    searched_paced(dir, ctx, replies.collect()).await
+}
+
+async fn searched_paced(
+    dir: tempfile::TempDir,
+    ctx: SyncCtx,
+    replies: Vec<(Response, Pace)>,
+) -> Fixture<MockGraph> {
+    let first = vec![
         delta(
             FOLDERS,
             vec![
@@ -56,9 +65,8 @@ async fn searched_in(
         count(1),
         count(0),
     ];
-    all.extend(replies);
-    let all = all.into_iter().map(|reply| (reply, Pace::AtOnce));
-    let mut f = graph_fixture_in(dir, ctx, all.collect()).await;
+    let first = first.into_iter().map(|reply| (reply, Pace::AtOnce));
+    let mut f = graph_fixture_in(dir, ctx, first.chain(replies).collect()).await;
     f.config.settings.unsynced_folders.insert("Old".into());
     f.pass().await;
     f
@@ -70,6 +78,16 @@ async fn search_from(
     cursor: &ServerSearchCursor,
     limit: usize,
 ) -> Result<ServerHits> {
+    search_while(f, query, cursor, limit, &|| true).await
+}
+
+async fn search_while(
+    f: &Fixture<MockGraph>,
+    query: &str,
+    cursor: &ServerSearchCursor,
+    limit: usize,
+    goes_on: &(dyn Fn() -> bool + Sync),
+) -> Result<ServerHits> {
     let tree = crate::search::parse(query).tree.unwrap();
     let mut found = super::super::super::search::Found::new(f.live_since);
     super::super::super::search::search_server(
@@ -80,6 +98,7 @@ async fn search_from(
         cursor,
         limit,
         &mut found,
+        goes_on,
     )
     .await
 }
@@ -551,6 +570,51 @@ async fn a_run_of_results_that_cant_go_on_says_so() {
     cursor.position = 999;
     let error = search_from(&f, "plan", &cursor, 10).await.unwrap_err();
     assert!(error.to_string().contains("too many messages"), "{error}");
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn opening_mail_does_not_wait_for_a_search() {
+    let (dir, ctx) = context();
+    // The server never ends its answer to the search.
+    let slow = page(None, vec![listed("a", "inbox", 90)]);
+    let f = searched_paced(dir, ctx, vec![(slow, Pace::Stops)]).await;
+    let (tx, rx) = mpsc::channel(4);
+    let actor = tokio::spawn(body_actor(f.ctx.clone(), f.config.clone(), rx));
+    let (complete, mut found) = oneshot::channel();
+    tx.send(PriorityFetchCmd::Search {
+        tree: crate::search::parse("plan").tree.unwrap(),
+        cursor: ServerSearchCursor::default(),
+        limit: 10,
+        complete,
+    })
+    .await
+    .unwrap();
+    // One that isn't here needs no server to say so.
+    let (complete, opened) = oneshot::channel();
+    tx.send(PriorityFetchCmd::Attachment {
+        attachment_id: 404,
+        complete,
+    })
+    .await
+    .unwrap();
+    let opened = tokio::time::timeout(std::time::Duration::from_secs(10), opened).await;
+    let opened = opened.expect("opening waited for the search").unwrap();
+    assert!(opened.is_err());
+    assert!(found.try_recv().is_err());
+    actor.abort();
+}
+
+#[tokio::test]
+async fn a_search_nobody_waits_for_ends_before_its_next_page() {
+    let mut f = searched(vec![page(Some(SECOND), vec![listed("a", "inbox", 90)])]).await;
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let once = || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+    let hits = search_while(&f, "plan", &ServerSearchCursor::default(), 10, &once)
+        .await
+        .unwrap();
+    assert!(hits.message_ids.is_empty() && hits.next.is_none());
+    assert_eq!(rows(&f).await, 1);
     f._server.finish().await;
 }
 

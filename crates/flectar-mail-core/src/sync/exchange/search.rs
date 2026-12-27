@@ -3,20 +3,22 @@
 //! knows it from then on, wherever it moves.
 
 use super::{
-    Mailbox, Place, Stored, deliver, delivered, graph_folders, graph_known, keep_history, publish,
-    store_new,
+    Mailbox, Place, Stored, body_client, deliver, delivered, graph_folders, graph_known,
+    keep_history, publish, store_new,
 };
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::exchange::mail::Item;
 use crate::graph::mail::{Mail, Query};
-use crate::models::{AccountConfig, ServerSearchCursor, roles};
+use crate::models::{AccountConfig, ServerSearchCursor, now_ms, roles};
 use crate::rules::Sorter;
 use crate::search::Expr;
 use crate::search::server::{self, Folders, GraphSearch, Listed};
-use crate::sync::engine::{SERVER_SEARCH_PAGES, ServerHits, SyncCtx};
-use crate::sync::ingest::Importer;
+use crate::sync::engine::{SERVER_SEARCH_PAGES, ServerHits, SyncCtx, note_limit};
+use crate::sync::ingest::{self, Importer};
+use crate::waiting::large_step;
 use std::collections::{HashMap, HashSet};
+use tokio::sync::{mpsc, oneshot};
 
 /// The most messages one `$search` gives, whatever their pages.
 const MOST_FOUND: u64 = 1000;
@@ -35,6 +37,50 @@ impl Found {
             live_since,
             elsewhere: HashSet::new(),
         }
+    }
+}
+
+/// A search somebody asked for.
+pub(super) struct Request {
+    pub(super) tree: Expr,
+    pub(super) cursor: ServerSearchCursor,
+    pub(super) limit: usize,
+    pub(super) complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
+}
+
+/// Does the account's searches, one after another.
+pub(super) async fn run(ctx: SyncCtx, config: AccountConfig, mut asked: mpsc::Receiver<Request>) {
+    let mut client = None;
+    let mut found = Found::new(ingest::live_since(now_ms()));
+    while let Some(request) = asked.recv().await {
+        let Request {
+            tree,
+            cursor,
+            limit,
+            complete,
+        } = request;
+        let goes_on = || !complete.is_closed();
+        if !goes_on() {
+            continue;
+        }
+        let result = match ctx.pace.account(config.id).paused() {
+            // The server asked to wait.
+            Some(pause) => Err(pause.reason),
+            None => large_step(async {
+                let client = body_client(&ctx, &config, &mut client).await?;
+                search_server(
+                    &ctx, &config, client, &tree, &cursor, limit, &mut found, &goes_on,
+                )
+                .await
+            })
+            .await
+            .map_err(|error| {
+                note_limit(&ctx, config.id, &error);
+                client = None;
+                error.to_string()
+            }),
+        };
+        let _ = complete.send(result);
     }
 }
 
@@ -76,7 +122,9 @@ pub(super) fn wanted(tree: &Expr, item: &Item, role: Option<&str>) -> bool {
 /// Searches the account's mail in Microsoft Graph for `tree` from `cursor`:
 /// the newest `limit` messages it finds that aren't kept here, which are kept
 /// as their headers, and the ones kept here already that it passes. Bodies
-/// come when opened.
+/// come when opened. It ends before its next page, with nothing, once nobody
+/// waits for it, which `goes_on` tells.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn search_server(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -85,6 +133,7 @@ pub(super) async fn search_server(
     cursor: &ServerSearchCursor,
     limit: usize,
     found: &mut Found,
+    goes_on: &(dyn Fn() -> bool + Sync),
 ) -> Result<ServerHits> {
     // The app doesn't ask it of an Exchange server (see
     // `Core::search_server`).
@@ -135,6 +184,9 @@ pub(super) async fn search_server(
     let mut missing = Vec::new();
     let mut more = true;
     for _ in 0..SERVER_SEARCH_PAGES {
+        if !goes_on() {
+            return Ok(nothing);
+        }
         let link = at.page_token.as_deref().filter(|link| !link.is_empty());
         let page = match &request {
             GraphSearch::Search(query) => {

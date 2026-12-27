@@ -2954,11 +2954,24 @@ fn about_the_message(error: &CoreError) -> bool {
     )
 }
 
-/// Opens messages and their attachments, and searches the server, with a
-/// client of its own, so they never wait behind a sync.
-async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<PriorityFetchCmd>) {
+/// Opens messages and their attachments, and searches the server, each with
+/// a client of its own, so they never wait behind a sync or each other.
+async fn body_actor(ctx: SyncCtx, config: AccountConfig, rx: mpsc::Receiver<PriorityFetchCmd>) {
+    let (searches, asked) = mpsc::channel(4);
+    tokio::select! {
+        () = search::run(ctx.clone(), config.clone(), asked) => {}
+        () = open_mail(ctx, config, rx, searches) => {}
+    }
+}
+
+/// Opens messages and their attachments, and hands searches on to `searches`.
+async fn open_mail(
+    ctx: SyncCtx,
+    config: AccountConfig,
+    mut rx: mpsc::Receiver<PriorityFetchCmd>,
+    searches: mpsc::Sender<search::Request>,
+) {
     let mut client = None;
-    let mut found = search::Found::new(ingest::live_since(now_ms()));
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
@@ -3012,24 +3025,19 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 limit,
                 complete,
             } => {
-                let result = match ctx.pace.account(config.id).paused() {
-                    // The server asked to wait.
-                    Some(pause) => Err(pause.reason),
-                    None => large_step(async {
-                        let connected = body_client(&ctx, &config, &mut client).await?;
-                        search::search_server(
-                            &ctx, &config, connected, &tree, &cursor, limit, &mut found,
-                        )
-                        .await
-                    })
-                    .await
-                    .map_err(|error| {
-                        note_limit(&ctx, config.id, &error);
-                        client = None;
-                        error.to_string()
-                    }),
+                let request = search::Request {
+                    tree,
+                    cursor,
+                    limit,
+                    complete,
                 };
-                let _ = complete.send(result);
+                // Opening never waits for room among the searches.
+                if let Err(refused) = searches.try_send(request) {
+                    let _ = refused
+                        .into_inner()
+                        .complete
+                        .send(Err("the mail reader is busy".into()));
+                }
             }
         }
     }
