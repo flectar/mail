@@ -227,8 +227,7 @@ pub(super) fn register_settings_preference_callbacks(
             ));
             return;
         };
-        match runtime_for_notification_window
-            .block_on(core.set_notification_open_in_window(enabled))
+        match runtime_for_notification_window.block_on(core.set_notification_open_in_window(enabled))
         {
             Ok(()) => {
                 crate::notifications::preferences_changed();
@@ -753,7 +752,10 @@ pub(super) fn register_settings_preference_callbacks(
                 Ok(()) => app.set_sync_status(UiMessage::plain("Corners saved.")),
                 Err(error) => {
                     crate::corners::apply(&app, previous);
-                    app.set_sync_status(UiMessage::detail("Could not save the corners: {}", error));
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the corners: {}",
+                        error,
+                    ));
                 }
             }
         });
