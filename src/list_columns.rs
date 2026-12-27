@@ -449,6 +449,12 @@ mod tests {
         for text in ["0,000\u{a0}B", "8,888\u{a0}MB"] {
             assert!(longest.lines().any(|line| line == text), "{longest}");
         }
+        crate::number_format::set_language("ar", "ar-EG");
+        let longest = longest_sizes();
+        assert!(
+            longest.lines().any(|line| line == "٨٬٨٨٨\u{a0}بايت"),
+            "{longest}"
+        );
     }
 
     #[test]

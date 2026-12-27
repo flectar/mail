@@ -82,7 +82,14 @@ fn core(state: &Rc<RefCell<InboxState>>) -> Option<Arc<Core>> {
 /// it, else into the system's first language.
 fn reader_languages() -> ReaderLanguages {
     let (app_language, chosen) = APP_LANGUAGE.with_borrow(Clone::clone);
-    let system = crate::platform::system_languages();
+    reader_languages_for(app_language, chosen, crate::platform::system_languages())
+}
+
+fn reader_languages_for(
+    app_language: String,
+    chosen: bool,
+    system: Vec<String>,
+) -> ReaderLanguages {
     let fallback_target = if chosen {
         app_language.clone()
     } else {
@@ -1001,6 +1008,18 @@ pub(super) fn attach(reader: &ReaderRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_follows_the_chosen_catalog_or_first_system_locale() {
+        let system = vec!["en-US".to_owned(), "ar-MA".to_owned()];
+        let chosen = reader_languages_for("ar".into(), true, system);
+        assert_eq!(chosen.reading, ["ar", "en-US", "ar-MA"]);
+        assert_eq!(chosen.fallback_target, "ar");
+        let automatic = reader_languages_for("ar".into(), false, vec!["ar_EG".into()]);
+        assert_eq!(automatic.fallback_target, "ar-EG");
+        let english = reader_languages_for("en".into(), true, vec!["ar-EG".into()]);
+        assert_eq!(english.fallback_target, "en");
+    }
 
     #[test]
     fn the_chosen_language_has_a_row_whatever_the_service_lists() {

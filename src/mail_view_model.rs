@@ -2132,10 +2132,16 @@ pub(super) fn longest_list_times(ahead: bool) -> String {
 
 /// These texts, each line with all of its digits the same.
 pub(super) fn in_the_widest_digits(texts: impl IntoIterator<Item = String>) -> String {
+    let arabic = |c: char| ('٠'..='٩').contains(&c);
     let lines: BTreeSet<_> = texts
         .into_iter()
         .flat_map(|text| {
-            ["0", "4", "8"].map(|digit| text.replace(|c: char| c.is_ascii_digit(), digit))
+            let digits = if text.contains(arabic) {
+                ["٣", "٥", "٨"]
+            } else {
+                ["0", "4", "8"]
+            };
+            digits.map(|digit| text.replace(|c: char| c.is_ascii_digit() || arabic(c), digit))
         })
         .collect();
     Vec::from_iter(lines).join("\n")
