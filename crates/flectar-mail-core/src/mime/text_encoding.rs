@@ -54,21 +54,23 @@ pub(super) struct Read<T> {
     pub repair_differs: bool,
     /// The message's own header held text in no encoding it named.
     pub header_reread: bool,
+    /// The encoding a [`ReadPart::Section`] is read in, from the bytes as
+    /// they came.
+    pub section: Option<SectionEncoding>,
 }
 
 /// What the bytes handed to [`parsed`] are.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ReadPart<'a> {
+    /// A message, or a file of one by itself.
     Whole,
     /// A message's header, with what is known of its text's encoding.
     Header(Option<&'a TextEncoding>),
     /// A message's header for rules, with the names of the fields they test.
     Tested(&'a [String]),
-    /// One part of a message, which doesn't say who sent it. `country` is
-    /// the sender's, from [`country_of`].
-    Section {
-        country: Option<&'a str>,
-    },
+    /// One text part of a message, which doesn't say who sent it. `country`
+    /// is the sender's, from [`country_of`].
+    Section { country: Option<&'a str> },
 }
 
 /// Parse `raw` with its text in the encodings `reading` finds, and hand it
@@ -89,11 +91,16 @@ pub(super) fn parsed<T>(
     let edits = edits(&message, raw, reading, part);
     let repair_differs =
         reading == Reading::AsNamed && edits != self::edits(&message, raw, Reading::Repaired, part);
+    let section = match part {
+        ReadPart::Section { country } => section_encoding(&message, raw, reading, country),
+        _ => None,
+    };
     if edits.is_empty() {
         return Some(Read {
             value: read(&message),
             repair_differs,
             header_reread: false,
+            section,
         });
     }
     let starts: HashSet<usize> = edits.iter().map(|edit| edit.at.start).collect();
@@ -114,6 +121,7 @@ pub(super) fn parsed<T>(
         value: read(&message),
         repair_differs,
         header_reread,
+        section,
     })
 }
 
@@ -467,16 +475,31 @@ pub(crate) fn may_be_misread(text: &str, named: Option<&str>) -> bool {
                 .is_some_and(|name| !name.starts_with("UTF-")))
 }
 
-/// The encoding text section `section`, a part's header fields and its text,
-/// is read in. None when neither its name nor its letters say. `text` is what
-/// it reads as.
-pub(super) fn section_encoding(
-    section: &[u8],
-    text: &str,
+/// The encoding a text section is read in, before its letters are known.
+pub(super) struct SectionEncoding {
+    named: Option<String>,
+    read: String,
+}
+
+impl SectionEncoding {
+    /// The encoding of the section, which reads as `text`.
+    pub(super) fn of(self, text: &str) -> TextEncoding {
+        TextEncoding {
+            named: self.named,
+            read: self.read,
+            shown: !text.is_ascii(),
+        }
+    }
+}
+
+/// The encoding the text section `raw`, parsed as `message`, is read in. None
+/// when neither its name nor its letters say.
+fn section_encoding(
+    message: &Message<'_>,
+    raw: &[u8],
     reading: Reading,
     country: Option<&str>,
-) -> Option<TextEncoding> {
-    let message = mail_parser::MessageParser::default().parse(section)?;
+) -> Option<SectionEncoding> {
     let part = message.parts.first()?;
     let html = match &part.body {
         PartType::Html(_) => true,
@@ -487,15 +510,14 @@ pub(super) fn section_encoding(
         .content_type()
         .and_then(|content_type| content_type.attribute("charset"));
     let known = named.and_then(known);
-    let (found, shows) = part_encoding(section, part, named, html, reading, country);
+    let (found, shows) = part_encoding(raw, part, named, html, reading, country);
     if !shows && (reading == Reading::Repaired || known.is_none()) {
         return None;
     }
     let read = found.or_else(|| known.clone());
-    Some(TextEncoding {
+    Some(SectionEncoding {
         named: known,
         read: read.unwrap_or_else(|| "UTF-8".to_owned()),
-        shown: !text.is_ascii(),
     })
 }
 
