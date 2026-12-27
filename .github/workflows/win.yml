@@ -1,0 +1,43 @@
+name: win-rest
+on:
+  push:
+    branches: [tmp/win-rest]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: "1"
+defaults:
+  run: { shell: bash }
+jobs:
+  rest:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: probe, persist-credentials: false }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { repository: flectar/mail, ref: tmp/win-rest-src, path: mail, fetch-depth: 2, persist-credentials: false }
+      - name: Build
+        working-directory: mail
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cp -R ../probe/app probe-app; cp Cargo.lock probe-app/Cargo.lock
+          for v in new old; do
+            [ $v = old ] && { rm -r crates/i-slint-backend-winit; git checkout HEAD~1 -- crates/i-slint-backend-winit; }
+            python ../probe/instrument.py . && touch crates/i-slint-backend-winit/lib.rs
+            (cd probe-app && cargo build -j 4 --release --target-dir target) || exit 1
+            cp probe-app/target/release/probe-app.exe ../probe/probe-$v.exe
+          done
+          cmp ../probe/probe-new.exe ../probe/probe-old.exe && exit 1 || true
+      - name: Try
+        working-directory: probe
+        run: |
+          pip install --quiet pillow numpy
+          # The runner's own console would lie over the window.
+          powershell -Command "(New-Object -ComObject Shell.Application).MinimizeAll()"
+          python drive.py out/small 900x560
+          python drive.py out/large largest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: win-rest, path: probe/out, retention-days: 5 }
