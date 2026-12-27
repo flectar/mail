@@ -8,6 +8,7 @@ use crate::email_document::{
 };
 use crate::rich_compose::QUOTE_MARKER;
 use flectar_mail_core::mime::flowed::quote_marks;
+use std::sync::Arc;
 use unicode_bidi::Direction;
 
 /// Marks the quote this composer appended, so a reopened draft finds it.
@@ -23,8 +24,10 @@ pub(crate) struct ComposeQuote {
     /// What follows the user's text in the plain-text part, and what
     /// "Edit as text" puts in the editor.
     pub(crate) plain: String,
-    /// What follows the user's text in the HTML part.
-    pub(crate) html: String,
+    /// What follows the user's text in the HTML part. With the pictures of the
+    /// original in it, it can take many megabytes, so there is one of it for
+    /// what is sent, what is kept meanwhile and what the composer shows.
+    pub(crate) html: Arc<str>,
 }
 
 impl ComposeQuote {
@@ -53,7 +56,7 @@ impl ComposeQuote {
         Self {
             forward: false,
             plain,
-            html: block,
+            html: block.into(),
         }
     }
 
@@ -76,7 +79,7 @@ impl ComposeQuote {
         Self {
             forward: true,
             plain,
-            html: block,
+            html: block.into(),
         }
     }
 
@@ -86,7 +89,7 @@ impl ComposeQuote {
         Self {
             forward: false,
             plain,
-            html: format!("<div class=\"{QUOTE_CLASS}\">{html}</div>"),
+            html: format!("<div class=\"{QUOTE_CLASS}\">{html}</div>").into(),
         }
     }
 
@@ -128,7 +131,7 @@ impl ComposeQuote {
         };
         let html = match html {
             Some(own) => format!("{own}{SEPARATOR}{}", self.html),
-            None => self.html.clone(),
+            None => self.html.to_string(),
         };
         (plain, html)
     }
@@ -155,7 +158,7 @@ impl ComposeQuote {
         Some(Self {
             forward,
             plain,
-            html: block.to_owned(),
+            html: block.into(),
         })
     }
 }
@@ -248,6 +251,8 @@ fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bo
         .map(quoted_body)
         .filter(|body| !body.html.trim().is_empty())
     {
+        // With the tags around it, so that a large one is written only once.
+        block.reserve(body.html.len() + 1024);
         if reply {
             open_quote(block, body.rtl);
         }
@@ -359,7 +364,7 @@ mod tests {
             "On Mon, Maya <maya@example.com> wrote:\n> First line\n> Second line"
         );
         assert_eq!(
-            quote.html,
+            &*quote.html,
             "<div class=\"flectar-quote\"><div dir=\"auto\">On Mon, Maya &lt;maya@example.com&gt; wrote:<br></div>\
              <blockquote type=\"cite\" dir=\"ltr\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">\
              <p>First <b>line</b></p></blockquote></div>"
@@ -421,7 +426,7 @@ mod tests {
             "---------- Forwarded message ----------\nFrom: Maya <maya@example.com>\n\nBody"
         );
         assert_eq!(
-            forward.html,
+            &*forward.html,
             "<div class=\"flectar-quote flectar-forward\"><div dir=\"auto\">---------- Forwarded message ----------</div>\
              <div dir=\"auto\">From: Maya &lt;maya@example.com&gt;</div><br><p>Body</p></div>"
         );
@@ -540,7 +545,7 @@ mod tests {
                 .contains(r#"<div dir="auto">הודעה</div><div dir="auto">From: Maya</div><br>"#)
         );
         assert_eq!(forward.html.matches("border-right").count(), 1);
-        assert!(forward.html.contains(&quote.html));
+        assert!(forward.html.contains(&*quote.html));
         let (text, html) = forward.below("FYI", Some("<div>FYI</div>".into()));
         assert_eq!(
             ComposeQuote::split_saved(&html, &text, |own| reopened.load_html_start(own, &text)),
@@ -624,7 +629,7 @@ mod tests {
 
         // A reply with nothing written yet is only the quote.
         let (only_text, only_html) = quote.below("", None);
-        assert_eq!((&only_text, &only_html), (&quote.plain, &quote.html));
+        assert_eq!((&*only_text, &*only_html), (&*quote.plain, &*quote.html));
         let saved = ComposeQuote::split_saved(&only_html, &only_text, |own| {
             assert_eq!(own, "");
             Some(0)
@@ -643,7 +648,7 @@ mod tests {
                 written.body_html_with(HtmlPurpose::Editable, true, None, |_| None),
             );
             assert_eq!(text, quote.plain);
-            assert_ne!(html, quote.html);
+            assert_ne!(html, *quote.html);
             let saved =
                 ComposeQuote::split_saved(&html, &text, |own| document.load_html_start(own, &text))
                     .unwrap();

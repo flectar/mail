@@ -4,7 +4,9 @@
 //! main window free to read mail or start another message.
 
 use super::*;
+use crate::email_document::ScannedHtml;
 use crate::mail::{DraftRefused, NotQueued, NotSent};
+use crate::renderer::Repeated;
 use crate::rich_compose::{EditMark, EditState, Markdown, PastedLayout};
 use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::{
@@ -2944,17 +2946,18 @@ impl ComposeSession {
             // the reader's 16px default. A plain-text message shows the
             // original as the text that goes out.
             let html = if self.plain_text.get() {
-                plain_text::plain_quote_html(&quote.plain)
+                ScannedHtml::new(&plain_text::plain_quote_html(&quote.plain))
             } else {
-                format!(
-                    "<body style=\"margin:8px 0;font-size:{}px\">{}</body>",
-                    crate::compose_editor::FONT_SIZE_LOGICAL,
-                    quote.html
-                )
+                let body = format!(
+                    "<body style=\"margin:8px 0;font-size:{}px\">",
+                    crate::compose_editor::FONT_SIZE_LOGICAL
+                );
+                ScannedHtml::between(&body, &quote.html, "</body>")
             };
             // An original the renderer can't lay out shows as its text, as
             // the reader shows such a message; what is sent stays the same.
-            let prepared = renderer.prepare_email_html(&html, false).or_else(|error| {
+            let prepared = renderer.prepare_scanned_html(&html, false, &Repeated::default());
+            let prepared = prepared.or_else(|error| {
                 tracing::warn!(%error, "quoted message shown as text");
                 renderer.prepare_email_html(&plain_text::plain_quote_html(&quote.plain), false)
             });
