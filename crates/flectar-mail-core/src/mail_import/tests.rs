@@ -5,9 +5,9 @@ use crate::migration::{Source, SourceError};
 use crate::models::{
     ActionKind, ActionTarget, AuthKind, MailProtocol, PerformActionArgs, Provider, now_ms, roles,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
 fn message(id: &str, subject: &str, extra: &str) -> String {
@@ -631,6 +631,125 @@ async fn a_stopped_import_keeps_nothing_it_did_not_finish() {
     assert_eq!(report.imported, 0);
     assert_eq!(receiver.borrow().imported, 0);
     assert!(receiver.borrow().total_bytes > 0);
+}
+
+/// The originals in an account's mail folder, and what is in its scratch
+/// folder.
+fn files(core: &crate::Core, account_id: i64) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mail = core.paths.mail_dir(account_id);
+    let entries = |directory: &Path| {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>()
+    };
+    let scratch = entries(&mail.join("tmp"))
+        .into_iter()
+        .filter(|path| path.file_name().unwrap() != "swept")
+        .collect();
+    (entries(&mail), scratch)
+}
+
+#[tokio::test]
+async fn an_import_stopped_midway_keeps_what_it_reported() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let mail = (0..500)
+        .map(|index| message(&index.to_string(), &format!("Number {index}"), ""))
+        .collect::<Vec<_>>();
+    write(&folder.path().join("Box.mbox"), mbox(&mail));
+    let source = scan_folder(folder.path()).unwrap();
+    let (progress, mut receiver) = watch::channel(MailImportProgress::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (report, ()) = tokio::join!(
+        core.import_mail(
+            MailImportRequest {
+                source: source.clone(),
+                folders: vec![0],
+                destination: Destination::Local,
+                parent_folder: None,
+                loose_folder_name: String::new(),
+                own_addresses: Vec::new(),
+            },
+            progress,
+            stop.clone(),
+        ),
+        async {
+            receiver
+                .wait_for(|progress| progress.imported > 0)
+                .await
+                .unwrap();
+            stop.store(true, Ordering::Relaxed);
+        }
+    );
+    let report = report.unwrap();
+    assert!(report.stopped);
+    assert!((1..500).contains(&report.imported));
+    let stored = messages(&core, report.account_id).await;
+    assert_eq!(stored.len() as u64, report.imported);
+    let (originals, scratch) = files(&core, report.account_id);
+    assert_eq!(originals.len(), stored.len());
+    assert!(scratch.is_empty());
+
+    // The rest comes with another import, and nothing twice.
+    let again = import(&core, &source, Destination::Local).await;
+    assert_eq!(again.already_present, report.imported);
+    assert_eq!(again.imported, 500 - report.imported);
+    assert_eq!(files(&core, report.account_id).0.len(), 500);
+}
+
+#[tokio::test]
+async fn a_message_twice_in_one_batch_is_stored_once() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    write(
+        &folder.path().join("Box.mbox"),
+        mbox(&[
+            message("same", "Same", ""),
+            message("other", "Other", ""),
+            message("same", "Same", ""),
+        ]),
+    );
+    let source = scan_folder(folder.path()).unwrap();
+    let report = import(&core, &source, Destination::Local).await;
+    assert_eq!((report.imported, report.already_present), (2, 1));
+    let (originals, scratch) = files(&core, report.account_id);
+    assert_eq!(originals.len(), 2);
+    assert!(scratch.is_empty());
+}
+
+#[tokio::test]
+async fn originals_of_an_import_killed_before_its_transaction_go_at_the_next_start() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    write(
+        &folder.path().join("Box.mbox"),
+        mbox(&[message("kept", "Kept", "")]),
+    );
+    let source = scan_folder(folder.path()).unwrap();
+    let account_id = import(&core, &source, Destination::Local).await.account_id;
+    let (kept, _) = files(&core, account_id);
+    assert_eq!(kept.len(), 1);
+
+    // The files of the next batch are in place, and then nothing more runs.
+    let originals = crate::mail_files::Originals::of(&core.paths, account_id);
+    let written = originals
+        .write_all(
+            (0..3)
+                .map(|index| (format!("{index:032x}{ORIGINAL_SUFFIX}"), b"mail".to_vec()))
+                .collect(),
+            "test",
+        )
+        .await
+        .unwrap();
+    drop(originals);
+    assert!(written.iter().all(|path| path.exists()));
+
+    // What a launch does with the mail folders.
+    let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+    behind_launch.expect("originals to check").await;
+    assert_eq!(files(&core, account_id), (kept, Vec::new()));
 }
 
 #[tokio::test]
