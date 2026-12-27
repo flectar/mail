@@ -1674,8 +1674,15 @@ export component EmailComposer inherits Rectangle {
                 muted-color: root.muted-color;
                 raised-color: root.raised-color;
                 subtle-border-color: root.subtle-border-color;
-                remove-attachment(index) => { root.remove-attachment(index); }
-                remove-link(index) => { root.remove-link(index); }
+                // The button goes away with the file or the link.
+                remove-attachment(index) => {
+                    root.remove-attachment(index);
+                    root.leave-tool();
+                }
+                remove-link(index) => {
+                    root.remove-link(index);
+                    root.leave-tool();
+                }
             }
 
             if !root.signature-mode && !root.short : ComposerPhotos {

@@ -12,7 +12,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[path = "../src/form_focus.rs"]
@@ -34,6 +34,7 @@ slint::slint! {
     export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     export { SearchChoice } from "../ui/components/search-picker.slint";
     export { ComposerUi }
+    export { ComposeAttachment, ComposeLink } from "../ui/models.slint";
 
     export component Message inherits Window {
         in property <bool> compact;
@@ -511,6 +512,64 @@ fn a_question_after_a_chosen_time_has_the_keyboard() {
             _ => composer.get_subject(),
         };
         assert_eq!(typed, "a", "{asks}");
+    }
+}
+
+/// The button that takes a file or a link out of the message goes away with it,
+/// and typing goes on in the text, also when others stay.
+#[test]
+fn the_text_has_the_cursor_once_a_file_is_removed() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let files = |count| {
+        ModelRc::new(VecModel::from(vec![
+            ComposeAttachment {
+                name: "plan.pdf".into(),
+                ..Default::default()
+            };
+            count
+        ]))
+    };
+    let links = |count| {
+        ModelRc::new(VecModel::from(vec![
+            ComposeLink {
+                name: "film.mp4".into(),
+                ..Default::default()
+            };
+            count
+        ]))
+    };
+    let ui = writing.ui.as_weak();
+    composer.on_remove_attachment(move |_| {
+        let ui = ui.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        let left = composer.get_attachments().row_count() - 1;
+        composer.set_attachments(files(left));
+    });
+    let ui = writing.ui.as_weak();
+    composer.on_remove_link(move |_| {
+        let ui = ui.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        let left = composer.get_links().row_count() - 1;
+        composer.set_links(links(left));
+    });
+    composer.set_attachments(files(2));
+    composer.set_links(links(2));
+    writing.settle();
+    for name in ["Remove attachment", "Remove link"] {
+        for left in [1, 0] {
+            composer.set_body("".into());
+            writing.settle();
+            writing.click(name);
+            let shown = if name == "Remove link" {
+                composer.get_links().row_count()
+            } else {
+                composer.get_attachments().row_count()
+            };
+            assert_eq!(shown, left, "{name}");
+            writing.key("a");
+            assert_eq!(composer.get_body(), "a", "{name}, {left} left");
+        }
     }
 }
 
