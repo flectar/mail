@@ -566,7 +566,7 @@ mod tests {
         assert!(parsed.snippet.starts_with("Outer body."));
         let written = parsed.written.as_ref().unwrap();
         assert_eq!(written.text.as_deref(), Some("Outer body."));
-        assert!(!written.html.as_deref().unwrap().contains("Forwarded body."));
+        assert_eq!(written.html, None);
 
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
@@ -604,7 +604,7 @@ mod tests {
         // What a reply quotes, and what a forward and a draft take.
         let written = parsed.written.unwrap();
         assert_eq!(written.text.as_deref(), Some("See below."));
-        assert!(!written.html.unwrap().contains("Forwarded body."));
+        assert_eq!(written.html, None);
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
         };

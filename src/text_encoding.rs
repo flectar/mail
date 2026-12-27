@@ -211,16 +211,22 @@ mod tests {
         let before = source.load_conversation(&row, Some(id)).await.unwrap();
         assert_eq!(before.messages[0].text_repair, TextRepair::Offered);
         assert!(!shown(&before.messages[0]).contains(TEXT));
+        assert!(!before.messages[0].html_part);
 
         let (changed, message) = change_stored(&source, &row, id, false).await.unwrap();
         let message = message.unwrap();
         assert!(changed);
         assert_eq!(message.text_repair, TextRepair::Repaired);
         assert!(shown(&message).contains(TEXT), "{}", shown(&message));
+        // It keeps the margins and the font of plain text.
+        assert!(!message.html_part);
         let again = source.load_conversation(&row, Some(id)).await.unwrap();
         assert!(shown(&again.messages[0]).contains(TEXT));
+        assert!(!again.messages[0].html_part);
 
         let (_, message) = change_stored(&source, &row, id, true).await.unwrap();
-        assert_eq!(message.unwrap().text_repair, TextRepair::Offered);
+        let message = message.unwrap();
+        assert_eq!(message.text_repair, TextRepair::Offered);
+        assert!(!message.html_part);
     }
 }
