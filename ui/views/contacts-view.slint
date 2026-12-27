@@ -44,12 +44,19 @@ component NameField inherits VerticalBox {
     preferred-width: 0px;
     horizontal-stretch: 1;
     forward-focus: edit;
-    init => {
+    // The contact starts here, so the top of the form shows.
+    callback started;
+    private property <string> to-focus: ContactNameForm.to-focus;
+    function take-focus() {
         if root.shown-as != "" && ContactNameForm.to-focus == root.shown-as {
             ContactNameForm.to-focus = "";
+            root.started();
             edit.focus();
         }
     }
+    init => { root.take-focus(); }
+    // A new contact can take the place of one that shows.
+    changed to-focus => { root.take-focus(); }
     // The fields of a row stay level when one label takes two lines.
     FieldLabel { label: root.label; wrap: word-wrap; vertical-stretch: 1; }
     edit := LineEdit {
@@ -936,10 +943,20 @@ export component ContactsView inherits Rectangle {
                             padding: 0px;
                             spacing-horizontal: 10px;
                             spacing-vertical: 7px;
-                            if ContactNameForm.surname-first : NameField { row: 0; col: 0; label: @tr("LAST NAME"); enabled: root.name-editable; text <=> ContactNameForm.surname; }
+                            if ContactNameForm.surname-first : NameField {
+                                row: 0;
+                                col: 0;
+                                shown-as: "surname";
+                                started => { detail-scroll.content-y = 0px; }
+                                label: @tr("LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.surname;
+                            }
                             NameField {
                                 row: pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
                                 col: !pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                shown-as: ContactNameForm.surname-first ? "" : "given";
+                                started => { detail-scroll.content-y = 0px; }
                                 label: @tr("FIRST NAME");
                                 enabled: root.name-editable;
                                 text <=> ContactNameForm.given;
