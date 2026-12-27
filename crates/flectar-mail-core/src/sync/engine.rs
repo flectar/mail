@@ -2462,16 +2462,21 @@ pub(crate) async fn wait_for_turn(
     rx: &mut mpsc::Receiver<SyncCmd>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
 ) -> bool {
-    let Some(start) = ctx.pace.account(account_id).take_start() else {
+    let Some(mut turn) = ctx.pace.account(account_id).take_start() else {
         return true;
     };
     loop {
-        return match tokio::time::timeout_at(start, rx.recv()).await {
+        let command = tokio::select! {
+            biased;
+            command = rx.recv() => command,
+            () = turn.comes() => return true,
+        };
+        return match command {
             // Its turn comes in any case.
-            Ok(Some(SyncCmd::NetworkBack)) => continue,
-            Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
-            Ok(None | Some(SyncCmd::Shutdown)) => false,
-            Ok(Some(SyncCmd::SyncNow { complete })) => {
+            Some(SyncCmd::NetworkBack) => continue,
+            Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => true,
+            None | Some(SyncCmd::Shutdown) => false,
+            Some(SyncCmd::SyncNow { complete }) => {
                 waiters.extend(complete);
                 true
             }
@@ -2580,6 +2585,9 @@ async fn set_state_inner(
     // the sync of before. Each time, as each failure can hide new mail.
     if !matches!(state, "idle" | "syncing") {
         ctx.sync_baseline.stopped(account_id);
+    }
+    if state != "syncing" {
+        ctx.pace.checked(account_id);
     }
     let st = state.to_string();
     let error = error.map(str::to_owned);
@@ -2695,6 +2703,7 @@ async fn rest_after(ctx: &SyncCtx, account_id: i64, idle: bool) -> AtRest {
         .await;
     match ended {
         Ok((rest, changed)) => {
+            ctx.pace.checked(account_id);
             if changed {
                 tell_state(ctx, account_id, "idle", None, None);
             }
@@ -3519,6 +3528,9 @@ async fn settle_inbox(ctx: &SyncCtx, plan: AfterInbox) -> Result<Option<Settled>
     }
     if let Some(CaughtUp { started, .. }) = caught_up {
         tell_caught_up(ctx, account_id, started);
+    }
+    if settled.rest.is_some() {
+        ctx.pace.checked(account_id);
     }
     if settled.rests_now {
         tell_state(ctx, account_id, "idle", None, None);
