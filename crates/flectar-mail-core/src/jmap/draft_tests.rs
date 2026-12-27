@@ -1576,6 +1576,43 @@ async fn a_draft_sent_elsewhere_as_a_new_email_asks_before_it_goes_out() {
     }
 }
 
+/// Another app files the message it sent as a new Email and deletes the draft,
+/// which is open here with nothing saved since. The sync deletes it here too, and
+/// whoever has it open still knows its Message-ID.
+#[tokio::test]
+async fn an_open_draft_that_a_sync_deletes_leaves_its_message_id() {
+    for full in [false, true] {
+        for open in [true, false] {
+            let change = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1"), plans_draft("E2")],
+                places: draft_e1(),
+                changes: (!full).then_some(change),
+                ..MockJmap::default()
+            })
+            .await;
+            let staging = ctx.paths.draft_attachments_dir();
+            let hold = open.then(|| ctx.open_drafts.hold(draft, staging));
+            put(&mock, "E1", Value::Null);
+            let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+            put(&mock, "E2", sent);
+            if full {
+                run_sync(&ctx, &config, &mock.connected).await.unwrap();
+            } else {
+                sync_again(&ctx, &config, &mock).await;
+            }
+            let case = format!("full: {full}, open: {open}");
+            assert_eq!(here(&ctx).await, emails(&["E2"]), "{case}");
+            let known = ctx.open_drafts.gone(draft);
+            let known = known.as_deref() == Some("plans@mail.example");
+            assert_eq!(known, open, "{case}");
+            drop(hold);
+            assert_eq!(ctx.open_drafts.gone(draft), None, "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
 /// The save removed the version before itself, so that one never went out, and
 /// a message that did is the text here.
 #[tokio::test]

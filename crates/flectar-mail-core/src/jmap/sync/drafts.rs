@@ -448,18 +448,21 @@ pub(super) async fn take_users(
             return Ok::<(), CoreError>(());
         }
         let account_id = config.id;
+        let open_drafts = ctx.open_drafts.clone();
         let gone = ctx.db.write(move |conn| {
             let tx = conn.transaction()?;
             let (mut threads, mut originals) = (HashSet::new(), Vec::new());
             match version {
                 Some(id) => {
-                    delete_destroyed(&tx, account_id, vec![id], &mut threads, &mut originals)?;
+                    let gone = vec![id];
+                    let (threads, originals) = (&mut threads, &mut originals);
+                    delete_destroyed(&tx, &open_drafts, account_id, gone, threads, originals)?;
                 }
                 // Another message here has what the server has of it.
                 None if !repo::actions::has_pending_remote_creation(&tx, draft_id)? => {
                     let row = repo::messages::get_row(&tx, draft_id)?;
                     threads.extend(row.and_then(|row| row.thread_id));
-                    if !kept_as_draft(&tx, draft_id)? {
+                    if !kept_as_draft(&tx, &open_drafts, draft_id)? {
                         repo::messages::delete(&tx, draft_id)?;
                     }
                 }

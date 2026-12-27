@@ -10552,6 +10552,7 @@ impl Core {
             .map(|attachment| attachment.file_path.clone())
             .collect();
         let open_messages = self.open_messages.clone();
+        let open_drafts = self.open_drafts.clone();
         // On stable storage, as the note of an open message goes with it.
         let closing = open.clone().filter(|(_, closes)| *closes);
         let save_result = self
@@ -10692,20 +10693,11 @@ impl Core {
                                 &crate::mime::base_subject(&args.subject),
                             )?,
                         };
-                        // The open draft went out from another app. On JMAP the
-                        // new one keeps its Message-ID, by which a send asks
-                        // before it goes out as well. The other protocols would
-                        // take one for the other by it, or send it unasked.
                         let sent_as = match args.draft_id {
-                            Some(sent) if mail_protocol == MailProtocol::Jmap => tx
-                                .query_row(
-                                    "SELECT message_id FROM messages
-                                     WHERE id = ?1 AND account_id = ?2 AND is_draft = 0",
-                                    [sent, args.account_id],
-                                    |row| row.get::<_, Option<String>>(0),
-                                )
-                                .optional()?
-                                .flatten(),
+                            Some(open) if mail_protocol == MailProtocol::Jmap => {
+                                let gone = open_drafts.gone(open);
+                                repo::draft_versions::sent_as(tx, args.account_id, open, gone)?
+                            }
                             _ => None,
                         };
                         let nm = repo::messages::NewMessage {
@@ -25360,22 +25352,24 @@ mod draft_action_race_tests {
     }
 
     /// Another app sent the draft while it is open here, so its own row is the sent
-    /// message by now. On JMAP the draft that a save makes beside it is known by the
-    /// Message-ID: scheduling it asks first, and a send at once finds the same.
+    /// message by now, or a sync deleted it, as that app filed the message as a new
+    /// one. On JMAP the draft that a save makes beside it is known by the Message-ID:
+    /// scheduling it asks first, and a send at once finds the same. One that was only
+    /// deleted there asks nothing.
     #[tokio::test]
     async fn a_draft_sent_elsewhere_while_it_is_open_asks_first() {
-        for (protocol, provider, auth_kind, ews_url) in [
-            ("jmap", "generic", "password", ""),
-            ("imap", "generic", "password", ""),
-            ("gmail", "gmail", "oauth2", ""),
-            (
-                "exchange",
-                "generic",
-                "password",
-                "https://mail.test.dev/ews",
-            ),
-            ("graph", "microsoft", "oauth2", ""),
+        const EWS: &str = "https://mail.test.dev/ews";
+        for (protocol, provider, auth_kind, ews_url, now) in [
+            ("jmap", "generic", "password", "", "sent"),
+            ("jmap", "generic", "password", "", "sent as a new one"),
+            ("jmap", "generic", "password", "", "deleted"),
+            ("imap", "generic", "password", "", "sent"),
+            ("imap", "generic", "password", "", "sent as a new one"),
+            ("gmail", "gmail", "oauth2", "", "sent"),
+            ("exchange", "generic", "password", EWS, "sent"),
+            ("graph", "microsoft", "oauth2", "", "sent"),
         ] {
+            let case = format!("{protocol}, {now}");
             let (core, _temp, open, _) = jmap_draft_with_send("cancelled").await;
             core.db
                 .write(move |conn| {
@@ -25386,15 +25380,30 @@ mod draft_action_race_tests {
                                              ews_url = ?4",
                         [protocol, provider, auth_kind, ews_url],
                     )?;
+                    let out = match now {
+                        "sent" => open,
+                        "sent as a new one" => {
+                            db::testutil::seed_message(conn, "me@test.dev", "Plans", false).1
+                        }
+                        _ => 0,
+                    };
+                    if out != open {
+                        repo::messages::delete(conn, open)?;
+                    }
                     conn.execute(
                         "UPDATE messages SET message_id = 'plans@test.dev', is_draft = 0
                          WHERE id = ?1",
-                        [open],
+                        [out],
                     )?;
                     Ok(())
                 })
                 .await
                 .unwrap();
+            let _hold = core.hold_draft(open);
+            if now != "sent" {
+                core.open_drafts
+                    .note_gone(open, Some("plans@test.dev".into()));
+            }
             let save = async |draft_id: i64| {
                 let args = SaveDraftArgs {
                     draft_id: Some(draft_id),
@@ -25429,13 +25438,13 @@ mod draft_action_race_tests {
                     .unwrap()
             };
             let draft = save(open).await;
-            assert_ne!(draft, open, "{protocol}: the sent message stays");
-            if protocol != "jmap" {
-                assert_eq!(known(draft).await, (None, false), "{protocol}");
+            assert_ne!(draft, open, "{case}: the sent message stays");
+            if protocol != "jmap" || now == "deleted" {
+                assert_eq!(known(draft).await, (None, false), "{case}");
                 continue;
             }
             let theirs = Some("plans@test.dev".to_owned());
-            assert_eq!(known(draft).await, (theirs.clone(), true));
+            assert_eq!(known(draft).await, (theirs.clone(), true), "{case}");
             let schedule = async || {
                 core.queue_send(QueueSendArgs {
                     draft_id: draft,
