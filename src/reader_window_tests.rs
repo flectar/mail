@@ -317,6 +317,84 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// Settings names the language messages are translated into from the start, and
+/// also while the service can't be asked for its own.
+#[test]
+fn settings_names_the_chosen_language_without_the_service() {
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+        libretranslate_url: "http://localhost:9".into(),
+        target: "de".into(),
+        ..Default::default()
+    };
+    inbox
+        .runtime
+        .block_on(core.set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let german_shows = || {
+        let choices = ui.get_target_choices();
+        let chosen = usize::try_from(ui.get_target_index()).unwrap();
+        choices.row_count() == 2
+            && choices
+                .row_data(chosen)
+                .is_some_and(|name| name == "German")
+    };
+    assert_eq!(ui.get_target_choices().row_count(), 0);
+    crate::translation::core_ready(core);
+    until(&inbox, &events, german_shows);
+
+    ui.set_target_choices(ModelRc::default());
+    ui.invoke_refresh();
+    until(&inbox, &events, german_shows);
+}
+
+/// The languages of the server asked last stay when an earlier one, asked
+/// before its address was changed, fails after that.
+#[test]
+fn an_earlier_server_s_late_answer_leaves_the_languages_alone() {
+    use std::io::{Read, Write};
+
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let ask = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = flectar_mail_core::models::TranslationSettings {
+            service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+            libretranslate_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        inbox
+            .runtime
+            .block_on(core.set_translation_settings(settings))
+            .unwrap();
+        ui.invoke_refresh();
+        let (mut request, _) = listener.accept().unwrap();
+        assert!(request.read(&mut [0; 4096]).unwrap() > 0);
+        request
+    };
+    let earlier = ask();
+    let mut latest = ask();
+    let languages = r#"[{"code":"fr","name":"French"},{"code":"de","name":"German"}]"#;
+    write!(
+        latest,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{languages}",
+        languages.len()
+    )
+    .unwrap();
+    until(&inbox, &events, || ui.get_target_choices().row_count() == 3);
+
+    drop(earlier);
+    let late = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    late();
+    assert_eq!(ui.get_target_choices().row_count(), 3);
+}
+
 /// A translation belongs to its message. Every reader that has it open shows
 /// that it is under way and how it ended, also after another message, and
 /// Cancel in any of them ends it.
@@ -2018,13 +2096,16 @@ fn a_folder_or_a_label_named_drafts_lists_conversations() {
         assert_eq!(row.folder, "Drafts");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(1)));
         assert!(row.rights.archive && !row.in_drafts);
+        assert!(!row.is_unsent(), "its people can be saved as contacts");
     }
+    assert!(list(&inbox, Scope::Unified(StandardMailbox::Drafts)).is_unsent());
 }
 
-/// Drafts offers neither Archive nor Spam, and in Gmail no other folder. The
-/// keys for them do nothing there.
+/// Drafts offers neither Archive nor Spam nor a copy, and in Gmail no other
+/// folder. The keys for them do nothing there.
 #[test]
 fn drafts_offers_only_where_a_draft_can_go() {
+    use crate::mail_drop_tests::mailbox;
     let inbox = inbox();
     add_two_drafts(&inbox);
     write(
@@ -2035,8 +2116,12 @@ fn drafts_offers_only_where_a_draft_can_go() {
     let drafts = Scope::Unified(StandardMailbox::Drafts);
     let row = list(&inbox, drafts);
     let limits = crate::mail_limits::of(&row);
-    assert!(limits.no_archive && limits.no_spam);
+    assert!(limits.no_archive && limits.no_spam && limits.no_copying);
     assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+    // A folder that other mail could be copied to.
+    let mut elsewhere = mailbox(Scope::Folder(30), 30, "Travel");
+    elsewhere.account_id = 2;
+    inbox.state.borrow_mut().mailboxes = vec![elsewhere];
     let handle = inbox.runtime.handle();
     inbox.app.global::<ReaderWindows>().invoke_open(row.id);
     for action in ["archive", "spam"] {
@@ -2044,8 +2129,15 @@ fn drafts_offers_only_where_a_draft_can_go() {
         window(1).invoke_message_action(action.into());
         assert!(reader_window::row(1).is_some());
     }
+    let reader = window(1);
+    let picker = reader.global::<MovePickerUi>();
+    picker.invoke_request("copy".into(), "open".into(), -1);
+    assert!(!picker.get_open());
     assert!(!inbox.app.global::<Notice>().get_shown());
     assert_eq!(list(&inbox, drafts).id, row.id);
+    // Its received mail can be copied, from the lists that show it.
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert!(!crate::mail_limits::of(&row).no_copying);
 
     write(
         &inbox,
@@ -2105,6 +2197,60 @@ fn a_draft_offers_neither_archive_nor_spam_in_any_list() {
         assert_eq!(row.rights, RowRights::ALL);
         assert_eq!(row.archives(), Some(ArchiveFrom::Wherever));
     }
+}
+
+/// A window shows its conversation wherever that went since it was opened, so
+/// it moves from there, without the reply in Sent.
+#[test]
+fn a_window_moves_its_conversation_from_where_it_went() {
+    use crate::mail_drop_tests::mailbox;
+    let inbox = inbox();
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Projects',NULL), (6,1,'Sent','sent'),
+                (7,1,'Receipts',NULL);
+         UPDATE messages SET folder_id=5 WHERE id=1;
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,6,3,'Re: Quarterly plan','fixture@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2 WHERE id=1;",
+    );
+    let projects = Scope::Folder(5);
+    inbox.state.borrow_mut().mailboxes = vec![
+        mailbox(projects, 5, "Projects"),
+        mailbox(Scope::Folder(7), 7, "Receipts"),
+    ];
+    let row = list(&inbox, projects);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=1");
+
+    let reader = window(1);
+    let picker = reader.global::<MovePickerUi>();
+    picker.invoke_request("move".into(), "open".into(), -1);
+    assert!(picker.get_open());
+    let find = |label: &str| {
+        let rows = picker.get_rows();
+        rows.iter().find(|row| row.key >= 0 && row.label == label)
+    };
+    // It left Projects, so it can go back there too.
+    assert!(find("Projects").is_some());
+    picker.invoke_choose(find("Receipts").unwrap().key);
+    let homes = || {
+        let sql = "SELECT group_concat(folder_id) FROM
+                   (SELECT folder_id FROM messages WHERE thread_id=1 ORDER BY id)";
+        let db = &inbox.core.file_core().db;
+        let read = db.read(move |conn| Ok(conn.query_row(sql, [], |row| row.get::<_, String>(0))?));
+        inbox.runtime.block_on(read).unwrap()
+    };
+    for _ in 0..400 {
+        if homes() != "4,6" {
+            break;
+        }
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    assert_eq!(homes(), "7,6");
 }
 
 /// A saved search opens from the Inbox, so one that began in Drafts names it.
@@ -3262,6 +3408,7 @@ fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
 fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
     for _ in 0..2_000 {
         if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            assert!(crate::repeated_ends::compared());
             return;
         }
         inbox

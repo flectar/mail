@@ -27,17 +27,21 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 pub(crate) use collections::FollowUp;
 use collections::Names;
+pub(crate) use collections::take_on_new_settings;
 use flectar_mail_sync_client::{
     Billing, BillingStatus, Claim, Clock, Entry, Error as SyncError, Event, Http, Invitation,
     JoinAttempt, Joining, Plan, Secrets, SyncClient,
 };
 use futures::StreamExt;
+pub(crate) use scheduled::MAYBE_SENT;
+#[cfg(test)]
+pub(crate) use scheduled::end_newer;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::RecordId;
-pub(crate) use store::forget_sends_of_others;
+pub(crate) use store::{forget_sends_of_others, leave_unreadable};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
@@ -45,8 +49,9 @@ use tokio::task::JoinHandle;
 /// new devices when they pair.
 pub const DEFAULT_SERVER_URL: &str = "https://mail-sync.flectar.com";
 
-/// How often a device that syncs looks for local changes. Uploads follow
-/// within this time even when no part of the app asks for a sync.
+/// How often a device that syncs looks for local changes while its mail store
+/// changes. Uploads follow within this time even when no part of the app asks
+/// for a sync.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// How often it reads the server even without a live event.
 const PULL_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -106,6 +111,33 @@ fn retry_backoff(failures: u32) -> Duration {
         .saturating_mul(2u32.saturating_pow(failures - 1))
         .min(MAX_RETRY_BACKOFF)
 }
+
+/// When the sync loop looks for changes again, unless it is woken.
+#[derive(Clone, Copy)]
+enum Look {
+    /// After a check's interval.
+    Soon,
+    /// As [`Self::Soon`], but only once the store was written to or the next
+    /// pull is due.
+    AfterChange(tokio::time::Instant),
+    WhenWoken,
+}
+
+impl Look {
+    async fn comes(self, writes: &mut tokio::sync::watch::Receiver<u64>) {
+        let soon = tokio::time::Instant::now() + CHECK_INTERVAL;
+        match self {
+            Self::Soon => {}
+            Self::AfterChange(pull) => tokio::select! {
+                Ok(()) = writes.changed() => {}
+                () = tokio::time::sleep_until(pull) => {}
+            },
+            Self::WhenWoken => std::future::pending().await,
+        }
+        tokio::time::sleep_until(soon).await;
+    }
+}
+
 /// How long what the group pays is shown before the server is asked again.
 /// Uploads the server refuses, and leaving that state, ask at once.
 const BILLING_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
@@ -538,14 +570,14 @@ impl Core {
         self.store_sync_secrets(&secrets).await?;
         let server_url = client.identity().server_url().to_owned();
         let chain = client.chain().await;
-        let threads = self
+        let detached = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 // A group the server turned this device away from is left
                 // now that the user set sync up again, as a confirmed
                 // removal or deletion would have left it.
-                let threads = match store::load_row(&tx)? {
+                let detached = match store::load_row(&tx)? {
                     Some(row) => {
                         let departure = match row.turned_away {
                             Some(Claim::GroupDeleted) => scheduled::Departure::Alone,
@@ -553,7 +585,7 @@ impl Core {
                         };
                         scheduled::detach(&tx, departure, now_ms())?
                     }
-                    None => Vec::new(),
+                    None => scheduled::Detached::default(),
                 };
                 store::create_row(&tx, &server_url, &chain, adopting, now_ms())?;
                 // Joined a group: the sign-ins of the accounts this device
@@ -562,14 +594,15 @@ impl Core {
                     crate::db::repo::sign_ins::hold_existing(&tx)?;
                 }
                 tx.commit()?;
-                Ok(threads)
+                Ok(detached)
             })
             .await?;
-        if !threads.is_empty() {
+        if !detached.threads.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
+                thread_ids: detached.threads,
             });
         }
+        self.tell_maybe_sent(detached.maybe_sent);
         let client = Arc::new(client);
         *lock(&self.sync_service().client) = Some(Arc::clone(&client));
         *self.sync_service().names.lock().await = Names::default();
@@ -587,12 +620,13 @@ impl Core {
 
     /// Stop syncing on this device. The app's data stays; `departure` says
     /// who sends this device's scheduled mail now. Waits for a run in
-    /// progress, so none records changes made after this.
+    /// progress, so none records changes made after this. Returns the sends
+    /// that may have gone out, for the user to hear of.
     async fn drop_sync_state(
         &self,
         state: DeviceSyncState,
         departure: scheduled::Departure,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let _run = self.sync_service().run_lock.lock().await;
         self.drop_sync_state_locked(state, departure).await
     }
@@ -602,25 +636,25 @@ impl Core {
         &self,
         state: DeviceSyncState,
         departure: scheduled::Departure,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let service = self.sync_service();
         service.end_pairing();
         service.stop_events();
         *lock(&service.client) = None;
         *lock(&service.billing_checked) = None;
-        let threads = self
+        let detached = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                let threads = scheduled::detach(&tx, departure, now_ms())?;
+                let detached = scheduled::detach(&tx, departure, now_ms())?;
                 store::clear(&tx)?;
                 tx.commit()?;
-                Ok(threads)
+                Ok(detached)
             })
             .await?;
-        if !threads.is_empty() {
+        if !detached.threads.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
+                thread_ids: detached.threads,
             });
         }
         let deleted =
@@ -632,7 +666,18 @@ impl Core {
             ..DeviceSyncStatus::default()
         };
         self.emit_sync_status();
-        deleted
+        deleted.map(|()| detached.maybe_sent)
+    }
+
+    /// Have the user hear that these sends may have gone out.
+    fn tell_maybe_sent(&self, actions: Vec<i64>) {
+        for action_id in actions {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: None,
+            });
+        }
     }
 
     /// Load this device's sync state at startup and run the loop.
@@ -649,11 +694,25 @@ impl Core {
         // or Sync now, tries at once.
         let mut failures: u32 = 0;
         let mut retry_at = tokio::time::Instant::now();
+        let mut writes = self.db.writes();
+        // The last look found nothing to do, which only a change here, a word
+        // from the server or the next pull alters.
+        let mut rests = false;
         loop {
-            let woken = tokio::select! {
-                () = self.sync_service().wake.notified() => true,
-                () = tokio::time::sleep(CHECK_INTERVAL) => false,
+            let service = self.sync_service();
+            let look = if rests {
+                Look::AfterChange(last_pull + PULL_INTERVAL)
+            } else if service.client().is_some() || service.resume_pending.load(Ordering::Relaxed) {
+                Look::Soon
+            } else {
+                // Off: turning it on wakes the loop.
+                Look::WhenWoken
             };
+            let woken = tokio::select! {
+                () = service.wake.notified() => true,
+                () = look.comes(&mut writes) => false,
+            };
+            rests = false;
             if self.sync_service().client().is_none() {
                 if self.sync_service().resume_pending.load(Ordering::Relaxed) {
                     large_step(self.try_resume_device_sync()).await;
@@ -669,6 +728,7 @@ impl Core {
                 continue;
             }
             let pull = woken || turned_away || last_pull.elapsed() >= PULL_INTERVAL;
+            let written = *writes.borrow_and_update();
             match large_step(self.run_device_sync(pull)).await {
                 Ok(true) => last_pull = tokio::time::Instant::now(),
                 Ok(false) => {}
@@ -691,15 +751,35 @@ impl Core {
                 } else {
                     retry_backoff(failures)
                 };
-            large_step(self.drive_scheduled_sends()).await;
+            let sends = large_step(self.drive_scheduled_sends()).await;
+            // What this run wrote itself brings on one more look, and a new
+            // sign-in that couldn't be read or shared is tried again.
+            rests = !failed
+                && !turned_away
+                && !sends
+                && !self.sign_ins_wait().await
+                && *writes.borrow_and_update() == written;
         }
     }
 
     /// Move the sends shared with the user's other devices along: claim the
     /// ones coming due, send the ones this device holds the claim for, and
     /// report how they went. A claim or result is uploaded at once, and the
-    /// server's answer acted on.
-    async fn drive_scheduled_sends(&self) {
+    /// server's answer acted on. Returns whether there can be any, now or
+    /// later: without one, nothing is written.
+    async fn drive_scheduled_sends(&self) -> bool {
+        let left = self
+            .db
+            .read(|conn| crate::db::repo::synced_sends::anything_left(conn))
+            .await;
+        if matches!(left, Ok(false)) {
+            return false;
+        }
+        self.drive_sends_left().await;
+        true
+    }
+
+    async fn drive_sends_left(&self) {
         let Some(client) = self.sync_service().client() else {
             return;
         };
@@ -757,6 +837,7 @@ impl Core {
                     thread_ids: driven.threads,
                 });
             }
+            self.tell_maybe_sent(driven.maybe_sent);
             // Another device's messages this device now sends: fetched
             // first, then the next round lets their sends start.
             let fetched = self.fetch_scheduled_files(&client, driven.fetch).await;
@@ -868,6 +949,10 @@ impl Core {
                        AND m.message_id = ss.message_id AND m.is_draft = 1
                      WHERE ss.origin = ?1 AND ss.state = 'scheduled' AND ss.draft_ref IS NULL
                        AND a.mail_protocol IN ('imap', 'pop3')
+                       -- An account that no longer syncs shares nothing new.
+                       AND (a.sync_id IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM device_sync_mirror r
+                         WHERE lower(hex(r.record_id)) = ss.sync_id AND r.body IS NOT NULL))
                      GROUP BY ss.sync_id",
                 )?;
                 let rows = statement
@@ -1027,6 +1112,9 @@ impl Core {
         let Some(row) = self.db.read(|conn| store::load_row(conn)).await? else {
             return Ok(());
         };
+        // Once more, for a start that couldn't, such as with a full disk.
+        // Until it can, this device sends nothing.
+        self.db.write(take_on_new_settings).await?;
         let secrets = match credentials::load_async(self.credentials.clone(), 0, Slot::DeviceSync)
             .await
         {
@@ -1312,6 +1400,23 @@ impl Core {
         };
         tracing::debug!(?report, "Flectar Mail Sync run");
 
+        // What arrived, now or earlier, is this device's own once it is taken
+        // on, so that it goes from the group when it is deleted here before
+        // the next run.
+        let mut names_after = names.clone();
+        for entry in run
+            .mirror
+            .values()
+            .filter_map(|mirrored| mirrored.content.entry())
+        {
+            if let Some(name) = collections::record_name(entry)
+                && !names_after.contains(&name)
+                && let Ok(id) = client.named_record_id(&name).await
+            {
+                names_after.insert(name, id);
+            }
+        }
+
         let secrets = run.secrets.take();
         let applied = {
             let clock = Arc::clone(&clock);
@@ -1332,20 +1437,32 @@ impl Core {
                         .mirror
                         .iter()
                         .filter(|(id, _)| {
-                            !hashes.contains_key(*id) && !run.outbox.contains_key(*id)
+                            !store::taken_on(&hashes, id) && !run.outbox.contains_key(*id)
                         })
                         .filter_map(|(id, mirrored)| Some((*id, mirrored.content.entry()?.clone())))
                         .collect();
-                    let applied = collections::apply(
+                    let mut applied = collections::apply(
                         &tx,
                         &run.incoming,
                         &waiting,
                         &local_before,
                         &local_now,
                     )?;
-                    let after =
-                        collections::snapshot(&tx, &names, &run.mirror, (device_id, device_body))?;
+                    let after = collections::snapshot(
+                        &tx,
+                        &names_after,
+                        &run.mirror,
+                        (device_id, device_body),
+                    )?;
                     collections::settle(&tx, &applied.settled, &after)?;
+                    let dropped = collections::drop_deleted_again(
+                        &tx,
+                        &run.deleted_again,
+                        &local_before,
+                        &after,
+                    )?;
+                    applied.settings_changed |= dropped.settings_changed;
+                    applied.threads_changed.extend(dropped.threads_changed);
                     if adopting {
                         tx.execute("UPDATE device_sync SET adopting = 0 WHERE id = 1", [])?;
                     }
@@ -1385,13 +1502,13 @@ impl Core {
                 thread_ids: applied.threads_changed,
             });
         }
-        for action_id in applied.maybe_sent {
-            self.bus.emit(CoreEvent::ActionState {
-                action_id,
-                state: "uncertain".into(),
-                error: None,
-            });
+        for account_id in applied.sends_due {
+            self.nudge(Some(account_id), || {
+                crate::sync::engine::SyncCmd::RunActions
+            })
+            .await;
         }
+        self.tell_maybe_sent(applied.maybe_sent);
 
         // Turned away before, the device listens again.
         if lock(&service.events_task).is_none() {
@@ -1434,8 +1551,10 @@ impl Core {
             // address, is an error: the keys stay, and a later sync tries
             // again.
             SyncError::Removed => {
-                self.drop_sync_state_locked(DeviceSyncState::Removed, scheduled::Departure::Kept)
+                let maybe_sent = self
+                    .drop_sync_state_locked(DeviceSyncState::Removed, scheduled::Departure::Kept)
                     .await?;
+                self.tell_maybe_sent(maybe_sent);
             }
             SyncError::GroupDeleted => {
                 self.drop_sync_state_locked(DeviceSyncState::Deleted, scheduled::Departure::Alone)
@@ -1593,6 +1712,41 @@ impl Core {
             reach,
             others,
         }
+    }
+
+    /// Before accounts go from this device: what the user changed or cancelled
+    /// here of the scheduled mail in them still reaches the other devices, with
+    /// which it stays.
+    pub(crate) async fn queue_scheduled_changes(&self, accounts: Vec<i64>) -> Result<()> {
+        let service = self.sync_service();
+        let _run = service.run_lock.lock().await;
+        let client = service.client();
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let Some(row) = store::load_row(&tx)?.filter(|row| !row.adopting) else {
+                    return Ok(());
+                };
+                if let Some(client) = client {
+                    let device = client.identity().device_id();
+                    scheduled::queue_changes(&tx, &accounts, device, client.clock())?;
+                } else if let Some(device) = store::own_device(&tx)? {
+                    // The keys aren't read yet, as from a locked keyring: the
+                    // changes wait for them, stamped as this device would.
+                    let (ms, counter) = row.clock;
+                    let floor = flectar_mail_sync_client::Stamp {
+                        ms,
+                        counter,
+                        device,
+                    };
+                    let clock = Clock::new(device, Some(floor));
+                    scheduled::queue_changes(&tx, &accounts, device, &clock)?;
+                    store::save_clock(&tx, &clock)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// This device's id in hex, when a send it schedules now can be shared
@@ -2051,7 +2205,11 @@ impl Core {
                 tracing::warn!(%error, "could not leave the Flectar Mail Sync group");
             }
         }
-        self.drop_sync_state(DeviceSyncState::Off, departure).await
+        let maybe_sent = self
+            .drop_sync_state(DeviceSyncState::Off, departure)
+            .await?;
+        self.tell_maybe_sent(maybe_sent);
+        Ok(())
     }
 
     /// Leave the group before this device's data is deleted, so nothing
@@ -2065,8 +2223,10 @@ impl Core {
                 tracing::warn!(%error, "could not leave the Flectar Mail Sync group");
             }
         }
+        // The drafts go too, so the user isn't told of sends in them.
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Kept)
-            .await
+            .await?;
+        Ok(())
     }
 
     /// Before this device leaves the group, take its scheduled mail back:
@@ -2142,7 +2302,8 @@ impl Core {
         let client = self.sync_service().require_client()?;
         client.delete_group().await.map_err(sync_error)?;
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Alone)
-            .await
+            .await?;
+        Ok(())
     }
 }
 
@@ -2170,6 +2331,40 @@ mod tests {
         assert_eq!(retry_backoff(5), CHECK_INTERVAL * 16);
         assert_eq!(retry_backoff(6), MAX_RETRY_BACKOFF);
         assert_eq!(retry_backoff(u32::MAX), MAX_RETRY_BACKOFF);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_with_nothing_new_waits_for_a_change_or_the_next_pull() {
+        use tokio::time::Instant;
+        let (store, mut writes) = tokio::sync::watch::channel(0_u64);
+        let start = Instant::now();
+        let pull = start + PULL_INTERVAL;
+        Look::AfterChange(pull).comes(&mut writes).await;
+        assert_eq!(start.elapsed(), PULL_INTERVAL);
+
+        // A change goes up within a check's interval of it, also one from
+        // before the wait.
+        let start = Instant::now();
+        store.send_modify(|writes| *writes += 1);
+        Look::AfterChange(start + PULL_INTERVAL)
+            .comes(&mut writes)
+            .await;
+        assert_eq!(start.elapsed(), CHECK_INTERVAL);
+        let (start, late) = (Instant::now(), CHECK_INTERVAL * 3);
+        tokio::join!(
+            Look::AfterChange(start + PULL_INTERVAL).comes(&mut writes),
+            async {
+                tokio::time::sleep(late).await;
+                store.send_modify(|writes| *writes += 1);
+            }
+        );
+        assert_eq!(start.elapsed(), late);
+
+        let start = Instant::now();
+        Look::Soon.comes(&mut writes).await;
+        assert_eq!(start.elapsed(), CHECK_INTERVAL);
+        let off = Look::WhenWoken.comes(&mut writes);
+        assert!(tokio::time::timeout(PULL_INTERVAL * 10, off).await.is_err());
     }
 
     #[test]

@@ -629,6 +629,14 @@ impl CheckInterval {
 }
 
 /// Typed contents of `accounts.settings_json`.
+///
+/// Flectar Mail Sync takes them to the user's other devices, but for those in
+/// `PER_DEVICE_ACCOUNT_SETTINGS`. A new field that syncs is always written,
+/// also when it is empty: a device that updates takes on what the others have
+/// only for a field that is always there, and a field left out can't be
+/// emptied on the others. It goes here and not into a type inside, such as
+/// [`MailConnectionSettings`]: versions that don't know a field there drop it
+/// when they write the account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSettings {
@@ -1459,6 +1467,20 @@ impl AccountConfig {
     /// someone whose mailbox the user can't send from would reach no one.
     pub fn answers_alone(&self) -> bool {
         self.sends_mail() || !self.jmap_shared_mailbox()
+    }
+
+    /// Whether drafts written here are saved on the account's server too.
+    /// Those of an account that protects its mail stay on this device until
+    /// they are sent, so that none goes up in plain text.
+    pub fn uploads_drafts(&self) -> bool {
+        match self.mail_protocol {
+            MailProtocol::Gmail | MailProtocol::Jmap => !self.settings.security.enabled(),
+            MailProtocol::Imap
+            | MailProtocol::Pop3
+            | MailProtocol::Local
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => false,
+        }
     }
 
     /// Whose proxy settings the account's connections follow: its own once
@@ -3383,8 +3405,9 @@ impl ActionKind {
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
-    /// The folder whose list a move was made from, which a JMAP message in
-    /// several leaves. Without one, it leaves the folder it is at home in.
+    /// The folder whose list a move or a copy was made from. Of a conversation
+    /// it takes what that folder has. A JMAP message in several leaves this one
+    /// when it moves, and without one the folder it is at home in.
     pub source_folder_id: Option<i64>,
     /// What an archive takes of each conversation.
     #[serde(default)]
@@ -3434,6 +3457,9 @@ pub struct ActionResult {
     /// The messages it left as they were, because a folder they are in, or
     /// were to go to, doesn't allow it.
     pub refused: Vec<i64>,
+    /// The folder a move or a copy was made from has none of the conversation
+    /// any more, so nothing was done.
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

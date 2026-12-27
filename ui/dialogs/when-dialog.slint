@@ -41,6 +41,8 @@ export global WhenUi {
     in-out property <string> error;
     callback choose(/* index */ int);
     callback choose-custom(/* date */ string, /* minutes */ int);
+    // Closed without a time.
+    callback dismissed();
 
     public pure function label(kind: string) -> string {
         if kind == "later-today" { return @tr("Later today"); }
@@ -254,6 +256,11 @@ export component WhenDialog inherits Rectangle {
     background: AppTheme.scrim;
     forward-focus: keys;
 
+    function dismiss() {
+        WhenUi.open = false;
+        WhenUi.dismissed();
+    }
+
     function choose-highlighted() {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
         WhenUi.open = false;
@@ -267,11 +274,11 @@ export component WhenDialog inherits Rectangle {
 
     // Android's back and a mouse's back button close it as Escape does.
     private property <int> back-presses: DialogBack.presses;
-    changed back-presses => { WhenUi.open = false; }
+    changed back-presses => { root.dismiss(); }
 
     // A click outside the card closes the picker.
     InputShield {
-        clicked => { WhenUi.open = false; }
+        clicked => { root.dismiss(); }
     }
 
     card := FormCard {
@@ -279,7 +286,7 @@ export component WhenDialog inherits Rectangle {
         // It starts on its list.
         typing: true;
         enter => { keys.focus(); }
-        leave => { WhenUi.open = false; }
+        leave => { root.dismiss(); }
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
         height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
         form-height: layout.preferred-height;
@@ -328,7 +335,7 @@ export component WhenDialog inherits Rectangle {
                         icon-color: AppTheme.secondary;
                         hover-background: AppTheme.muted-control-bg;
                         tooltip-text: @tr("Close");
-                        clicked => { WhenUi.open = false; }
+                        clicked => { root.dismiss(); }
                     }
                 }
 
