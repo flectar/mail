@@ -104,6 +104,17 @@ impl Writing {
         self.settle();
     }
 
+    /// Presses the key until this control has the focus.
+    fn go(&self, key: Key, name: &str) {
+        for _ in 0..40 {
+            if self.focused() == name {
+                return;
+            }
+            self.key(key);
+        }
+        panic!("{key:?} doesn't come to {name:?}");
+    }
+
     /// What screen readers call the control with the focus. The part of a
     /// button that has it says nothing itself.
     fn focused(&self) -> String {
@@ -298,16 +309,12 @@ fn the_cursor_is_back_as_the_templates_close() {
             };
             assert_eq!(written, typed, "{at}");
             // Back in the text for the next one.
-            while writing.focused() != TEXT {
-                writing.key(Key::Tab);
-            }
+            writing.go(Key::Tab, TEXT);
         }
     }
     // From the keyboard the toolbar had the focus, and the text gets it.
     writing.key(Key::Backtab);
-    while writing.focused() != "Insert" {
-        writing.key(Key::RightArrow);
-    }
+    writing.go(Key::RightArrow, "Insert");
     writing.key(Key::Return);
     writing.choose("Email template…");
     assert_eq!(writing.focused(), "Email templates");
@@ -330,9 +337,7 @@ fn closing_the_templates_brings_up_no_keyboard() {
     writing.key(Key::Escape);
     assert_eq!(writing.focused(), TEXT);
     writing.key(Key::Backtab);
-    while writing.focused() != "Insert" {
-        writing.key(Key::RightArrow);
-    }
+    writing.go(Key::RightArrow, "Insert");
     writing.key(Key::Return);
     writing.choose("Email template…");
     assert_eq!(writing.focused(), "Email templates");

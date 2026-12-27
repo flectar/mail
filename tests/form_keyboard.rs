@@ -1647,7 +1647,7 @@ fn a_new_contact_shows_its_top_without_a_keyboard() {
     app.settle();
     assert_ne!(top(), first, "it is scrolled");
     app.press("New contact").unwrap();
-    assert_eq!(top(), first);
+    assert_eq!(top(), first, "the top shows");
     assert!(!app.keyboard_up());
     app.app.hide().unwrap();
 }
