@@ -141,6 +141,27 @@ fn fonts_registered_in_bind_context_stay_registered() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
+fn fonts_prepared_on_the_thread_are_there_with_the_platform() {
+    on_new_thread(|| {
+        let prefetching = i_slint_core::font_collection::prefetch_with(|collection| {
+            collection
+                .register_fonts(fontique::Blob::new(std::sync::Arc::new(REGISTERED_FONT)), None);
+        });
+        assert!(prefetching);
+        assert!(!i_slint_core::font_collection::prefetch_with(|_| unreachable!()));
+        // What a backend asks for as it is chosen.
+        assert!(i_slint_core::font_collection::prefetch().is_none());
+
+        i_slint_core::platform::set_platform(Box::new(TestPlatform { on_bind: None })).unwrap();
+        let context = SlintContext::current().unwrap();
+        let registered = query_font(&context, "Noto Sans".into(), None, 'A').unwrap();
+        assert_eq!(registered.blob.as_ref(), REGISTERED_FONT);
+        assert!(!i_slint_core::font_collection::prefetch_with(|_| unreachable!()));
+    });
+}
+
+#[test]
 fn supplied_collection_replaces_the_prefetch() {
     on_new_thread(|| {
         let mut collection = fontique::Collection::new(fontique::CollectionOptions {

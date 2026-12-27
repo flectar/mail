@@ -16,18 +16,17 @@ pub(crate) static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
 /// font of the interface. On Windows and a Mac each font is only opened once a text needs it.
 ///
 /// Returns the bundled font, for [`ask_last`].
-pub(crate) fn use_for_emoji() -> Result<FamilyId, Box<dyn std::error::Error>> {
-    let mut fonts = slint::fontique_012::shared_collection();
+pub(crate) fn use_for_emoji(fonts: &mut Collection) -> Result<FamilyId, std::io::Error> {
     let noto_emoji = fonts
         .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
         .first()
         .map(|(family, _)| *family)
         .ok_or_else(|| std::io::Error::other("bundled Noto Emoji font is invalid"))?;
     #[cfg(linux_desktop)]
-    go_before_undrawn_emoji(&mut fonts, noto_emoji);
-    let families = system_emoji(&mut fonts).into_iter().chain([noto_emoji]);
+    go_before_undrawn_emoji(fonts, noto_emoji);
+    let families = system_emoji(fonts).into_iter().chain([noto_emoji]);
     fonts.set_generic_families(GenericFamily::Emoji, families);
-    use_for_symbols(&mut fonts);
+    use_for_symbols(fonts);
     Ok(noto_emoji)
 }
 
