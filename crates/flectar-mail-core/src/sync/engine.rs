@@ -2439,6 +2439,7 @@ pub(crate) async fn caught_up(ctx: &SyncCtx, account_id: i64, started: i64) {
 
 /// Tells that a sync of the account that started at `at` is complete.
 fn tell_caught_up(ctx: &SyncCtx, account_id: i64, at: i64) {
+    ctx.sync_baseline.completed(account_id, at);
     ctx.bus.emit(CoreEvent::AccountCaughtUp { account_id, at });
 }
 
@@ -2449,6 +2450,11 @@ async fn set_state_inner(
     error: Option<&str>,
     retry_at: Option<i64>,
 ) {
+    // Before the state is stored, so that no agent reads the next state with
+    // the sync of before. Each time, as each failure can hide new mail.
+    if !matches!(state, "idle" | "syncing") {
+        ctx.sync_baseline.stopped(account_id);
+    }
     let st = state.to_string();
     let error = error.map(str::to_owned);
     let event_error = error.clone();

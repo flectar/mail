@@ -5159,7 +5159,9 @@ async fn an_imap_account_is_back_soon_after_its_server() {
     let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
     let (tx, actor) = spawn_actor(&ctx, &config);
     server
-        .passes(&ctx.db, || tx.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, config.id, || {
+            tx.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     actor.abort();
 }
@@ -6153,6 +6155,21 @@ async fn a_check_without_news_leaves_what_follows_the_writes_at_rest() {
     writes.mark_unchanged();
     set_state(&ctx, id, "idle").await;
     assert!(!writes.has_changed().unwrap());
+}
+
+/// The clock was an hour ahead when syncs last began to count. A complete
+/// check counts for agents again, also one that finds nothing new.
+#[tokio::test]
+async fn a_check_without_news_counts_after_the_clock_was_set_back() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "first", "\\Seen");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let (counts_from, id) = (account.ctx.sync_baseline.clone(), account.config.id);
+    let ahead = now_ms() + 3_600_000;
+    counts_from.set(id, ahead);
+    account.check().await.unwrap();
+    assert!(counts_from.of(id) < ahead);
 }
 
 /// The connection drops at each of the commands that bring new mail. No
