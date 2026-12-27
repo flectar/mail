@@ -1757,7 +1757,11 @@ export component AppWindow inherits Window {
         root.mail-comes-back = true;
         root.view-released = true;
     }
-    public function restore-view() { root.view-released = false; }
+    public function restore-view() {
+        root.view-released = false;
+        // Mail that shows after another view starts at its own place.
+        if root.active_view != "mail" { root.mail-comes-back = false; }
+    }
     private property <bool> mail-comes-back: false;
     private property <string> mail-keys-place: "list";
     private property <bool> mail-cursor-ring: false;
