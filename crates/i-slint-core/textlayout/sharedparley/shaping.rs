@@ -346,6 +346,7 @@ pub(super) fn create_text_paragraphs(
                 code_ranges,
                 control_characters,
                 has_letters,
+                goes_left: false,
             }
         };
 
@@ -472,4 +473,7 @@ pub(super) struct TextParagraph {
     pub(super) control_characters: std::vec::Vec<usize>,
     /// Whether the layout takes its direction from the text. It's from left to right otherwise.
     pub(super) has_letters: bool,
+    /// Whether the text goes on at the left. For one without letters `layout` finds it out from
+    /// the paragraphs around it.
+    pub(super) goes_left: bool,
 }
