@@ -7693,6 +7693,7 @@ async fn real_imap_server_keeps_ignored_conversations_muted() {
         shelves: Default::default(),
         baseline: None,
         session: None,
+        listing: listed_now(),
         cycle: 1,
         unsynced: Default::default(),
     };
