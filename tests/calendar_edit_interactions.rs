@@ -491,6 +491,37 @@ fn the_tabs_leave_room_for_a_whole_date() {
     ui.hide().unwrap();
 }
 
+/// The keyboard stays on the view's choice as the tabs and the menu button
+/// take turns.
+#[test]
+fn the_focus_goes_with_the_views_choice() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    resize(&ui, &window, 900);
+    // Only the tabs answer to the arrow.
+    let on_tabs = (0..20).any(|_| {
+        press(&ui, Key::Tab);
+        press(&ui, Key::RightArrow);
+        ui.get_view_mode() == "month"
+    });
+    assert!(on_tabs);
+
+    resize(&ui, &window, 600);
+    assert!(shown_with_role(&ui, AccessibleRole::Tab).is_empty());
+    resize(&ui, &window, 900);
+    press(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_view_mode(), "week");
+
+    resize(&ui, &window, 600);
+    press(&ui, Key::Return);
+    render(&window, "view-menu-by-key");
+    assert_eq!(WindowInner::from_pub(ui.window()).active_popups().len(), 1);
+    ui.hide().unwrap();
+}
+
 /// Where the tabs would cut the title, a button with a menu takes their place.
 #[test]
 fn a_menu_chooses_the_view_where_the_tabs_do_not_fit() {
