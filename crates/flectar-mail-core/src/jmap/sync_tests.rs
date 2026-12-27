@@ -214,6 +214,9 @@ struct MockJmap {
     pages_overlap: bool,
     /// Another device sends this Email right before each Email/import.
     sent_meanwhile: Option<&'static str>,
+    /// Another app replaces `E1` with this Email and sends that, right before
+    /// each Email/import.
+    replaced_meanwhile: Option<&'static str>,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -354,6 +357,7 @@ impl Default for MockJmap {
             never_rests: false,
             pages_overlap: false,
             sent_meanwhile: None,
+            replaced_meanwhile: None,
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -929,6 +933,12 @@ impl MockJmap {
                 if let Some(id) = self.sent_meanwhile {
                     let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
                     self.places.lock().unwrap().insert(id.to_owned(), sent);
+                }
+                if let Some(id) = self.replaced_meanwhile {
+                    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
+                    let mut places = self.places.lock().unwrap();
+                    places.insert("E1".to_owned(), Value::Null);
+                    places.insert(id.to_owned(), sent);
                 }
                 let state = self.mail_state();
                 if args["ifInState"]
@@ -9423,6 +9433,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
     crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let account_id = config.id;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
@@ -9441,7 +9452,9 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         ),
     ));
     server
-        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, account_id, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     worker.abort();
 }

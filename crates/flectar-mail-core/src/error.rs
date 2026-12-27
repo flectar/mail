@@ -64,6 +64,10 @@ pub enum CoreError {
     /// went out, and trying again gets no further until that is called off.
     #[error("Another app has scheduled this message. Cancel it there to send it from here.")]
     ScheduledElsewhere,
+    /// The send ended and nothing went out, as the server has another version
+    /// of the draft. Trying again gets no further. It holds the whole sentence.
+    #[error("{0}")]
+    NotSent(&'static str),
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
@@ -127,6 +131,24 @@ pub enum CoreError {
     Other(String),
 }
 
+/// Why a send that checks first ended: the draft isn't on the server any more
+/// as this device knew it.
+pub(crate) const CHANGED_ELSEWHERE: &str = "This message was changed or deleted on another device \
+     or in another app, so it wasn't sent. Look at it again before you send it.";
+
+/// Why a send ended that would have put another version of the draft aside.
+pub(crate) const VERSION_NOT_KEPT: &str = "Gmail has another version of this draft and didn't \
+     keep it as a draft of its own, so nothing was sent. Copy what you need from the version in \
+     Gmail, delete it there, and send this one again.";
+
+/// Why a send of another device's draft waits.
+pub(crate) const NEWER_VERSION: &str =
+    "the draft changed after it was scheduled; it waits for its new version";
+
+/// What a send ends with when an older text of the draft went out already.
+pub(crate) const SENT_ALREADY: &str =
+    "a copy of this message went out already; check Sent before you send it again";
+
 impl CoreError {
     /// Stable, language-agnostic token identifying the error variant. A UI may
     /// map this to localized copy; the human-readable display string remains a
@@ -144,6 +166,7 @@ impl CoreError {
             CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::ScheduledElsewhere => "scheduled_elsewhere",
+            CoreError::NotSent(_) => "not_sent",
             CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
