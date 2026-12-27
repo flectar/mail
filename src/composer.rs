@@ -17,6 +17,8 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
 #[cfg(all(test, desktop))]
+mod cursor_reopened_tests;
+#[cfg(all(test, desktop))]
 mod cursor_tests;
 mod draft_text;
 mod find;
@@ -92,6 +94,9 @@ pub(super) struct Composers {
     /// The next composer opens in a window of its own, beside a message being written.
     #[cfg(desktop)]
     opens_beside: Cell<bool>,
+    /// The draft sent or scheduled last, and its text up to the cursor, which goes back there
+    /// when the message opens again.
+    left_at: RefCell<Option<(i64, String)>>,
     /// Wakes the composers when a quoted message's image finished loading.
     quote_wake: UiWake,
     quote_poll_pending: Cell<bool>,
@@ -229,6 +234,8 @@ pub(super) struct ComposeSession {
     signature_separator: Cell<bool>,
     /// Whether the signature a draft came with was looked for.
     signature_search: Cell<SignatureSearch>,
+    /// Where the cursor of a saved reply went as it opened, until its signature is looked for.
+    reopened_at: Cell<Option<usize>>,
     /// The signature this composer writes, in place of a message.
     signature_target: RefCell<Option<SignatureTarget>>,
     /// The pictures of the layout block whose HTML is being edited by hand, which the HTML
@@ -473,6 +480,7 @@ pub(super) fn install(
         drafts_asked: Cell::default(),
         #[cfg(desktop)]
         opens_beside: Cell::default(),
+        left_at: RefCell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
         dropped: RefCell::default(),
@@ -1412,6 +1420,7 @@ impl Composers {
             signatures: RefCell::default(),
             signature_separator: Cell::new(true),
             signature_search: Cell::default(),
+            reopened_at: Cell::default(),
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
@@ -2265,6 +2274,77 @@ impl Composers {
         self.show_written_in(app, draft, mode, None);
     }
 
+    /// Puts the cursor of a draft that opens where it was when the message was sent, or in a
+    /// reply after what the person wrote. Other drafts open with it at the end.
+    fn place_reopened_cursor(
+        &self,
+        session: &ComposeSession,
+        draft_id: Option<i64>,
+        account_id: i64,
+        answers: bool,
+    ) {
+        let mut document = session.document.borrow_mut();
+        let left = self
+            .left_at
+            .borrow_mut()
+            .take_if(|(id, _)| Some(*id) == draft_id)
+            .filter(|(_, above)| document.text().starts_with(above));
+        let end = document.text().len();
+        let only_the_original =
+            left.is_none() && answers && draft_text::has_only_the_original(document.text());
+        let below = only_the_original && self.answers_below(account_id);
+        let at = if let Some((_, above)) = left {
+            above.len()
+        } else if !answers {
+            return;
+        } else if only_the_original && !(below && document.text().ends_with('\n')) {
+            // Room to write beside it, as every other reply has.
+            let (place, at) = if below { (end, end + 2) } else { (0, 0) };
+            document.replace_unformatted(place..place, "\n\n", at);
+            document.forget_history();
+            document.mark_saved();
+            at
+        } else {
+            let at = draft_text::end_of_own_text(document.text());
+            session.reopened_at.set(Some(at));
+            at
+        };
+        let at = i32::try_from(at).unwrap_or(i32::MAX);
+        document.update_selection(at, at);
+    }
+
+    /// Remembers where the cursor is in the message that goes out from `draft_id`.
+    fn keep_cursor(&self, session: &ComposeSession, draft_id: i64) {
+        session.take_field_selection();
+        let document = session.document.borrow();
+        let place = usize::try_from(document.selection().end)
+            .ok()
+            .and_then(|at| document.text().split_at_checked(at))
+            .filter(|_| !document.text().trim().is_empty());
+        *self.left_at.borrow_mut() = place.map(|(above, below)| {
+            // Line breaks at the end give way to the original below them.
+            let ends = session.quote.borrow().is_some() && below.trim_matches('\n').is_empty();
+            let above = if ends {
+                above.trim_end_matches('\n')
+            } else {
+                above
+            };
+            (draft_id, above.to_owned())
+        });
+    }
+
+    /// Whether replies from the account start below the original.
+    fn answers_below(&self, account_id: i64) -> bool {
+        self.core().is_some_and(|core| {
+            self.runtime
+                .block_on(core.file_core().list_account_configs())
+                .inspect_err(|error| tracing::warn!(%error, "where an account answers"))
+                .unwrap_or_default()
+                .iter()
+                .any(|config| config.id == account_id && config.settings.reply_below_quote)
+        })
+    }
+
     /// Open a written message in a composer in `window`, or in the main
     /// window's, and give the composer that shows it.
     fn show_written_in(
@@ -2374,6 +2454,11 @@ impl Composers {
         *session.foreign_draft.borrow_mut() = opened.foreign.map(std::sync::Arc::new);
         session.set_quote(&ui, opened.quote);
         session.start_format(opened.plain);
+        if mode == "draft" {
+            let answers = matches!(draft.mode.as_str(), "reply" | "reply_all")
+                && session.foreign_draft.borrow().is_none();
+            self.place_reopened_cursor(&session, draft.draft_id, draft.account_id, answers);
+        }
         *session.intent.borrow_mut() = ComposeIntent {
             mode: draft.mode,
             in_reply_to_message_id: draft.in_reply_to_message_id,
@@ -5884,8 +5969,9 @@ impl ComposeSession {
                 .runtime
                 .block_on(core.schedule_new_message(message, send_at, remind_at, kept, as_opened))
             {
-                Ok(_) => {
+                Ok(queued) => {
                     self.kept_as_draft();
+                    composers.keep_cursor(self, queued.draft_id);
                     self.dispose();
                     crate::undo::sends_changed();
                     app.set_sync_status(UiMessage::detail(
@@ -5939,6 +6025,7 @@ impl ComposeSession {
                 Ok((queued, true)) => {
                     // The files of the draft as it was stay until Undo holds them.
                     let _files = core.file_core().hold_draft_files(queued.draft_id);
+                    composers.keep_cursor(self, queued.draft_id);
                     self.dispose();
                     crate::undo::sending(&app, queued, own);
                     mailto_links::open_pending_soon(&app);
