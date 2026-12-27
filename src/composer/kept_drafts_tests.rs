@@ -145,8 +145,6 @@ fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
         .block_on(core.file_core().db.write(move |conn| {
             conn.execute_batch(
                 "UPDATE accounts SET mail_protocol = 'jmap', jmap_url = 'https://mail.example.test';
-                 INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
-                 VALUES (1, 'me@example.test', 1, 1);
                  UPDATE messages SET message_id = 'plans@example.test';
                  INSERT INTO messages (account_id, message_id, subject, from_addr, date, is_draft)
                  VALUES (1, 'plans@example.test', 'Plans', 'me@example.test', 1, 0);",
@@ -209,27 +207,27 @@ fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
 /// by which a copy that the other app sends is known. Changed, it is a message of its own.
 #[test]
 fn an_imap_draft_keeps_its_message_id_until_it_changes() {
-    for changes_first in [false, true] {
-        let (setup, core) = setup_with_core();
+    let (setup, core) = setup_with_core();
+    for (uid, changes_first) in [(5, false), (6, true)] {
+        let theirs = format!("plans{uid}@example.test");
         let mut draft = plain_draft(0, "Lunch?", None);
         draft.draft_id = None;
         let id = setup
             ._runtime
             .block_on(core.file_core().save_draft(draft))
             .unwrap();
-        setup
-            ._runtime
-            .block_on(core.file_core().db.write(|conn| {
-                conn.execute_batch(
-                    "INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
-                     VALUES (1, 'me@example.test', 1, 1);
-                     UPDATE messages SET message_id = 'plans@example.test', uid = 5, size = 100;
-                     DELETE FROM drafts_meta;",
-                )?;
-                Ok(())
-            }))
-            .unwrap();
         let store = core.file_core();
+        // As the server lists it, with nothing saved here.
+        let message_id = theirs.clone();
+        let listed = store.db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET message_id = ?2, uid = ?3, size = 100 WHERE id = ?1",
+                (id, message_id, uid),
+            )?;
+            conn.execute("DELETE FROM drafts_meta WHERE message_id = ?1", [id])?;
+            Ok(())
+        });
+        setup._runtime.block_on(listed).unwrap();
         let schedule = |changes: bool| {
             let (draft, _hold) = setup._runtime.block_on(core.draft_to_edit(id)).unwrap();
             setup.composers.show_draft(&setup.app, draft);
@@ -255,7 +253,7 @@ fn an_imap_draft_keeps_its_message_id_until_it_changes() {
             });
             setup._runtime.block_on(row).unwrap()
         };
-        let theirs = Some("plans@example.test".to_owned());
+        let theirs = Some(theirs);
         let first = schedule(changes_first);
         assert_eq!(first == theirs, !changes_first);
         let stopped = store.cancel_scheduled_send(id);
