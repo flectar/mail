@@ -68,7 +68,7 @@ const KEEP_SHOWN: Duration = Duration::from_millis(100);
 
 /// Rows the mail store returns from one read of a mailbox, and of a search.
 /// Rows loaded beyond this keep the merge's retained tail.
-const MAX_REFRESH_ROWS: usize = 200;
+pub(super) const MAX_REFRESH_ROWS: usize = 200;
 const MAX_SEARCH_REFRESH_ROWS: usize = 100;
 
 /// Rows a refresh of `loaded` rows re-reads: every loaded row up to what one

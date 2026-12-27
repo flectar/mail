@@ -1188,8 +1188,9 @@ fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_messag
 
 /// Deleting all local data empties what the app read from the store at its
 /// start as well: the rules and the blocked senders in Settings, how the
-/// lists are ordered, the saved searches, and the servers for AI and
-/// translation. It forgets what it kept of messages by their numbers too.
+/// lists are ordered and their columns, the saved searches, and the servers
+/// for AI and translation. It forgets what it kept of messages by their
+/// numbers too.
 #[test]
 fn nothing_read_at_the_start_outlives_deleting_all_data() {
     let (inbox, events) = inbox_with_events();
@@ -1249,6 +1250,8 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             .unwrap();
     });
     inbox.core.set_order(scope, ListOrder::OldestFirst);
+    let columns = list_columns::Columns::parse("sender");
+    inbox.core.set_columns(scope, columns);
     list(&inbox, scope);
     state
         .borrow_mut()
@@ -1306,18 +1309,163 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             ai_features::ready(),
             translation::ready(),
             app.get_mail_oldest_first(),
+            app.global::<ListColumnsUi>().get_columns().row_count() > 0,
             !state.borrow().saved_searches.is_empty(),
             translation::shown_html(2).is_some(),
             plain_text_view::shows_plain(&asks),
             !receipts.get_available(),
         ]
     };
-    until(&inbox, &events, || kept() == [true; 9]);
+    until(&inbox, &events, || kept() == [true; 10]);
 
     app.invoke_delete_all_data();
-    until(&inbox, &events, || kept() == [false; 9]);
+    until(&inbox, &events, || kept() == [false; 10]);
     assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
+}
+
+/// The tables take the width they need together, and the last one gives it
+/// back unless somebody chose another one meanwhile, also in the next session.
+#[test]
+fn the_last_table_gives_the_lists_old_width_back() {
+    use mail_scope::StandardMailbox;
+    let (inbox, _events) = inbox_with_events();
+    let (app, runtime) = (&inbox.app, &inbox.runtime);
+    list_columns::install(app, &inbox.state, runtime.handle());
+    let ui = app.global::<ListColumnsUi>();
+    let saved = |width, before| {
+        for _ in 0..200 {
+            let settings = runtime
+                .block_on(inbox.core.file_core().get_settings())
+                .unwrap();
+            let kept = (
+                settings.workspace_list_pane_width,
+                settings.list_pane_width_before_table,
+            );
+            if kept == (width, before) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    let go_to = |scope| {
+        inbox.state.borrow_mut().scope = scope;
+        list_columns::show(app, &inbox.state.borrow());
+    };
+    let sent = Scope::Unified(StandardMailbox::Sent);
+    let width = || app.get_workspace_list_pane_width();
+    app.set_workspace_list_pane_width(420.0);
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(600.0);
+    assert!(saved(600, Some(420)));
+    ui.invoke_make_room(720.0);
+    assert_eq!(width(), 720.0);
+    assert!(saved(720, Some(420)), "the width from before them all");
+
+    // One list of two is a table no more, and the other still is.
+    go_to(sent);
+    ui.invoke_show_table(true);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    go_to(Scope::UNIFIED_INBOX);
+    assert!(ui.get_columns().row_count() > 0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 420.0);
+    assert!(saved(420, None));
+
+    // So does giving every list the view of one without columns.
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(720.0);
+    assert!(saved(720, Some(420)));
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 720.0, "they are all tables");
+    go_to(sent);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 420.0);
+    assert!(saved(420, None));
+
+    // After a drag there is nothing to give back.
+    ui.invoke_show_table(true);
+    ui.set_width_before(0.0);
+    app.set_workspace_list_pane_width(800.0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 800.0);
+}
+
+/// Sent shows the recipients under the senders' head, and keeps the saved
+/// column that names them in other lists.
+#[test]
+fn a_change_in_sent_keeps_the_recipients_of_other_lists() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    list_columns::install(app, state, inbox.runtime.handle());
+    let sent = Scope::Unified(mail_scope::StandardMailbox::Sent);
+    let columns = list_columns::Columns::parse("sender:210,recipient:90,subject:0");
+    inbox.core.set_columns(sent, columns);
+    state.borrow_mut().scope = sent;
+    let ui = app.global::<ListColumnsUi>();
+    ui.invoke_resize("sender".into(), 150.0);
+    assert_eq!(ui.get_columns().row_count(), 2);
+    let kept = || inbox.core.columns(Scope::UNIFIED_INBOX).to_string();
+    let saved = inbox.core.columns(sent).to_string();
+    assert_eq!(saved, "sender:150,recipient:90,subject:0");
+    ui.invoke_show_everywhere();
+    assert_eq!(kept(), saved);
+}
+
+/// The date's column keeps the room of the longest date there can be in its
+/// list, on the clock that is chosen.
+#[test]
+fn a_table_knows_the_longest_dates_of_its_list() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let ui = app.global::<ListColumnsUi>();
+    let longest = |scope| {
+        let columns = list_columns::Columns::parse("subject:0,date:120");
+        inbox.core.set_columns(scope, columns);
+        state.borrow_mut().scope = scope;
+        list_columns::show(app, &state.borrow());
+        ui.get_longest_dates().to_string()
+    };
+    let shows = |texts: &str, text: &str| texts.lines().any(|line| line == text);
+    app.set_time_format("24h".into());
+    crate::date_format::reload(app);
+    let received = longest(Scope::UNIFIED_INBOX);
+    assert!(shows(&received, "Sep 88, 8888"), "{received}");
+    let snoozed = longest(Scope::Snoozed);
+    assert!(!shows(&snoozed, "Sep 88, 8888"), "{snoozed}");
+    assert!(snoozed.contains("Sep 88, 8888"), "with a time: {snoozed}");
+    longest(Scope::UNIFIED_INBOX);
+    app.set_time_format("12h".into());
+    crate::date_format::reload(app);
+    refresh_message_dates(app, state, inbox.runtime.handle());
+    let received = ui.get_longest_dates();
+    assert!(shows(&received, "88:88 PM"), "{received}");
+}
+
+/// Columns that can't be saved are gone in the next session, so it says so.
+#[test]
+fn a_list_says_that_its_columns_were_not_saved() {
+    let (inbox, events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    crate::undo::install(
+        app,
+        state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    list_columns::install(app, state, inbox.runtime.handle());
+    state.borrow_mut().scope = Scope::Folder(404);
+    app.global::<ListColumnsUi>().invoke_show_table(true);
+    let notice = app.global::<Notice>();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(
+        notice.get_message().key,
+        "Could not save the columns of this list: {}"
+    );
 }
 
 /// `reader` tells of each draft in conversation 1 when that one goes out, and

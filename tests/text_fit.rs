@@ -20,12 +20,12 @@ use flectar_mail::{
     CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
     CalendarWeekDay, ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow,
     ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi,
-    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
-    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
-    MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow,
-    ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
+    ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
+    MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
+    OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -253,6 +253,10 @@ fn emails() -> Vec<EmailRow> {
         subject: subject.into(),
         preview: preview.into(),
         time: time.into(),
+        recipient: "Alex Morgan, Jamie Rivera +2".into(),
+        size: "24.6 KB".into(),
+        mailbox: "Inbox".into(),
+        mailbox_role: MailboxRole::Inbox,
         unread: id % 2 == 0,
         starred: id == 1,
         has_attachments: id == 2,
@@ -292,6 +296,33 @@ fn emails() -> Vec<EmailRow> {
             "Sep 12",
         ),
     ]
+}
+
+/// Every column a list can have, at its first width.
+fn list_columns() -> Vec<ListColumn> {
+    let column = |(key, width): (&str, f32), trailing| ListColumn {
+        key: key.into(),
+        width,
+        trailing,
+    };
+    let leading = [
+        ("starred", 32.0),
+        ("importance", 32.0),
+        ("attachments", 32.0),
+        ("sender", 200.0),
+        ("recipient", 200.0),
+        ("subject", 0.0),
+    ];
+    let trailing = [
+        ("date", 120.0),
+        ("size", 80.0),
+        ("account", 140.0),
+        ("folder", 140.0),
+        ("labels", 140.0),
+    ];
+    let leading = leading.into_iter().map(|shown| column(shown, false));
+    let trailing = trailing.into_iter().map(|shown| column(shown, true));
+    leading.chain(trailing).collect()
 }
 
 fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
@@ -838,6 +869,9 @@ fn reset(app: &AppWindow) {
     }
     app.set_startup_ready(true);
     app.set_workspace_layout("default".into());
+    let columns = app.global::<ListColumnsUi>();
+    columns.set_columns(model(Vec::new()));
+    columns.set_tables(false);
     app.set_mail_list_entries(model(mail_entries(false)));
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
@@ -1222,6 +1256,32 @@ fn states() -> Vec<State> {
         state("mail minimal", |app| {
             app.set_workspace_layout("minimal".into())
         }),
+        State {
+            desktop_only: true,
+            ..state("mail table", |app| {
+                app.set_workspace_layout("minimal".into());
+                let columns = app.global::<ListColumnsUi>();
+                columns.set_columns(model(list_columns()));
+                columns.set_tables(true);
+                columns.set_longest_dates("Yesterday\nSep 12".into());
+                columns.set_longest_sizes("24.6 KB".into());
+                let mut entries = mail_entries(false);
+                // The name of a folder may end in "…", as any name.
+                for entry in &mut entries {
+                    entry.email.mailbox = "Projects".into();
+                    entry.email.mailbox_role = MailboxRole::None;
+                }
+                entries[1].email.high_importance = true;
+                entries[2].email.labels = model(vec![MailLabelRow {
+                    id: 1,
+                    name: "Travel".into(),
+                    color: slint::Color::from_rgb_u8(0x4a, 0x86, 0xe8),
+                    applied: true,
+                    ..Default::default()
+                }]);
+                app.set_mail_list_entries(model(entries));
+            })
+        },
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(
                 [
@@ -2079,6 +2139,21 @@ fn in_sidebar(item: &ItemRc) -> bool {
     false
 }
 
+/// Whether the text is the head of a column of the mail list, which gives way
+/// with its column. The pointer shows all of it.
+fn is_column_head(item: &ItemRc) -> bool {
+    let columns = translate("Columns");
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.accessible_role() == AccessibleRole::Groupbox {
+            let label = ancestor.accessible_string_property(AccessibleStringProperty::Label);
+            return label.as_deref() == Some(columns.as_str());
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 fn overlaps(inks: &[Ink]) -> Overlaps {
     let mut overlaps = Overlaps::new();
     for (index, ink) in inks.iter().enumerate() {
@@ -2173,6 +2248,7 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             if text.overflow == TextOverflow::Elide
                 && !is_hint(item)
                 && !in_sidebar(item)
+                && !is_column_head(item)
                 && OWN_TEXTS.with_borrow(|own| own.has(&text.text))
             {
                 let (actual, needed) = match text.wrap {

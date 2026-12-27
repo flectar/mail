@@ -91,6 +91,7 @@ mod launch_code;
 mod link_cleaning;
 mod link_services;
 mod link_warning;
+mod list_columns;
 mod look;
 mod mail;
 #[cfg(test)]
@@ -2228,9 +2229,9 @@ impl InboxState {
     fn queue_warm_start_update(&self) {
         // A warm projection loaded before Core exists is not authoritative and
         // must never overwrite a newer cache if startup subsequently fails.
-        if self.core.is_none() {
+        let Some(core) = &self.core else {
             return;
-        }
+        };
         if self.connected_accounts.is_empty() {
             self.warm_start_cache.clear();
             return;
@@ -2250,6 +2251,7 @@ impl InboxState {
                 inbox_count: self.inbox_count,
                 grouping: self.grouping,
                 order: self.list_order,
+                columns: core.columns(self.scope).to_string(),
                 next_cursor: self.next_cursor.and_then(WarmStartCursor::of),
                 accounts: &self.connected_accounts,
                 profile_accounts: self.profile_accounts.as_deref(),
@@ -8601,6 +8603,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
     whole_list::install(&app, &state, &runtime);
+    list_columns::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
