@@ -74,6 +74,9 @@ tracing = "0.1"
 tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 
+[build-dependencies]
+cc = "1"
+
 [package.metadata.android]
 package = "com.flectar.mail"
 apk_name = "flectar-mail"
