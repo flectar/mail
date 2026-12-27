@@ -80,6 +80,18 @@ the left of the ones before it. Upstream has this as
 when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
 without it.
 
+## Weights of variable fonts
+
+cosmic-text sorts all installed faces by how close they are to each new kind
+of text. For every face of another weight it also opened and read the file,
+to see whether the font is a variable one that has the weight. Only the faces
+of the families a text is looked up in need that answer. Patch 0009 reads it
+when such a face comes up, and keeps it for each face. The order of the list
+and the fonts found stay the same. With 847 font files, reading them all
+takes 8 ms for normal text and 9 ms for bold.
+
+Drop this patch when `FontMatchKey::new` no longer opens font files.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,

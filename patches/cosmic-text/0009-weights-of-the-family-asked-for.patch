@@ -1,0 +1,236 @@
+diff --git a/crates/cosmic-text/src/font/fallback/mod.rs b/crates/cosmic-text/src/font/fallback/mod.rs
+index 7ee9a6f124..7b9183a145 100644
+--- a/crates/cosmic-text/src/font/fallback/mod.rs
++++ b/crates/cosmic-text/src/font/fallback/mod.rs
+@@ -276,14 +276,29 @@ impl<'a> FontFallbackIter<'a> {
+             .is_some_and(|face| face.families.iter().any(|(name, _)| name == family_name))
+     }
+ 
+-    fn default_font_match_key(&self) -> Option<&FontMatchKey> {
++    fn default_font_match_key(&mut self) -> Option<&'a FontMatchKey> {
+         let default_family = self.default_families[self.default_i - 1];
+-        let default_family_name = self.font_system.db().family_name(default_family);
++        let keys = self.font_match_keys;
++        self.font_system
++            .position_in_family(keys, default_family, self.ideal_weight)
++            .map(|index| &keys[index])
++    }
+ 
+-        self.font_match_keys
+-            .iter()
+-            .filter(|m_key| m_key.font_weight_diff == 0 || m_key.variable_weight_match)
+-            .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
++    /// The first font of the family with the weight of the text that can be loaded.
++    fn font_in_family(&mut self, family_name: &str) -> Option<Arc<Font>> {
++        let family = Family::Name(family_name);
++        let mut keys = self.font_match_keys;
++        while let Some(index) =
++            self.font_system
++                .position_in_family(keys, &family, self.ideal_weight)
++        {
++            let font = self.font_system.get_font(keys[index].id, self.ideal_weight);
++            if font.is_some() {
++                return font;
++            }
++            keys = &keys[index + 1..];
++        }
++        None
+     }
+ 
+     fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
+@@ -296,12 +311,6 @@ impl<'a> FontFallbackIter<'a> {
+             }
+         }
+ 
+-        let font_match_keys_iter = |is_mono| {
+-            self.font_match_keys.iter().filter(move |m_key| {
+-                m_key.font_weight_diff == 0 || m_key.variable_weight_match || is_mono
+-            })
+-        };
+-
+         'DEF_FAM: while self.default_i < self.default_families.len() {
+             self.default_i += 1;
+             let is_mono = self.default_families[self.default_i - 1] == &Family::Monospace;
+@@ -379,7 +388,7 @@ impl<'a> FontFallbackIter<'a> {
+                 Vec::new()
+             };
+ 
+-            for m_key in font_match_keys_iter(is_mono) {
++            for m_key in self.font_match_keys {
+                 if Some(m_key.id) != default_font_match_key.as_ref().map(|m_key| m_key.id) {
+                     let is_mono_id = if mono_ids_for_scripts.is_empty() {
+                         self.font_system.is_monospace(m_key.id)
+@@ -431,12 +440,8 @@ impl<'a> FontFallbackIter<'a> {
+             while self.script_i.1 < script_families.len() {
+                 let script_family = script_families[self.script_i.1];
+                 self.script_i.1 += 1;
+-                for m_key in font_match_keys_iter(false) {
+-                    if self.face_contains_family(m_key.id, script_family) {
+-                        if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+-                            return Some(font);
+-                        }
+-                    }
++                if let Some(font) = self.font_in_family(script_family) {
++                    return Some(font);
+                 }
+                 log::debug!(
+                     "failed to find family '{}' for script {:?} and locale '{}'",
+@@ -454,12 +459,8 @@ impl<'a> FontFallbackIter<'a> {
+         while self.common_i < common_families.len() {
+             let common_family = common_families[self.common_i];
+             self.common_i += 1;
+-            for m_key in font_match_keys_iter(false) {
+-                if self.face_contains_family(m_key.id, common_family) {
+-                    if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+-                        return Some(font);
+-                    }
+-                }
++            if let Some(font) = self.font_in_family(common_family) {
++                return Some(font);
+             }
+             log::debug!("failed to find family '{common_family}'");
+         }
+diff --git a/crates/cosmic-text/src/font/system.rs b/crates/cosmic-text/src/font/system.rs
+index 65422895c6..6dad4391c1 100644
+--- a/crates/cosmic-text/src/font/system.rs
++++ b/crates/cosmic-text/src/font/system.rs
+@@ -6,7 +6,7 @@ use alloc::sync::Arc;
+ use alloc::vec::Vec;
+ use core::fmt;
+ use core::ops::{Deref, DerefMut};
+-use fontdb::{FaceInfo, Query, Style};
++use fontdb::{FaceInfo, Family, Query, Style};
+ use skrifa::raw::{ReadError, TableProvider as _};
+ use skrifa::MetadataProvider;
+ 
+@@ -26,22 +26,13 @@ pub struct FontMatchKey {
+     pub(crate) font_weight: u16,
+     pub(crate) font_stretch: u16,
+     pub(crate) id: fontdb::ID,
+-    pub(crate) variable_weight_match: bool,
+ }
+ 
+ impl FontMatchKey {
+-    fn new(attrs: &Attrs, face: &FaceInfo, db: &fontdb::Database) -> FontMatchKey {
++    fn new(attrs: &Attrs, face: &FaceInfo) -> FontMatchKey {
+         // TODO: smarter way of detecting emoji
+         let not_emoji = !face.post_script_name.contains("Emoji");
+         let font_weight_diff = attrs.weight.0.abs_diff(face.weight.0);
+-
+-        let variable_weight_match = font_weight_diff != 0
+-            && db.with_face_data(face.id, |font_data, face_index| {
+-                let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
+-                let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+-                let w = attrs.weight.0 as f32;
+-                Some(w >= axis.min_value() && w <= axis.max_value())
+-            }) == Some(Some(true));
+         let font_weight = face.weight.0;
+         let font_stretch_diff = attrs.stretch.to_number().abs_diff(face.stretch.to_number());
+         let font_stretch = face.stretch.to_number();
+@@ -64,11 +55,35 @@ impl FontMatchKey {
+             font_weight,
+             font_stretch,
+             id,
+-            variable_weight_match,
+         }
+     }
+ }
+ 
++/// The weights each variable font has, read from its file the first time its family is asked
++/// for in another weight than the file's own.
++#[derive(Default)]
++struct WeightRanges(HashMap<fontdb::ID, Option<(f32, f32)>>);
++
++impl WeightRanges {
++    /// Whether the face of `key`, from a list for text of `weight`, has that weight.
++    fn cover(&mut self, db: &fontdb::Database, key: &FontMatchKey, weight: fontdb::Weight) -> bool {
++        let weight = f32::from(weight.0);
++        key.font_weight_diff == 0
++            || self
++                .0
++                .entry(key.id)
++                .or_insert_with(|| {
++                    db.with_face_data(key.id, |font_data, face_index| {
++                        let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
++                        let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
++                        Some((axis.min_value(), axis.max_value()))
++                    })
++                    .flatten()
++                })
++                .is_some_and(|(min, max)| weight >= min && weight <= max)
++    }
++}
++
+ struct FontCachedCodepointSupportInfo {
+     supported: Vec<u32>,
+     not_supported: Vec<u32>,
+@@ -153,6 +168,9 @@ pub struct FontSystem {
+     /// Cache for font matches.
+     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
+ 
++    /// Cache for the weights of variable fonts.
++    weight_ranges: WeightRanges,
++
+     /// Scratch buffer for shaping and laying out.
+     pub(crate) shape_buffer: ShapeBuffer,
+ 
+@@ -262,6 +280,7 @@ impl FontSystem {
+             per_script_monospace_font_ids,
+             font_cache: HashMap::default(),
+             font_matches_cache: HashMap::default(),
++            weight_ranges: WeightRanges::default(),
+             font_codepoint_support_info_cache: HashMap::default(),
+             monospace_fallbacks_buffer: BTreeSet::default(),
+             #[cfg(feature = "shape-run-cache")]
+@@ -290,6 +309,7 @@ impl FontSystem {
+     /// Get a mutable reference to the database.
+     pub fn db_mut(&mut self) -> &mut fontdb::Database {
+         self.font_matches_cache.clear();
++        self.weight_ranges.0.clear();
+         &mut self.db
+     }
+ 
+@@ -373,7 +393,7 @@ impl FontSystem {
+                 let mut font_match_keys = self
+                     .db
+                     .faces()
+-                    .map(|face| FontMatchKey::new(attrs, face, &self.db))
++                    .map(|face| FontMatchKey::new(attrs, face))
+                     .collect::<Vec<_>>();
+ 
+                 // Sort so we get the keys with weight_offset=0 first
+@@ -399,7 +419,7 @@ impl FontSystem {
+                         font_match_keys.insert(0, match_key);
+                     } else if let Some(face) = self.db.face(id) {
+                         // else insert in front
+-                        let match_key = FontMatchKey::new(attrs, face, &self.db);
++                        let match_key = FontMatchKey::new(attrs, face);
+                         font_match_keys.insert(0, match_key);
+                     } else {
+                         log::error!("Could not get face from db, that should've been there.");
+@@ -417,6 +437,25 @@ impl FontSystem {
+             .clone()
+     }
+ 
++    /// Where the first face of `family` with `weight` is in `keys`, a list for text of that
++    /// weight. Only the files of faces of the family are read for their weights.
++    pub(crate) fn position_in_family(
++        &mut self,
++        keys: &[FontMatchKey],
++        family: &Family<'_>,
++        weight: fontdb::Weight,
++    ) -> Option<usize> {
++        let Self {
++            db, weight_ranges, ..
++        } = self;
++        let name = db.family_name(family);
++        keys.iter().position(|key| {
++            db.face(key.id)
++                .is_some_and(|face| face.families.iter().any(|(family, _)| family == name))
++                && weight_ranges.cover(db, key, weight)
++        })
++    }
++
+     #[cfg(feature = "std")]
+     fn get_locale() -> String {
+         sys_locale::get_locale().unwrap_or_else(|| {
