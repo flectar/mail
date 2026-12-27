@@ -99,3 +99,27 @@ fn a_pasted_mark_ends_nothing() {
     writing.type_keys("*b* # c");
     assert_eq!(writing.body(), "Hi *a*\n*b* # c");
 }
+
+#[test]
+fn keys_a_menu_sends_do_not_go_by_the_digit_typed_before() {
+    use crate::{label_keys::note_printed, menu_bar::press};
+    let writing = Writing::new("See you in");
+    writing.type_keys(" 2027");
+    let typed = writing.body();
+    let window = writing.host.window();
+    note_printed('7');
+    press(window, "Control z");
+    writing.settle();
+    let undone = writing.body();
+    assert_ne!(undone, typed);
+
+    // A list made and taken off again would leave nothing to redo.
+    note_printed('7');
+    press(window, "Control Shift v");
+    writing.settle();
+    assert_eq!(writing.body(), undone);
+    note_printed('7');
+    press(window, "Control Shift z");
+    writing.settle();
+    assert_eq!(writing.body(), typed);
+}

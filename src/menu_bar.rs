@@ -895,7 +895,9 @@ fn item_key(key: &str) -> &str {
 /// Tell Slint which modifiers are held for the key that comes next. It learns
 /// of one only as its key goes down, so it misses Command while another app
 /// had the keys, and on a key another app sends with nothing but the flag.
+/// The digit on the key before goes, as it would count for the modifiers.
 fn hold(window: &slint::Window, press: &Press) {
+    crate::label_keys::forget_digit();
     release(window, press);
     for (held, key) in [
         (press.control, Key::Control),
@@ -934,7 +936,7 @@ fn send(window: &slint::Window, text: &str, repeat: bool) -> bool {
 }
 
 /// Press a key in a window, given in the parts `Keys::to_parts` has.
-fn press(window: &slint::Window, parts: &str) -> bool {
+pub(crate) fn press(window: &slint::Window, parts: &str) -> bool {
     let chord = Chord::from_parts(parts.split(' '));
     let press = Press {
         control: chord.control,

@@ -55,6 +55,18 @@ pub(crate) fn note_digit(event: &KeyEvent) {
     PRINTED.set(printed_digit(event.physical_key));
 }
 
+/// Forgets the digit of the last key, before keys that no keyboard typed.
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+pub(crate) fn forget_digit() {
+    PRINTED.set(None);
+}
+
+/// As if the key with this digit on it was pressed last.
+#[cfg(all(test, desktop))]
+pub(crate) fn note_printed(digit: char) {
+    PRINTED.set(Some(digit));
+}
+
 /// Tells the keys for lists and quotes in a text the digit printed on them.
 #[cfg(desktop)]
 pub(crate) fn find_number_keys(keys: &crate::NumberKeys<'_>) {
