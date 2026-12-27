@@ -625,7 +625,7 @@ impl OnImap<'_> {
     /// The UIDVALIDITY and next UID of the folder at `path`, if the server
     /// tells. It may keep a folder that takes mail closed otherwise.
     async fn next_copy(&mut self, path: &str) -> Result<Option<(i64, u32)>> {
-        match imap::status(self.session, path).await {
+        match imap::status(self.session, path, false).await {
             Ok(status) => Ok(status.uid_validity.map(i64::from).zip(status.uid_next)),
             Err(CoreError::ImapRefused(_)) => Ok(None),
             Err(error) => Err(error),

@@ -1774,7 +1774,7 @@ mod tests {
             super::super::folders::upsert(&conn, id, "INBOX", Some("/"), Some("inbox")).unwrap();
         let sent =
             super::super::folders::upsert(&conn, id, "Sent", Some("/"), Some("sent")).unwrap();
-        super::super::folders::set_uid_state(&conn, inbox, Some(7), Some(9), None).unwrap();
+        super::super::folders::set_uid_state(&conn, inbox, Some(7), Some(9)).unwrap();
         super::super::folders::set_last_seen_uid(&conn, inbox, 8).unwrap();
         super::super::folders::set_backfill(&conn, inbox, Some(1), true).unwrap();
         let received = seed_message(&conn, id, inbox, Some(5), None, false);

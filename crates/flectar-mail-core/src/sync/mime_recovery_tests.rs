@@ -326,7 +326,7 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
             )?;
             let folder_id =
                 repo::folders::upsert(conn, id, "INBOX", Some("/"), Some(roles::INBOX))?;
-            repo::folders::set_uid_state(conn, folder_id, Some(7), Some(4), None)?;
+            repo::folders::set_uid_state(conn, folder_id, Some(7), Some(4))?;
             Ok((
                 repo::accounts::get_config(conn, id)?.unwrap(),
                 repo::folders::get(conn, folder_id)?.unwrap(),
@@ -810,7 +810,7 @@ async fn two_rounds(
         .db
         .write(move |conn| {
             let id = repo::folders::upsert(conn, account_id, "Plans", Some("/"), None)?;
-            repo::folders::set_uid_state(conn, id, Some(7), Some(4), None)?;
+            repo::folders::set_uid_state(conn, id, Some(7), Some(4))?;
             Ok(repo::folders::get(conn, id)?.unwrap())
         })
         .await
