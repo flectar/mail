@@ -3,6 +3,7 @@ use crate::list_columns::Columns;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
+use flectar_mail_core::message_page::MessagePage;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
@@ -183,7 +184,7 @@ pub struct MailContent {
     pub is_outgoing: bool,
     pub labels: Vec<i64>,
     /// None for a message with only text, too, whose page is made when it shows.
-    pub html: Option<Arc<str>>,
+    pub html: Option<MessagePage>,
     pub text: Option<String>,
     /// The message has HTML of its own, beside or instead of its text. Mail
     /// with only text always shows as plain text (#544).
@@ -6932,7 +6933,7 @@ fn detail_to_message(
             &message.snippet,
         )
     });
-    let html = html.flatten();
+    let html = html.flatten().map(MessagePage::from);
     let html_part = body_loaded
         && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 

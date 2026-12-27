@@ -3574,8 +3574,8 @@ fn folds(
         .unwrap()
         .messages
         .remove(0);
-    let html = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
-        .map(Arc::from)
+    let page = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
+        .map(MessagePage::from)
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {
@@ -3584,7 +3584,7 @@ fn folds(
     };
     let mut renderer = GpuEmailRenderer::default();
     let email = renderer
-        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .prepare_scanned_html(&ScannedHtml::new(page.short()), false, &repeated)
         .unwrap();
     renderer.set_email(email);
     // What the core finds, the reader finds as well.

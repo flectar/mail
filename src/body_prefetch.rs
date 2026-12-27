@@ -145,7 +145,7 @@ fn size(conversation: &MailConversation) -> usize {
         .messages
         .iter()
         .map(|message| {
-            message.html.as_ref().map_or(0, |html| html.len())
+            message.html.as_ref().map_or(0, |page| page.short().len())
                 + message.text.as_ref().map_or(0, String::len)
         })
         .sum()

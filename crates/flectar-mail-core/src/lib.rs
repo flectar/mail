@@ -60,6 +60,7 @@ pub mod mailto;
 mod mark_all_read;
 mod mbox;
 pub mod message_links;
+pub mod message_page;
 pub mod mid_url;
 pub mod migration;
 pub mod mime;

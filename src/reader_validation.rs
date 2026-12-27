@@ -1470,7 +1470,7 @@ fn a_message_loaded_again_shows_where_it_did() {
     let opened = view.renderer.borrow().loaded_key;
     {
         let html = &mut view.state.borrow_mut().messages[0].html;
-        let longer = format!("{}<p>Another line</p>", html.as_deref().unwrap());
+        let longer = format!("{}<p>Another line</p>", html.as_ref().unwrap().short());
         *html = Some(longer.into());
     }
     render_current(&view.app, &view.state, view.runtime.handle()).unwrap();

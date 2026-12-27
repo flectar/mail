@@ -1135,7 +1135,7 @@ pub(super) fn open_shown_message_in_browser(
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| "selected message is no longer available".to_owned())?;
     let html = crate::mail_render_projection::html_source(&message);
-    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(html.short()))
 }
 
 /// How the names of the files start that a browser prints and opens messages from.

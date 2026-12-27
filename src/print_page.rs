@@ -35,7 +35,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         head: &head,
         pictures,
     };
-    print_html(&html, page)
+    print_html(html.short(), page)
 }
 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`
