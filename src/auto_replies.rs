@@ -25,6 +25,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::{
     runtime::Handle,
@@ -80,6 +81,10 @@ fn concerns_strip(event: &CoreEvent) -> bool {
     )
 }
 
+/// How long the strip goes without a look. The clock can be set back, the time
+/// zone can change, and a read can fail, and nothing tells of those.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Keeps the strip over the mail list up to date once the core is ready:
 /// when replies change, and when the first day of some comes or their last
 /// one ends.
@@ -95,6 +100,10 @@ pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
                     None => std::future::pending().await,
                 }
             };
+            // Not `wall_clock::until`, which looks at the clock every half
+            // minute on some systems.
+            let looks_again = tokio::time::sleep(LOOKS_AGAIN_AFTER);
+            tokio::pin!(looks_again);
             tokio::pin!(its_time);
             loop {
                 tokio::select! {
@@ -105,6 +114,7 @@ pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
                     },
                     () = WORDS_CHANGED.notified() => break,
                     () = &mut its_time => break,
+                    () = &mut looks_again => break,
                 }
             }
         }
