@@ -486,6 +486,38 @@ async fn a_draft_deleted_after_a_lost_connection_leaves_nothing_in_sent() {
     shows(&ctx, 1).await;
 }
 
+/// The server refuses the save that should bring the draft back, for good. The
+/// draft stays in Drafts here, and not where the Email is that nobody got.
+#[tokio::test]
+async fn a_draft_whose_save_is_refused_stays_in_drafts() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        refuse_imports: true,
+        ..cut_at_the_move()
+    })
+    .await;
+    send_now(&ctx, draft).await;
+    run(&ctx, &config, &mock).await;
+    for _ in 0..MAX_REFUSALS {
+        ctx.db
+            .write(|conn| Ok(conn.execute("UPDATE pending_actions SET not_before = 0", [])?))
+            .await
+            .unwrap();
+        run(&ctx, &config, &mock).await;
+    }
+    let save = ctx.db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT state FROM pending_actions WHERE kind = 'save_draft'",
+            [],
+            |row| row.get::<_, String>(0),
+        )?)
+    });
+    assert_eq!(save.await.unwrap(), "failed");
+    assert_eq!(in_sent(&mock), ["E1"]);
+    assert!(is_draft(&ctx, draft).await);
+    let role = folder_role_of(&ctx, draft).await;
+    assert_eq!(role.as_deref(), Some(roles::DRAFTS));
+}
+
 /// A message that waited in Scheduled is a draft in Drafts here at once.
 #[tokio::test]
 async fn a_connection_lost_after_a_refused_release_leaves_a_draft() {

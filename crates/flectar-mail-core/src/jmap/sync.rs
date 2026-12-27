@@ -4089,8 +4089,16 @@ async fn on_server(
         .collect::<HashSet<_>>();
     let ids = ctx.db.read(move |conn| {
         let rows = messages.into_iter().map(|id| {
-            let row = repo::messages::get_row(conn, id)?;
-            Ok(row.and_then(|row| row.jmap_id))
+            let Some(row) = repo::messages::get_row(conn, id)? else {
+                return Ok(None);
+            };
+            // Its draft stays in Drafts, though that Email left it.
+            match row.jmap_id {
+                Some(email) if repo::actions::is_noted_refused(conn, row.account_id, &email)? => {
+                    Ok(None)
+                }
+                email => Ok(email),
+            }
         });
         rows.filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()
