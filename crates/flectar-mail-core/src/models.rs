@@ -5627,7 +5627,7 @@ impl CalendarConnectionKind {
 }
 
 /// A calendar collection synced through one connection.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Calendar {
     pub id: i64,

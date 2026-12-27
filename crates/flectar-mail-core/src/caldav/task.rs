@@ -1792,17 +1792,21 @@ impl Cycle<'_> {
                             // every calendar.
                             if !listed.is_empty() {
                                 let connection = cfg.clone();
-                                self.db
+                                list_changed = self
+                                    .db
                                     .write(move |conn| {
-                                        crate::googlecal::reconcile_calendars(
+                                        let before = repo::caldav::connection_calendars(
+                                            conn,
+                                            connection.id,
+                                        )?;
+                                        let now = crate::googlecal::reconcile_calendars(
                                             conn,
                                             &connection,
                                             &listed,
-                                        )
-                                        .map(|_| ())
+                                        )?;
+                                        Ok(now != before)
                                     })
                                     .await?;
-                                list_changed = true;
                             }
                             refreshed = true;
                         }
