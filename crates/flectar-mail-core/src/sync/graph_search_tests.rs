@@ -410,6 +410,48 @@ async fn a_search_while_a_folder_is_still_listed_tells_only_of_mail_that_just_ca
     f._server.finish().await;
 }
 
+/// The app was closed while the Inbox was being listed, and mail came in. Its
+/// place in the listing is passed, so a search that meets it first has the
+/// rules sort it, silently, as the sync would.
+#[tokio::test]
+async fn mail_that_came_in_behind_a_listing_is_sorted_when_a_search_meets_it() {
+    let mut missed = listed("missed", "inbox", 0);
+    let at = (chrono::Utc::now() - chrono::TimeDelta::hours(12)).to_rfc3339();
+    missed["receivedDateTime"] = json!(at);
+    let mut f = searched(vec![
+        page(None, vec![missed, listed("missed-not", "inbox", 90)]),
+        page(None, vec![]),
+    ])
+    .await;
+    f.ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE folders SET ews_listing = 1 WHERE path = 'Inbox'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    mark_read(&f, "missed", "").await;
+    f.events();
+    let hits = search_from(&f, "plan", &ServerSearchCursor::default(), 10)
+        .await
+        .unwrap();
+    assert_eq!(found(&f, &hits).await, ["missed", "missed-not"]);
+    assert!(f.announced().is_empty());
+    assert_eq!(
+        f.messages().await,
+        [
+            kept("Inbox", "Subject missed", true, true),
+            kept("Inbox", "Subject missed-not", false, true),
+            kept("Inbox", "Subject stable", false, true),
+        ]
+    );
+    f._server.finish().await;
+}
+
 #[tokio::test]
 async fn mail_a_search_finds_in_an_ignored_conversation_stays_quiet() {
     // Headers count only when they name the message, and a new subject would

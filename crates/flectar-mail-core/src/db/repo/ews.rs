@@ -443,6 +443,17 @@ impl SyncedFolder {
     }
 }
 
+/// When the newest message of a folder that its listing or its changes named
+/// was received.
+pub fn newest_named(conn: &Connection, folder_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MAX(COALESCE(internal_date, date)) FROM messages
+         WHERE folder_id = ?1 AND ews_id IS NOT NULL AND ews_unlisted = 0",
+        params![folder_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The account's folders on the server: the Inbox first, then the folders
 /// with a purpose, then the rest by path.
 pub fn synced_folders(conn: &Connection, account_id: i64) -> Result<Vec<SyncedFolder>> {

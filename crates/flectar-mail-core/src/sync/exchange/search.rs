@@ -381,6 +381,8 @@ async fn store_found(
             let mut adopted = Vec::new();
             let mut waiting = Vec::new();
             let mut proves = false;
+            // How far up each folder's running listing began.
+            let mut named = HashMap::new();
             for item in &found {
                 let Some(folder) = item.folder_id.as_ref().and_then(|id| folders.get(id)) else {
                     continue;
@@ -391,7 +393,24 @@ async fn store_found(
                 }
                 let role = folder.role.as_deref();
                 proves |= matches!(role, Some(roles::SENT | roles::INBOX));
-                let new = folder.awaits(item.received_ms, live_since);
+                let mut new = folder.awaits(item.received_ms, live_since);
+                // A listing starts with the newest message. What is newer
+                // than all it named came in later, also before this worker
+                // started.
+                if !new && folder.listing {
+                    let newest = match named.get(&folder.id) {
+                        Some(newest) => *newest,
+                        None => {
+                            let newest = repo::ews::newest_named(&tx, folder.id)?;
+                            named.insert(folder.id, newest);
+                            newest
+                        }
+                    };
+                    new = item
+                        .received_ms
+                        .zip(newest)
+                        .is_some_and(|(received, newest)| received > newest);
+                }
                 let place = Place {
                     folder_id: folder.id,
                     role,
