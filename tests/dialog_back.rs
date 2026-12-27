@@ -226,6 +226,25 @@ fn desktop_back_and_the_close_button_close_them_too() {
     app.hide().unwrap();
 }
 
+/// The move picker lies over the editor of a template made from a message, so
+/// it closes first.
+#[test]
+fn back_closes_what_lies_over_a_template() {
+    let (app, draw) = window(1320, 800, true);
+    let template = app.global::<TemplateForm>();
+    let picker = app.global::<MovePickerUi>();
+    template.set_from_message(true);
+    picker.set_open(true);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(!picker.get_open() && template.get_from_message());
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(!template.get_from_message());
+    app.hide().unwrap();
+}
+
 /// Whether the wheel scrolls the message list there, down and back up.
 fn list_scrolls(app: &AppWindow, x: f32) -> bool {
     let turn = |delta_y| {
