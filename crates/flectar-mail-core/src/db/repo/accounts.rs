@@ -551,6 +551,13 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<Vec
     // came from a server apart from the sent mail only this device holds.
     if imap_identity_changed || jmap_identity_changed {
         super::messages::await_relink(conn, id, None)?;
+        // That the old server can't delete single messages says nothing of
+        // the new one (`cleanup::keeps_old_mail`).
+        conn.execute(
+            "DELETE FROM pending_actions
+             WHERE account_id=?1 AND kind='delete_permanently' AND state='failed'",
+            params![id],
+        )?;
     }
     // UIDs only identify messages on the IMAP server that issued them.
     // Sending, and filing what was sent, don't depend on the old server, so
