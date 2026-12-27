@@ -19,7 +19,7 @@ use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
     SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
-    wait_for_turn, wait_out_pause,
+    showing_checks, wait_for_turn, wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
@@ -103,13 +103,17 @@ pub(crate) fn spawn(
     };
     vec![
         crate::net::timeouts::spawn_with(|| {
-            actor(
+            showing_checks(
                 ctx.clone(),
-                config.clone(),
-                rx,
-                settings_rx,
-                folder_checks,
-                (contacts, send_rx),
+                config.id,
+                actor(
+                    ctx.clone(),
+                    config.clone(),
+                    rx,
+                    settings_rx,
+                    folder_checks,
+                    (contacts, send_rx),
+                ),
             )
         }),
         crate::net::timeouts::spawn_with(|| body_actor(ctx, config, body_rx)),

@@ -377,6 +377,14 @@ impl Pace {
         BodyDownload(Arc::clone(&self.body_downloads))
     }
 
+    /// Whether a check of an account runs, also one that doesn't show yet.
+    pub(crate) fn checks_run(&self) -> bool {
+        let accounts = lock(&self.accounts);
+        accounts
+            .values()
+            .any(|account| lock(&account.state).check.is_some())
+    }
+
     /// Whether an account downloads message bodies ahead right now.
     pub(crate) fn bodies_download(&self) -> bool {
         self.body_downloads.load(Ordering::Relaxed) > 0
@@ -391,7 +399,9 @@ impl Pace {
     /// A check of the account is over, however it ended, so the next account
     /// that waits for its turn can have it.
     pub(crate) fn checked(&self, account_id: i64) {
-        let slots = std::mem::take(&mut lock(&self.account(account_id).state).slots);
+        let account = self.account(account_id);
+        account.check_ends();
+        let slots = std::mem::take(&mut lock(&account.state).slots);
         for (turns, index) in slots {
             turns.0.send_modify(|through| through[index] = true);
         }
@@ -545,6 +555,8 @@ struct PaceState {
     start: Option<Turn>,
     /// Where the account counts as through once its check is over.
     slots: Vec<(Turns, usize)>,
+    /// The check of the account that runs.
+    check: Option<Check>,
     /// What the account's requests cost in the last [`QUOTA_WINDOW`] and
     /// when each went out, oldest first.
     spent: VecDeque<(Instant, u32)>,
@@ -552,6 +564,12 @@ struct PaceState {
     /// in the background may sign in again.
     refusals: u32,
     sign_in_again: Option<Instant>,
+}
+
+struct Check {
+    began: Instant,
+    /// The account shows as syncing.
+    shows: bool,
 }
 
 impl AccountPace {
@@ -566,6 +584,7 @@ impl AccountPace {
                 bulk_owed: 0,
                 start: None,
                 slots: Vec::new(),
+                check: None,
                 spent: VecDeque::new(),
                 refusals: 0,
                 sign_in_again: None,
@@ -573,6 +592,42 @@ impl AccountPace {
             bulk: Arc::new(Semaphore::new(BULK_CONNECTIONS)),
             bulk_waits: AtomicUsize::new(0),
             bulk_asked: Notify::new(),
+        }
+    }
+
+    /// A check of the account begins, or goes on with another pass. Returns
+    /// when it began.
+    pub(crate) fn check_begins(&self) -> Instant {
+        let mut state = lock(&self.state);
+        let check = state.check.get_or_insert_with(|| Check {
+            began: Instant::now(),
+            shows: false,
+        });
+        check.began
+    }
+
+    pub(crate) fn check_ends(&self) {
+        lock(&self.state).check = None;
+    }
+
+    /// When the check that runs began, unless it shows already.
+    pub(crate) fn hidden_check(&self) -> Option<Instant> {
+        let state = lock(&self.state);
+        let hidden = state.check.as_ref().filter(|check| !check.shows);
+        hidden.map(|check| check.began)
+    }
+
+    /// The check that began at `began` shows from now on. Returns whether it
+    /// still runs and didn't show before.
+    pub(crate) fn show_check(&self, began: Instant) -> bool {
+        let mut state = lock(&self.state);
+        let hidden = |check: &&mut Check| check.began == began && !check.shows;
+        match state.check.as_mut().filter(hidden) {
+            Some(check) => {
+                check.shows = true;
+                true
+            }
+            None => false,
         }
     }
 

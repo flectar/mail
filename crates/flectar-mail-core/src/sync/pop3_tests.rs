@@ -765,9 +765,7 @@ async fn a_session_uses_the_stored_mail_history() {
     ));
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let CoreEvent::AccountState { sync_state, .. } = events.recv().await.unwrap()
-                && sync_state == "idle"
-            {
+            if let CoreEvent::NetworkState { online: true } = events.recv().await.unwrap() {
                 break;
             }
         }
@@ -1088,9 +1086,7 @@ async fn the_networks_return_waits_for_the_server_login_delay() {
     let worker = tokio::spawn(run(fixture.ctx.clone(), fixture.config.clone(), inputs));
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
-                && sync_state == "idle"
-            {
+            if let Ok(CoreEvent::NetworkState { online: true }) = events.recv().await {
                 return;
             }
         }

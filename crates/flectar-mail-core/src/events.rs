@@ -134,6 +134,9 @@ pub enum CoreEvent {
         /// When sync asks the server again, while it waits because the
         /// server asked it to (#251).
         sync_retry_at: Option<i64>,
+        /// How long the check had run already that the account shows as
+        /// "syncing" from now on.
+        checked_for_ms: u32,
     },
     /// What the app knows of an account's automatic replies changed, read
     /// from its server or saved to it, or the account's address did, or the

@@ -72,6 +72,16 @@ pub(super) fn accounts_changed(app: &AppWindow, before: &[AccountRow]) {
     }
 }
 
+/// A check of the account ended well, and it rests. Most checks are over before
+/// the account shows them, so nothing else in its row says that it works.
+pub(super) fn account_checked(app: &AppWindow, account_id: i64) {
+    if !app.get_sign_in_failure().key.is_empty()
+        && i64::from(app.get_sign_in_failure_account()) == account_id
+    {
+        forget_failure(app);
+    }
+}
+
 /// An account was added without the browser, maybe the one whose sign-in
 /// failed there.
 pub(super) fn account_added(app: &AppWindow) {
@@ -232,6 +242,13 @@ mod tests {
         accounts(vec![account(1, "syncing", "")]);
         assert!(shown());
         accounts(vec![works()]);
+        assert!(!shown());
+
+        // Also when the check was over before it showed.
+        fail(Some(1));
+        account_checked(&app, 2);
+        assert!(shown(), "another account was checked");
+        account_checked(&app, 1);
         assert!(!shown());
     }
 

@@ -3116,7 +3116,7 @@ mod tests {
                 .await
                 .unwrap()
         };
-        while !synced().await {
+        while core.pace.checks_run() || !synced().await {
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(60),
                 "the group's mailbox didn't sync"

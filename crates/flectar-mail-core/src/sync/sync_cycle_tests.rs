@@ -6359,15 +6359,15 @@ async fn a_check_without_news_leaves_what_follows_the_writes_at_rest() {
     account.check().await.unwrap();
     set_state(&ctx, id, "idle").await;
     assert!(!writes.has_changed().unwrap());
-    let mut told = Vec::new();
+    let mut told = 0;
     while let Ok(event) = events.try_recv() {
-        told.push(match event {
-            CoreEvent::AccountState { sync_state, .. } => sync_state,
-            CoreEvent::AccountCaughtUp { .. } => "caught up".into(),
-            other => panic!("{other:?}"),
-        });
+        assert!(
+            matches!(event, CoreEvent::AccountCaughtUp { .. }),
+            "{event:?}"
+        );
+        told += 1;
     }
-    assert_eq!(told, ["syncing", "caught up", "idle"]);
+    assert_eq!(told, 1);
 
     account.server().put("INBOX", "second", "");
     account.check().await.unwrap();

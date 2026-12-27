@@ -47,7 +47,8 @@ use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up,
     check_interval, current_settings, note_limit, record_content_failure_details,
-    reserve_background_body_bytes, set_state, set_state_error, wait_for_turn, wait_out_pause,
+    reserve_background_body_bytes, set_state, set_state_error, showing_checks, wait_for_turn,
+    wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::{pacing, progress};
@@ -157,13 +158,17 @@ pub(crate) fn spawn(
         sends,
     };
     tasks.push(crate::net::timeouts::spawn_with(|| {
-        actor(
+        showing_checks(
             ctx.clone(),
-            config.clone(),
-            rx,
-            settings_rx,
-            folder_checks,
-            signal,
+            config.id,
+            actor(
+                ctx.clone(),
+                config.clone(),
+                rx,
+                settings_rx,
+                folder_checks,
+                signal,
+            ),
         )
     }));
     tasks.push(crate::net::timeouts::spawn_with(|| {

@@ -1466,13 +1466,11 @@ async fn pushed_mail_comes_in_without_a_check() {
     );
     let patience = std::time::Duration::from_secs(20);
     // The first pass, the subscription, and the pass of everything after it.
-    let mut idle = 0;
+    let mut ended = 0;
     tokio::time::timeout(patience, async {
-        while idle < 2 {
-            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
-                && sync_state == "idle"
-            {
-                idle += 1;
+        while ended < 2 {
+            if let Ok(CoreEvent::NetworkState { online: true }) = events.recv().await {
+                ended += 1;
             }
         }
     })
