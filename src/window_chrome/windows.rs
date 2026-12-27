@@ -18,7 +18,8 @@
 //! Composer and conversation windows keep Windows' own caption, on which
 //! Windows 11 draws Mica by itself. The same hook subclasses them, so that
 //! their caption is light or dark as the app is from the first moment on,
-//! where Settings chose a theme other than Windows' own.
+//! where Settings chose a theme other than Windows' own, and has its buttons
+//! where the interface ends.
 //!
 //! When the window changes DPI, winit sizes it as if it had a standard
 //! caption, which makes it one caption taller each time. The window ends on
@@ -27,6 +28,7 @@
 
 use super::{TitleBarAction, WindowFrame};
 use crate::{AppWindow, WindowChrome};
+use i_slint_core::mirroring::is_right_to_left;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
@@ -35,7 +37,10 @@ use slint::winit_030::winit::window::WindowAttributes;
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_NONCLIENT_RTL_LAYOUT, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+    DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
@@ -244,7 +249,7 @@ fn sync_geometry(app: &AppWindow) {
 
 /// The theme Settings chose, or that it chose Windows' own, is the frame's
 /// too: the caption where the window has one, the line around it and its
-/// system menu.
+/// system menu. The caption also reads the way the interface does.
 pub(super) fn appearance_changed(app: &AppWindow) {
     let dark = match app.get_theme_mode().as_str() {
         "dark" => Some(true),
@@ -252,23 +257,26 @@ pub(super) fn appearance_changed(app: &AppWindow) {
         _ => None,
     };
     STATE.with(|state| state.dark.set(dark));
-    follow_theme(app.window());
+    follow_app(app.window());
 }
 
-/// Gives the frame of `window` the app's theme. One that isn't made yet gets
-/// it as it is made.
-pub(super) fn follow_theme(window: &slint::Window) {
-    window.with_winit_window(|window| match STATE.with(|state| state.dark.get()) {
-        // winit isn't told of a theme of the app's own, as Slint asks winit
-        // for a window's theme to learn the system's.
-        Some(dark) => {
-            if let Ok(RawWindowHandle::Win32(handle)) =
-                window.window_handle().map(|handle| handle.as_raw())
-            {
-                set_dark(handle.hwnd.get() as HWND, dark);
-            }
+/// Gives the frame of `window` the app's theme and direction. One that isn't
+/// made yet gets them as it is made.
+pub(super) fn follow_app(window: &slint::Window) {
+    window.with_winit_window(|window| {
+        let Ok(RawWindowHandle::Win32(handle)) =
+            window.window_handle().map(|handle| handle.as_raw())
+        else {
+            return;
+        };
+        let hwnd = handle.hwnd.get() as HWND;
+        turn(hwnd);
+        match STATE.with(|state| state.dark.get()) {
+            // winit isn't told of a theme of the app's own, as Slint asks
+            // winit for a window's theme to learn the system's.
+            Some(dark) => set_dark(hwnd, dark),
+            None => window.set_theme(None),
         }
-        None => window.set_theme(None),
     });
 }
 
@@ -283,14 +291,27 @@ fn keep_theme(hwnd: HWND) {
 /// Have Windows draw the frame of `hwnd`, and the material behind the window,
 /// dark or light. A contrast theme has colors of its own either way.
 fn set_dark(hwnd: HWND, dark: bool) {
-    let dark = BOOL::from(dark);
-    // SAFETY: the attribute takes a BOOL, which `dark` is, of the size given.
+    switch(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+}
+
+/// Have Windows draw the caption of `hwnd` the way the interface reads, with
+/// its buttons at the left when that is from right to left. The window's
+/// extended style for this would also turn around what is drawn in it.
+fn turn(hwnd: HWND) {
+    switch(hwnd, DWMWA_NONCLIENT_RTL_LAYOUT, is_right_to_left());
+}
+
+/// Turn a part of how Windows draws the frame of `hwnd` on or off.
+fn switch(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, on: bool) {
+    let on = BOOL::from(on);
+    // SAFETY: the attributes used here take a BOOL, which `on` is, of the
+    // size given.
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&raw const dark).cast(),
-            size_of_val(&dark) as u32,
+            attribute as u32,
+            (&raw const on).cast(),
+            size_of_val(&on) as u32,
         );
     }
 }
@@ -391,6 +412,9 @@ unsafe extern "system" fn other_subclass_proc(
     follow_text_size(message, wparam);
     // SAFETY: forwarding to winit's window procedure.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_CREATE {
+        turn(hwnd);
+    }
     if message == WM_CREATE || message == WM_SETTINGCHANGE {
         keep_theme(hwnd);
     }
@@ -445,6 +469,9 @@ unsafe extern "system" fn subclass_proc(
     }
     // SAFETY: forwarding to winit's window procedure.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_CREATE {
+        turn(hwnd);
+    }
     if message == WM_CREATE || message == WM_SETTINGCHANGE {
         keep_theme(hwnd);
     }
@@ -647,12 +674,17 @@ fn hit_test(hwnd: HWND, lparam: LPARAM) -> u32 {
     if point.y >= button_height {
         return HTCLIENT;
     }
-    let from_right = client.right - point.x;
-    if from_right <= button_width {
+    // The close button is in the corner where the interface ends.
+    let from_corner = if is_right_to_left() {
+        point.x + 1
+    } else {
+        client.right - point.x
+    };
+    if from_corner <= button_width {
         HTCLOSE
-    } else if from_right <= button_width * 2 {
+    } else if from_corner <= button_width * 2 {
         HTMAXBUTTON
-    } else if from_right <= button_width * 3 {
+    } else if from_corner <= button_width * 3 {
         HTMINBUTTON
     } else {
         HTCLIENT

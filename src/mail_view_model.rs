@@ -150,7 +150,10 @@ pub(super) fn carry_selected_detail(
     else {
         return;
     };
-    let Some(summary) = refreshed.iter_mut().find(|message| message.id == selected_id) else {
+    let Some(summary) = refreshed
+        .iter_mut()
+        .find(|message| message.id == selected_id)
+    else {
         return;
     };
     summary.html = selected_detail.html.take();
@@ -563,7 +566,12 @@ pub(super) fn select_message(
 ) -> Result<(), String> {
     {
         let mut state = state.borrow_mut();
-        let Some(date_ms) = state.messages.iter().find(|row| row.id == id).map(|row| row.date_ms) else {
+        let Some(date_ms) = state
+            .messages
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.date_ms)
+        else {
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
@@ -625,13 +633,11 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     selected_id: Option<i32>,
 ) -> (i32, i32) {
-    let Some(selected_index) =
-        selected_id.and_then(|id| {
-            messages
-                .iter()
-                .position(|message| std::borrow::Borrow::borrow(message).id == id)
-        })
-    else {
+    let Some(selected_index) = selected_id.and_then(|id| {
+        messages
+            .iter()
+            .position(|message| std::borrow::Borrow::borrow(message).id == id)
+    }) else {
         return (-1, -1);
     };
     // The rows next to a row listed on its own are not loaded.
@@ -822,8 +828,10 @@ pub(super) fn render_current(
             {
                 message.repeated_end = end;
             }
-            let any_body_pending =
-                conversation.messages.iter().any(|message| message.body_pending);
+            let any_body_pending = conversation
+                .messages
+                .iter()
+                .any(|message| message.body_pending);
             state.conversation_selected_index = conversation.opening_index();
             state.conversation_messages = conversation.messages;
             state.conversation_owner_id = Some(id);
@@ -895,12 +903,7 @@ pub(super) fn render_current(
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -1544,7 +1547,7 @@ pub(super) fn make_thread_rows(
                 has_favicon: favicon.is_some(),
                 preview: display_preview(&message.preview).into(),
                 time: message_time(message.date_ms, &now).into(),
-                to: message.to.clone().into(),
+                to: mail_render_projection::recipients(message),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
                 // A body that couldn't be downloaded shows its preview.
@@ -1980,7 +1983,12 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .into(),
                 show_account_marker: account_presentation.show_markers,
                 folder: email.folder.clone().into(),
-                sender: email.sender.clone().into(),
+                sender: match &email.sender_label {
+                    Some(people) => {
+                        i_slint_core::translations::follow_interface(people.as_ref().into())
+                    }
+                    None => crate::direction::person_label(&email.sender),
+                },
                 address: email.address.clone().into(),
                 initials: email.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&email.address),
@@ -2237,7 +2245,10 @@ pub(super) fn refresh_rows_only(
                 .filter(|id| visible.iter().any(|email| email.id == *id))
                 .or_else(|| visible.first().map(|email| email.id))
         };
-        let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
+        let visible_ids = visible
+            .iter()
+            .map(|message| message.id)
+            .collect::<HashSet<_>>();
         let checked_ids = state.checked_rows(&visible_ids);
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
@@ -2289,12 +2300,7 @@ pub(super) fn refresh_rows_only(
         state.checked_ids.clone_from(&checked_ids);
     }
     let shown = projected_rows.len();
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -2361,15 +2367,15 @@ pub(super) fn refresh_rows_only(
     crate::reader_window::list_changed();
 }
 
-/// Rebuilds the mail text the date formats produce, after the language or the
-/// time format changed.
+/// Rebuilds the mail text the date formats produce, and the open message's
+/// recipients, after the language or the time format changed.
 pub(super) fn refresh_message_dates(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
     refresh_rows_only(app, state, runtime);
-    let date_ms = {
+    let header = {
         let state = state.borrow();
         state.selected_id.and_then(|id| {
             (state.conversation_owner_id == Some(id))
@@ -2380,12 +2386,16 @@ pub(super) fn refresh_message_dates(
                 })
                 .flatten()
                 .or_else(|| state.messages.iter().find(|message| message.id == id))
-                .map(|message| message.date_ms)
+                .map(|message| {
+                    let to = mail_render_projection::recipients(message);
+                    (message.date_ms, to)
+                })
         })
     };
-    if let Some(date_ms) = date_ms {
-        app.global::<ReaderUi>()
-            .set_selected_time(message_time(date_ms, &Local::now()).into());
+    if let Some((date_ms, to)) = header {
+        let ui = app.global::<ReaderUi>();
+        ui.set_selected_time(message_time(date_ms, &Local::now()).into());
+        ui.set_selected_to(to);
     }
 }
 
@@ -2709,7 +2719,10 @@ pub(super) fn make_mailbox_rows(
                 can_delete: mailbox.can_delete,
                 can_hide: mailbox.can_hide,
                 label: mailbox.label.clone().into(),
-                scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
+                scope: mailbox
+                    .scope
+                    .map(slint::SharedString::from)
+                    .unwrap_or_default(),
                 context: mailbox.context.clone().into(),
                 detail: mailbox.detail.clone().into(),
                 avatar: mailbox.avatar.clone().into(),
@@ -3148,6 +3161,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            sender_label: None,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),
@@ -3244,6 +3258,26 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn people_written_from_right_to_left_stay_in_order_in_the_header() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.to = "דנה, Ada, ada@example.com".into();
+        assert_eq!(mail_render_projection::recipients(&email), email.to);
+        email.to_people = vec![Address {
+            name: Some("דנה, Ada".into()),
+            email: "dana@example.com".into(),
+        }];
+        email.cc_people = vec![Address {
+            name: None,
+            email: "ada@example.com".into(),
+        }];
+        assert_eq!(
+            mail_render_projection::recipients(&email),
+            "\u{2068}דנה, Ada\u{2069}, \u{2068}ada@example.com\u{2069}"
+        );
     }
 
     #[test]
@@ -3387,7 +3421,10 @@ mod tests {
         });
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
-        assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
+        assert_eq!(
+            details.reply_to.row_data(0).unwrap(),
+            "Billing <pay@xn--pypal-4ve.com>"
+        );
         assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
     }
 
@@ -3512,7 +3549,10 @@ mod tests {
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
+        assert_eq!(
+            filtered[0].html.as_ref().unwrap().as_ptr(),
+            messages[0].html.as_ref().unwrap().as_ptr()
+        );
     }
 
     #[test]
@@ -3703,11 +3743,20 @@ mod tests {
         let order = [10, 20, 30, 40];
         let visible = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
 
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 30, 40])), Some(30));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 30, 40])),
+            Some(30)
+        );
         // Rows removed in the same batch are skipped.
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 40])), Some(40));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 40])),
+            Some(40)
+        );
         // The last row falls back to the nearest row above it.
-        assert_eq!(successor_selection(&order, 40, &visible(&[10, 20])), Some(20));
+        assert_eq!(
+            successor_selection(&order, 40, &visible(&[10, 20])),
+            Some(20)
+        );
         assert_eq!(successor_selection(&order, 20, &visible(&[])), None);
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }

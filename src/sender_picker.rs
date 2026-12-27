@@ -21,7 +21,7 @@ pub(crate) fn rows(choices: &[(String, String)], query: &str) -> (Vec<crate::Sea
         .into_iter()
         .map(|index| crate::SearchChoice {
             index: i32::try_from(index).unwrap_or_default(),
-            label: choices[index].0.as_str().into(),
+            label: crate::direction::person_label(&choices[index].0),
         })
         .collect();
     (rows, total)

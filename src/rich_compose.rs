@@ -881,6 +881,8 @@ pub struct ActiveMarks {
     pub(crate) direction: ParagraphDirection,
     /// The physical edge shown by the toolbar when alignment follows the text.
     pub(crate) auto_align_right: bool,
+    /// There's no text to follow yet, so it is where the interface starts.
+    pub(crate) starts_empty: bool,
     /// Whether the selection starts in an item of a bulleted or numbered list, where Tab
     /// and Shift+Tab move it in and out.
     pub(crate) list: bool,
@@ -888,6 +890,13 @@ pub struct ActiveMarks {
     pub(crate) indent: usize,
     /// The heading level of the paragraph the selection starts in, or 0.
     pub(crate) heading: u8,
+}
+
+impl ActiveMarks {
+    /// Whether automatic alignment is on the right, in an interface that reads that way.
+    pub(crate) fn auto_aligns_right(&self, interface_right_to_left: bool) -> bool {
+        self.auto_align_right || self.starts_empty && interface_right_to_left
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2240,17 +2249,16 @@ impl RichComposeDocument {
         }
         let paragraph = self.paragraph_style(start);
         let line_start = paragraph::start(&self.text, start);
-        let auto_align_right = paragraph.align == Alignment::Auto && {
-            // An empty line is on the side of the paragraph above, as the editor shows it.
-            let mut from = line_start;
-            while from > 0
-                && self.line_at(from).is_empty()
-                && self.paragraph_style(from).direction == ParagraphDirection::Auto
-            {
-                from = paragraph::start(&self.text, from - 1);
-            }
-            self.line_is_rtl(from)
+        let auto_align = paragraph.align == Alignment::Auto;
+        let nothing_to_follow = |at| {
+            self.line_at(at).is_empty()
+                && self.paragraph_style(at).direction == ParagraphDirection::Auto
         };
+        // An empty line is on the side of the paragraph above, as the editor shows it.
+        let mut from = line_start;
+        while from > 0 && nothing_to_follow(from) {
+            from = paragraph::start(&self.text, from - 1);
+        }
         ActiveMarks {
             bold: marks & BOLD != 0,
             italic: marks & ITALIC != 0,
@@ -2263,7 +2271,8 @@ impl RichComposeDocument {
             family: shared(&selected, |style| style.family.clone()),
             align: paragraph.align,
             direction: paragraph.direction,
-            auto_align_right,
+            auto_align_right: auto_align && self.line_is_rtl(from),
+            starts_empty: auto_align && nothing_to_follow(from),
             list: is_list_line(self.line_at(line_start)),
             indent: indent_of(self.line_at(line_start)),
             heading: if start == end && line_start == self.text.len() {
@@ -7775,6 +7784,26 @@ mod tests {
         document.format("direction:ltr", text, number - 2, number - 2);
         document.update_selection(number - 1, number - 1);
         assert!(!document.active_marks().auto_align_right);
+    }
+
+    #[test]
+    fn an_empty_text_is_on_the_side_the_interface_starts_at() {
+        let mut document = RichComposeDocument::default();
+        for (text, at, from_right, from_left) in [
+            ("", 0, true, false),
+            ("\n\nAda", 1, true, false),
+            ("\n\nAda", 2, false, false),
+            ("Ada\n", 4, false, false),
+            ("موعد\n", 9, true, true),
+        ] {
+            document.load(text, at, at);
+            let marks = document.active_marks();
+            assert_eq!(marks.auto_aligns_right(true), from_right, "{text:?}");
+            assert_eq!(marks.auto_aligns_right(false), from_left, "{text:?}");
+        }
+        document.load("", 0, 0);
+        document.format("align:left", "", 0, 0);
+        assert!(!document.active_marks().auto_aligns_right(true));
     }
 
     #[test]

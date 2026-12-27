@@ -2,6 +2,8 @@
 # (docs/design-system.md, Looks): the role, then its symbol and the SF Symbols
 # release that added it. Where that release is newer than the oldest systems
 # the app runs on, an older symbol follows, which those systems show instead.
+# An icon with a direction takes the name that says so, `chevron.backward`: from
+# right to left the system turns that one around and leaves `chevron.left`.
 # scripts/check-looks.py reads this table and writes src/look/apple/roles.rs.
 account-filled	person.crop.circle 2019
 alarm-clock	alarm 2019
@@ -14,7 +16,7 @@ align-left	text.alignleft 2019
 align-right	text.alignright 2019
 archive	archivebox 2019
 archive-filled	archivebox 2019
-arrow-left	arrow.left 2019
+arrow-left	arrow.backward 2020
 ban	nosign 2019
 bell	bell 2019
 bell-filled	bell.fill 2019
@@ -32,8 +34,8 @@ calendar-plus	calendar.badge.plus 2019
 check	checkmark 2019
 check-circle	checkmark.circle 2019
 chevron-down	chevron.down 2019
-chevron-left	chevron.left 2019
-chevron-right	chevron.right 2019
+chevron-left	chevron.backward 2020
+chevron-right	chevron.forward 2020
 chevron-up	chevron.up 2019
 clock	clock 2019
 clock-filled	clock 2019
@@ -77,7 +79,7 @@ folder-move	arrow.up.folder 2025	folder 2019
 folder-open-filled	folder 2019
 folders-filled	folder 2019
 font	textformat 2019
-forward	arrowshape.turn.up.right 2019
+forward	arrowshape.turn.up.forward 2020
 gear	gearshape 2020
 gear-filled	gearshape 2020
 globe	globe 2019
@@ -134,8 +136,8 @@ qr-code	qrcode 2019
 quote	text.quote 2019
 redo	arrow.uturn.forward 2020
 remove-formatting	eraser 2022
-reply	arrowshape.turn.up.left 2019
-reply-all	arrowshape.turn.up.left.2 2019
+reply	arrowshape.turn.up.backward 2020
+reply-all	arrowshape.turn.up.backward.2 2020
 scan-qr	qrcode.viewfinder 2019
 screen-full	arrow.up.left.and.arrow.down.right 2019
 screen-full-filled	arrow.up.left.and.arrow.down.right 2019
@@ -144,8 +146,8 @@ search	magnifyingglass 2019
 search-filled	magnifyingglass 2019
 share	square.and.arrow.up 2019
 shield	shield 2019
-sidebar-collapse	sidebar.left 2019
-sidebar-expand	sidebar.left 2019
+sidebar-collapse	sidebar.leading 2020
+sidebar-expand	sidebar.leading 2020
 sign-in	person.badge.key 2021.3
 sliders-filled	slider.horizontal.3 2019
 sparkles	sparkles 2019

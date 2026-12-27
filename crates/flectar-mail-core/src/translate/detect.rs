@@ -439,8 +439,9 @@ pub(crate) fn primary(tag: &str) -> String {
     }
 }
 
-/// Whether a language is written right to left.
-pub(crate) fn right_to_left(tag: &str) -> bool {
+/// The default writing direction of a catalog or translation target,
+/// based on its primary language subtag.
+pub fn right_to_left(tag: &str) -> bool {
     matches!(
         primary(tag).as_str(),
         "ar" | "he" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb" | "ks" | "prs"

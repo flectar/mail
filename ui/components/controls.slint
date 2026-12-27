@@ -1,5 +1,5 @@
 import { ScrollView } from "../scroll-view.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
@@ -16,6 +16,9 @@ export component TextEdit inherits Rectangle {
     // A document reader rather than a form field: no field border or shadow,
     // and the surface behind it shows through.
     in property <bool> flat: false;
+    // Each paragraph starts on the side its letters do. The lines of code and
+    // of keys all start on the left.
+    in property <bool> code: false;
     in property <color> text-color: AppTheme.heading;
     in property <color> background-color: AppTheme.input-bg;
     in property <length> font-size: TypeScale.body;
@@ -54,6 +57,7 @@ export component TextEdit inherits Rectangle {
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
             visible: !root.has-text;
             text: root.placeholder-text;
+            horizontal-alignment: root.code && UiDirection.right-to-left ? right : left;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
             wrap: word-wrap;
@@ -75,6 +79,7 @@ export component TextEdit inherits Rectangle {
                 width: editor-scroll.visible-width;
                 height: max(editor-scroll.visible-height, self.preferred-height);
                 text <=> root.text;
+                horizontal-alignment: !root.code ? start : UiDirection.right-to-left ? right : left;
                 color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.text-color;
                 selection-background-color: AppTheme.text-selection;
                 selection-foreground-color: AppTheme.on-text-selection;
@@ -854,6 +859,7 @@ export component AddressField inherits Rectangle {
                 width: scroller.width;
                 height: max(scroller.height, self.preferred-height);
                 text <=> root.text;
+                horizontal-alignment: left;
                 color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
                 selection-background-color: AppTheme.text-selection;
                 selection-foreground-color: AppTheme.on-text-selection;

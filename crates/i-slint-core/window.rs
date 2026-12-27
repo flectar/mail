@@ -724,6 +724,10 @@ pub struct WindowInner {
     cursor_image_overlay: RefCell<Option<ImageOverlay>>,
     drag_image_overlay: RefCell<Option<ImageOverlay>>,
     has_active_animations: Cell<bool>,
+    /// The direction of the last frame.
+    drawn_right_to_left: Cell<bool>,
+    /// As the system gives it, so that it can change sides with the direction.
+    safe_area: Cell<crate::lengths::LogicalEdges>,
 
     /// ItemRC that currently have the focus (possibly an instance of TextInput)
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
@@ -806,6 +810,8 @@ impl WindowInner {
             cursor_image_overlay: Default::default(),
             drag_image_overlay: Default::default(),
             has_active_animations: Default::default(),
+            drawn_right_to_left: Default::default(),
+            safe_area: Default::default(),
             pinned_fields: Box::pin(WindowPinnedFields {
                 redraw_tracker,
                 window_properties_tracker,
@@ -1955,6 +1961,7 @@ impl WindowInner {
             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
             |(item, _, _)| {
                 let Some(item) = item.upgrade() else { return Default::default() };
+                crate::mirroring::track_direction();
                 Some((
                     item.map_to_native_window(item.geometry().origin),
                     item.clip_rect_in_native_window(),
@@ -2104,16 +2111,12 @@ impl WindowInner {
     /// Re-evaluates the position tracker for the popup with the given ID, re-subscribing to its
     /// property dependencies so subsequent changes continue to trigger notifications.
     fn update_popup_properties(&self, popup_id: NonZeroU32) {
-        let offset = {
+        let place = {
             let active_popups = self.active_popups.borrow();
             let Some(popup) = active_popups.iter().find(|p| p.popup_id == popup_id) else { return };
-            if let Some(parent) = popup.parent_item.clone().upgrade() {
-                parent.map_to_native_window(
-                    parent.geometry().origin + (popup.position_access)().to_euclid().to_vector(),
-                )
-            } else {
-                LogicalPoint::zero()
-            }
+            popup.parent_item.clone().upgrade().map_or_else(Default::default, |parent| {
+                parent.popup_place((popup.position_access)().to_euclid())
+            })
         };
         let mut active_popups = self.active_popups.borrow_mut();
         let Some(popup) = active_popups.iter_mut().find(|p| p.popup_id == popup_id) else { return };
@@ -2167,9 +2170,18 @@ impl WindowInner {
                                 .to_euclid(),
                         ));
 
+                        // From right to left what the popup belongs to goes along with the
+                        // window's right edge
+                        crate::mirroring::track_direction();
+                        if crate::mirroring::is_right_to_left()
+                            && let Some(window_item) = self.window_item()
+                        {
+                            window_item.as_pin_ref().width();
+                        }
+
                         let new_region_clipped = popup::place_popup(
                             popup::Placement::Fixed(LogicalRect::new(
-                                offset,
+                                place.origin(width),
                                 crate::lengths::LogicalSize::new(width, height),
                             )),
                             &clip_region,
@@ -2199,7 +2211,8 @@ impl WindowInner {
                 let mut new_position: Option<LogicalPosition> = None;
                 popup.properties_tracker.as_ref().evaluate_as_dependency_root(|| {
                     (popup.position_access)(); // Dummy access to track position changes
-                    new_position = Some(LogicalPosition::from_euclid(offset));
+                    let width = ItemRc::new_root(popup.component.clone()).own_size().width;
+                    new_position = Some(LogicalPosition::from_euclid(place.origin(width)));
                 });
                 if let Some(pos) = new_position {
                     adapter.window().set_position(pos);
@@ -2234,11 +2247,21 @@ impl WindowInner {
             ctx.font_context().borrow_mut().begin_frame();
         }
         let component_weak = ItemTreeRc::downgrade(&self.try_component()?);
+        let right_to_left = crate::mirroring::is_right_to_left();
+        if self.drawn_right_to_left.replace(right_to_left) != right_to_left {
+            self.set_window_item_safe_area(self.safe_area.get());
+            // An item may stay in its place and still draw its corners or its text the other way
+            // around
+            let window_adapter = self.window_adapter();
+            let size = window_adapter.size().to_logical(self.scale_factor()).to_euclid();
+            window_adapter.renderer().mark_dirty_region(LogicalRect::from_size(size).into());
+        }
         let post_render = |renderer: &mut dyn crate::item_rendering::ItemRenderer| {
             Self::render_image_overlay(&self.drag_image_overlay, renderer);
             Self::render_image_overlay(&self.cursor_image_overlay, renderer);
         };
         let render = || {
+            crate::mirroring::track_direction();
             let has_child_popup = self
                 .active_popups
                 .borrow()
@@ -2487,9 +2510,6 @@ impl WindowInner {
         // Popups live in their own ItemTree, which was invisible to any
         // earlier instantiation pass; materialize it before the layout queries below.
         crate::item_tree::ensure_item_tree_instantiated(popup_componentrc);
-        let position = parent_item.map_to_native_window(
-            parent_item.geometry().origin + popup_access_position().to_euclid().to_vector(),
-        );
         let popup_component = ItemTreeRc::borrow_pin(popup_componentrc);
         let popup_root = popup_component.as_ref().get_item_ref(0);
 
@@ -2516,6 +2536,8 @@ impl WindowInner {
         h = h.max(LogicalLength::new(layout_info_v.min)).min(LogicalLength::new(layout_info_v.max));
 
         let size = crate::lengths::LogicalSize::from_lengths(w, h);
+        let place = parent_item.popup_place(popup_access_position().to_euclid());
+        let position = place.origin(size.width);
 
         if let Some(window_item) = ItemRef::downcast_pin(popup_root) {
             let width_property =
@@ -2666,9 +2688,7 @@ impl WindowInner {
         parent_item: &ItemRc,
     ) -> bool {
         if let Some(x) = self.window_adapter().internal(crate::InternalToken) {
-            let position = parent_item.map_to_native_window(
-                parent_item.geometry().origin + position.to_euclid().to_vector(),
-            );
+            let position = parent_item.popup_place(position.to_euclid()).origin(0 as crate::Coord);
             let position = crate::lengths::logical_position_to_api(position);
             x.show_native_popup_menu(context_menu_item, position)
         } else {
@@ -2903,6 +2923,8 @@ impl WindowInner {
 
     /// The safe area of the window has changed.
     pub fn set_window_item_safe_area(&self, inset: crate::lengths::LogicalEdges) {
+        self.safe_area.set(inset);
+        let inset = crate::mirroring::mirror_edges(inset);
         if let Some(component_rc) = self.try_component() {
             let component = ItemTreeRc::borrow_pin(&component_rc);
             let root_item = component.as_ref().get_item_ref(0);

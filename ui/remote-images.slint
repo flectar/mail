@@ -5,6 +5,7 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { TypeScale } from "typography.slint";
 import { Icons } from "look.slint";
+import { Numbers } from "numbers.slint";
 
 export struct RemoteImageEntry {
     key: string,
@@ -136,7 +137,7 @@ export component RemoteImageSettings inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         Button {
-            text: @tr("Allowed senders ({})", root.count);
+            text: @tr("Allowed senders ({})", Numbers.count(root.count));
             width: min(parent.width, self.content-width);
             height: max(root.control-height, self.label-height + 8px);
             wrap-label: true;
