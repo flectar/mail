@@ -143,7 +143,7 @@ fn a_found_word_is_marked_in_its_own_message_alone() {
             message.id = id;
             message.html_part = true;
             message.body_pending = false;
-            message.html = Some(html.to_owned());
+            message.html = Some(html.into());
             apply_email(host, message, &renderer, false, allow_remote_images).unwrap();
         };
         let find = |status: &str| {
@@ -3665,8 +3665,8 @@ fn folds(
         .unwrap()
         .messages
         .remove(0);
-    let html = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
-        .map(Arc::from)
+    let page = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
+        .map(MessagePage::from)
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {
@@ -3675,7 +3675,7 @@ fn folds(
     };
     let mut renderer = GpuEmailRenderer::default();
     let email = renderer
-        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .prepare_scanned_html(&ScannedHtml::new(page.short()), false, &repeated)
         .unwrap();
     renderer.set_email(email);
     // What the core finds, the reader finds as well.

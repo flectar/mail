@@ -3527,7 +3527,7 @@ mod tests {
     fn head_refresh_merges_into_the_retained_tail() {
         let mut current = (1..=50).map(message).collect::<Vec<_>>();
         current[49].html = Some("retained body".repeat(1_000).into());
-        let retained_body_ptr = current[49].html.as_ref().unwrap().as_ptr();
+        let retained_body_ptr = current[49].html.as_ref().unwrap().short().as_ptr();
         let refreshed = [101, 102]
             .into_iter()
             .chain(1..=23)
@@ -3558,7 +3558,7 @@ mod tests {
         assert_eq!(merged[25].id, 24);
         assert_eq!(merged.last().map(|row| row.id), Some(50));
         assert_eq!(
-            merged.last().unwrap().html.as_ref().unwrap().as_ptr(),
+            merged.last().unwrap().html.as_ref().unwrap().short().as_ptr(),
             retained_body_ptr,
             "retained tail should move its body buffer without a deep copy"
         );
@@ -3573,7 +3573,7 @@ mod tests {
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
+        assert_eq!(filtered[0].html.as_ref().unwrap().short().as_ptr(), messages[0].html.as_ref().unwrap().short().as_ptr());
     }
 
     #[test]
@@ -3593,7 +3593,7 @@ mod tests {
             holds_files: false,
             inside_message: false,
         }];
-        let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
+        let html_ptr = old[0].html.as_ref().unwrap().short().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
         let to_ptr = old[0].to.as_ptr();
         let attachments_ptr = old[0].attachments.as_ptr();
@@ -3601,7 +3601,7 @@ mod tests {
 
         carry_selected_detail(&mut old, &mut fresh, Some(1));
 
-        assert_eq!(fresh[0].html.as_ref().unwrap().as_ptr(), html_ptr);
+        assert_eq!(fresh[0].html.as_ref().unwrap().short().as_ptr(), html_ptr);
         assert_eq!(fresh[0].text.as_ref().unwrap().as_ptr(), text_ptr);
         assert_eq!(fresh[0].to, "recipient@example.org");
         assert_eq!(fresh[0].to.as_ptr(), to_ptr);

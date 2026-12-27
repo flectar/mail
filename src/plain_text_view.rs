@@ -438,7 +438,11 @@ pub(crate) fn shown_html(message: &MailMessage, repeated: Option<&str>) -> Optio
             .text
             .as_deref()
             .filter(|text| !text.trim().is_empty()),
-        message.html.as_deref().filter(|_| message.html_part),
+        message
+            .html
+            .as_ref()
+            .filter(|_| message.html_part)
+            .map(|page| &**page.short()),
     )?;
     Some(write(&text, look(), Lines::Together { repeated }))
 }
@@ -590,7 +594,10 @@ mod tests {
         switch(message.id);
         assert_eq!(plain, document("مرحباً", Look::default()));
         assert!(shown_html(&message, None).is_none());
-        assert_eq!(message.html.as_deref(), Some("<p dir=\"ltr\">مرحباً</p>"));
+        assert_eq!(
+            &**message.html.as_ref().unwrap().short(),
+            "<p dir=\"ltr\">مرحباً</p>"
+        );
     }
 
     #[test]

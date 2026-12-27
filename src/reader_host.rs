@@ -124,7 +124,10 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
 /// The HTML source of the message a reader shows.
 pub(crate) fn html_source(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString {
     with_shown_message(state, key, |message| {
-        mail_render_projection::html_source(message).as_ref().into()
+        mail_render_projection::html_source(message)
+            .short()
+            .as_ref()
+            .into()
     })
     .unwrap_or_default()
 }
@@ -138,7 +141,7 @@ fn plain_text(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedStrin
     laid_out
         .or_else(|| {
             with_shown_message(state, key, |message| {
-                crate::email_document::fallback(&crate::kept_messages::shown_html(message))
+                crate::email_document::fallback(crate::kept_messages::shown_html(message).short())
             })
         })
         .unwrap_or_default()
