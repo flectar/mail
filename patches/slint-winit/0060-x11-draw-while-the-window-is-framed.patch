@@ -17,7 +17,7 @@ index 0f3d11d..61ba8e6 100644
          // one, no window list shows its picture, and the next frame is drawn before the window is
          // shown.
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index ef233aa..feb93e6 100644
+index a815d01..6267834 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -297,6 +297,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {

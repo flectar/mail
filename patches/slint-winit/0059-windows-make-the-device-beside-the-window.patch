@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index afaaf275c7..ef233aa429 100644
+index a815d01aa3..32afdd469d 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -459,6 +459,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
@@ -13,7 +13,7 @@ index afaaf275c7..ef233aa429 100644
          let winit_window =
              active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                  PlatformError::from(format!(
-@@ -910,6 +914,7 @@ mod dxgi {
+@@ -905,6 +909,7 @@ mod dxgi {
      use std::cell::RefCell;
      use std::rc::{Rc, Weak};
      use std::sync::Arc;
@@ -21,7 +21,7 @@ index afaaf275c7..ef233aa429 100644
      use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HMODULE, HWND, RECT};
      use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
      use windows::Win32::Graphics::Direct3D11::{
-@@ -949,41 +954,73 @@ mod dxgi {
+@@ -944,41 +949,73 @@ mod dxgi {
  
      thread_local! {
          static DEVICE: RefCell<Weak<Device>> = const { RefCell::new(Weak::new()) };
