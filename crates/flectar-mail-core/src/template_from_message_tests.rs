@@ -14,6 +14,17 @@ async fn template(
     html: Option<&str>,
     parts: &'static [Part],
 ) -> Option<TemplateFromMessage> {
+    template_answering(&[], subject, text, html, parts).await
+}
+
+/// The same for a message that refers to others.
+async fn template_answering(
+    references: &'static [&'static str],
+    subject: &'static str,
+    text: Option<&str>,
+    html: Option<&str>,
+    parts: &'static [Part],
+) -> Option<TemplateFromMessage> {
     let (text, html) = match (text, html) {
         (None, Some(html)) => {
             let raw = format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}");
@@ -32,6 +43,8 @@ async fn template(
         .write(move |conn| {
             testutil::seed_account(conn);
             let (_, id) = testutil::seed_message(conn, "pat@example.com", subject, false);
+            let references: Vec<String> = references.iter().map(|&id| id.into()).collect();
+            repo::messages::insert_references(conn, id, &references)?;
             repo::messages::store_body(
                 conn,
                 id,
@@ -404,6 +417,22 @@ async fn a_quotation_in_a_new_message_stays() {
     );
     let text = "My father wrote:\n> Measure twice.";
     assert_eq!(made("Doors", Some(text), None).await, text);
+}
+
+/// Some apps change an answer's subject, and some write what a forward refers
+/// to as well.
+#[tokio::test]
+async fn what_a_message_refers_to_makes_it_an_answer_but_no_forward() {
+    let text = "It is 100.\n\nAna wrote:\n> How much?";
+    let made = async |references, subject| {
+        let made = template_answering(references, subject, Some(text), None, &[]).await;
+        made.unwrap().body
+    };
+    assert_eq!(made(&["ana-1@example.com"], "Doors").await, "It is 100.");
+    assert_eq!(made(&[], "Doors").await, text);
+    for subject in ["Fwd: Doors", "[Shop] WG: Doors"] {
+        assert_eq!(made(&["ana-1@example.com"], subject).await, text);
+    }
 }
 
 #[tokio::test]

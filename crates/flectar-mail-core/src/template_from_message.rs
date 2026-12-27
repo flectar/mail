@@ -71,7 +71,7 @@ impl Core {
         &self,
         message_id: i64,
     ) -> Result<Option<TemplateFromMessage>> {
-        let (message, signatures) = self
+        let (message, references, signatures) = self
             .db
             .read(move |conn| {
                 let message = repo::messages::detail(conn, message_id)?;
@@ -80,25 +80,32 @@ impl Core {
                     signatures = repo::settings::get(conn)?.signature_list;
                     signatures.retain(|signature| signature.account_id == message.account_id);
                 }
-                Ok((message, signatures))
+                let references = repo::messages::has_references(conn, message_id)?;
+                Ok((message, references, signatures))
             })
             .await?;
         if is_end_to_end_encrypted(&message) {
             return Ok(None);
         }
         // A long message takes a while to read, and the database has one reader.
-        tokio::task::spawn_blocking(move || Some(made_from(&message, &signatures)))
+        tokio::task::spawn_blocking(move || Some(made_from(&message, references, &signatures)))
             .await
             .map_err(|error| CoreError::Other(error.to_string()))
     }
 }
 
-fn made_from(message: &MessageDetail, signatures: &[Signature]) -> TemplateFromMessage {
+/// `references` tells whether the message names others, as answers do. Not all
+/// apps write that, and some do in a forward, whose subject tells.
+fn made_from(
+    message: &MessageDetail,
+    references: bool,
+    signatures: &[Signature],
+) -> TemplateFromMessage {
     let subject = subject_without_markers(&message.subject);
     let text = message.text_body.as_deref();
     let html = message.html_body.as_deref();
     let document = html.and_then(parse);
-    let parts = if has_reply_prefix(&message.subject) {
+    let parts = if references || has_reply_prefix(&message.subject) {
         Parts::Answer
     } else {
         Parts::Unsigned

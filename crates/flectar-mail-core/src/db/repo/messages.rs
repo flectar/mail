@@ -311,6 +311,16 @@ pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, 
     Ok((references, in_reply_to))
 }
 
+/// Whether stored message `id` names other messages in its References or
+/// In-Reply-To.
+pub fn has_references(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_refs WHERE message_id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Find an existing message row for this account by RFC Message-ID. Of
 /// several, a draft comes last, as it can have the Message-ID of a message
 /// that went out.
