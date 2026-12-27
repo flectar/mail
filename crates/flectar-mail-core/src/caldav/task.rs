@@ -1064,6 +1064,10 @@ impl Cycle<'_> {
                     || list
                         .refreshed_at
                         .is_none_or(|at| refreshing - at >= COLLECTION_REFRESH_SECS * 1_000);
+                if refresh {
+                    // Until the list is here, every check asks for it.
+                    list.refreshed_at = None;
+                }
                 self.sync_connection(cfg, session, pushes, &self_email, refresh, &mut list.known)
             },
         ))
@@ -1784,6 +1788,7 @@ impl Cycle<'_> {
             } => {
                 let mut refreshed = false;
                 let mut list_changed = false;
+                let mut list_error = None;
                 if let Some(token) = google_token.as_deref().filter(|_| refresh_list) {
                     let owner = Owner::Account(self.account_id);
                     match crate::googlecal::list_calendars(owner, token).await {
@@ -1813,13 +1818,16 @@ impl Cycle<'_> {
                         Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => {
                             return Err(error);
                         }
-                        // The events sync without it, and the next check asks
-                        // again.
-                        Err(error) => tracing::warn!(
-                            connection_id = cfg.id,
-                            %error,
-                            "could not list the Google calendars"
-                        ),
+                        // The events sync without it, and Settings says why
+                        // a new calendar isn't here.
+                        Err(error) => {
+                            tracing::warn!(
+                                connection_id = cfg.id,
+                                %error,
+                                "could not list the Google calendars"
+                            );
+                            list_error = Some(error_text(&error));
+                        }
                     }
                 }
                 let check = google_token.is_none().then_some(ListCheck {
@@ -1842,6 +1850,7 @@ impl Cycle<'_> {
                 )
                 .await?;
                 synced.changed |= list_changed;
+                synced.calendar_error = synced.calendar_error.or(list_error);
                 Ok((synced, refreshed))
             }
             Session::Graph { token } => {
@@ -2765,7 +2774,8 @@ mod tests {
         }
     }
 
-    /// An event goes up although Google fails to list the calendars.
+    /// Events go up and come although Google fails to list the calendars, and
+    /// the connection has the error until a list is here.
     #[tokio::test]
     async fn a_failed_list_of_google_calendars_holds_no_event_back() {
         use crate::caldav::listing::tests::{Server, connected, serve};
@@ -2796,11 +2806,12 @@ mod tests {
             credentials.clone(),
             Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
         );
-        let mut google = MockGraph::start(vec![Response {
+        let failed = Response {
             status: 500,
             body: serde_json::json!({}),
-        }])
-        .await;
+        };
+        let listed = Response::json(serde_json::json!({"items": []}));
+        let mut google = MockGraph::start(vec![failed, listed]).await;
         google.sign_in(&tokens, 1).await;
         let bus = EventBus::new();
         let cycle = Cycle {
@@ -2813,14 +2824,38 @@ mod tests {
             metered: false,
             in_front: true,
         };
-        cycle.run(&mut HashMap::new(), Check::Asked).await.unwrap();
-        assert_eq!(google.finish().await.len(), 1);
+        let said = || async {
+            db.read(|conn| Ok(repo::caldav::get_connection(conn, 1)?.unwrap().last_error))
+                .await
+                .unwrap()
+        };
+        // The list was read a moment ago.
+        let read = Lists {
+            refreshed_at: Some(listing::clock()),
+            ..Lists::default()
+        };
+        let mut lists = HashMap::from([(1, read)]);
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
         assert_eq!(server.puts.lock().unwrap().len(), 1);
-        let said = db
-            .read(|conn| Ok(repo::caldav::get_connection(conn, 1)?.unwrap().last_error))
+        let came = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
             .await
             .unwrap();
-        assert_eq!(said, None);
+        assert_eq!(came, 1);
+        let error = said().await;
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains("500")),
+            "{error:?}"
+        );
+        cycle.run(&mut lists, Check::Due).await.unwrap();
+        assert_eq!(said().await, None);
+        assert_eq!(google.finish().await.len(), 2);
     }
 
     #[tokio::test]
