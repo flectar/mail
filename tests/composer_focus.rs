@@ -1,6 +1,7 @@
 //! Where the keyboard goes in a message: from the subject to the text with Tab
-//! (#1807), and through the toolbar, which is one stop with arrow keys inside.
-use i_slint_core::accessibility::AccessibleStringProperty;
+//! (#1807), through the toolbar, which is one stop with arrow keys inside, and
+//! back to the field with the cursor as the email templates close.
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
@@ -8,7 +9,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, Rgb8Pixel, SharedString};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[path = "../src/form_focus.rs"]
@@ -23,6 +24,7 @@ slint::slint! {
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { EmailTemplateRow } from "../ui/models.slint";
     export { FormFocus } from "../ui/form-focus.slint";
     export { ComposerUi }
 
@@ -66,6 +68,11 @@ impl Writing {
         let composer = ui.global::<ComposerUi>();
         composer.set_mode(mode.into());
         composer.set_to("Ann <ann@example.com>".into());
+        composer.set_templates(ModelRc::new(VecModel::from(vec![EmailTemplateRow {
+            id: 1,
+            name: "Weekly report".into(),
+            ..Default::default()
+        }])));
         composer.set_openings(1);
         composer.set_open(true);
         let writing = Self { ui, window };
@@ -144,6 +151,13 @@ impl Writing {
         ] {
             self.ui.window().dispatch_event(event);
         }
+        self.settle();
+    }
+
+    /// Chooses an entry of the open menu.
+    fn choose(&self, name: &str) {
+        self.find(name)
+            .accessible_action(&AccessibilityAction::Default);
         self.settle();
     }
 }
@@ -247,4 +261,53 @@ fn the_find_bar_is_not_passed_over() {
     assert!(back.len() > 1, "the bar is on the way back");
     writing.key(Key::Tab);
     assert_eq!(writing.focused(), back[back.len() - 2]);
+}
+
+#[test]
+fn the_cursor_is_back_as_the_templates_close() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    composer.on_use_template(|_| true);
+    for inserts in [false, true] {
+        for (field, typed) in [(TEXT, "a"), ("Subject", "b")] {
+            composer.set_subject("".into());
+            composer.set_body("".into());
+            writing.settle();
+            if field == "Subject" {
+                writing.click(field);
+            }
+            // A click leaves the cursor in its field.
+            writing.click("Insert");
+            writing.choose("Email template…");
+            assert_eq!(writing.focused(), "Email templates");
+            if inserts {
+                writing.click("Insert");
+            } else {
+                writing.key(Key::Escape);
+            }
+            let at = format!("{field}, a template inserted {inserts}");
+            assert_eq!(writing.focused(), field, "{at}");
+            writing.key(typed);
+            let written = if field == TEXT {
+                composer.get_body()
+            } else {
+                composer.get_subject()
+            };
+            assert_eq!(written, typed, "{at}");
+            // Back in the text for the next one.
+            while writing.focused() != TEXT {
+                writing.key(Key::Tab);
+            }
+        }
+    }
+    // From the keyboard the toolbar had the focus, and the text gets it.
+    writing.key(Key::Backtab);
+    while writing.focused() != "Insert" {
+        writing.key(Key::RightArrow);
+    }
+    writing.key(Key::Return);
+    writing.choose("Email template…");
+    assert_eq!(writing.focused(), "Email templates");
+    writing.key(Key::Escape);
+    assert_eq!(writing.focused(), TEXT);
 }

@@ -5,6 +5,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFind, FindInText } from "composer-find.slint";
+import { FormFocus } from "../form-focus.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -519,6 +520,27 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    // Where FormFocus keeps the field that had the cursor before the templates.
+    private property <int> templates-place;
+    private property <int> templates-opening;
+    function open-templates() {
+        root.templates-place = FormFocus.question-opened();
+        root.templates-opening = root.openings;
+        root.templates-open = true;
+    }
+    // The cursor goes back to its field, unless another message opened or a
+    // question about this one. One in a tool goes to the text.
+    changed templates-open => {
+        if root.templates-open || !root.open || root.templates-opening != root.openings || root.confirm-discard {
+            return;
+        }
+        FormFocus.question-closed(root.templates-place, true);
+        if body-input.has-focus || !TextInputInterface.text-input-focused {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+    }
+
     // Leaves the font picker without a font, back at the text it was for.
     function close-font-picker() {
         root.font-picker-open = false;
@@ -941,7 +963,7 @@ export component EmailComposer inherits Rectangle {
                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                 body-input.focus();
             }
-            open-templates => { root.templates-open = true; }
+            open-templates => { root.open-templates(); }
             choose-installed-font => { root.open-font-picker(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
