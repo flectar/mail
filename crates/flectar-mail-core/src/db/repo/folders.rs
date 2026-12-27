@@ -360,6 +360,18 @@ pub(super) fn with_ids(conn: &Connection, mut sql: String) -> Result<String> {
     Ok(sql)
 }
 
+/// The account's folder for `role`, and the folders inside it, as
+/// [`ids_with_role_sql`] finds them.
+pub fn in_role(conn: &Connection, account_id: i64, role: &str) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN ({})",
+        ids_with_role_sql(&[role])
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// `ids` as SQL writes a list of them.
 pub(super) fn id_list(ids: &[i64]) -> String {
     let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
