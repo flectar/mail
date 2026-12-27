@@ -444,14 +444,28 @@ fn release_hidden(app: &AppWindow) {
     crate::memory::release_while_hidden();
 }
 
-/// Bring back the view `release_hidden` let go of.
+/// Bring back the view `release_hidden` let go of. It takes the keys, unless
+/// they are with something outside it, such as a tab or a dialog.
 fn restore_view(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
     if !app.get_view_released() {
         return;
     }
+    use i_slint_core::input::FocusReason;
+    let window = i_slint_core::window::WindowInner::from_pub(app.window());
+    let outside = window.focus_item.borrow().clone();
     app.invoke_restore_view();
     instantiate(app);
+    if let Some(item) = outside.upgrade() {
+        // An activated window leaves the focus ring as it was, but gives the
+        // keys to nothing that is scrolled out of sight.
+        let reason = if item.is_visible() {
+            FocusReason::WindowActivation
+        } else {
+            FocusReason::Programmatic
+        };
+        window.set_focus_item(&item, true, reason);
+    }
     if app.get_active_view() == "mail" {
         app.invoke_product_changed("mail".into());
     }
@@ -1142,5 +1156,63 @@ mod tests {
         assert!(!tray_click_counts(&last, after(450), double_click));
         assert!(tray_click_counts(&last, after(500), double_click));
         assert!(!tray_click_counts(&last, after(700), double_click));
+    }
+
+    /// The mail view takes the keys when it comes back, but not from
+    /// something outside it, such as a tab.
+    #[test]
+    fn the_keys_stay_outside_the_mail_view_that_comes_back() {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        use slint::ComponentHandle;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use std::rc::Rc;
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 800));
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_active_view("mail".into());
+        app.show().unwrap();
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            app.window().request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
+            });
+        }
+        let inner = WindowInner::from_pub(app.window());
+        let focused = || inner.focus_item.borrow().upgrade();
+        assert!(focused().is_some());
+
+        app.invoke_release_view();
+        super::instantiate(&app);
+        assert!(focused().is_none(), "the keys were in the mail view");
+        // All that can have the keys now is outside it.
+        inner.focus_next_item();
+        let outside = focused().expect("something outside the mail view");
+        super::restore_view(&app);
+        assert!(!app.get_view_released());
+        assert!(focused() == Some(outside.clone()));
+
+        // Keys that were in the view are in it again.
+        inner.set_focus_item(&outside, false, FocusReason::Programmatic);
+        app.invoke_release_view();
+        super::instantiate(&app);
+        super::restore_view(&app);
+        assert!(focused().is_some_and(|item| item != outside));
     }
 }

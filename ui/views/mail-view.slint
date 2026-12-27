@@ -56,7 +56,8 @@ export component MailView inherits FocusScope {
     // Where the keys went last: "list", "message", "search", "reply" for the
     // field under the message or "columns" for the heads of a table. The last
     // two keep this view. The keys stay there while the window has no focus. A
-    // view that takes the place of this one goes on from there.
+    // view that takes the place of this one goes on from there, also when they
+    // went to something else in it since, such as a button.
     in-out property <string> keys-place: "list";
     in-out property <bool> cursor-ring: false;
     in-out property <int> cursor-id: -1;
