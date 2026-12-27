@@ -246,11 +246,13 @@ mod tests {
             settle(self.setup.app.window());
         }
 
+        /// Waits for the suggestions for the text of now, of which there have to be some.
         fn answer(&self) {
             for _ in 0..100 {
                 self.search();
                 self.deliver();
-                if !self.ui().get_contact_suggestions_outdated() {
+                // Nothing is outdated either before the first answer, when nothing is suggested.
+                if !self.ui().get_contact_suggestions_outdated() && !self.suggested().is_empty() {
                     return;
                 }
             }
