@@ -87,6 +87,10 @@ impl Answer {
                             (4, 1, 'Drafts', 'drafts'), (5, 1, 'Projects', NULL),
                             (6, 1, 'Trash', 'trash');",
                 )?;
+                if kind == "jmap" {
+                    // A folder without one isn't on the server.
+                    conn.execute("UPDATE folders SET jmap_id = 'mailbox-' || id", [])?;
+                }
                 let account = repo::accounts::get_config(conn, 1)?.unwrap();
                 repo::sender_identities::ensure_primary(conn, &account)?;
                 let (thread, message) = testutil::seed_message(conn, "a@test.dev", "Plan", false);
