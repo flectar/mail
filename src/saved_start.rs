@@ -143,7 +143,7 @@ impl List {
                 .ok()?,
         };
         if list.broken {
-            let _ = clear_warm_start_snapshot(&paths.warm_start_file()).await;
+            let _ = clear_warm_start_snapshot(&paths.warm_start_file());
         }
         list.snapshot
     }

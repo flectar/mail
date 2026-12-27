@@ -378,7 +378,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         state.core = Some(core.clone());
         state.using_core = true;
@@ -595,7 +595,7 @@ fn a_hidden_window_moves_on_from_messages_that_go() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;

@@ -2254,7 +2254,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let notice = app.global::<Notice>();
@@ -2573,7 +2573,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         state.borrow_mut().core = Some(source.clone());
         // The action queue, whose batches the test runs as its worker would.

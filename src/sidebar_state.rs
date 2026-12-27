@@ -385,7 +385,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.join("warm.json")),
         );
         install(dir, runtime.handle());
         restore(&mut state);
