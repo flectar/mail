@@ -448,7 +448,7 @@ impl Fixture {
         sent.unwrap()
     }
 
-    /// A sync that read `folder` a while ago gets to it.
+    /// A sync that read `folder` a while ago gets to it, with no time left.
     async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
         let place = (folder.id, folder.role.clone());
         let places = HashMap::from([(folder.ews_id.clone(), place)]);
@@ -457,7 +457,16 @@ impl Fixture {
         let mut round = Round::default();
         let since = self.live_since;
         let read = sync_items(
-            ctx, config, client, &places, folder, &mut round, None, since,
+            ctx,
+            config,
+            client,
+            &places,
+            folder,
+            &mut round,
+            None,
+            since,
+            Turn::Sure,
+            tokio::time::Instant::now(),
         );
         read.await.unwrap()
     }
