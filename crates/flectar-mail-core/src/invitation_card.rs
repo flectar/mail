@@ -642,8 +642,8 @@ impl Core {
     /// whoever is invited busy: not cancelled or declined, nor one that takes
     /// no time of theirs, and all-day only when the event is. An invitation in
     /// `account_id`, a JMAP shared mailbox, is to its owner, whose events are
-    /// those there, and one they keep private has no title. Any other invitation is to the user, whose
-    /// events are in all accounts but those.
+    /// those there, and one they keep private has no title. Any other
+    /// invitation is to the user, whose events are in all accounts but those.
     async fn conflicts(
         &self,
         account_id: i64,
@@ -692,6 +692,7 @@ impl Core {
         titles.truncate(MAX_CONFLICTS);
         Ok(titles)
     }
+
     /// Whether the copy of the event, or of its occurrence `occurrence`, says
     /// that whoever has it is free meanwhile.
     async fn takes_no_time(&self, event_id: i64, occurrence: Option<i64>) -> Result<bool> {

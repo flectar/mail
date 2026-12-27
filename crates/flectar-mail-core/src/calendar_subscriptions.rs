@@ -24,6 +24,7 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{CalendarConnectionKind, now_ms};
 use crate::net::{proxy, public_https, retry_after, tls};
+use crate::removal_notes;
 use crate::sync::pacing::NAMED_MOST;
 
 use address::{Address, Way};
@@ -106,6 +107,7 @@ impl Core {
     ) -> Result<()> {
         let file = parse(published.text).await?;
         let public_only = address.public_only;
+        let cleanup = self.removal_cleanup_lock.lock().await;
         let (connection_id, slot) = self
             .calendar_db
             .write(move |conn| {
@@ -113,10 +115,7 @@ impl Core {
                 Ok((id, slot(conn, id)?))
             })
             .await?;
-        let credentials = self.credentials.clone();
-        if let Err(error) =
-            credentials::store_async(credentials, THIS_DEVICE, slot, address.secret()).await
-        {
+        if let Err(error) = self.store_address(slot, &address).await {
             self.calendar_db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
@@ -127,6 +126,7 @@ impl Core {
                 .await?;
             return Err(error);
         }
+        drop(cleanup);
         self.refresh_cal_task(THIS_DEVICE).await;
         self.bus.emit(CoreEvent::CalendarUpdated {
             account_id: THIS_DEVICE,
@@ -134,15 +134,38 @@ impl Core {
         Ok(())
     }
 
+    /// Give the credential store the address of a subscription, unless that
+    /// is gone by now. Whoever calls this holds `removal_cleanup_lock`, so
+    /// that it can't go meanwhile and leave its address behind.
+    async fn store_address(&self, slot: Slot, address: &Address) -> Result<()> {
+        let there = self
+            .calendar_db
+            .read(|conn| removal_notes::calendar_subscriptions(conn))
+            .await?;
+        if !matches!(slot, Slot::CalendarSubscription(key) if there.contains(&key)) {
+            return Ok(());
+        }
+        credentials::store_async(
+            self.credentials.clone(),
+            THIS_DEVICE,
+            slot,
+            address.secret(),
+        )
+        .await
+    }
+
     /// Read the subscription's file with another `login`, and keep that once
     /// its server takes it.
     pub async fn sign_in_to_subscription(&self, connection_id: i64, login: Login) -> Result<()> {
         self.credentials.ask_again();
-        let (db, credentials) = (&self.calendar_db, self.credentials.clone());
-        let (slot, mut address) = kept_address(db, &credentials, connection_id).await?;
+        let db = &self.calendar_db;
+        let (slot, mut address) = kept_address(db, &self.credentials, connection_id).await?;
         address.login = Some(login);
         read(db, connection_id, &address, Version::default()).await?;
-        credentials::store_async(credentials, THIS_DEVICE, slot, address.secret()).await?;
+        {
+            let _cleanup = self.removal_cleanup_lock.lock().await;
+            self.store_address(slot, &address).await?;
+        }
         db.write(move |conn| repo::caldav::set_connection_error(conn, connection_id, None))
             .await?;
         self.bus.emit(CoreEvent::CalendarUpdated {

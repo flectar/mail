@@ -630,6 +630,11 @@ async fn a_number_that_comes_again_finds_no_address_of_another() {
     }
     assert_eq!(seen[0].0, seen[1].0);
     assert_ne!(seen[0].1, seen[1].1);
+    // A login that was taken while the subscription went is not kept.
+    let (_, gone) = seen[1].1;
+    core.store_address(gone, &unreachable("second"))
+        .await
+        .unwrap();
     assert!(passwords.kept.lock().unwrap().is_empty());
 }
 

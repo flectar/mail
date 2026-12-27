@@ -1715,8 +1715,10 @@ pub struct Core {
     /// two do it for one number. Adding and removing a server for large files
     /// wait for it too: a new server may get the number of one that is gone,
     /// whose password may be on its way out, and a removed one leaves a
-    /// password to delete. It may be held while the keyring asks the user, so
-    /// nothing the window's thread waits for may wait for it.
+    /// password to delete. So does whatever adds a calendar subscription,
+    /// keeps its address or removes it, as an address could stay behind. It
+    /// may be held while the keyring asks the user, so nothing the window's
+    /// thread waits for may wait for it.
     removal_cleanup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
@@ -6214,6 +6216,7 @@ impl Core {
         self.cal_tasks
             .stop(calendar_subscriptions::THIS_DEVICE)
             .await;
+        let cleanup = self.removal_cleanup_lock.lock().await;
         let subscriptions = self
             .calendar_db
             .read(|conn| removal_notes::calendar_subscriptions(conn))
@@ -6243,6 +6246,7 @@ impl Core {
         self.calendar_db
             .write(|conn| emptied_tables::empty(conn, emptied_tables::CALENDAR))
             .await?;
+        drop(cleanup);
 
         self.files_db
             .write(|conn| emptied_tables::empty(conn, emptied_tables::FILES))
@@ -15333,6 +15337,7 @@ impl Core {
             ));
         }
         let account_id = connection.account_id;
+        let cleanup = self.removal_cleanup_lock.lock().await;
         self.delete_connection_password(&connection).await?;
         self.calendar_db
             .write(move |conn| {
@@ -15343,6 +15348,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        drop(cleanup);
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         // A JMAP account's server syncs its calendars again once no CalDAV
