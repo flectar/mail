@@ -3,6 +3,8 @@ name: Managed Windows package
 # Test the administrator's path with published binaries, without rebuilding
 # the app or using a release certificate.
 on:
+  push:
+    branches: [iamdarkle/check-managed-update]
   pull_request:
     paths:
       - ".github/workflows/managed-msix.yml"
