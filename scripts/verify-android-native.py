@@ -22,6 +22,7 @@ NATIVE_METHODS = {
         "nativeDocumentRequestActive",
         "nativeSuspendPdfPreview",
         "nativeTrimMemory",
+        "nativeStarted",
         "nativeResumed",
         "nativePaused",
         "nativeNotificationOpened",

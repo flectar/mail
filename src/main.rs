@@ -152,8 +152,12 @@ mod number_format;
 mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
+#[cfg(skia_window)]
+mod off_screen;
 mod older_encryption;
 mod open_messages;
+#[cfg(any(desktop, skia_window))]
+mod packed_pixels;
 #[cfg(desktop)]
 mod packed_tiles;
 pub mod pdf_preview;
@@ -10472,6 +10476,33 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
     memory::watch_pressure(&runtime);
+    #[cfg(skia_window)]
+    {
+        let app = app.as_weak();
+        let renderer = Rc::downgrade(&email_renderer);
+        let state = Rc::downgrade(&state);
+        off_screen::on_change(move |on_screen| {
+            let (Some(app), Some(renderer), Some(state)) =
+                (app.upgrade(), renderer.upgrade(), state.upgrade())
+            else {
+                return;
+            };
+            let host = ReaderRef::main(&app);
+            if on_screen {
+                renderer.borrow_mut().unpack_tiles();
+                if host.ui().get_email_tiles().row_count() == 0 {
+                    let tiles = renderer.borrow().retained_tiles();
+                    mail_render_projection::show_email_tiles(&host, tiles);
+                }
+            } else {
+                renderer.borrow_mut().pack_tiles();
+                release_email_tiles(&host);
+            }
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.kept.set_on_screen(on_screen);
+            }
+        });
+    }
     let idle_renderer = Rc::downgrade(&email_renderer);
     let idle_state = Rc::downgrade(&state);
     let idle_runtime = runtime.clone();
@@ -10498,6 +10529,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             });
         }
+        #[cfg(skia_window)]
+        off_screen::follow_after_rest();
         #[cfg(desktop)]
         {
             packed_tiles::pack_resting();

@@ -47,7 +47,16 @@ pub fn configure_pdfium(directory: PathBuf) -> Result<(), String> {
 }
 
 /// `onTrimMemory` from the activity, with the device's API level.
+///
+/// `TRIM_MEMORY_UI_HIDDEN` comes once the window's surface is gone, so that
+/// nothing is drawn any more, and not even the picture in the list of recent
+/// apps shows what leaves the window.
 pub fn trim_memory(level: i32, sdk: i32) {
+    const UI_HIDDEN: i32 = 20;
+    if level >= UI_HIDDEN && !STARTED.load(Ordering::Relaxed) {
+        crate::off_screen::set_on_screen(false);
+        let _ = slint::invoke_from_event_loop(crate::off_screen::follow);
+    }
     if let Some(pressure) = super::memory_levels::android_trim_level(level, sdk) {
         crate::memory::memory_pressure(pressure);
     }
@@ -228,9 +237,20 @@ pub fn set_app_active(active: bool) {
     }
 }
 
+/// Whether the activity is on the screen, in front or not.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The activity comes to the screen, before Android gives it a surface.
+pub fn app_was_shown() {
+    STARTED.store(true, Ordering::Relaxed);
+    crate::off_screen::set_on_screen(true);
+    let _ = slint::invoke_from_event_loop(crate::off_screen::follow);
+}
+
 /// The activity was stopped: it isn't on the screen any more, where Android
 /// may end the app without a word.
 pub fn app_was_hidden() {
+    STARTED.store(false, Ordering::Relaxed);
     let _ = slint::invoke_from_event_loop(crate::composer::app_was_hidden);
 }
 

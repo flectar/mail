@@ -212,6 +212,51 @@ pub struct RenderedEmailTile {
     /// Normalized against the logical email width, like link coordinates.
     pub y: f32,
     pub height: f32,
+    /// Its pixels, which `image` doesn't have while they are packed.
+    #[cfg(any(test, skia_window))]
+    packed: Option<PackedTile>,
+}
+
+/// The pixels of a tile while the app isn't on the screen, and their size.
+#[cfg(any(test, skia_window))]
+#[derive(Clone)]
+struct PackedTile {
+    width: u32,
+    height: u32,
+    pixels: Rc<[u8]>,
+}
+
+#[cfg(any(test, skia_window))]
+impl RenderedEmailTile {
+    /// Pack its pixels if they shrink enough. `room` is where they are packed
+    /// first.
+    fn pack(&mut self, room: &mut Vec<u8>) {
+        if self.packed.is_some() {
+            return;
+        }
+        let Some(pixels) = self.image.to_rgba8_premultiplied() else {
+            return;
+        };
+        if let Some(packed) = crate::packed_pixels::pack(pixels.as_bytes(), room) {
+            self.packed = Some(PackedTile {
+                width: pixels.width(),
+                height: pixels.height(),
+                pixels: packed.into(),
+            });
+            self.image = slint::Image::default();
+        }
+    }
+
+    /// Returns whether it was packed.
+    fn unpack(&mut self) -> bool {
+        let Some(packed) = self.packed.take() else {
+            return false;
+        };
+        let mut pixels = slint::SharedPixelBuffer::new(packed.width, packed.height);
+        crate::packed_pixels::unpack(&packed.pixels, pixels.make_mut_bytes());
+        self.image = slint::Image::from_rgba8_premultiplied(pixels);
+        true
+    }
 }
 
 pub struct RenderedEmail {
@@ -875,7 +920,8 @@ impl GpuEmailRenderer {
     /// Under memory pressure: keep the document and the tiles on screen, and
     /// drop the overscan tiles, the painter with its image cache, and the paint
     /// cache. Until `until` no overscan is painted, as WebKit keeps its tiles
-    /// to the visible area under pressure. Returns whether tiles were dropped.
+    /// to the visible area under pressure. Returns whether tiles that show were
+    /// dropped, which those of an app off the screen don't.
     /// Renderers that share the backend paint no overscan either, and keep
     /// their own tiles until they are given the same call.
     pub fn release_caches(&mut self, until: Instant) -> bool {
@@ -894,7 +940,32 @@ impl GpuEmailRenderer {
         if let Some(email) = self.email.as_mut() {
             email.paint_cache.clear();
         }
+        #[cfg(any(test, skia_window))]
+        if self.tiles.values().any(|tile| tile.packed.is_some()) {
+            return false;
+        }
         self.tiles.len() != before
+    }
+
+    /// The app left the screen: pack the tiles. The view has to let go of
+    /// them, and takes [`Self::retained_tiles`] after [`Self::unpack_tiles`].
+    #[cfg(any(test, skia_window))]
+    pub fn pack_tiles(&mut self) {
+        let mut room = Vec::new();
+        for tile in self.tiles.values_mut() {
+            tile.pack(&mut room);
+        }
+    }
+
+    /// The app comes back to the screen, or paints off it. Returns whether any
+    /// tile was packed.
+    #[cfg(any(test, skia_window))]
+    pub fn unpack_tiles(&mut self) -> bool {
+        let mut unpacked = false;
+        for tile in self.tiles.values_mut() {
+            unpacked |= tile.unpack();
+        }
+        unpacked
     }
 
     /// Once painting stops, give back the CPU painter's working memory. Its
@@ -1448,6 +1519,12 @@ impl GpuEmailRenderer {
             return Ok(None);
         }
         self.catch_up_with_device();
+        // The idle step packs them again while the app is off the screen, so it
+        // has to come even if there is nothing to paint.
+        #[cfg(any(test, skia_window))]
+        if self.unpack_tiles() {
+            crate::memory::release_free_heap_when_idle();
+        }
         let start = render_timings_enabled().then(Instant::now);
         let layouts = self.layout_count;
         let tiles = self.tile_count;
@@ -1885,6 +1962,8 @@ impl GpuEmailRenderer {
                     image,
                     y: top as f32 / to_width,
                     height: rows as f32 / to_width,
+                    #[cfg(any(test, skia_window))]
+                    packed: None,
                 },
             );
         }
@@ -2064,6 +2143,8 @@ fn render_cpu_pass(
                 image: tile_image(rgba, width, rows),
                 y: (index * CPU_TILE_ROWS) as f32 / to_width,
                 height: rows as f32 / to_width,
+                #[cfg(any(test, skia_window))]
+                packed: None,
             },
         ));
     }
