@@ -502,6 +502,12 @@ told only of what the frame changes.
 surfaces of patch 0042, which got all they lacked before Slint drew over a part
 of it.
 
+`0055-no-raw-mouse-and-keyboard-reports.patch` tells winit that nobody reads raw
+reports of the mouse and the keyboard. Slint only passes them on to a custom
+application handler, which can still ask for them. They woke the application for
+every move of the mouse while its window had the focus, on Windows too, and on
+X11 also in the tray. winit's patch 0021 goes with it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -657,4 +663,5 @@ patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
 time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
 core's 0048. Patch 0054 stays until a Slint release empties the cache when the
 app leaves.
+Patch 0055 stays until a Slint release turns these reports off.
 Remove the vendored crate when none is left.

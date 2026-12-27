@@ -154,6 +154,13 @@ application never knew of it and couldn't keep it.
 [winit#4887](https://github.com/rust-windowing/winit/pull/4887) lets a preedit
 with text start the composition again, and an empty one end it.
 
+## Raw mouse and keyboard reports on X11
+
+winit asks for raw reports of the mouse and the keyboard while one of its windows
+has the focus. On X11 it also asked for them at the start, before any window
+had it. An application that started without a window was woken by every move of
+the mouse and every key in other applications.
+
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
@@ -285,6 +292,10 @@ sent, as with Xlib, so Backspace after an accent only takes the accent back. A
 server that doesn't run yet, or that ends, is waited for. The window keeps
 what it asked for meanwhile, and a word that such a server had begun is ended.
 
+`0021-x11-no-raw-reports-before-a-window-has-the-focus.patch` starts without these
+reports. The first window that gets the focus asks for them, as before, if the
+application wants them. Upstream has no change for this yet.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -327,6 +338,7 @@ winit commit 03dad26c, patch 0017 with winit 0.31, patch 0018 once winit starts
 such a swipe itself, patch 0007 once winit announces a window's new state
 after the change, as winit#2334 asks, patch 0009
 once winit ends a composition itself when an input method is no longer allowed,
+patch 0021 once winit starts without raw reports itself,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
 Mail runs on has
 [libX11!313](https://gitlab.freedesktop.org/xorg/lib/libx11/-/merge_requests/313).
