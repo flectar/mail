@@ -569,3 +569,37 @@ mod tests {
         assert_eq!(chosen.get(), Some(AppIconVariant::Blue));
     }
 }
+
+#[cfg(test)]
+mod window_icon_tests {
+    use i_slint_core::graphics::{IntSize, image_to_rgba8_with_target_size};
+
+    /// The window's icon has the drawn logo in it: every pixel is the one
+    /// that drawing the logo gives.
+    #[test]
+    fn the_window_icon_is_the_logo_as_drawn() {
+        let icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/app-icon");
+        for (logo, window) in [
+            ("flectar-mail-masked", "flectar-mail-window"),
+            ("variants/graphite", "variants/graphite-window"),
+            ("variants/light", "variants/light-window"),
+            ("variants/blue", "variants/blue-window"),
+            ("variants/green", "variants/green-window"),
+            ("variants/purple", "variants/purple-window"),
+        ] {
+            let [drawn, ready] = [logo, window].map(|name| {
+                let svg = std::fs::read(icons.join(format!("{name}.svg"))).unwrap();
+                let image = slint::Image::load_from_svg_data(&svg).unwrap();
+                image_to_rgba8_with_target_size(&image, IntSize::new(256, 256)).unwrap()
+            });
+            assert_eq!((ready.width(), ready.height()), (256, 256));
+            let furthest = drawn
+                .as_bytes()
+                .iter()
+                .zip(ready.as_bytes())
+                .map(|(drawn, ready)| drawn.abs_diff(*ready))
+                .max();
+            assert_eq!(furthest, Some(0), "{window}");
+        }
+    }
+}

@@ -1385,7 +1385,7 @@ export component ComposerWindow inherits Window {
     in-out property <bool> render-suspended: false;
 
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
-    icon: AppIcon.logo(AppIcon.variant);
+    icon: AppIcon.window-icon(AppIcon.variant);
     default-font-family: Typeface.family;
     default-font-size: root.interface-text-size;
     preferred-width: 760px;
@@ -1440,7 +1440,7 @@ export component AppWindow inherits Window {
     callback animations-changed(bool);
     private property <bool> animations: MotionSettings.enabled;
     changed animations => { root.animations-changed(self.animations); }
-    icon: AppIcon.logo(AppIcon.variant);
+    icon: AppIcon.window-icon(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
     no-frame: WindowChrome.integrated && WindowChrome.platform == "linux";
