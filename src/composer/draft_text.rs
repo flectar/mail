@@ -3,6 +3,7 @@
 use crate::compose_paste::draft;
 use crate::compose_quote::ComposeQuote;
 use crate::rich_compose::{OBJECT_PLACEHOLDER, RichComposeDocument};
+use flectar_mail_core::signatures::insertion_point;
 
 /// The body of a draft that opened, but for its text, which is in the document.
 #[derive(Default)]
@@ -76,6 +77,59 @@ pub(super) fn open(document: &mut RichComposeDocument, html: &str, text: &str) -
         plain: own_html.is_none() && !text.trim().is_empty(),
         ..OpenedDraftText::default()
     }
+}
+
+/// Where writing goes on in a reply that opens again with `text`: after the person's own text,
+/// above the original and the `-- ` line of a signature. Once they wrote below the original, that
+/// is the end, and between quoted lines the last line of their own.
+pub(super) fn end_of_own_text(text: &str) -> usize {
+    let (above, original) = text.split_at(insertion_point(text));
+    let own = if above.lines().any(is_quoted) || !is_only_quoted(original) {
+        &text[..end_of_last_answer(text).unwrap_or(text.len())]
+    } else {
+        above
+    };
+    own.rfind("\n-- \n")
+        .filter(|line| !own[*line..].lines().any(is_quoted))
+        .map_or(own.len(), |line| {
+            own[..line].strip_suffix('\n').map_or(line, str::len)
+        })
+}
+
+/// Where the last line of the person's own ends in a `text` that quoted lines end. A line that
+/// says whose words follow isn't one.
+fn end_of_last_answer(text: &str) -> Option<usize> {
+    let mut below = text.trim_end().rsplit('\n').peekable();
+    let mut end = text.trim_end().len();
+    let mut under = below.next().filter(|line| is_quoted(line))?;
+    end -= under.len();
+    while let Some(line) = below.next() {
+        // The line break under it.
+        end -= 1;
+        let starts = below.peek().is_none_or(|above| above.trim().is_empty());
+        let introduces = starts && is_quoted(under);
+        if !line.trim().is_empty() && !is_quoted(line) && !introduces {
+            return Some(end);
+        }
+        end -= line.len();
+        under = line;
+    }
+    None
+}
+
+/// Whether a reply was saved with nothing but the original in its text.
+pub(super) fn has_only_the_original(text: &str) -> bool {
+    insertion_point(&format!("\n\n{text}")) == 0 && is_only_quoted(text)
+}
+
+/// Whether `original` has quoted lines alone below the line that says whose they are.
+fn is_only_quoted(original: &str) -> bool {
+    let mut lines = original.trim_start().lines().skip(1);
+    lines.all(|line| line.trim().is_empty() || is_quoted(line))
+}
+
+fn is_quoted(line: &str) -> bool {
+    line.starts_with(['>', '│'])
 }
 
 /// Whether `html` is what this app made of a plain-text draft up to 0.1.0-beta.1: `text` read
