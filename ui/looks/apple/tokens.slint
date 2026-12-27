@@ -410,6 +410,10 @@ export global TabStripMetrics {
     // The profile switcher before the tabs is a capsule of glass, as tall as
     // the tabs' track and the new-tab button.
     out property <length> profile-height: root.new-tab-height;
+    // Without the window's buttons before it, it starts as far in as the
+    // destinations under it, and moves with them as the sidebar folds away.
+    out property <length> profile-inset: LayoutMetrics.sidebar-inset
+        + SidebarMaterial.margin * (1 - SidebarMaterial.start / LayoutMetrics.product-rail-width);
     // The strip is the window itself: a Mac's bar has no fill and no line of
     // its own, and what is in it floats over the window.
     out property <bool> on-page: true;

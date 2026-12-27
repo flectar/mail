@@ -515,6 +515,8 @@ export global TabStripMetrics {
     // The profile switcher before the tabs is a dense row's control, which
     // is as tall as a button with a title bar's caption in it.
     out property <length> profile-height: LayoutMetrics.small-control-height;
+    // Where it starts while the window's buttons aren't before it.
+    out property <length> profile-inset: 8px;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: RailMetrics.ground;
