@@ -6,6 +6,7 @@ mod removal_tests;
 use super::*;
 use crate::mail::ListedFor;
 use crate::mail_scope::{category_role, label_category, label_role};
+use crate::sender_logos::{IconSender, sender_icon};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
 use std::collections::BTreeSet;
@@ -841,7 +842,7 @@ pub(super) fn render_current(
         list_projection,
         previous_email_id,
         next_email_id,
-        visible_domains,
+        visible_senders,
         email_rows,
         mail_list_entries,
     ) = {
@@ -890,7 +891,7 @@ pub(super) fn render_current(
             next_email_id,
             visible
                 .iter()
-                .map(|message| message.domain.clone())
+                .map(|message| IconSender::from(*message))
                 .collect::<Vec<_>>(),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
@@ -940,7 +941,7 @@ pub(super) fn render_current(
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_favicon_fetches(app, state, runtime, &visible_senders);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -971,6 +972,7 @@ pub(super) fn render_current(
         let show = {
             let app = app.as_weak();
             let state = Rc::clone(state);
+            let runtime = runtime.clone();
             move || {
                 if READER_GENERATION.get() != generation {
                     return Ok(());
@@ -991,7 +993,9 @@ pub(super) fn render_current(
                     &email_renderer,
                     use_wgpu,
                     using_core,
-                )
+                )?;
+                crate::sender_logos::look_up_opened(&app, &state, &runtime);
+                Ok(())
             }
         };
         if let Some(opening) = opening
@@ -1126,6 +1130,29 @@ struct Opening {
 /// in on a page of its own, which must not hold the message before it.
 pub(super) fn shows_message_beside_list(app: &AppWindow) -> bool {
     !app.global::<TabsUi>().get_compact() && app.get_workspace_layout() != "minimal"
+}
+
+/// The messages of the list's conversation the user has open on screen. A
+/// message can be selected without that: a single pane selects the first of
+/// a list, and one passed on the way to another is never shown.
+pub(super) fn opened_messages(app: &AppWindow, state: &InboxState) -> Vec<IconSender> {
+    if !app.get_message_on_screen()
+        || OPENING.get().is_some()
+        || state.preview_closed
+        || state.selected_id.is_none()
+        || state.conversation_owner_id != state.selected_id
+    {
+        return Vec::new();
+    }
+    state
+        .conversation_messages
+        .iter()
+        .enumerate()
+        .filter(|(index, message)| {
+            *index == state.conversation_selected_index || state.kept.open.is_open(message.id)
+        })
+        .map(|(_, message)| IconSender::from(message))
+        .collect()
 }
 
 /// Drops a newly selected message the reader doesn't show yet.
@@ -1295,7 +1322,7 @@ fn show_selected(
     }
     apply_selected_favicon(
         &ReaderRef::main(app),
-        favicon_icons.get(&display_email.domain),
+        sender_icon(favicon_icons, &display_email),
     );
     let reminder = app.global::<ReminderUi>();
     reminder.set_open_remind_time(
@@ -1533,7 +1560,7 @@ pub(super) fn make_thread_rows(
         .iter()
         .enumerate()
         .map(|(index, message)| {
-            let favicons = favicon_icons.get(&message.domain);
+            let favicons = sender_icon(favicon_icons, message);
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
             let kept = kept.get(index).cloned().unwrap_or_default();
             ThreadMessageRow {
@@ -1980,7 +2007,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
         .iter()
         .map(|email| {
             let email = std::borrow::Borrow::borrow(email);
-            let favicons = favicon_icons.get(&email.domain);
+            let favicons = sender_icon(favicon_icons, email);
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
             let favicon_small = favicons.map(|icons| slint_image(&icons.small));
             let profile = account_presentation.profile(email.account_id);
@@ -2276,7 +2303,7 @@ pub(super) fn refresh_rows_only(
         projected_rows,
         list_projection,
         neighbors,
-        visible_domains,
+        visible_senders,
         email_rows,
         mail_list_entries,
         labels,
@@ -2342,7 +2369,7 @@ pub(super) fn refresh_rows_only(
             adjacent_message_ids(visible, selected_id),
             visible
                 .iter()
-                .map(|message| message.domain.clone())
+                .map(|message| IconSender::from(*message))
                 .collect::<Vec<_>>(),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
@@ -2385,21 +2412,18 @@ pub(super) fn refresh_rows_only(
         {
             project_send_later(&reader, email);
         }
-        let selected_domain = selected_email.as_ref().map(|email| {
+        let selected_icon = selected_email.as_ref().and_then(|email| {
             let state = state.borrow();
-            if state.conversation_owner_id == selected_id {
-                state
-                    .conversation_messages
-                    .get(state.conversation_selected_index)
-                    .map(|message| message.domain.clone())
-                    .unwrap_or_else(|| email.domain.clone())
-            } else {
-                email.domain.clone()
-            }
+            let shown = (state.conversation_owner_id == selected_id)
+                .then(|| {
+                    state
+                        .conversation_messages
+                        .get(state.conversation_selected_index)
+                })
+                .flatten()
+                .unwrap_or(email);
+            sender_icon(&favicon_icons, shown)
         });
-        let selected_icon = selected_domain
-            .as_deref()
-            .and_then(|domain| favicon_icons.get(domain));
         apply_selected_favicon(&ReaderRef::main(app), selected_icon);
         let conversation_projection = {
             let state = state.borrow();
@@ -2422,7 +2446,7 @@ pub(super) fn refresh_rows_only(
             reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
         }
     }
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_favicon_fetches(app, state, runtime, &visible_senders);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -2520,84 +2544,66 @@ pub(super) fn schedule_favicon_fetches(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    visible_domains: &[String],
+    visible_senders: &[IconSender],
 ) {
     let pixel_sides = (
         physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
         physical_pixel_side(SENDER_AVATAR_REGULAR_SIDE, app.window().scale_factor()),
     );
-    let (loader, tx, pending_count, generation) = {
+    let (core, loader, tx, generation) = {
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
         // through it whoever watches, which spam the user looked at.
-        if !state.remote_images_enabled || is_spam_scope(state.scope) {
+        if !(state.remote_images_enabled || state.sender_logos_enabled)
+            || is_spam_scope(state.scope)
+        {
             return;
         }
-        if state.favicon_pixel_sides != pixel_sides {
-            state.favicon_pixel_sides = pixel_sides;
-            state.favicon_generation = state.favicon_generation.wrapping_add(1);
-            state.favicon_icons.clear();
-            state.favicon_pending.clear();
-            state.favicon_missing.clear();
-        }
+        state.set_icon_pixels(pixel_sides);
         (
+            state.core.clone().filter(|_| state.sender_logos_enabled),
             state.favicon_loader.clone(),
             state.favicon_tx.clone(),
-            state.favicon_pending.len(),
             state.favicon_generation,
         )
     };
-    let Some(loader) = loader else {
-        return;
-    };
-    let slots = FAVICON_CONCURRENCY.saturating_sub(pending_count);
+    // The open message's logo first: only that one may come from the network,
+    // and the list shows it too.
+    crate::sender_logos::look_up_opened(app, state, runtime);
+    let slots = FAVICON_CONCURRENCY.saturating_sub(state.borrow().favicon_pending.len());
     if slots == 0 {
         return;
     }
 
-    let conversation_domains = state
-        .borrow()
-        .conversation_messages
-        .iter()
-        .map(|message| message.domain.clone())
-        .collect::<Vec<_>>();
     let mut to_fetch = Vec::new();
     {
         let mut state = state.borrow_mut();
-        let mut domains = HashSet::new();
-        for domain in visible_domains
+        let conversation_senders = state
+            .conversation_messages
             .iter()
-            .map(String::as_str)
-            .chain(conversation_domains.iter().map(String::as_str))
-            .filter(|domain| !domain.is_empty())
-        {
-            if to_fetch.len() >= slots || !domains.insert(domain.to_owned()) {
-                continue;
+            .map(IconSender::from)
+            .collect::<Vec<_>>();
+        for sender in visible_senders.iter().chain(&conversation_senders) {
+            if to_fetch.len() >= slots {
+                break;
             }
-            if state.favicon_icons.contains_key(domain)
-                || state.favicon_missing.contains(domain)
-                || state.favicon_pending.contains(domain)
-                || state
-                    .favicon_retry
-                    .get(domain)
-                    .is_some_and(|retry| retry.retry_at > std::time::Instant::now())
-            {
-                continue;
+            if let Some(key) = state.icon_to_fetch(sender) {
+                state.favicon_pending.insert(key.clone());
+                to_fetch.push(key);
             }
-            let domain = domain.to_owned();
-            state.favicon_pending.insert(domain.clone());
-            to_fetch.push(domain);
         }
     }
 
     for domain in to_fetch {
+        let core = core.clone();
         let loader = loader.clone();
         let tx = tx.clone();
         runtime.spawn(async move {
-            let result = loader.load(&domain, pixel_sides.0, pixel_sides.1).await;
+            let result = crate::sender_logos::load(core, loader, &domain, false, pixel_sides).await;
             let _ = tx
                 .send(FaviconUpdate {
                     domain,
+                    asked: false,
                     pixel_sides,
                     generation,
                     result,
@@ -3304,6 +3310,7 @@ mod tests {
             returned_receipts: Vec::new(),
             refused_recipients: Vec::new(),
             verification_code: None,
+            logo_domain: None,
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,

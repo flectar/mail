@@ -207,6 +207,8 @@ pub struct MailMessage {
     pub refused_recipients: Vec<flectar_mail_core::models::RefusedRecipient>,
     /// The one-time code the message asks its reader to enter.
     pub verification_code: Option<String>,
+    /// The domain whose certified logo may show beside the message.
+    pub logo_domain: Option<String>,
     /// Gmail labels are tags; other accounts file labels like folders.
     pub account_uses_labels: bool,
     /// What the user may do with the row's mail.
@@ -294,6 +296,7 @@ impl MailMessage {
             returned_receipts: Vec::new(),
             refused_recipients: Vec::new(),
             verification_code: None,
+            logo_domain: None,
             account_uses_labels: false,
             rights: RowRights::ALL,
             in_trash: InTrash::None,
@@ -3181,9 +3184,47 @@ impl CoreMailSource {
         self.core.bus.subscribe()
     }
 
+    /// Has the window read again all the mail it shows.
+    pub fn show_mail_again(&self) {
+        let thread_ids = Vec::new();
+        self.core.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+
     pub async fn set_load_remote_images(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.load_remote_images = enabled)
             .await
+    }
+
+    pub async fn is_company_with_logo(&self, host: &str) -> bool {
+        self.core.is_company_with_logo(host).await
+    }
+
+    pub async fn forget_sender_logos(&self) -> Result<(), String> {
+        self.core
+            .forget_sender_logos()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_sender_logos(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.sender_logos = enabled)
+            .await
+    }
+
+    /// The certified logo of `domain`, from the network only for a message
+    /// the user has `opened`.
+    pub async fn sender_logo(
+        &self,
+        domain: &str,
+        opened: bool,
+    ) -> Result<Option<flectar_mail_core::bimi::SenderLogo>, String> {
+        if !opened {
+            return Ok(self.core.known_sender_logo(domain).await);
+        }
+        self.core
+            .sender_logo(domain)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub async fn load_accounts(&self) -> Result<Vec<Account>, String> {
@@ -6688,6 +6729,8 @@ fn summary_to_message(
         .map(account_label)
         .unwrap_or_else(|| thread.account_email.clone().unwrap_or_default());
     let domain = domain_from_address(&address).unwrap_or_default();
+    // A row that names someone else shows no logo.
+    let logo_domain = thread.logo_domain.filter(|logo| *logo == domain);
 
     let initials = initials(&sender);
     Some(MailMessage {
@@ -6753,6 +6796,7 @@ fn summary_to_message(
         returned_receipts: Vec::new(),
         refused_recipients: Vec::new(),
         verification_code: thread.verification_code,
+        logo_domain,
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: thread.rights,
@@ -6831,6 +6875,8 @@ fn message_summary_to_message(
         .map(account_label)
         .unwrap_or_else(|| message.account_email.clone().unwrap_or_default());
     let domain = domain_from_address(&address).unwrap_or_default();
+    // A row that names someone else shows no logo.
+    let logo_domain = message.logo_domain.filter(|logo| *logo == domain);
     let initials = initials(&sender);
     Some(MailMessage {
         id,
@@ -6897,6 +6943,7 @@ fn message_summary_to_message(
         returned_receipts: Vec::new(),
         refused_recipients: Vec::new(),
         verification_code: message.verification_code,
+        logo_domain,
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: message.rights,
@@ -7125,6 +7172,15 @@ fn detail_to_message(
         returned_receipts: message.returned_receipts.clone(),
         refused_recipients: message.refused_recipients.clone(),
         verification_code: row.verification_code.clone(),
+        logo_domain: if message.is_draft || message.is_outgoing || message.in_spam {
+            None
+        } else {
+            flectar_mail_core::bimi::logo_domain(
+                &message.from.email,
+                message.one_sender == Some(true),
+                message.sender_verification,
+            )
+        },
         account_uses_labels: row.account_uses_labels,
         rights: row.rights,
         in_trash: row.in_trash,
@@ -7479,7 +7535,7 @@ mod tests {
             .map(super::MailMessage::from_fixture)
             .next()
             .unwrap();
-        let sender = |change: Change| {
+        let shown = |change: Change| {
             let mut message = MessageDetail {
                 id: 5,
                 thread_id: 9,
@@ -7508,6 +7564,7 @@ mod tests {
                 list_unsubscribe_post: None,
                 list_post: None,
                 via: None,
+                one_sender: Some(true),
                 sender_verification: SenderVerification::Domain,
                 send_state: None,
                 send_error: None,
@@ -7523,6 +7580,9 @@ mod tests {
             };
             change(&mut message);
             detail_to_message(&row, &message, &[], true)
+        };
+        let sender = |change: Change| {
+            shown(change)
                 .remote_image_sender
                 .map(|sender| sender.as_str().to_owned())
         };
@@ -7546,6 +7606,16 @@ mod tests {
         for (mail, change) in refused {
             assert_eq!(sender(change), None, "{mail} names no sender to allow");
         }
+
+        // A logo stands for the sender alone, whatever else the mail carries.
+        let logo = |change: Change| shown(change).logo_domain;
+        assert_eq!(logo(|_| {}).as_deref(), Some("shop.example"));
+        for (mail, change) in refused {
+            let inside = mail == "mail that carries other messages";
+            assert_eq!(logo(change).is_some(), inside, "a logo beside {mail}");
+        }
+        assert_eq!(logo(|message| message.one_sender = Some(false)), None);
+        assert_eq!(logo(|message| message.one_sender = None), None);
     }
 
     #[test]
@@ -7945,6 +8015,7 @@ mod tests {
             reply_reminder_due: false,
             labels: vec![3],
             verification_code: None,
+            logo_domain: None,
             first_attachment: None,
             attachment_total: 0,
             rights: Default::default(),
@@ -7995,6 +8066,24 @@ mod tests {
         let to_oneself = message_summary("person@example.com", &[], true);
         let row = message_summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
         assert_eq!(row.sender, "person@example.com");
+    }
+
+    /// A row shows the logo of the sender it names, never another's.
+    #[test]
+    fn a_row_shows_only_the_logo_of_whom_it_names() {
+        let logo = |from: &str| {
+            let mut summary = message_summary(from, &[], false);
+            summary.logo_domain = Some("mail.brand.example".into());
+            message_summary_to_message(summary, &[test_account()], "Inbox")
+                .unwrap()
+                .logo_domain
+        };
+        for named in ["news@mail.brand.example", "news@Mail.Brand.example"] {
+            assert_eq!(logo(named).as_deref(), Some("mail.brand.example"));
+        }
+        for other in ["maya@example.net", "maya@brand.example"] {
+            assert_eq!(logo(other), None);
+        }
     }
 
     /// A scheduled draft says when it goes out, why it hasn't yet while its
@@ -8091,6 +8180,7 @@ mod tests {
             reply_reminder_due: false,
             labels: Vec::new(),
             verification_code: Some("482913".into()),
+            logo_domain: None,
             first_attachment: Some(flectar_mail_core::models::AttachmentMeta {
                 id: 7,
                 filename: Some("Launch plan.pdf".into()),

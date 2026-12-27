@@ -1663,6 +1663,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_post: None,
             via: None,
+            one_sender: None,
             sender_verification: Default::default(),
             send_state: None,
             send_error: None,

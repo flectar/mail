@@ -46,7 +46,7 @@ use changes::Labels;
 use filing::LabelMap;
 use history::History;
 
-const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+pub(crate) const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_BATCH_API: &str = "https://gmail.googleapis.com/batch/gmail/v1";
 const SYNC_PAGE_SIZE: usize = 100;
 // Gmail expands every multipart batch into concurrent inner requests. Keep
@@ -2831,7 +2831,7 @@ async fn store_resources(
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
                              list_id = ?26, reply_to = ?27,
-                             list_post = ?28
+                             list_post = ?28, one_sender = ?30
                          WHERE id = ?1",
                     )?
                     .execute(params![
@@ -2868,6 +2868,7 @@ async fn store_resources(
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
                         resource.headers.list_post,
                         own_header,
+                        resource.headers.one_sender,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2905,6 +2906,7 @@ async fn store_resources(
                         list_id: resource.headers.list_id.clone(),
                         list_post: resource.headers.list_post.clone(),
                         sender_addr: resource.headers.via.clone(),
+                        one_sender: Some(resource.headers.one_sender),
                         sender_verification,
                         receipt_to: resource.headers.receipt_to.clone(),
                         receipt_confirm: resource.headers.receipt_confirm,
@@ -4108,6 +4110,33 @@ async fn hydrate_now_at(
         });
     }
     result
+}
+
+/// Read who sent message `message_id`, Gmail's `provider_id`, from its headers
+/// there, and store it as for new mail. `base` is the mailbox API.
+pub(crate) async fn read_sender(
+    ctx: SyncCtx,
+    config: AccountConfig,
+    base: &str,
+    message_id: i64,
+    provider_id: &str,
+) -> Result<()> {
+    let db = ctx.db.clone();
+    let url = format!(
+        "{base}/messages/{}?format=metadata&metadataHeaders=Authentication-Results\
+         &metadataHeaders=From",
+        urlencode(provider_id)
+    );
+    let api = GmailApi::new(ctx, config)?;
+    let headers = parse_resource(&api.get_json(&url, cost::MESSAGES_GET).await?)?.headers;
+    if headers.from.is_none() {
+        return Err(CoreError::Network(
+            "Gmail didn't say who sent the message".into(),
+        ));
+    }
+    db.write(move |conn| repo::messages::set_sender(conn, message_id, &headers))
+        .await?;
+    Ok(())
 }
 
 async fn hydrate_thread(

@@ -129,6 +129,15 @@ pub enum SenderVerification {
 }
 
 impl SenderVerification {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 5] = [
+        Self::None,
+        Self::Domain,
+        Self::Microsoft,
+        Self::Bimi,
+        Self::Brand,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
@@ -2290,6 +2299,9 @@ pub struct ThreadSummary {
     pub labels: Vec<i64>,
     /// The one-time code the newest message asks its reader to enter.
     pub verification_code: Option<String>,
+    /// The domain whose logo may show for the newest message (see
+    /// [`crate::bimi::logo_domain`]).
+    pub logo_domain: Option<String>,
     /// The thread's first file, from its newest message that has one.
     /// Inline images are not files.
     pub first_attachment: Option<AttachmentMeta>,
@@ -2448,6 +2460,9 @@ pub struct MessageSummary {
     pub reply_reminder_due: bool,
     pub labels: Vec<i64>,
     pub verification_code: Option<String>,
+    /// The domain whose logo may show for the message (see
+    /// [`crate::bimi::logo_domain`]).
+    pub logo_domain: Option<String>,
     /// The message's first file. Inline images are not files.
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
@@ -2590,6 +2605,8 @@ pub struct MessageDetail {
     /// doesn't align with `from` - mailing lists, ESPs, spoofed From:.
     /// Email address or bare domain; the UI shows it as "via <domain>".
     pub via: Option<String>,
+    /// Whether its From names one address alone, once that is known.
+    pub one_sender: Option<bool>,
     /// Strongest trusted sender-authentication result available to the UI.
     pub sender_verification: SenderVerification,
     /// Delivery state for a local draft that has been queued to send:
@@ -5030,6 +5047,9 @@ pub struct Settings {
     /// Exceptions to blocking remote images, shared by all accounts.
     #[serde(default)]
     pub remote_image_senders: crate::remote_images::RemoteImageRules,
+    /// Look for the certified logos of the companies mail comes from (BIMI).
+    #[serde(default)]
+    pub sender_logos: bool,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -5570,6 +5590,7 @@ impl Default for Settings {
             link_password: false,
             load_remote_images: false,
             remote_image_senders: Default::default(),
+            sender_logos: false,
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),

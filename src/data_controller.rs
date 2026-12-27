@@ -487,6 +487,10 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    // Nor sender logos, which tell companies' servers that their mail came.
+    if turns_off("senderLogos") {
+        settings.sender_logos = false;
+    }
     // Nor does it start loading images automatically from addresses the
     // backup allowed: a restore may only take allowed senders away.
     if let Some(exported) = preferences
@@ -1435,6 +1439,7 @@ pub(super) fn register_data_management_callbacks(
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
                     "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
+                    "senderLogos": settings.sender_logos,
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
@@ -1842,6 +1847,7 @@ mod tests {
         let crafted = serde_json::json!({
             "readReceipts": "always",
             "loadRemoteImages": true,
+            "senderLogos": true,
             "remoteImageSenders": ["attacker@example.com", "kept@example.com", "NEW@example.com"],
             "removeLinkTracking": false,
             "emptyTrashAfterDays": 1,
@@ -1857,6 +1863,7 @@ mod tests {
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
         assert!(!settings.load_remote_images);
+        assert!(!settings.sender_logos);
         assert_eq!(
             settings
                 .remote_image_senders

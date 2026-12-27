@@ -62,6 +62,8 @@ pub struct NewMessage {
     /// email or bare DKIM domain, shown as "via" in the UI. None when the
     /// transmitting domain aligns with From:.
     pub sender_addr: Option<String>,
+    /// Whether From names one address alone, `None` while that isn't known.
+    pub one_sender: Option<bool>,
     pub sender_verification: SenderVerification,
     /// Where a read receipt was asked to go (see mime::ParsedHeaders);
     /// empty when the message asks for none.
@@ -893,8 +895,8 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
-            reply_to, id, list_post)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
+            reply_to, id, list_post, one_sender)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
     )?
     .execute(params![
         m.account_id,
@@ -935,6 +937,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         addresses_or_null(&m.reply_to)?,
         next_id,
         m.list_post,
+        m.one_sender,
     ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
@@ -2168,6 +2171,21 @@ pub fn set_sender_verification(
     Ok(())
 }
 
+/// Record what the headers of message `id` say of its sender: how far the
+/// account's server vouches for it, and whether From names one address alone,
+/// which a logo needs. Only the first address is stored.
+pub fn set_sender(
+    conn: &Connection,
+    id: i64,
+    headers: &crate::mime::ParsedHeaders,
+) -> Result<SenderVerification> {
+    let verification = vouched_for_message(conn, id, headers)?;
+    set_sender_verification(conn, id, verification)?;
+    conn.prepare_cached("UPDATE messages SET one_sender = ?2 WHERE id = ?1")?
+        .execute(params![id, headers.one_sender])?;
+    Ok(verification)
+}
+
 pub struct NewAttachment<'a> {
     pub message_id: i64,
     pub part_id: Option<&'a str>,
@@ -2501,6 +2519,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
         list_post: row.get("list_post")?,
         via: row.get("sender_addr")?,
+        one_sender: row.get("one_sender")?,
         sender_verification: SenderVerification::from_storage(
             &row.get::<_, String>("sender_verification")?,
         ),
@@ -2642,7 +2661,7 @@ fn detail_message_cols() -> String {
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
-    m.sender_addr AS sender_addr,
+    m.sender_addr AS sender_addr, m.one_sender AS one_sender,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
@@ -4020,6 +4039,7 @@ mod tests {
             list_id: None,
             list_post: None,
             sender_addr: None,
+            one_sender: Some(true),
             sender_verification: SenderVerification::Domain,
             receipt_to: Vec::new(),
             receipt_confirm: false,

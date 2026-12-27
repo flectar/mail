@@ -83,6 +83,8 @@ pub struct ParsedHeaders {
     /// Sender:, the receiver-stamped Return-Path, and the DKIM d= domain;
     /// None when everything aligns with From:.
     pub via: Option<String>,
+    /// The message has one From field, which names one address.
+    pub one_sender: bool,
     /// Strongest authentication result in the topmost Authentication-Results
     /// field, whoever wrote it.
     pub sender_verification: SenderVerification,
@@ -4471,6 +4473,16 @@ fn message_ids(fields: [&[std::borrow::Cow<'_, str>]; 2]) -> Vec<String> {
     ids
 }
 
+/// Whether the message has one From field that names one address.
+fn has_one_sender(msg: &mail_parser::Message) -> bool {
+    let mut fields = msg
+        .headers()
+        .iter()
+        .filter(|header| header.name == mail_parser::HeaderName::From);
+    let one = fields.next().and_then(|field| field.value.as_address());
+    one.is_some_and(|addresses| addresses.iter().count() == 1) && fields.next().is_none()
+}
+
 fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let in_reply_to = msg.in_reply_to().as_text_list().unwrap_or_default();
     let references = msg.references().as_text_list().unwrap_or_default();
@@ -4559,6 +4571,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
         list_post: raw_header(msg, "List-Post").and_then(|raw| list_post(&raw)),
         via,
+        one_sender: has_one_sender(msg),
         sender_verification,
         authentication_stamp,
         receipt_to,

@@ -36,6 +36,15 @@ pub struct FaviconImage {
 pub struct FaviconImages {
     pub small: FaviconImage,
     pub regular: FaviconImage,
+    /// Until when a logo may show. An icon has no such time.
+    pub valid_until: Option<SystemTime>,
+}
+
+impl FaviconImages {
+    pub fn may_show(&self) -> bool {
+        self.valid_until
+            .is_none_or(|until| SystemTime::now() < until)
+    }
 }
 
 fn trusted_service_url(url: &Url, service_domain: &str) -> bool {
@@ -380,15 +389,86 @@ async fn decode_brand_icons(
 ) -> Result<FaviconImages, String> {
     tokio::task::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?.into_rgba8();
-        let layout = brand_layout(&decoded);
-        let premultiplied = premultiply_alpha(decoded);
-        Ok(FaviconImages {
-            small: render_brand_icon(&premultiplied, &layout, small_pixel_side),
-            regular: render_brand_icon(&premultiplied, &layout, regular_pixel_side),
-        })
+        Ok(render_brand_icons(
+            decoded,
+            small_pixel_side,
+            regular_pixel_side,
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Draws a sender's logo, an SVG the core has checked, as an avatar.
+pub async fn draw_logo(
+    svg: String,
+    small_pixel_side: u32,
+    regular_pixel_side: u32,
+) -> Result<FaviconImages, String> {
+    tokio::task::spawn_blocking(move || {
+        let drawn = rasterize_logo(&svg, SERVICE_ICON_SIZE)?;
+        Ok(render_brand_icons(
+            drawn,
+            small_pixel_side,
+            regular_pixel_side,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn render_brand_icons(
+    decoded: RgbaImage,
+    small_pixel_side: u32,
+    regular_pixel_side: u32,
+) -> FaviconImages {
+    let layout = brand_layout(&decoded);
+    let premultiplied = premultiply_alpha(decoded);
+    FaviconImages {
+        small: render_brand_icon(&premultiplied, &layout, small_pixel_side),
+        regular: render_brand_icon(&premultiplied, &layout, regular_pixel_side),
+        valid_until: None,
+    }
+}
+
+fn rasterize_logo(svg: &str, pixel_side: u32) -> Result<RgbaImage, String> {
+    // The core lets no logo through that names a file or an address. Nothing
+    // is looked up here either.
+    let options = resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &options).map_err(|error| error.to_string())?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    // What reaches far outside the logo takes much memory to draw, or stops
+    // the drawing halfway.
+    let reach = 100.0 * width.max(height);
+    let drawn = tree.root().abs_stroke_bounding_box();
+    if ![drawn.left(), drawn.top(), drawn.right(), drawn.bottom()]
+        .iter()
+        .all(|edge| edge.abs() < reach)
+    {
+        return Err("the logo is far larger than its canvas".into());
+    }
+    let side = pixel_side as f32;
+    let scale = (side / width).min(side / height);
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale)
+        .post_translate((side - width * scale) / 2.0, (side - height * scale) / 2.0);
+    let mut canvas =
+        resvg::tiny_skia::Pixmap::new(pixel_side, pixel_side).ok_or("no room to draw a logo")?;
+    resvg::render(&tree, transform, &mut canvas.as_mut());
+    let mut image = RgbaImage::from_raw(pixel_side, pixel_side, canvas.take())
+        .ok_or("no room to draw a logo")?;
+    // Shapes with sizes past what can be counted are left out.
+    if image.pixels().all(|pixel| pixel[3] == 0) {
+        return Err("the logo draws nothing".into());
+    }
+    unpremultiply_alpha(&mut image);
+    Ok(image)
 }
 
 /// Where a brand icon sits inside the circular avatar and what fills the
@@ -916,6 +996,45 @@ mod tests {
         assert!(!classify_icon_status(StatusCode::GONE).unwrap());
         assert!(classify_icon_status(StatusCode::TOO_MANY_REQUESTS).is_err());
         assert!(classify_icon_status(StatusCode::SERVICE_UNAVAILABLE).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_logo_is_drawn_as_a_round_avatar() {
+        let logo = |canvas: &str| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" {canvas}>
+                <title>Brand</title>
+                <rect width="100" height="100" fill="#1a73e8"/>
+                <path d="M30 30h40v40h-40z" fill="#fff"/></svg>"##
+            )
+        };
+        // Whatever size a logo gives itself, it is drawn as large as an icon,
+        // also without a usable one.
+        for canvas in [
+            r#"viewBox="0 0 100 100""#,
+            r#"width="100000" height="100000" viewBox="0 0 100 100""#,
+            r#"viewBox="0 0 0 0""#,
+        ] {
+            let icons = draw_logo(logo(canvas), 24, 40).await.unwrap();
+            assert_eq!((icons.small.width, icons.small.height), (24, 24));
+            assert_eq!((icons.regular.width, icons.regular.height), (40, 40));
+            let pixel = |x: usize, y: usize| &icons.regular.pixels[(y * 40 + x) * 4..][..4];
+            assert_eq!(pixel(0, 0)[3], 0);
+            assert_eq!(pixel(20, 20), [255; 4]);
+            assert_eq!(pixel(20, 2), [0x1a, 0x73, 0xe8, 255]);
+        }
+        assert!(draw_logo("no logo".into(), 24, 40).await.is_err());
+        for far in [
+            r#"<circle r="100000000"/>"#,
+            r##"<path d="M0 0L9 9L0 9" stroke="#000" stroke-width="1e12"/>"##,
+            r#"<g transform="scale(1e9)"><path d="M0 0L9 9L0 9"/></g>"#,
+            r#"<g transform="scale(1e30)"><g transform="scale(1e30)"><path d="M0 0L9 9L0 9"/></g></g>"#,
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{far}</svg>"#
+            );
+            assert!(draw_logo(svg, 24, 40).await.is_err(), "{far}");
+        }
     }
 
     fn test_brand_png() -> Vec<u8> {

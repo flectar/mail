@@ -203,6 +203,7 @@ mod retained_model;
 mod rich_compose;
 mod saved_searches;
 mod sender_contact;
+mod sender_logos;
 mod sender_name;
 mod sender_picker;
 mod server_search;
@@ -559,6 +560,8 @@ struct ComposeFile {
 
 struct FaviconUpdate {
     domain: String,
+    /// A logo's network was asked, not only this device.
+    asked: bool,
     pixel_sides: (u32, u32),
     generation: u64,
     result: Result<Option<FaviconImages>, String>,
@@ -921,6 +924,8 @@ struct InboxState {
     favicon_icons: HashMap<String, FaviconImages>,
     favicon_pending: HashSet<String>,
     favicon_missing: HashSet<String>,
+    sender_logos_missing: HashSet<String>,
+    sender_logos_asked: HashMap<String, Instant>,
     favicon_retry: HashMap<String, FaviconRetry>,
     favicon_pixel_sides: (u32, u32),
     favicon_generation: u64,
@@ -949,6 +954,8 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
+    /// Look for the certified logos of the companies mail comes from.
+    sender_logos_enabled: bool,
     /// Senders and domains whose authenticated messages load remote images
     /// automatically, without asking.
     remote_image_senders: flectar_mail_core::remote_images::RemoteImageRules,
@@ -1973,6 +1980,8 @@ impl InboxState {
             favicon_icons: HashMap::new(),
             favicon_pending: HashSet::new(),
             favicon_missing: HashSet::new(),
+            sender_logos_missing: HashSet::new(),
+            sender_logos_asked: HashMap::new(),
             favicon_retry: HashMap::new(),
             favicon_pixel_sides: (0, 0),
             favicon_generation: 0,
@@ -1995,6 +2004,7 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
+            sender_logos_enabled: false,
             remote_image_senders: Default::default(),
             exclude_spam_trash_from_account_unread: false,
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
@@ -6140,19 +6150,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 continue;
             }
             state.favicon_pending.remove(&update.domain);
-            if !state.remote_images_enabled {
+            if !state.wants_icon(&update.domain) {
                 continue;
             }
+            let mut until = None;
             let retry = match update.result {
                 Ok(icons) => {
                     state.favicon_retry.remove(&update.domain);
-                    let state = &mut *state;
-                    insert_bounded_favicon_result(
-                        &mut state.favicon_icons,
-                        &mut state.favicon_missing,
-                        update.domain,
-                        icons,
-                    );
+                    until = icons.as_ref().and_then(|icons| icons.valid_until);
+                    state.keep_icon(update.domain, icons, update.asked);
                     None
                 }
                 Err(error) => {
@@ -6161,7 +6167,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .favicon_retry
                         .get(&update.domain)
                         .map_or(1, |retry| retry.attempts.saturating_add(1));
-                    let delay = favicon_retry_delay(attempts);
+                    let delay = sender_logos::retry_delay(&update.domain, attempts);
                     let retry_at = Instant::now() + delay;
                     if state.favicon_retry.len() >= MAX_FAVICON_CACHE_ENTRIES
                         && !state.favicon_retry.contains_key(&update.domain)
@@ -6181,6 +6187,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             changed = true;
             drop(state);
+            if let Some(until) = until {
+                sender_logos::check_again_at(until, &favicon_app, &favicon_state, &favicon_runtime);
+            }
             if let Some((domain, retry_at, delay)) = retry {
                 let retry_app = favicon_app.clone();
                 let retry_state = Rc::downgrade(&favicon_state);
@@ -6212,17 +6221,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             );
             {
                 let mut state = favicon_state.borrow_mut();
-                if state.favicon_pixel_sides != (0, 0) && state.favicon_pixel_sides != pixel_sides {
-                    state.favicon_pixel_sides = pixel_sides;
-                    state.favicon_generation = state.favicon_generation.wrapping_add(1);
-                    state.favicon_icons.clear();
-                    state.favicon_pending.clear();
-                    state.favicon_missing.clear();
-                    changed = true;
+                if state.favicon_pixel_sides != (0, 0) {
+                    changed |= state.set_icon_pixels(pixel_sides);
                 }
             }
             if changed {
                 refresh_rows_only(&app, &favicon_state, &favicon_runtime);
+                #[cfg(desktop)]
+                reader_window::icons_changed();
             }
         }
     });
@@ -7860,11 +7866,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
             state.kept.open.reset_images();
-            state.favicon_icons.clear();
-            state.favicon_pending.clear();
-            state.favicon_missing.clear();
-            state.favicon_retry.clear();
-            state.favicon_generation = state.favicon_generation.wrapping_add(1);
+            state.forget_sender_icons();
             state.favicon_loader = if enabled {
                 match FaviconLoader::new(&remote_images_cache_dir) {
                     Ok(loader) => Some(loader),
@@ -8634,6 +8636,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
     quick_reply::install(&app, &state, &runtime);
+    sender_logos::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,
@@ -11151,6 +11154,7 @@ mod tests {
                     height: 1,
                     pixels: vec![0; bytes - bytes / 2].into(),
                 },
+                valid_until: None,
             }
         }
 

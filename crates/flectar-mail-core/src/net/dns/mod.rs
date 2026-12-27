@@ -47,8 +47,8 @@ pub(crate) struct Service {
     pub target: String,
 }
 
-/// The records of `kind` that `name` has, or `None` when the lookup fails,
-/// times out or finds none.
+/// The records of `kind` that `name` has, none if there is no such name, or
+/// `None` when the lookup fails or times out.
 async fn query(name: &str, kind: u16) -> Option<Vec<Record>> {
     let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
     if !is_host_name(&name) {
@@ -56,6 +56,21 @@ async fn query(name: &str, kind: u16) -> Option<Vec<Record>> {
     }
     let lookup = tokio::task::spawn_blocking(move || records(&name, kind));
     tokio::time::timeout(TIMEOUT, lookup).await.ok()?.ok()?
+}
+
+/// The texts of the TXT records of `name`, each with its strings put
+/// together, as DMARC and BIMI read them (RFC 7208 section 3.3). `None` when
+/// the lookup fails or times out, which doesn't mean that there are none.
+pub(crate) async fn texts(name: &str) -> Option<Vec<String>> {
+    let records = query(name, TYPE_TXT).await?;
+    Some(records.into_iter().filter_map(text).collect())
+}
+
+fn text(record: Record) -> Option<String> {
+    match record {
+        Record::Txt(strings) => String::from_utf8(strings.concat()).ok(),
+        _ => None,
+    }
 }
 
 /// The host of `domain`'s most preferred mail server, in lowercase. `None`
@@ -124,7 +139,8 @@ pub(crate) async fn text_value(name: &str, key: &str) -> Option<String> {
         })
 }
 
-// Each platform's resolver: the answer records of one kind for a name.
+// Each platform's resolver: the answer records of one kind for a name, none
+// if the name has none or doesn't exist, or `None` if that isn't known.
 // Blocks.
 #[cfg(android_resolver)]
 use android::records;
@@ -204,10 +220,30 @@ fn chosen_on_port(mut services: Vec<Service>, port: u16, random: u32) -> Option<
     chosen(services, random)
 }
 
+/// "No such name" (RFC 1035 section 4.1.1).
+#[cfg_attr(not(any(res_query, android_resolver, test)), allow(dead_code))]
+const NAME_ERROR: u8 = 3;
+
+/// Whether a DNS response message says that the name has no records of the
+/// kind asked for, or doesn't exist (RFC 2308 section 2).
+#[cfg_attr(not(any(res_query, android_resolver, test)), allow(dead_code))]
+fn says_none(message: &[u8]) -> bool {
+    let Some(header) = message.get(..12) else {
+        return false;
+    };
+    let (is_response, is_cut_off) = (header[2] & 0x80 != 0, header[2] & 0x02 != 0);
+    let code = header[3] & 0x0f;
+    let is_empty = header[6..8] == [0, 0];
+    is_response && !is_cut_off && (code == NAME_ERROR || (code == 0 && is_empty))
+}
+
 /// The answer records of `kind` in a DNS response message (RFC 1035
 /// section 4.1).
 #[cfg_attr(not(any(res_query, android_resolver, test)), allow(dead_code))]
 fn records_in_message(message: &[u8], kind: u16) -> Option<Vec<Record>> {
+    if says_none(message) {
+        return Some(Vec::new());
+    }
     let header = message.get(..12)?;
     // A response, with no error.
     if header[2] & 0x80 == 0 || header[3] & 0x0f != 0 {

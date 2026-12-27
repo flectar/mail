@@ -79,7 +79,7 @@ async fn raw_server(
 }
 
 /// A core with a Gmail account, id 1, signed in.
-async fn gmail_core(directory: &tempfile::TempDir) -> Core {
+pub(crate) async fn gmail_core(directory: &tempfile::TempDir) -> Core {
     let credentials = Arc::new(DevelopmentFileCredentialStore::new(
         directory.path().join("credentials.json"),
     ));

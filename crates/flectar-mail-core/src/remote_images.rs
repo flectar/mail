@@ -71,7 +71,7 @@ const SHARED_DOMAINS: &[&str] = &[
     "zohomail.com",
 ];
 
-fn shared_domain(domain: &str) -> bool {
+pub(crate) fn shared_domain(domain: &str) -> bool {
     SHARED_DOMAINS.binary_search(&domain).is_ok()
 }
 

@@ -1,6 +1,7 @@
 //! Windows: `DnsQuery_W`, which goes through the DNS Client service and so
 //! keeps the system's DNS over HTTPS and per-domain (NRPT) rules.
 
+use windows_sys::Win32::Foundation::{DNS_ERROR_RCODE_NAME_ERROR, DNS_INFO_NO_RECORDS};
 use windows_sys::Win32::NetworkManagement::Dns::{
     DNS_QUERY_STANDARD, DNS_RECORDW, DNS_TYPE_MX, DNS_TYPE_SRV, DNS_TYPE_TEXT, DnsFree,
     DnsFreeRecordList, DnsQuery_W,
@@ -47,6 +48,9 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<Record>> {
             std::ptr::null_mut(),
         )
     };
+    if status == DNS_ERROR_RCODE_NAME_ERROR || i32::try_from(status) == Ok(DNS_INFO_NO_RECORDS) {
+        return Some(Vec::new());
+    }
     if status != 0 || list.is_null() {
         return None;
     }
