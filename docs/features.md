@@ -1745,10 +1745,15 @@ with **Undo send** in Settings → General → Composing. With it off, the compo
 stays open until the message is sent, and keeps it to fix if sending fails.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
-and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
-during the delay sends the waiting messages right away rather than at the next
-start. So does logging out or shutting down, for as long as the system waits,
-and what hasn't left by then goes at the next start.
+and **Open draft** brings it back to fix and send again. A server can also take
+a message and refuse some of its recipients. The notice then names them with the
+server's reason and stays until you close it, and the message in Sent names them
+as well on that device. **Edit as new** in the notice opens the message again
+for them alone.
+
+Quitting Flectar Mail during the delay sends the waiting messages right away
+rather than at the next start. So does logging out or shutting down, for as long
+as the system waits, and what hasn't left by then goes at the next start.
 
 ## Snooze
 

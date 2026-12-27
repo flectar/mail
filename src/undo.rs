@@ -88,6 +88,8 @@ enum Shown {
     Permission(Request),
     /// A message that may have been sent already, and its draft.
     Uncertain { action_id: i64, draft_id: i64 },
+    /// A message that went out to some, as the server refused the others.
+    NotDelivered { message_id: i64 },
     /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
     Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
@@ -118,6 +120,8 @@ struct Undo {
     /// The core may know of sends that may have gone out. Their notices come
     /// back after others too, until the user closes each.
     uncertain: Cell<bool>,
+    /// The same for messages whose recipients the server refused in part.
+    refused: Cell<bool>,
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
@@ -164,6 +168,7 @@ pub(super) fn install(
             opener,
             asking: RefCell::default(),
             uncertain: Cell::new(false),
+            refused: Cell::new(false),
             moved: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
@@ -480,11 +485,11 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
 
 /// The most characters of a server's words that show, as many as of an AI
 /// server's answer.
-const MAX_WORDS: usize = 400;
+pub(super) const MAX_WORDS: usize = 400;
 
 /// Words from elsewhere, `most` characters of them, without those that would
 /// change how the rest of the text reads.
-fn shown_words(words: &str, most: usize) -> String {
+pub(super) fn shown_words(words: &str, most: usize) -> String {
     let words = flectar_mail_core::mime::without_bidi_controls(words);
     let mut words = words.replace(char::is_control, " ");
     if let Some((end, _)) = words.char_indices().nth(most) {
@@ -693,20 +698,38 @@ pub(super) fn sends_uncertain(app: &AppWindow) {
     });
 }
 
+/// The server refused some of the people messages go to, now or before the app
+/// started: tell of each message until the user closes its notice.
+pub(super) fn recipients_refused(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.refused.set(true);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
 /// A composer tells that its message may have been sent.
 pub(super) fn told_of_uncertain(action_id: i64) {
     with_undo(|undo| undo.told_of_uncertain(action_id));
 }
 
 /// Mail, a send or the accounts changed: the notice of a message that may have
-/// been sent goes once that is over, as when it was sent again or deleted.
+/// been sent goes once that is over, as when it was sent again or deleted. So
+/// does that of people the server refused.
 pub(super) fn sends_changed() {
     with_undo(|undo| {
-        let Some(Shown::Uncertain { action_id, .. }) = undo.shown.borrow().clone() else {
-            return;
+        let shown = undo.shown.borrow().clone();
+        let over = match shown {
+            Some(Shown::Uncertain { action_id, .. }) => undo
+                .untold_uncertain()
+                .is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)),
+            Some(Shown::NotDelivered { message_id }) => undo
+                .untold_refused()
+                .is_some_and(|all| all.iter().all(|one| one.message_id != message_id)),
+            _ => false,
         };
-        let untold = undo.untold_uncertain();
-        if untold.is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)) {
+        if over {
             undo.hide_notice();
         }
     });
@@ -788,7 +811,7 @@ impl Undo {
         notice.set_text(message);
         notice.set_note(UiMessage::EMPTY);
         notice.set_action(action.into());
-        notice.set_error(action == "open-draft");
+        notice.set_error(matches!(action, "open-draft" | "edit-as-new"));
         notice.set_shown(true);
         *self.shown.borrow_mut() = Some(shown);
         let serial = self.serial.get().wrapping_add(1);
@@ -866,6 +889,7 @@ impl Undo {
             }
             Some(Shown::Permission(request)) => self.decline(request),
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
+            Some(Shown::NotDelivered { message_id }) => self.told_of_refused(message_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
             Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
@@ -924,6 +948,11 @@ impl Undo {
             ) => {
                 if composer::reopen_draft(draft_id) {
                     self.told_of_uncertain(action_id);
+                }
+            }
+            ("edit-as-new", Shown::NotDelivered { message_id }) => {
+                if composer::edit_refused(message_id) {
+                    self.told_of_refused(message_id);
                 }
             }
             ("show-calendar", Shown::SavedOutOfView(id)) => {
@@ -991,6 +1020,48 @@ impl Undo {
             Some(Shown::Uncertain { action_id: shown, .. }) if *shown == action_id
         );
         if shows {
+            self.hide_notice();
+        }
+    }
+
+    /// The messages the user hasn't been told that the server refused some
+    /// people of, oldest first.
+    fn untold_refused(&self) -> Option<Vec<flectar_mail_core::models::PartlyRefused>> {
+        let core = self.state.borrow().core.clone()?;
+        self.runtime
+            .block_on(core.file_core().untold_refused_recipients())
+            .inspect_err(|error| tracing::warn!(%error, "could not read whom the server refused"))
+            .ok()
+    }
+
+    /// The oldest of them.
+    fn show_refused(self: &Rc<Self>, app: &AppWindow) {
+        let Some(messages) = self.untold_refused() else {
+            return;
+        };
+        let Some(message) = messages.into_iter().next() else {
+            self.refused.set(false);
+            return;
+        };
+        let shown = Shown::NotDelivered {
+            message_id: message.message_id,
+        };
+        let text = crate::refused_recipients::notice(&message.recipients);
+        self.show(app, shown, text, "edit-as-new", None);
+    }
+
+    /// The user has read whom the server refused of this message.
+    fn told_of_refused(self: &Rc<Self>, message_id: i64) {
+        if let Some(core) = self.state.borrow().core.clone()
+            && let Err(error) = self
+                .runtime
+                .block_on(core.file_core().told_of_refused_recipients(message_id))
+        {
+            tracing::warn!(%error, "the notice of refused recipients comes back");
+            // Not right away, or its Close button would do nothing.
+            self.refused.set(false);
+        }
+        if *self.shown.borrow() == Some(Shown::NotDelivered { message_id }) {
             self.hide_notice();
         }
     }
@@ -1162,6 +1233,16 @@ impl Undo {
         };
         let showing = asked || self.shown.borrow().as_ref() == Some(&shown);
         match result {
+            // Not to everyone, which the notice that comes now says.
+            Ok(())
+                if showing
+                    && self.untold_refused().is_some_and(|all| {
+                        all.iter().any(|one| one.message_id == ended.draft_id)
+                    }) =>
+            {
+                self.refused.set(true);
+                self.hide_notice();
+            }
             Ok(()) if showing => self.show(
                 &app,
                 shown,

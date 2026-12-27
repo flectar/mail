@@ -180,6 +180,8 @@ pub struct MailMessage {
     pub receipt: Option<ReceiptAsk>,
     /// For a message the user sent, the read receipts that came back.
     pub returned_receipts: Vec<flectar_mail_core::models::ReturnedReceipt>,
+    /// For a message the user sent, the recipients that the server refused.
+    pub refused_recipients: Vec<flectar_mail_core::models::RefusedRecipient>,
     /// The one-time code the message asks its reader to enter.
     pub verification_code: Option<String>,
     /// Gmail labels are tags; other accounts file labels like folders.
@@ -263,6 +265,7 @@ impl MailMessage {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: None,
             account_uses_labels: false,
             rights: RowRights::ALL,
@@ -2489,6 +2492,34 @@ impl CoreMailSource {
         let mut source = self.stored_compose_source(message_id).await?.source;
         source.html_body = whole.html_body.filter(|html| !html.trim().is_empty());
         Ok(Some(source))
+    }
+
+    /// Message `message_id` to edit as new when no list shows it, with its
+    /// images as far as they come in time.
+    pub async fn sent_compose_source(&self, message_id: i64) -> Result<ComposeSource, String> {
+        let whole =
+            tokio::time::timeout(COMPOSE_IMAGES_WAIT, self.whole_compose_source(message_id)).await;
+        if let Ok(Ok(Some(source))) = whole {
+            return Ok(source);
+        }
+        let stored = self.stored_compose_source(message_id).await?;
+        // Its preview alone would go out as all there is.
+        if !stored.read {
+            return Err("the message is not on this device".to_owned());
+        }
+        Ok(stored.source)
+    }
+
+    /// The recipients of message `message_id` that the server refused, in the
+    /// fields they were in.
+    pub async fn refused_as_addressed(
+        &self,
+        message_id: i64,
+    ) -> Result<flectar_mail_core::models::RefusedAsAddressed, String> {
+        self.core
+            .refused_as_addressed(message_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// The messages of `target` to forward as attachments, with their subjects.
@@ -6266,6 +6297,7 @@ fn summary_to_message(
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         verification_code: thread.verification_code,
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
@@ -6406,6 +6438,7 @@ fn message_summary_to_message(
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         verification_code: message.verification_code,
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
@@ -6612,6 +6645,7 @@ fn detail_to_message(
                 request,
             }),
         returned_receipts: message.returned_receipts.clone(),
+        refused_recipients: message.refused_recipients.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
         rights: row.rights,
