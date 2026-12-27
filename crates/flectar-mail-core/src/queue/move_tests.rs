@@ -75,7 +75,9 @@ async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
     };
 
     perform(ActionKind::Archive).await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(
         server.mailbox("Archive").last(),
         Some(&stored(10, "plans@test.dev", &[]))
@@ -84,7 +86,9 @@ async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
     // The archive already ran, so the server's copy has a UID this device
     // has not seen yet.
     assert!(core.undo_last().await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(server.mailbox("INBOX"), [stored(6, "plans@test.dev", &[])]);
     assert_eq!(
         server.mailbox("Archive"),
@@ -95,7 +99,9 @@ async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
     );
 
     perform(ActionKind::Star).await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(
         server.mailbox("INBOX"),
         [stored(6, "plans@test.dev", &["\\Flagged"])]
@@ -190,7 +196,9 @@ async fn undoing_an_archive_in_a_folder_brings_the_mail_back_there() {
     let archived = archive().await.unwrap().action_ids;
     assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(2));
     assert!(core.undo_actions(archived).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(3));
     assert_eq!(
         server.mailbox("Projects"),
@@ -198,7 +206,9 @@ async fn undoing_an_archive_in_a_folder_brings_the_mail_back_there() {
     );
 
     let archived = archive().await.unwrap().action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert!(server.mailbox("Projects").is_empty());
     assert_eq!(
         server.mailbox("Archive"),
@@ -206,7 +216,9 @@ async fn undoing_an_archive_in_a_folder_brings_the_mail_back_there() {
     );
     assert_eq!(server.mailbox("INBOX"), inbox);
     assert!(core.undo_actions(archived).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(3));
     assert_eq!(
         server.mailbox("Projects"),
@@ -272,7 +284,9 @@ async fn undoing_a_gesture_takes_back_only_its_own_actions() {
     // Taken back before it ran: nothing reaches the server.
     let archived = perform(ActionKind::Archive).await.unwrap().action_ids;
     assert!(core.undo_actions(archived.clone()).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(server.mailbox("INBOX"), [stored(5, "plans@test.dev", &[])]);
     assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(1));
     // Taken back once, there is nothing left to take back.
@@ -281,12 +295,18 @@ async fn undoing_a_gesture_takes_back_only_its_own_actions() {
     // Starred, then archived on the server: undoing the archive brings the
     // message back, still starred.
     perform(ActionKind::Star).await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     let archived = perform(ActionKind::Archive).await.unwrap().action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert!(server.mailbox("INBOX").is_empty());
     assert!(core.undo_actions(archived).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(
         server.mailbox("INBOX"),
         [stored(6, "plans@test.dev", &["\\Flagged"])]
@@ -348,7 +368,9 @@ async fn a_star_waiting_before_an_archive_reaches_the_message() {
 
     perform(ActionKind::Star).await.unwrap();
     perform(ActionKind::Archive).await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert!(server.mailbox("INBOX").is_empty());
     assert_eq!(
         server.mailbox("Archive"),
@@ -417,7 +439,9 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
     let blocked = core.block_sender("Deals@Shop.test").await.unwrap();
     assert_eq!(blocked.address, "deals@shop.test");
     assert_eq!(blocked.moved, 1);
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder(sale).await.unwrap(), Some(2));
     assert_eq!(folder(friend).await.unwrap(), Some(1));
     assert_eq!(
@@ -449,7 +473,9 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
         })
         .await
         .unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder(again).await.unwrap(), Some(2));
     assert_eq!(server.mailbox("INBOX"), [stored(6, "hi@test.dev", &[])]);
     assert_eq!(server.mailbox("Junk").len(), 2);
@@ -457,7 +483,9 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
     // Undo takes back the block's own move, and the block.
     assert!(core.undo_actions(blocked.action_ids).await.unwrap());
     core.unblock_sender("Deals@Shop.test").await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder(sale).await.unwrap(), Some(1));
     assert_eq!(folder(again).await.unwrap(), Some(2));
     assert!(core.blocked_senders().await.unwrap().is_empty());
@@ -528,11 +556,15 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     };
 
     let trashed = perform(ActionKind::Trash).await.unwrap().action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(3));
 
     assert!(core.undo_actions(trashed).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
 
     // There is no archive for it.
@@ -676,13 +708,17 @@ async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
         .await
         .unwrap()
         .action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(3));
     assert_eq!(listed(&core, View::Drafts).await, 0);
     assert_eq!(listed(&core, View::Trash).await, 1);
 
     assert!(core.undo_actions(trashed).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
     assert_eq!(listed(&core, View::Drafts).await, 1);
     assert_eq!(listed(&core, View::Trash).await, 0);
@@ -691,12 +727,16 @@ async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
         .await
         .unwrap()
         .action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(5));
     assert_eq!(listed(&core, View::Drafts).await, 0);
 
     assert!(core.undo_actions(moved).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
     assert_eq!(listed(&core, View::Drafts).await, 1);
 
@@ -750,7 +790,9 @@ async fn a_draft_the_server_has_moves_to_trash_on_the_server() {
         .await
         .unwrap()
         .action_ids;
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert!(server.mailbox("Drafts").is_empty());
     assert_eq!(
         server.mailbox("Trash"),
@@ -763,7 +805,9 @@ async fn a_draft_the_server_has_moves_to_trash_on_the_server() {
     assert_eq!(folder().await.unwrap(), Some(3));
 
     assert!(core.undo_actions(trashed).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
+    execute_due(&ctx, &config, &mut session, None)
+        .await
+        .unwrap();
     assert_eq!(
         server.mailbox("Drafts"),
         [stored(6, "monday@mail.example", &["\\Draft"])]
@@ -820,7 +864,7 @@ async fn trash_and_run(
         .await
         .unwrap()
         .action_ids;
-    execute_due(&core.sync_ctx(), config, session)
+    execute_due(&core.sync_ctx(), config, session, None)
         .await
         .unwrap();
     core.db
@@ -973,7 +1017,7 @@ async fn taken_out_of_trash(
 
 /// Run the queue until nothing in it is due.
 async fn run_queue(core: &Core, config: &AccountConfig, session: &mut Session) {
-    while execute_due(&core.sync_ctx(), config, session)
+    while execute_due(&core.sync_ctx(), config, session, None)
         .await
         .unwrap()
         .due_remaining

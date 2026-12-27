@@ -681,6 +681,19 @@ pub async fn connect_as(
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
 ) -> Result<Session> {
+    let (session, _) = connect_offered(owner, host, port, creds, settings).await?;
+    Ok(session)
+}
+
+/// [`connect_as`], with what the server offers once signed in, unless it
+/// didn't say.
+pub async fn connect_offered(
+    owner: net::proxy::Owner,
+    host: &str,
+    port: u16,
+    creds: ImapCredentials,
+    settings: &crate::models::MailConnectionSettings,
+) -> Result<(Session, Option<ServerCapabilities>)> {
     // Bound the whole handshake so a silent stall (server never sends the
     // greeting, or an AUTHENTICATE that never gets a tagged response) surfaces
     // as an error instead of hanging the sync actor forever.
@@ -703,7 +716,7 @@ async fn connect_inner(
     port: u16,
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
-) -> Result<Session> {
+) -> Result<(Session, Option<ServerCapabilities>)> {
     use crate::models::ConnectionSecurity;
     let security = settings.incoming_security;
     if !security.is_encrypted() && matches!(creds, ImapCredentials::XOAuth2 { .. }) {
@@ -777,9 +790,9 @@ async fn connect_inner(
                 .map_err(|(error, _)| xoauth2_error(target, &user, error))?
         }
     };
-    identify_client(&mut session).await;
+    let offered = identify_client(&mut session).await;
     tracing::debug!(%host, "imap connect: authenticated");
-    Ok(session)
+    Ok((session, offered))
 }
 
 async fn tls_handshake(
@@ -943,8 +956,9 @@ where
 
 /// Identify Flectar Mail to servers that implement RFC 2971. Some services
 /// accept authentication but reject mailbox access until the client sends this
-/// command. Keep the payload limited to public application metadata.
-async fn identify_client(session: &mut Session) {
+/// command. Keep the payload limited to public application metadata. Returns
+/// what the server offers, which this asks for first.
+async fn identify_client(session: &mut Session) -> Option<ServerCapabilities> {
     // The surrounding connection deadline bounds these best-effort commands.
     // A standards-compliant server should answer CAPABILITY, but failure to
     // identify must not make an otherwise usable account incompatible.
@@ -952,11 +966,12 @@ async fn identify_client(session: &mut Session) {
         Ok(capabilities) => capabilities,
         Err(error) => {
             tracing::warn!(%error, "imap connect: could not query ID capability");
-            return;
+            return None;
         }
     };
+    let offered = Some(ServerCapabilities::of(&capabilities));
     if !capabilities.has_str("ID") {
-        return;
+        return offered;
     }
 
     match session
@@ -970,6 +985,7 @@ async fn identify_client(session: &mut Session) {
         Ok(_) => tracing::debug!("imap connect: client identity accepted"),
         Err(error) => tracing::warn!(%error, "imap connect: server rejected client identity"),
     }
+    offered
 }
 
 #[derive(Debug, Clone)]
@@ -2961,22 +2977,28 @@ pub async fn capabilities(session: &mut Session) -> Result<ServerCapabilities> {
 
 async fn capabilities_inner(session: &mut Session) -> Result<ServerCapabilities> {
     let caps = session.capabilities().await.map_err(command_error)?;
-    // IMAP4rev2 includes these, but a server that also speaks IMAP4rev1
-    // enables only the IMAP4rev1 base until ENABLE IMAP4rev2 (RFC 9051,
-    // section 6.1.1), so it must name the extensions.
-    let has = |extension: &str| {
-        caps.has_str(extension) || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
-    };
-    Ok(ServerCapabilities {
-        idle: caps.has_str("IDLE"),
-        list_status: has("LIST-STATUS"),
-        literals: Literals::offered(&caps),
-        moves: has("MOVE"),
-        uidplus: has("UIDPLUS"),
-        // IMAP4rev2 doesn't include it, and QRESYNC implies it.
-        condstore: caps.has_str("CONDSTORE") || caps.has_str("QRESYNC"),
-        limits: CommandLimits::offered(&caps),
-    })
+    Ok(ServerCapabilities::of(&caps))
+}
+
+impl ServerCapabilities {
+    fn of(caps: &async_imap::types::Capabilities) -> Self {
+        // IMAP4rev2 includes these, but a server that also speaks IMAP4rev1
+        // enables only the IMAP4rev1 base until ENABLE IMAP4rev2 (RFC 9051,
+        // section 6.1.1), so it must name the extensions.
+        let has = |extension: &str| {
+            caps.has_str(extension) || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
+        };
+        Self {
+            idle: caps.has_str("IDLE"),
+            list_status: has("LIST-STATUS"),
+            literals: Literals::offered(caps),
+            moves: has("MOVE"),
+            uidplus: has("UIDPLUS"),
+            // IMAP4rev2 doesn't include it, and QRESYNC implies it.
+            condstore: caps.has_str("CONDSTORE") || caps.has_str("QRESYNC"),
+            limits: CommandLimits::offered(caps),
+        }
+    }
 }
 
 /// A mailbox's STATUS: what tells whether mail arrived, left or was read

@@ -136,8 +136,12 @@ pub struct ActionSliceResult {
 
 /// Where queued actions are carried out.
 enum ActionTarget<'a> {
-    /// The account's IMAP mailbox.
-    Imap(&'a AccountConfig, &'a mut Session),
+    /// The account's IMAP mailbox, with what its server offers, if known.
+    Imap(
+        &'a AccountConfig,
+        &'a mut Session,
+        Option<imap::ServerCapabilities>,
+    ),
     /// The account's Exchange mailbox, over its web services.
     Exchange(&'a AccountConfig, &'a crate::sync::exchange::Mailbox),
     /// The SMTP submission worker, which only sends.
@@ -146,12 +150,15 @@ enum ActionTarget<'a> {
     Device,
 }
 
+/// Carry out the due actions of an IMAP account, but its sends. What its
+/// server offers is asked when it matters, unless `offered` says it.
 pub async fn execute_due(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
 ) -> Result<ActionSliceResult> {
-    imap_changes::execute(ctx, config, session).await
+    imap_changes::execute(ctx, config, session, offered).await
 }
 
 /// Whether [`execute_due`] has anything to do for the account by now.
@@ -785,7 +792,9 @@ async fn execute_one(
             "{} action was routed to the submission worker",
             action.kind
         ))),
-        ActionTarget::Imap(config, session) => execute_on_imap(ctx, config, session, action).await,
+        ActionTarget::Imap(config, session, offered) => {
+            execute_on_imap(ctx, config, session, *offered, action).await
+        }
         ActionTarget::Exchange(config, client) => {
             crate::sync::exchange_actions::execute(ctx, config, client, action).await
         }
@@ -832,6 +841,7 @@ async fn execute_on_imap(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     match action.kind.as_str() {
@@ -907,7 +917,7 @@ async fn execute_on_imap(
         "star" => flag_action(ctx, session, action, "\\Flagged", true).await,
         "unstar" => flag_action(ctx, session, action, "\\Flagged", false).await,
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" => {
-            move_action(ctx, config, session, action).await
+            move_action(ctx, config, session, offered, action).await
         }
         "add_label" => keyword_action(ctx, session, action, true).await,
         "remove_label" => keyword_action(ctx, session, action, false).await,
@@ -915,8 +925,8 @@ async fn execute_on_imap(
         "clear_keyword" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
-        "delete_draft" => delete_sent_draft(ctx, config, session, action).await,
-        "remove_transferred" => remove_transferred(ctx, config, session, action).await,
+        "delete_draft" => delete_sent_draft(ctx, config, session, offered, action).await,
+        "remove_transferred" => remove_transferred(ctx, config, session, offered, action).await,
         // Local-only kinds recorded for undo history.
         // Tabs are this device's alone.
         "snooze" | "unsnooze" | "show_in" => Ok(()),
@@ -1349,6 +1359,7 @@ async fn move_action(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     let message_id = action
@@ -1386,7 +1397,8 @@ async fn move_action(
         Ok((folder, uid)) => {
             let (from, uid_validity) = (folder.id, folder.uidvalidity);
             let source = (folder, uid);
-            let moved = imap_changes::move_alone(ctx, config, session, action, source, &target);
+            let moved =
+                imap_changes::move_alone(ctx, config, session, offered, action, source, &target);
             let moved = moved.await;
             if let Err(CoreError::ImapRefused(_)) = &moved {
                 let id = action.id;
@@ -1436,6 +1448,7 @@ async fn remove_transferred(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     let Some(message_id) = action.message_id else {
@@ -1473,11 +1486,10 @@ async fn remove_transferred(
         }
     };
     if let Some(uid) = uid {
-        let uidplus = session
-            .capabilities()
-            .await
-            .map_err(imap::command_error)?
-            .has_str("UIDPLUS");
+        let offered = match offered {
+            Some(offered) => offered,
+            None => imap::capabilities(session).await?,
+        };
         let trash = ctx
             .db
             .read({
@@ -1486,12 +1498,14 @@ async fn remove_transferred(
             })
             .await?
             .filter(|trash| trash.id != folder_id);
-        match (uidplus, trash) {
+        match (offered.uidplus, trash) {
             (true, _) => imap::uid_delete_permanently(session, uid).await?,
             (false, Some(trash)) => {
                 folder.uidvalidity = selected.uid_validity;
                 let source = (folder, uid);
-                imap_changes::move_alone(ctx, config, session, action, source, &trash).await?;
+                let offered = Some(offered);
+                imap_changes::move_alone(ctx, config, session, offered, action, source, &trash)
+                    .await?;
             }
             // Flagged deleted, as Thunderbird leaves it until a client
             // expunges the folder.
@@ -1551,6 +1565,7 @@ async fn delete_sent_draft(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     let places = action.payload["places"].as_array();
@@ -1594,14 +1609,13 @@ async fn delete_sent_draft(
         if !is_there {
             continue;
         }
-        let uidplus = session
-            .capabilities()
-            .await
-            .map_err(imap::command_error)?
-            .has_str("UIDPLUS");
+        let offered = match offered {
+            Some(offered) => offered,
+            None => imap::capabilities(session).await?,
+        };
         // Without UIDPLUS, only a mailbox-wide EXPUNGE could remove it, and that
         // takes along what other apps marked. Marked itself, no app sends it.
-        return if uidplus {
+        return if offered.uidplus {
             imap::uid_delete_permanently(session, uid).await
         } else {
             imap::store_flag(session, uid, "\\Deleted", true).await

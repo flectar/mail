@@ -1723,11 +1723,14 @@ async fn run_actor(
         }
         // 1. Ensure a connection.
         if session.is_none() {
-            match connect(&ctx, &config).await {
-                Ok(mut s) => {
-                    // Probe the capabilities once per connection; on error
+            match connect_offered(&ctx, &config).await {
+                Ok((mut s, offered)) => {
+                    // Read once per connection, as it signs in; on error
                     // assume neither push nor LIST-STATUS.
-                    let offered = imap::capabilities(&mut s).await.unwrap_or_default();
+                    let offered = match offered {
+                        Some(offered) => offered,
+                        None => imap::capabilities(&mut s).await.unwrap_or_default(),
+                    };
                     capabilities = Some(offered);
                     listing.connected(offered);
                     tracing::info!(
@@ -2741,6 +2744,15 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    let (session, _) = connect_offered(ctx, config).await?;
+    Ok(session)
+}
+
+/// [`connect`], with what the server offers, unless it didn't say.
+async fn connect_offered(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+) -> Result<(Session, Option<imap::ServerCapabilities>)> {
     let session = sign_in(ctx, config).await;
     // How signing in went decides when work in the background signs in again.
     let pace = ctx.pace.account(config.id);
@@ -2762,12 +2774,15 @@ async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<
     connect(ctx, config).await
 }
 
-async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+async fn sign_in(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+) -> Result<(Session, Option<imap::ServerCapabilities>)> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
     let used_token = creds.access_token().map(str::to_owned);
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
-    match imap::connect_as(
+    match imap::connect_offered(
         config.proxy_owner(),
         &config.incoming_host,
         config.incoming_port,
@@ -2793,7 +2808,7 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 invalidate_rejected(ctx, config, used_token).await?;
             }
             let creds = imap_credentials(ctx, config).await?;
-            match imap::connect_as(
+            match imap::connect_offered(
                 config.proxy_owner(),
                 &config.incoming_host,
                 config.incoming_port,
@@ -2892,7 +2907,7 @@ async fn run_cycle(
     // ensures a large mutation queue cannot starve newly arrived mail.
     let mut action_slice = queue::ActionSliceResult::default();
     if changes_due {
-        action_slice = queue::execute_due(ctx, config, session).await?;
+        action_slice = queue::execute_due(ctx, config, session, listing.offered).await?;
         known = ctx
             .db
             .read(move |conn| repo::folders::server_statuses(conn, account_id))
@@ -3041,7 +3056,7 @@ async fn run_cycle(
     // Rules and blocked senders file away mail that just arrived. Move it on
     // the server in this pass, not after the next wait for new mail.
     if !action_slice.due_remaining && changes_due {
-        action_slice = queue::execute_due(ctx, config, session).await?;
+        action_slice = queue::execute_due(ctx, config, session, listing.offered).await?;
         // Mail it moved can be the newest where it went.
         highest.clear();
         if let Some(baseline) = inbox_baseline.as_mut() {
@@ -3772,6 +3787,8 @@ struct FolderListing {
     numbers_lost: u8,
     /// When every folder was last compared whatever its numbers said.
     compared_at: Option<tokio::time::Instant>,
+    /// What the server of this connection offers.
+    offered: Option<imap::ServerCapabilities>,
 }
 
 impl FolderListing {
@@ -3793,6 +3810,7 @@ impl FolderListing {
 
     /// Follow what the server of a new connection offers.
     fn connected(&mut self, offered: imap::ServerCapabilities) {
+        self.offered = Some(offered);
         self.numbered = offered.condstore && (self.numbers_came || self.numbers_lost < 2);
     }
 
@@ -4402,7 +4420,8 @@ async fn sync_selected(
                     });
                 }
                 if is_inbox && closed.is_none() {
-                    fetch_waiting_bodies(ctx, config, session, &fresh_folder).await?;
+                    let open = Some((folder.path.clone(), selected.uid_validity));
+                    fetch_waiting_bodies(ctx, config, session, &fresh_folder, open).await?;
                 }
             }
             // The exact UID batch was scanned successfully. Advance even when
@@ -5053,7 +5072,7 @@ async fn retry_one_header_failure(
     if store_retried_header(ctx, config, &folder, uid, kept_notify_min_uid, fetched).await?
         && kept_notify_min_uid.is_some()
     {
-        fetch_waiting_bodies(ctx, config, s, &folder).await?;
+        fetch_waiting_bodies(ctx, config, s, &folder, None).await?;
     }
     Ok(true)
 }
@@ -5110,7 +5129,7 @@ async fn retry_new_mail(
     // A rule on the body holds new mail until its body comes, which the scan
     // fetches straight after storing new mail.
     if came {
-        fetch_waiting_bodies(ctx, config, session, &folder).await?;
+        fetch_waiting_bodies(ctx, config, session, &folder, None).await?;
     }
     Ok(more)
 }
@@ -5358,11 +5377,13 @@ async fn extend_history(
 /// rules wait for (#238), as Thunderbird downloads new mail's bodies when its
 /// filters need them. The background download walks the history and could
 /// reach new mail only much later. Storing a body goes on with its rules.
+/// `selected` names the folder that is open, with its UIDVALIDITY, if known.
 async fn fetch_waiting_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
+    mut selected: Option<(String, Option<i64>)>,
 ) -> Result<()> {
     let folder_id = folder.id;
     let items = ctx
@@ -5378,7 +5399,7 @@ async fn fetch_waiting_bodies(
         uid_validity: folder.uidvalidity,
         items,
     };
-    match fetch_body_chunk(ctx, config, session, &mut None, &chunk).await {
+    match fetch_body_chunk(ctx, config, session, &mut selected, &chunk).await {
         Ok(_) => Ok(()),
         Err(BodyChunkError::Reconnect(error)) => Err(error),
         // The rules settle without the body once they have waited long
