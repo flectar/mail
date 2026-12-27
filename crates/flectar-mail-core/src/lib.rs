@@ -10692,11 +10692,27 @@ impl Core {
                                 &crate::mime::base_subject(&args.subject),
                             )?,
                         };
+                        // The open draft went out from another app. On JMAP the
+                        // new one keeps its Message-ID, by which a send asks
+                        // before it goes out as well. The other protocols would
+                        // take one for the other by it, or send it unasked.
+                        let sent_as = match args.draft_id {
+                            Some(sent) if mail_protocol == MailProtocol::Jmap => tx
+                                .query_row(
+                                    "SELECT message_id FROM messages
+                                     WHERE id = ?1 AND account_id = ?2 AND is_draft = 0",
+                                    [sent, args.account_id],
+                                    |row| row.get::<_, Option<String>>(0),
+                                )
+                                .optional()?
+                                .flatten(),
+                            _ => None,
+                        };
                         let nm = repo::messages::NewMessage {
                             account_id: args.account_id,
                             folder_id: drafts_folder,
                             uid: None,
-                            message_id: None,
+                            message_id: sent_as,
                             gm_msgid: None,
                             gm_thrid: None,
                             subject: args.subject.clone(),
@@ -25338,6 +25354,104 @@ mod draft_action_race_tests {
             assert_eq!((send.as_str(), uncertain), (ended, waits));
             assert_eq!(saves, 1, "it is saved with its own Message-ID");
 
+            schedule().await.unwrap();
+            assert_eq!(core.scheduled_sends().await.unwrap().len(), 1);
+        }
+    }
+
+    /// Another app sent the draft while it is open here, so its own row is the sent
+    /// message by now. On JMAP the draft that a save makes beside it is known by the
+    /// Message-ID: scheduling it asks first, and a send at once finds the same.
+    #[tokio::test]
+    async fn a_draft_sent_elsewhere_while_it_is_open_asks_first() {
+        for (protocol, provider, auth_kind, ews_url) in [
+            ("jmap", "generic", "password", ""),
+            ("imap", "generic", "password", ""),
+            ("gmail", "gmail", "oauth2", ""),
+            (
+                "exchange",
+                "generic",
+                "password",
+                "https://mail.test.dev/ews",
+            ),
+            ("graph", "microsoft", "oauth2", ""),
+        ] {
+            let (core, _temp, open, _) = jmap_draft_with_send("cancelled").await;
+            core.db
+                .write(move |conn| {
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    conn.execute(
+                        "UPDATE accounts SET mail_protocol = ?1, provider = ?2, auth_kind = ?3,
+                                             ews_url = ?4",
+                        [protocol, provider, auth_kind, ews_url],
+                    )?;
+                    conn.execute(
+                        "UPDATE messages SET message_id = 'plans@test.dev', is_draft = 0
+                         WHERE id = ?1",
+                        [open],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let save = async |draft_id: i64| {
+                let args = SaveDraftArgs {
+                    draft_id: Some(draft_id),
+                    account_id: 1,
+                    from: None,
+                    to: vec![Address {
+                        name: None,
+                        email: "ben@test.dev".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "Plans".into(),
+                    body_text: "Lunch?".into(),
+                    body_html: None,
+                    mode: "new".into(),
+                    in_reply_to_message_id: None,
+                    in_reply_to_header: None,
+                    attachments: Vec::new(),
+                    request_read_receipt: false,
+                    importance: Default::default(),
+                };
+                core.save_draft(args).await.unwrap()
+            };
+            let known = async |draft: i64| {
+                core.db
+                    .read(move |conn| {
+                        let sql = "SELECT message_id FROM messages WHERE id = ?1 AND is_draft = 1";
+                        let id: Option<String> = conn.query_row(sql, [draft], |row| row.get(0))?;
+                        Ok((id, repo::draft_versions::went_out(conn, draft)?))
+                    })
+                    .await
+                    .unwrap()
+            };
+            let draft = save(open).await;
+            assert_ne!(draft, open, "{protocol}: the sent message stays");
+            if protocol != "jmap" {
+                assert_eq!(known(draft).await, (None, false), "{protocol}");
+                continue;
+            }
+            let theirs = Some("plans@test.dev".to_owned());
+            assert_eq!(known(draft).await, (theirs.clone(), true));
+            let schedule = async || {
+                core.queue_send(QueueSendArgs {
+                    draft_id: draft,
+                    send_at: Some(now_ms() + 3_600_000),
+                    remind_at: None,
+                })
+                .await
+            };
+            let asked = schedule().await.unwrap_err();
+            assert!(matches!(asked, CoreError::SendUncertain(_)), "{asked:?}");
+            assert!(core.scheduled_sends().await.unwrap().is_empty());
+
+            // The composer goes on with the new draft, which is a message of its own.
+            assert_eq!(save(draft).await, draft);
+            let (own, out) = known(draft).await;
+            assert!(own.is_some() && own != theirs && !out, "{own:?}");
             schedule().await.unwrap();
             assert_eq!(core.scheduled_sends().await.unwrap().len(), 1);
         }
