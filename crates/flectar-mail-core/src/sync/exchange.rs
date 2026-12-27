@@ -440,6 +440,8 @@ async fn actor(
     // The next pass only goes on with older mail, which the account's state
     // doesn't show.
     let mut older = false;
+    // When the last complete sync of the Inbox started.
+    let mut inbox_synced = i64::MIN;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -515,6 +517,19 @@ async fn actor(
             if make_changes(&ctx, &config, &mut session, &signal.sends).await? {
                 this = Scope::Everything;
             }
+            // After an outage or a wait the account is caught up only with
+            // its Inbox, which the events may not have named.
+            if let Scope::Pushed(changes) = &mut this
+                && inbox_synced < ctx.sync_baseline.of(config.id)
+            {
+                let known = known_folders(&mut session);
+                let known = progress::watched(config.id, known).await?;
+                let inbox = known
+                    .roles
+                    .into_iter()
+                    .find(|(_, role)| *role == roles::INBOX);
+                changes.folders.extend(inbox.map(|(id, _)| id));
+            }
             let read = sync_mail(
                 &ctx,
                 &config,
@@ -526,6 +541,7 @@ async fn actor(
             );
             let mut pass = progress::watched(config.id, read).await?;
             if pass.inbox_complete {
+                inbox_synced = started;
                 caught_up(&ctx, config.id, started).await;
             }
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
