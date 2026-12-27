@@ -283,8 +283,10 @@ impl Outcome {
         crate::sync::finish_permanent_deletes(ctx, mail(deleted)).await?;
         // Another device deleted these, or replaced a draft that says
         // something else here by now (#1639).
-        crate::sync::remove_but(ctx, mail(gone), |tx, id| {
-            Ok(repo::actions::has_pending_remote_creation(tx, id)? || kept_as_draft(tx, id)?)
+        let open_drafts = ctx.open_drafts.clone();
+        crate::sync::remove_but(ctx, mail(gone), move |tx, id| {
+            Ok(repo::actions::has_pending_remote_creation(tx, id)?
+                || kept_as_draft(tx, &open_drafts, id)?)
         })
         .await?;
         let mut outcome = Ok(());
