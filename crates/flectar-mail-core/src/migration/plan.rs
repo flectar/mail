@@ -80,6 +80,8 @@ pub struct AliasDraft {
     pub email: String,
     pub display_name: Option<String>,
     pub reply_to: Option<String>,
+    /// Chosen after reviewing this address, its Reply-To and its default status.
+    pub approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,8 +89,10 @@ pub struct SignatureDraft {
     pub name: String,
     /// Unsanitized HTML; Core sanitizes it with the signature editor's rules.
     pub html: String,
-    /// The default identity's signature, used for new messages and replies.
+    /// The source suggests this signature for new messages and replies.
     pub default: bool,
+    /// The user chose to add this signature automatically.
+    pub approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +187,7 @@ pub enum FindingCode {
     AliasesSkipped,
     /// A signature stored in a file outside the selected source.
     SignatureFileNotImported,
-    /// A signature larger than the signature editor accepts.
+    /// A signature larger than the editor accepts. Detail is the limit in KiB.
     SignatureTooLarge,
 }
 
@@ -786,10 +790,11 @@ fn draft(
             display_name: clean(identity.display_name.as_deref())
                 .filter(|name| name.chars().count() <= MAX_DISPLAY_NAME_CHARS),
             reply_to: identity.reply_to.as_deref().and_then(sender_address),
+            approved: false,
         });
     }
     // When sign-in uses another address than the source's default identity,
-    // that identity stays the default sender. Gmail decides that itself.
+    // offer to keep that default sender. Gmail decides that itself.
     let primary_email = primary.and_then(|identity| sender_address(&identity.email));
     let default_sender_email = primary_email.filter(|email| {
         mapping.provider != Provider::Gmail
@@ -846,6 +851,7 @@ fn draft(
             name: signature_name(identity),
             html,
             default,
+            approved: false,
         });
     }
     // The editor's per-account limit; the default signature always fits.
@@ -855,7 +861,10 @@ fn draft(
         findings.push(Finding::new(FindingCode::SignatureFileNotImported, ""));
     }
     if oversized_signature {
-        findings.push(Finding::new(FindingCode::SignatureTooLarge, ""));
+        findings.push(Finding::new(
+            FindingCode::SignatureTooLarge,
+            (MAX_SIGNATURE_BYTES / 1024).to_string(),
+        ));
     }
 
     let mut settings = AccountSettings::new(mapping.connection);
@@ -1417,6 +1426,10 @@ mod tests {
         });
         let plan = plan_one(account);
         assert_eq!(codes(&plan), [FindingCode::SignatureTooLarge]);
+        assert_eq!(
+            plan.findings[0].detail,
+            (MAX_SIGNATURE_BYTES / 1024).to_string()
+        );
         let draft = plan.draft.unwrap();
         assert_eq!(draft.signatures.len(), 1);
         assert!(!draft.signatures[0].default);

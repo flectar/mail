@@ -11354,7 +11354,7 @@ msgid "A signature stored in a file outside the profile was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
+msgid "A signature larger than {} KiB was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11602,9 +11602,17 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Choose which sender addresses to import. Check where replies will go."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid ""
 "Choose what to add automatically to mail you send. Copies you leave "
 "unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11625,6 +11633,32 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Bcc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/dialogs/import-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -17792,11 +17826,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain, and the sender isn't verified. Reply to {}"
-msgstr ""
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.

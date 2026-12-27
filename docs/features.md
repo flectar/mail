@@ -2493,6 +2493,11 @@ removing mail from the server. Thunderbird identities set to leave out the
 `-- ` line above signatures keep doing so. Existing accounts are never
 modified, and passwords are never imported.
 
+For each new account, choose which extra sender addresses to import. The
+review shows where replies go and which address would become the default.
+Signatures are saved for manual use. Only the ones you select appear
+automatically on new messages and replies.
+
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
 Flectar Mail's own, `.eml` messages, messages Outlook saved as `.msg` files,
