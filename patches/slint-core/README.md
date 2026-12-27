@@ -123,6 +123,10 @@ two characters. Where two words touch, as in Chinese and Japanese, the left half
 of one took the word before it. Between two words it took both of them. In a
 password it took a part, which tells where that has a space or a sign.
 
+Backspace takes back one code point in Slint 1.19. Most emoji have several, so a
+flag lost one of its two letters and a family one of its members, and something
+else showed in their place.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -428,6 +432,12 @@ the spaces after a word
 ([Slint #15512](https://github.com/slint-ui/slint/pull/15512)), which isn't
 here.
 
+`0039-backspace-takes-a-whole-emoji.patch` takes back what was typed last. An
+emoji, a flag and a keycap go as a whole, and so does a line end of two
+characters. An accent that was typed after its letter or digit still goes alone.
+Android's own text fields do the same
+([`BaseKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/BaseKeyListener.java)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -462,8 +472,8 @@ how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
 an emoji, takes a finger's second tap beside the first, counts clicks by when
-they were made and selects what is between two words by itself, remove the
-vendored crate, this directory, the three manifest patches, the root workspace
-exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
-paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+they were made, selects what is between two words by itself and takes back a
+whole emoji with Backspace, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
