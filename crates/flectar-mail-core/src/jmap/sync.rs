@@ -9,6 +9,7 @@ use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
 use crate::jmap::methods;
+use crate::jmap::refused::{self, Refusals};
 use crate::jmap::shares::{self, Span};
 use crate::models::{
     AccountConfig, Address, DownloadPolicy, Importance, MailProtocol, MailRights,
@@ -2217,6 +2218,7 @@ async fn persist_emails(
             let (outgoing_learning_since, incoming_learning_since) =
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
             let account_emails = repo::sender_identities::own_addresses(&tx, account_id)?;
+            let nobody_got = repo::actions::refused_and_leaving(&tx, account_id)?;
             let mut changed_threads = HashSet::new();
             // Threads queued for a new-mail notification, once each.
             let mut notified_threads = Vec::new();
@@ -2308,6 +2310,10 @@ async fn persist_emails(
                     )?
                     .execute(params![account_id, remote_id])?;
                     left.push(remote_id);
+                    continue;
+                }
+                // It left Drafts, but nobody got it (#1839).
+                if linked.is_none() && nobody_got.contains(&remote_id) {
                     continue;
                 }
                 // A version of a draft that is about to go: the draft has a
@@ -4038,7 +4044,10 @@ async fn record_failure(
     mut error: CoreError,
 ) -> Result<()> {
     let refused = matches!(error, CoreError::JmapRefused(_));
-    let ends = matches!(error, CoreError::ScheduledElsewhere | CoreError::NotSent(_));
+    let ends = matches!(
+        error,
+        CoreError::ScheduledElsewhere | CoreError::NotSent(_) | CoreError::RecipientsRefused(_)
+    );
     let most = |action: &repo::actions::PendingAction| match action.kind.as_str() {
         "send" if ends || !c.supports_submission => 1,
         "send" => crate::queue::MAX_ATTEMPTS,
@@ -4100,8 +4109,16 @@ async fn on_server(
         .collect::<HashSet<_>>();
     let ids = ctx.db.read(move |conn| {
         let rows = messages.into_iter().map(|id| {
-            let row = repo::messages::get_row(conn, id)?;
-            Ok(row.and_then(|row| row.jmap_id))
+            let Some(row) = repo::messages::get_row(conn, id)? else {
+                return Ok(None);
+            };
+            // Its draft stays in Drafts, though that Email left it.
+            match row.jmap_id {
+                Some(email) if repo::actions::is_noted_refused(conn, row.account_id, &email)? => {
+                    Ok(None)
+                }
+                email => Ok(email),
+            }
         });
         rows.filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()
@@ -5194,9 +5211,10 @@ async fn save_draft_action(
     let mut left_drafts = false;
     if saving && !agents && found.missing {
         let sent = match sent_with(c, &draft_mailbox, &message_id).await {
-            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => None,
+            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => Vec::new(),
             sent => sent.map_err(client::map_error)?,
         };
+        let sent = first_that_went_out(ctx, config.id, c, sent).await?;
         left_drafts = sent.is_some();
         if let Some(sent) = sent {
             // Once the save is done, only the sent message here tells a send
@@ -5276,6 +5294,7 @@ async fn save_draft_action(
     };
     if let Some(known) = &agents
         && !in_drafts(c, known, &draft_mailbox).await?
+        && !refused::never_went_out(ctx, config.id, c, known).await?
     {
         drafts::take_users(ctx, config, c, draft_id, None).await?;
         return Ok(());
@@ -5530,9 +5549,10 @@ async fn went_out_anew(
         return Ok(true);
     }
     let sent = match sent_with(c, mailbox, message_id).await {
-        Err(jmap_client::Error::Method(error)) if cannot_search(&error) => None,
+        Err(jmap_client::Error::Method(error)) if cannot_search(&error) => Vec::new(),
         sent => sent.map_err(client::map_error)?,
     };
+    let sent = first_that_went_out(ctx, config.id, c, sent).await?;
     if let Some(sent) = &sent {
         drafts::store_sent(ctx, config, drafts::read_sent(c, sent).await?).await?;
     }
@@ -5601,6 +5621,8 @@ pub(super) async fn send_action(
             return Err(changed_since_sent(ctx, config, c, draft_id, &sent).await?);
         }
         mark_send_prepared(ctx, action, &sent).await?;
+        let refused = refused::of_sent(c, &sent).await;
+        refused::note_some(ctx, action.id, Some(draft_id), refused).await;
         mark_submission_accepted(ctx, action).await?;
         return finish_sent_locally(ctx, config, draft_id).await;
     }
@@ -5618,12 +5640,23 @@ pub(super) async fn send_action(
     // hold was taken back, never went out. The state comes first, so a
     // submission made after these checks makes the server refuse this one.
     let state = super::held::submission_state(c).await?;
-    let already_submitted = submission_accepted
-        || super::held::live_submission(c, &remote_email)
-            .await?
-            .is_some()
-        || super::held::standing(ctx, config.id, c, &remote_email, &drafts).await?
-            == Standing::Sent;
+    let before = if submission_accepted {
+        Default::default()
+    } else {
+        super::held::submitted(c, &remote_email).await?
+    };
+    let mut refused = Refusals::default();
+    let already_submitted = if submission_accepted {
+        true
+    } else if let Some((_, live)) = before.live.into_iter().next() {
+        refused = live.refused;
+        true
+    } else if let Some(all) = refused::of_earlier_try(action, &before.refused) {
+        let send = (action.id, Some(draft_id));
+        return Err(refused::nobody(ctx, config, c, send, &remote_email, &all).await?);
+    } else {
+        super::held::standing(ctx, config.id, c, &remote_email, &drafts).await? == Standing::Sent
+    };
     if !already_submitted {
         let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
         // What came before this can outlast the device's turn to send.
@@ -5635,15 +5668,18 @@ pub(super) async fn send_action(
         {
             return Err(CoreError::Network("scheduled send claim expired".into()));
         }
-        let (request, create_id) = submission_request(
+        let known = before.refused.into_keys().collect();
+        refused::note_handing_over(ctx, action, &remote_email, known).await?;
+        let (mut request, create_id) = submission_request(
             c,
             &remote_email,
             identity_id,
             sent_mailbox.clone(),
             state.as_deref(),
         );
-        let mut response = c
-            .send_single::<EmailSubmissionSetResponse>(request)
+        refused::look_after(&mut request, c, &remote_email);
+        let (mut response, look) = c
+            .send_with_more::<EmailSubmissionSetResponse>(request)
             .await
             .map_err(map_submission_error)?;
         let created = response.created(&create_id);
@@ -5656,7 +5692,13 @@ pub(super) async fn send_action(
                         | jmap_client::core::set::SetErrorType::ForbiddenMailFrom
                 )
         );
-        let delivery = if created.is_ok() {
+        if let Ok(created) = &created {
+            refused = refused::said_by(&look, created.id());
+        }
+        let delivery = if created.is_ok() && refused.everyone {
+            // It may have been for the sender.
+            SenderDeliveryStatus::Unknown
+        } else if created.is_ok() {
             SenderDeliveryStatus::Confirmed
         } else if sender_refused {
             SenderDeliveryStatus::Rejected
@@ -5690,8 +5732,13 @@ pub(super) async fn send_action(
             )));
         }
         created.map_err(map_submission_error)?;
+        if refused.everyone {
+            let send = (action.id, Some(draft_id));
+            return Err(refused::nobody(ctx, config, c, send, &remote_email, &refused).await?);
+        }
     }
     if !submission_accepted {
+        refused::note_some(ctx, action.id, Some(draft_id), refused).await;
         mark_submission_accepted(ctx, action).await?;
     }
     // The server took the message: from here it went out, whatever fails.
@@ -5831,18 +5878,34 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
     Ok(())
 }
 
-/// The Email with this Message-ID that is no draft, and not only in Drafts.
+/// The Emails with this Message-ID that are no drafts, and not only in Drafts.
 async fn sent_with(
     c: &ConnectedClient,
     drafts: &str,
     message_id: &str,
-) -> jmap_client::Result<Option<String>> {
+) -> jmap_client::Result<Vec<String>> {
     let filter = jmap_client::core::query::Filter::and([
         jmap_client::email::query::Filter::in_mailbox_other_than([drafts]),
         jmap_client::email::query::Filter::not_keyword("$draft"),
         jmap_client::email::query::Filter::header("Message-ID", Some(format!("<{message_id}>"))),
     ]);
-    Ok(c.email_query(filter).await?.ids().first().cloned())
+    Ok(c.email_query(filter).await?.ids().to_vec())
+}
+
+/// The first of `emails`, which left Drafts, that somebody may have got. One that
+/// the server refused to everyone never went out.
+async fn first_that_went_out(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    emails: Vec<String>,
+) -> Result<Option<String>> {
+    for email in emails {
+        if !refused::never_went_out(ctx, account_id, c, &email).await? {
+            return Ok(Some(email));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the server can't search for a Message-ID.
@@ -5875,24 +5938,34 @@ async fn leave_version(
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            repo::actions::end_sends(&tx, draft_id, &error)?;
-            tx.execute(
-                "UPDATE messages SET message_id = NULL WHERE id = ?1 AND is_draft = 1",
-                params![draft_id],
-            )?;
-            if unlink {
-                repo::messages::forget_jmap_remote(&tx, draft_id)?;
-            } else {
-                tx.execute(
-                    "UPDATE messages SET internal_date = NULL WHERE id = ?1 AND is_draft = 1",
-                    params![draft_id],
-                )?;
-            }
-            repo::draft_versions::forget_import(&tx, draft_id)?;
+            leave(&tx, draft_id, unlink, &error)?;
             tx.commit()?;
             Ok(error)
         })
         .await
+}
+
+/// What [`leave_version`] writes.
+pub(super) fn leave(
+    conn: &rusqlite::Connection,
+    draft_id: i64,
+    unlink: bool,
+    error: &CoreError,
+) -> Result<()> {
+    repo::actions::end_sends(conn, draft_id, error)?;
+    conn.execute(
+        "UPDATE messages SET message_id = NULL WHERE id = ?1 AND is_draft = 1",
+        params![draft_id],
+    )?;
+    if unlink {
+        repo::messages::forget_jmap_remote(conn, draft_id)?;
+    } else {
+        conn.execute(
+            "UPDATE messages SET internal_date = NULL WHERE id = ?1 AND is_draft = 1",
+            params![draft_id],
+        )?;
+    }
+    repo::draft_versions::forget_import(conn, draft_id)
 }
 
 /// What a send ends with when Email `sent` of the draft went out from another
@@ -6020,12 +6093,13 @@ async fn went_out(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| unknown("the draft has no Message-ID".into()))?
         .to_owned();
-    match sent_with(c, &drafts, &message_id).await {
+    let found = match sent_with(c, &drafts, &message_id).await {
         Err(jmap_client::Error::Method(error)) if cannot_search(&error) => {
-            Err(unknown(error.to_string()))
+            return Err(unknown(error.to_string()));
         }
-        sent => sent.map_err(client::map_error),
-    }
+        found => found.map_err(client::map_error)?,
+    };
+    first_that_went_out(ctx, config.id, c, found).await
 }
 
 /// The sender of a draft and the server's identity that sends as it.

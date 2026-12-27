@@ -125,6 +125,7 @@ const LEFT: &[&str] = &[
     // Read aside and made again: see `pop3_ledger`.
     "pop3_uidls",
     "read_only_here",
+    "refused_recipients",
     "reply_reminders",
     "route_cache",
     "sign_in_arrivals",
