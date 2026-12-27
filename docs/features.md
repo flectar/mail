@@ -1333,7 +1333,8 @@ home, but a link in a message leads only to one on the public internet.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
-**PNG image**, and the day it last changed.
+**PNG image**, and the day it last changed. A file that comes without its type,
+here or in a message, previews by the ending of its name.
 
 An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
 **OneDrive** under the account in Files, then **Connect OneDrive**, and allow
