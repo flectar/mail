@@ -7937,9 +7937,10 @@ mod tests {
         template.set_editing(false);
         template.set_from_message(false);
         settle(app.window());
+        let text = labelled(app.window(), "Write your message…");
         assert!(
-            focused() != field,
-            "the message has it once the editor closes"
+            text.is_some_and(|text| focused() == text),
+            "the message's text has it once the editor closes"
         );
     }
 
