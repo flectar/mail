@@ -36,6 +36,8 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) mod backup;
+
 /// How long an opened message may wait to know which of its end repeats an
 /// earlier one: less than two frames on the screen.
 pub(crate) const REPEATED_END_WAIT: Duration = Duration::from_millis(20);
@@ -3309,16 +3311,6 @@ impl CoreMailSource {
     pub async fn load_account_configs(&self) -> Result<Vec<AccountConfig>, String> {
         self.core
             .list_account_configs()
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub async fn import_account_configs(
-        &self,
-        configs: Vec<PortableAccountConfig>,
-    ) -> Result<usize, String> {
-        self.core
-            .import_account_configs(configs)
             .await
             .map_err(|error| error.to_string())
     }
