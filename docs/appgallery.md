@@ -184,6 +184,7 @@ Superlatives and words like beta are refused too.
 > • 延后邮件，到时间后重新回到收件箱顶部；无人回复时提醒您
 > • 用规则自动整理邮件，屏蔽发件人，取消订阅邮件列表
 > • 新邮件通知，可以只提醒重要邮件
+> • 使用您选择的服务翻译邮件
 >
 > 日历与联系人
 > • 月视图和日程视图，平板和电脑上还有周视图
@@ -228,6 +229,11 @@ system's status bar.
 - **AI features and AI agents** are left out (`FLECTAR_AI=off`). AppGallery
   takes generative AI only with an algorithm filing and a security assessment
   [in China](https://developer.huawei.com/consumer/cn/doc/app/80301).
+- **Google Translate** is left out (`FLECTAR_GOOGLE_TRANSLATE=off`). Google
+  [wants its name in the description](https://docs.cloud.google.com/translate/attribution),
+  and AppGallery wants
+  [permission](https://developer.huawei.com/consumer/cn/doc/app/50106) before a
+  description names another company's brand.
 - **The version** has no suffix, so `0.1.0-beta.2` is `0.1.0` there. AppGallery
   [refuses versions named beta or test](https://developer.huawei.com/consumer/cn/doc/app/50170).
 - **Gmail** is added with a Google app password, since the build has no Google
