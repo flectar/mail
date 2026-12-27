@@ -1996,6 +1996,45 @@ async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
     assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
 }
 
+/// The Archive can list a message for several folders. Out of its list the
+/// message leaves them all, and out of the folder for a year only that one.
+#[tokio::test]
+async fn a_message_leaves_every_archived_folder_that_the_archive_lists() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[7, 8], &[8, 7, 9], &[8, 5]], &[&[5]]]).await;
+    use_mailboxes(&core).await;
+    let (thread, ids) = &seeded[0];
+    let before = mailboxes_of(&core, ids).await;
+    let moved = move_out(&core, *thread, Some(7), 10).await;
+    assert_eq!(
+        mailboxes_of(&core, ids).await,
+        [vec![10], vec![9, 10], vec![5, 10]]
+    );
+    assert!(core.undo_actions(moved.action_ids).await.unwrap());
+    assert_eq!(mailboxes_of(&core, ids).await, before);
+    move_out(&core, *thread, Some(8), 10).await;
+    assert_eq!(
+        mailboxes_of(&core, ids).await,
+        [vec![7, 10], vec![7, 9, 10], vec![5, 10]]
+    );
+
+    // A message chosen itself goes from where it is, also when the Archive
+    // doesn't have it any more.
+    let (_, ids) = &seeded[1];
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(ids.clone()),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(10),
+            source_folder_id: Some(7),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    assert_eq!(mailboxes_of(&core, ids).await, [[10]]);
+}
+
 /// Mail thrown away can keep its place in Sent, which doesn't list it there,
 /// so it stays where it is. A folder of the user's own lists such mail.
 #[tokio::test]

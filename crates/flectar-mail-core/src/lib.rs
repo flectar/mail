@@ -20152,6 +20152,7 @@ fn folder_ids(conn: &rusqlite::Connection, message_id: i64) -> Result<Vec<i64>> 
 
 /// The mailboxes a JMAP message is in once it moves out of `source` into
 /// `target`: any others it was in keep it, unless the target rules them out.
+/// Out of the Archive it leaves the folders for years and months too.
 fn mailboxes_after_move(
     tx: &rusqlite::Transaction,
     message_id: i64,
@@ -20166,6 +20167,12 @@ fn mailboxes_after_move(
         None => Default::default(),
     };
     let target_role = folder.and_then(|folder| folder.role);
+    let source_folder = match source {
+        Some(source) => repo::folders::get(tx, source)?,
+        None => None,
+    };
+    let out_of_archive =
+        source_folder.is_some_and(|folder| folder.role.as_deref() == Some(roles::ARCHIVE));
     let mut after = vec![target];
     for (id, role) in repo::messages::filed_in(tx, message_id)? {
         let ruled_out = match (target_role.as_deref(), role.as_deref()) {
@@ -20176,7 +20183,8 @@ fn mailboxes_after_move(
             (Some(INBOX), _) => archived.contains(&id),
             _ => false,
         };
-        if id != target && Some(id) != source && !ruled_out {
+        let left = Some(id) == source || out_of_archive && archived.contains(&id);
+        if id != target && !left && !ruled_out {
             after.push(id);
         }
     }
@@ -20511,11 +20519,13 @@ fn filed_mail(
 
 /// What the list of a folder shows.
 struct FolderList {
+    /// The folder it is opened from.
+    opened: i64,
     /// The folders whose mail it has.
     folders: HashSet<i64>,
     /// Those whose mail it leaves out, although that is in the others as well.
     left_out: Vec<i64>,
-    /// What the folder it is opened from is for.
+    /// What that folder is for.
     role: Option<String>,
 }
 
@@ -20540,6 +20550,7 @@ impl FolderList {
             _ => Vec::new(),
         };
         Ok(Self {
+            opened,
             folders,
             left_out,
             role,
@@ -20548,6 +20559,10 @@ impl FolderList {
 
     fn is_inbox(&self) -> bool {
         self.role.as_deref() == Some(roles::INBOX)
+    }
+
+    fn is_archive(&self) -> bool {
+        self.role.as_deref() == Some(roles::ARCHIVE)
     }
 
     /// The messages it has of the conversation. Drafts has only drafts.
@@ -21226,6 +21241,14 @@ pub(crate) fn apply_thread_action_in(
                     applied.refused.push(*id);
                     continue;
                 }
+                // The Archive can list a JMAP message for several folders, and
+                // it leaves all of them.
+                let source = listed
+                    .as_ref()
+                    .filter(|list| mail_protocol == MailProtocol::Jmap && list.is_archive())
+                    .filter(|_| source.as_ref().is_some_and(in_list))
+                    .map(|list| list.opened)
+                    .or(source);
                 let aid = enqueue_move(
                     tx,
                     account_id,
