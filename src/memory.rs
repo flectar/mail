@@ -207,6 +207,8 @@ fn release_after_ui_work() {
             release();
         }
     });
+    #[cfg(linux_desktop)]
+    crate::launch_code::let_go();
     #[cfg(mobile)]
     crate::platform::purge_allocator(Purge::Fast);
     #[cfg(glibc)]
@@ -236,6 +238,9 @@ pub(crate) fn release_heap(level: MemoryPressure) {
     });
     #[cfg(not(mobile))]
     let _ = level;
+    // A start into the tray rests here first.
+    #[cfg(linux_desktop)]
+    crate::launch_code::let_go();
     #[cfg(glibc)]
     trim_heap();
     #[cfg(target_os = "macos")]

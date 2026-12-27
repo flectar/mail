@@ -99,13 +99,29 @@ class NameTests(unittest.TestCase):
         used = [link_in_order.stable_name(name) for name in (init(12), init(114), "_RNvC3app5other3")]
         self.assertEqual(link_in_order.in_order(names, used), ([init(12), init(113)], 1))
 
+    def test_what_a_later_function_shares_is_not_let_go(self):
+        start, only, end = link_in_order.START, link_in_order.ONLY_END, link_in_order.END
+        front = [start, "a", "b", "c", only, "d", end, "e"]
+        addresses = {name: {number} for number, name in enumerate(front)}
+        self.assertEqual(link_in_order.without_shared(front, addresses), front)
+        # LLD made one function of "a" and "e", and "c" is there twice.
+        addresses["a"] = addresses["e"]
+        addresses["c"] = {90, *addresses["d"]}
+        kept = [start, "b", only, "a", "c", "d", end, "e"]
+        self.assertEqual(link_in_order.without_shared(front, addresses), kept)
+        old = [name for name in front if name != only]
+        self.assertEqual(link_in_order.without_shared(old, addresses), old)
+
     def test_the_app_has_the_functions_around_those_of_a_launch(self):
         source = (SCRIPT.parent.parent / "src/launch_code.rs").read_text()
         used = link_in_order.USED_FUNCTIONS.read_text().split()
         self.assertEqual(used[0], link_in_order.START)
         self.assertIn(link_in_order.END, used)
-        for mark in (link_in_order.START, link_in_order.END):
+        for mark in (link_in_order.START, link_in_order.ONLY_END, link_in_order.END):
             self.assertIn(f"fn {mark}()", source)
+        # A list from before this mark lacks it, and the app keeps everything.
+        if link_in_order.ONLY_END in used:
+            self.assertLess(used.index(link_in_order.ONLY_END), used.index(link_in_order.END))
 
     def test_the_list_holds_the_functions_of_the_app_that_ran(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,8 +130,9 @@ class NameTests(unittest.TestCase):
             launch.write_text(RECORDING)
             mail.write_text(RECORDING.replace("3app3run", "3app4read"))
             listed = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
-            around = link_in_order.START, link_in_order.END
-            self.assertEqual(listed, [around[0], "_RNvC3app3run", "main", around[1], "_RNvC3app4read"])
+            # Mail uses `main` as well, so it stays in memory.
+            marks = link_in_order.START, link_in_order.ONLY_END, link_in_order.END
+            self.assertEqual(listed, [marks[0], "_RNvC3app3run", marks[1], "main", marks[2], "_RNvC3app4read"])
             # Valgrind makes the names readable unless it's told not to.
             readable = Path(directory, "readable")
             readable.write_text(RECORDING.replace("_RNvCs9ZJTODg2teD_3app3run", "app::run"))
