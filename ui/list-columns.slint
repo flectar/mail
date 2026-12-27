@@ -1,0 +1,141 @@
+import { PopupMenuEntry } from "components/menu-entry.slint";
+import { EmailRow, MailboxRole } from "models.slint";
+import { MailboxWords } from "mailbox-words.slint";
+
+// A column of a mail list that shows as a table.
+export struct ListColumn {
+    // Its name in src/list_columns.rs, such as "sender".
+    key: string,
+    // The subject's is what the others leave.
+    width: length,
+    // After the subject, so it grows toward its start.
+    trailing: bool,
+}
+
+// The least widths of the columns that keep one while the others give way.
+export struct ColumnRoom {
+    subject: length,
+    date: length,
+    size: length,
+}
+
+// The columns of the mail list in view (#1270). Each list keeps its own
+// (src/list_columns.rs).
+export global ListColumnsUi {
+    // From left to right, or none for a list without them.
+    in property <[ListColumn]> columns;
+    // Any list shows as a table.
+    in property <bool> tables;
+    // The list has nothing but the user's own mail, whose rows name the people
+    // it is to. The senders' column does so too, under a head that says it.
+    in property <bool> own-mail;
+    // The longest dates and sizes the list can show, one in each line.
+    in property <string> longest-dates;
+    in property <string> longest-sizes;
+    // How wide the list was before it was made wide enough for a table, or 0.
+    in property <length> width-before;
+
+    // Every column, as an entry of the menu page "columns".
+    out property <[PopupMenuEntry]> choices: [
+        { id: "starred", title: root.name("starred"), parent: "columns", checkable: true, checked: root.shows("starred") },
+        { id: "importance", title: root.name("importance"), parent: "columns", checkable: true, checked: root.shows("importance") },
+        { id: "attachments", title: root.name("attachments"), parent: "columns", checkable: true, checked: root.shows("attachments") },
+        { id: "sender", title: root.name("sender"), parent: "columns", checkable: true, checked: root.shows("sender") },
+        { id: "recipient", title: root.name("recipient"), parent: "columns", checkable: true, checked: root.shows("recipient"), hidden: root.own-mail },
+        { id: "subject", title: root.name("subject"), parent: "columns", checkable: true, checked: root.shows("subject"), disabled: true },
+        { id: "date", title: root.name("date"), parent: "columns", checkable: true, checked: root.shows("date") },
+        { id: "size", title: root.name("size"), parent: "columns", checkable: true, checked: root.shows("size") },
+        { id: "account", title: root.name("account"), parent: "columns", checkable: true, checked: root.shows("account") },
+        { id: "folder", title: root.name("folder"), parent: "columns", checkable: true, checked: root.shows("folder") },
+        { id: "labels", title: root.name("labels"), parent: "columns", checkable: true, checked: root.shows("labels") },
+    ];
+
+    callback show-table(/* or without columns */ bool);
+    // Makes the list this wide for its table. It is as wide as it was again
+    // once no list is a table.
+    callback make-room(length);
+    // Gives every list the columns of this one.
+    callback show-everywhere();
+    // Shows a column, or hides it.
+    callback toggle(/* key */ string);
+    callback move(/* key */ string, /* places to the right */ int);
+    // Every step of a resize, and its end, which saves the width.
+    callback resize(/* key */ string, /* width */ length);
+    callback resized();
+
+    // Slint functions can't loop, so these look at each of the eleven columns
+    // there can be.
+    public pure function shows(key: string) -> bool {
+        return root.columns[0].key == key || root.columns[1].key == key || root.columns[2].key == key
+            || root.columns[3].key == key || root.columns[4].key == key || root.columns[5].key == key
+            || root.columns[6].key == key || root.columns[7].key == key || root.columns[8].key == key
+            || root.columns[9].key == key || root.columns[10].key == key;
+    }
+
+    // What a row says to a screen reader: that it is unread, then each value
+    // after the name of its column.
+    public pure function spoken(mail: EmailRow, account: string) -> string {
+        let a = root.told(root.columns[0].key, mail, account);
+        let b = root.joined(a, root.told(root.columns[1].key, mail, account));
+        let c = root.joined(b, root.told(root.columns[2].key, mail, account));
+        let d = root.joined(c, root.told(root.columns[3].key, mail, account));
+        let e = root.joined(d, root.told(root.columns[4].key, mail, account));
+        let f = root.joined(e, root.told(root.columns[5].key, mail, account));
+        let g = root.joined(f, root.told(root.columns[6].key, mail, account));
+        let h = root.joined(g, root.told(root.columns[7].key, mail, account));
+        let i = root.joined(h, root.told(root.columns[8].key, mail, account));
+        let j = root.joined(i, root.told(root.columns[9].key, mail, account));
+        let k = root.joined(j, root.told(root.columns[10].key, mail, account));
+        return root.joined(mail.unread ? @tr("state of one message" => "Unread") : "", k);
+    }
+
+    pure function joined(said: string, next: string) -> string {
+        return said == "" ? next : next == "" ? said : said + ", " + next;
+    }
+
+    pure function told(key: string, mail: EmailRow, account: string) -> string {
+        if key == "starred" { return mail.starred ? @tr("Starred") : ""; }
+        if key == "importance" { return mail.high_importance ? @tr("High importance") : ""; }
+        if key == "attachments" { return mail.has_attachments ? @tr("Has attachments") : ""; }
+        if key == "labels" {
+            let labels = MailboxWords.label-note(mail.label_categories, mail.label_summary);
+            return labels == "" ? "" : root.name(key) + labels;
+        }
+        if key == "sender" && mail.to_others {
+            return @tr("a column and what it says" => "{}: {}", root.name("recipient"), mail.sender);
+        }
+        let text = root.text(key, mail, account);
+        return text == "" ? "" : @tr("a column and what it says" => "{}: {}", root.name(key), text);
+    }
+
+    // What a column of words says of a message.
+    public pure function text(key: string, mail: EmailRow, account: string) -> string {
+        if key == "sender" {
+            return mail.to_others && !root.own-mail ? @tr("forwarded message header" => "To: {}", mail.sender) : mail.sender;
+        }
+        if key == "recipient" { return mail.recipient; }
+        if key == "subject" { return mail.subject == "" ? @tr("(No subject)") : mail.subject; }
+        if key == "date" { return mail.time; }
+        if key == "size" { return mail.size; }
+        if key == "account" { return account; }
+        if key == "folder" {
+            return mail.mailbox_role == MailboxRole.none ? mail.mailbox : MailboxWords.name(mail.mailbox_role);
+        }
+        return "";
+    }
+
+    public pure function name(key: string) -> string {
+        if key == "starred" { return @tr("mail column" => "Star"); }
+        if key == "importance" { return @tr("mail column" => "Importance"); }
+        if key == "attachments" { return @tr("mail column" => "Attachments"); }
+        if key == "sender" && !root.own-mail { return @tr("mail column" => "Sender"); }
+        if key == "recipient" || key == "sender" { return @tr("mail column" => "Recipient"); }
+        if key == "subject" { return @tr("mail column" => "Subject"); }
+        if key == "date" { return @tr("mail column" => "Date"); }
+        if key == "size" { return @tr("mail column" => "Size"); }
+        if key == "account" { return @tr("mail column" => "Account"); }
+        if key == "folder" { return @tr("mail column" => "Folder"); }
+        if key == "labels" { return @tr("mail column" => "Labels"); }
+        return "";
+    }
+}

@@ -478,6 +478,7 @@ export component MailView inherits FocusScope {
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
                 width: root.single-pane ? root.content-width : root.effective-list-pane-width;
+                widest: root.single-pane ? root.content-width : root.list-pane-maximum-width;
                 height: parent.height;
                 opacity: !root.single-pane || root.compact-page == "list" ? 1 : 0;
                 animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
