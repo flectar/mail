@@ -15337,7 +15337,8 @@ impl Core {
     }
 
     /// The calendars of an account, or of all. One that has no color yet gets
-    /// one here, once its server has said which colors the others have.
+    /// one here that no other shows in, as far as this device knows before
+    /// the servers are asked.
     pub async fn list_calendars(&self, account_id: Option<i64>) -> Result<Vec<Calendar>> {
         let calendars = self
             .calendar_db

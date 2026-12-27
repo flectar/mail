@@ -1017,7 +1017,17 @@ pub fn color_the_rest(conn: &Connection) -> Result<()> {
     let mut without = Vec::new();
     for calendar in list_calendars(conn, None)? {
         match calendar.color {
-            Some(color) => taken.push(color),
+            // As it will show: one stored by an earlier version may be the
+            // shade Google's API says, or end in its opacity.
+            Some(stored) => {
+                let color = super::jmap_calendars::color(&stored).unwrap_or(stored);
+                taken.push(match calendar.kind {
+                    CalendarConnectionKind::Google => {
+                        crate::calendar_colors::google_drawn(&color).to_owned()
+                    }
+                    _ => color,
+                });
+            }
             None => without.push(calendar.id),
         }
     }
@@ -1403,6 +1413,37 @@ pub(crate) mod tests {
             [a, b, colored, d].map(color),
             [PALETTE[1], PALETTE[2], PALETTE[3], PALETTE[4]]
         );
+    }
+
+    /// At the first start after an update no server was asked yet.
+    #[test]
+    fn calendars_without_a_color_avoid_those_that_others_will_show() {
+        use crate::calendar_colors::PALETTE;
+        let c = testutil::calendar_conn();
+        let google = add_connection(&c, 1, CalendarConnectionKind::Google);
+        let dav = add_connection(&c, 2, CalendarConnectionKind::Generic);
+        let add =
+            |connection, url: &str| upsert_calendar(&c, connection, url, None, None, false).unwrap();
+        let store = |id: i64, color: &str| {
+            c.execute(
+                "UPDATE calendars SET color = ?2 WHERE id = ?1",
+                params![id, color],
+            )
+            .unwrap();
+        };
+        let without = add(&dav, "without");
+        let color = || get_calendar(&c, without).unwrap().unwrap().color.unwrap();
+        // What Google's API says for the first of the palette.
+        let there = add(&google, "google");
+        store(there, "#9fc6e7");
+        color_the_rest(&c).unwrap();
+        assert_eq!(color(), PALETTE[1]);
+        store(there, "#123456");
+        store(add(&dav, "opaque"), "#4285F4FF");
+        c.execute("UPDATE calendars SET color = NULL WHERE id = ?1", [without])
+            .unwrap();
+        color_the_rest(&c).unwrap();
+        assert_eq!(color(), PALETTE[1]);
     }
 
     #[test]
