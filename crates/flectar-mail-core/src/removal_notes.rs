@@ -21,7 +21,8 @@ use crate::models::{CalendarConnectionKind, MailProtocol, now_ms};
 pub(crate) const IN_KEYRING: &str = "accounts.removed:";
 
 /// The number of the app's own secrets, which no account has. Only the
-/// passwords of services for large files are noted under it.
+/// passwords of services for large files and the addresses of calendar
+/// subscriptions are noted under it.
 pub(crate) const APP: i64 = 0;
 
 /// What the keyring holds of an account being removed.
@@ -36,6 +37,10 @@ struct InKeyring {
     /// account, so only [`APP`] has some.
     #[serde(default)]
     link_services: BTreeSet<i64>,
+    /// The calendar subscriptions, by their `address_key`. They belong to no
+    /// account either.
+    #[serde(default)]
+    calendar_subscriptions: BTreeSet<i64>,
 }
 
 impl InKeyring {
@@ -43,6 +48,7 @@ impl InKeyring {
         sign_ins: false,
         calendar_connections: BTreeSet::new(),
         link_services: BTreeSet::new(),
+        calendar_subscriptions: BTreeSet::new(),
     };
 
     /// What to look for where nothing says what the keyring holds.
@@ -50,6 +56,7 @@ impl InKeyring {
         sign_ins: true,
         calendar_connections: BTreeSet::new(),
         link_services: BTreeSet::new(),
+        calendar_subscriptions: BTreeSet::new(),
     };
 
     fn key(account_id: i64) -> String {
@@ -76,6 +83,8 @@ impl InKeyring {
             .retain(|id| !deleted.calendar_connections.contains(id));
         self.link_services
             .retain(|id| !deleted.link_services.contains(id));
+        self.calendar_subscriptions
+            .retain(|id| !deleted.calendar_subscriptions.contains(id));
         self
     }
 
@@ -147,10 +156,25 @@ pub(crate) fn note_link_services(conn: &Connection, id: Option<i64>) -> Result<b
     Ok(true)
 }
 
+/// Note the addresses of these calendar subscriptions before they go from
+/// the calendar store.
+pub(crate) fn note_calendar_subscriptions(
+    conn: &Connection,
+    subscriptions: BTreeSet<i64>,
+) -> Result<()> {
+    if subscriptions.is_empty() {
+        return Ok(());
+    }
+    let mut held = InKeyring::noted(conn, APP)?.unwrap_or(InKeyring::NOTHING);
+    held.calendar_subscriptions.extend(subscriptions);
+    held.note(conn, APP)
+}
+
 /// What to delete from the keyring under the number. A service for large
 /// files that is there has the number of one that is gone, and keeps its
-/// password: that is taken out of the note.
-fn to_delete(conn: &Connection, account_id: i64) -> Result<InKeyring> {
+/// password: that is taken out of the note. So do the calendar subscriptions
+/// that are there, `subscribed`.
+fn to_delete(conn: &Connection, account_id: i64, subscribed: &BTreeSet<i64>) -> Result<InKeyring> {
     let noted = InKeyring::noted(conn, account_id)?;
     if account_id != APP {
         return Ok(noted.unwrap_or(InKeyring::UNKNOWN));
@@ -162,6 +186,8 @@ fn to_delete(conn: &Connection, account_id: i64) -> Result<InKeyring> {
         .query_map([LinkServiceKind::Nextcloud.as_str()], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     held.link_services.retain(|id| !there.contains(id));
+    held.calendar_subscriptions
+        .retain(|id| !subscribed.contains(id));
     held.note(conn, account_id)?;
     Ok(held)
 }
@@ -260,6 +286,14 @@ pub(crate) fn empty_settings(conn: &Connection) -> Result<()> {
         [repo::accounts::NUMBERS_TAKEN, IN_KEYRING],
     )?;
     Ok(())
+}
+
+/// The calendar subscriptions of this device, by their `address_key`.
+pub(crate) fn calendar_subscriptions(conn: &Connection) -> Result<BTreeSet<i64>> {
+    Ok(conn
+        .prepare("SELECT address_key FROM calendar_subscriptions")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The calendar connections of the account that have a password of their own.
@@ -372,18 +406,27 @@ impl Core {
     /// Delete what the keyring holds of a removed account, and note that it
     /// holds nothing any more, so that it isn't asked again.
     async fn forget_in_keyring(&self, account_id: i64) -> Result<()> {
+        let subscribed = if account_id == APP {
+            self.calendar_db
+                .read(|conn| calendar_subscriptions(conn))
+                .await?
+        } else {
+            BTreeSet::new()
+        };
         let held = self
             .db
-            .write(move |conn| to_delete(conn, account_id))
+            .write(move |conn| to_delete(conn, account_id, &subscribed))
             .await?;
         if held == InKeyring::NOTHING {
             return Ok(());
         }
         let calendars = held.calendar_connections.iter().copied();
         let services = held.link_services.iter().copied();
+        let subscriptions = held.calendar_subscriptions.iter().copied();
         let slots: Vec<Slot> = calendars
             .map(Slot::CaldavPassword)
             .chain(services.map(Slot::LinkServicePassword))
+            .chain(subscriptions.map(Slot::CalendarSubscription))
             .collect();
         for slot in slots {
             credentials::delete_async(self.credentials.clone(), account_id, slot).await?;

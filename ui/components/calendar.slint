@@ -5,6 +5,7 @@ import { Button } from "button.slint";
 import { Tabs } from "tabs.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { CalendarFiles } from "../calendar-files.slint";
+import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
@@ -339,15 +340,24 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             for calendar[index] in root.sources: Rectangle {
                 x: LayoutMetrics.sidebar-inset;
                 width: max(0px, source-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
-                // An account's first calendar carries the account's heading.
-                private property <length> heading-height: calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
+                // An account's first calendar carries the account's heading,
+                // and the first subscription one for all of them.
+                private property <length> heading-height: calendar.provider == "subscription" ? SidebarStyle.group-gap + SidebarStyle.group-label-height
+                    : calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
                 private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
                 // The last row keeps clear of the system's bar at the screen's end.
                 height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap
                     + (index < root.sources.length - 1 ? 0px : WindowChrome.end-inset);
 
-                if calendar.group-start: SidebarAccountHeading {
+                if calendar.group-start && calendar.provider == "subscription": SidebarGroupLabel {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    label: SidebarMetrics.group-labels-in-capitals ? @tr("SUBSCRIPTIONS") : @tr("Subscriptions");
+                    label-color: root.muted-color;
+                }
+                if calendar.group-start && calendar.provider != "subscription": SidebarAccountHeading {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -665,7 +675,8 @@ export component FunctionalCalendarView inherits Rectangle {
     function show-source(source: CalendarSourceRow) {
         root.detail-kind = "calendar";
         root.detail-title = source.name != "" ? source.name : @tr("Calendar");
-        root.detail-subtitle = source.account-name != "" ? source.account-name : source.email;
+        root.detail-subtitle = source.provider == "subscription" ? CalendarSubscriptions.published
+            : source.account-name != "" ? source.account-name : source.email;
         root.detail-provider = source.provider;
         root.detail-date-time = "";
         root.detail-calendar = "";
@@ -704,14 +715,15 @@ export component FunctionalCalendarView inherits Rectangle {
     function show-event(event: CalendarEventRow) {
         root.detail-kind = "event";
         root.detail-title = event.title;
-        root.detail-subtitle = event.source == "local" ? @tr("Created in Flectar Mail") : @tr("Synced provider event");
+        root.detail-subtitle = event.provider == "subscription" ? CalendarSubscriptions.published
+            : event.source == "local" ? @tr("Created in Flectar Mail") : @tr("Synced provider event");
         root.detail-provider = event.provider;
         root.detail-date-time = event.date-label + " · " + event.detail;
         root.detail-calendar = event.calendar != "" ? event.calendar : @tr("Default calendar");
         root.detail-account = event.account;
         root.detail-location = event.location;
         root.detail-organizer = event.organizer;
-        root.detail-access = "";
+        root.detail-access = event.provider == "subscription" ? @tr("Read only") : "";
         root.detail-sync = "";
         root.detail-status = root.status-label(event.status);
         root.detail-rsvp = root.answer-label(event.rsvp-status);
@@ -1516,11 +1528,14 @@ export component FunctionalCalendarView inherits Rectangle {
     more-menu := PopupMenu {
         label: @tr("More calendar actions");
         entries: [
+            { id: "subscribe", title: @tr("Subscribe to a calendar…") },
             { id: "import", title: @tr("Import events…") },
             { id: "export", title: @tr("Export a calendar…") },
         ];
         activated(id, index) => {
-            if id == "import" {
+            if id == "subscribe" {
+                CalendarSubscriptions.ask();
+            } else if id == "import" {
                 CalendarFiles.start-import();
             } else {
                 CalendarFiles.start-export();
