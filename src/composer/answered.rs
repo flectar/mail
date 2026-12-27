@@ -256,10 +256,7 @@ impl Composers {
         if let Err(error) = refresh_from_source(&app, &self.state, &self.runtime, true, gone) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
-        #[cfg(desktop)]
-        if let ReaderKey::Window(id) = place.reader {
-            crate::reader_window::conversation_archived(id);
-        }
+        reader_host::conversation_left(place.reader);
         Some(Archived {
             action_ids,
             batch: UndoableBatch {

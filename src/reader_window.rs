@@ -482,12 +482,6 @@ pub(crate) fn waits_to_mark_read(id: u64) -> bool {
     find(id).is_some_and(|reader| reader.read_wait.running())
 }
 
-/// The conversation the window shows was archived with an answer to it, which
-/// closes the window as Archive does.
-pub(crate) fn conversation_archived(id: u64) {
-    close(id);
-}
-
 /// Close window `id` and let its conversation go.
 fn close(id: u64) {
     let Some(windows) = registry() else {
