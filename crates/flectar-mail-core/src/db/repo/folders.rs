@@ -252,6 +252,13 @@ pub fn rename_tree(
             .into_iter()
             .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
             .collect();
+    })?;
+    // So does a favorite.
+    super::favorite_folders::rename(conn, account_id, |path| {
+        Some(
+            renamed_path(path, old_prefix, new_prefix, delimiter)
+                .unwrap_or_else(|| path.to_owned()),
+        )
     })
 }
 
@@ -632,7 +639,18 @@ pub fn delete_tree(
     })?;
     update_folder_choices(conn, account_id, |paths| {
         paths.retain(|path| !in_tree(path, prefix, delimiter));
+    })?;
+    super::favorite_folders::rename(conn, account_id, |path| {
+        (!in_tree(path, prefix, delimiter)).then(|| path.to_owned())
     })
+}
+
+/// The id of the account's folder at `path`.
+pub(super) fn id_at(conn: &Connection, account_id: i64, path: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM folders WHERE account_id = ?1 AND path = ?2")?
+        .query_row(params![account_id, path], |row| row.get(0))
+        .optional()?)
 }
 
 pub fn path_exists(conn: &Connection, account_id: i64, path: &str) -> Result<bool> {
@@ -949,6 +967,12 @@ pub fn upsert_jmap(
             )?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
+        // Renamed on the server, so a favorite takes the new name.
+        let favorites = if name == folder.path {
+            Vec::new()
+        } else {
+            super::favorite_folders::of_account(conn, account_id)?
+        };
         conn.execute(
             "UPDATE folders
              SET path=?2, role=?3, selectable=1,
@@ -956,6 +980,7 @@ pub fn upsert_jmap(
              WHERE id=?1",
             params![folder.id, name, role],
         )?;
+        super::favorite_folders::follow(conn, account_id, &favorites)?;
         return Ok(folder.id);
     }
     let name = unique_jmap_name(conn, account_id, name, jmap_id, None)?;

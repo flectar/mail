@@ -3432,6 +3432,52 @@ impl Core {
         Ok(())
     }
 
+    /// The folders and Gmail labels kept at the top of the sidebar, in the
+    /// order they show (#1486). One this device doesn't have just now isn't
+    /// among them.
+    pub async fn favorites(&self) -> Result<Vec<Favorite>> {
+        self.db
+            .read(|conn| repo::favorite_folders::list(conn))
+            .await
+    }
+
+    /// Keep a folder or Gmail label at the top of the sidebar, below the
+    /// others there, or take it off again. It stays in its account.
+    pub async fn set_favorite(&self, favorite: Favorite, kept: bool) -> Result<()> {
+        self.change_favorites(move |conn| {
+            if kept {
+                repo::favorite_folders::add(conn, favorite)
+            } else {
+                repo::favorite_folders::remove(conn, favorite)
+            }
+        })
+        .await
+    }
+
+    /// Put a folder or Gmail label above the favorite `before`, or below them
+    /// all, and add it if it isn't a favorite yet.
+    pub async fn place_favorite(&self, moved: Favorite, before: Option<Favorite>) -> Result<()> {
+        self.change_favorites(move |conn| repo::favorite_folders::place(conn, moved, before))
+            .await
+    }
+
+    async fn change_favorites(
+        &self,
+        change: impl FnOnce(&rusqlite::Connection) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                change(&tx)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        self.device_sync_now();
+        Ok(())
+    }
+
     /// Choose whether this device syncs a folder of an IMAP, JMAP or Exchange
     /// account in the background (#253). One left out is checked when it's opened, and
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
@@ -21704,6 +21750,10 @@ mod mail_rights_tests;
 #[cfg(test)]
 #[path = "saved_search_tests.rs"]
 mod saved_search_tests;
+
+#[cfg(test)]
+#[path = "favorite_folder_tests.rs"]
+mod favorite_folder_tests;
 
 #[cfg(test)]
 mod sync_accounts_tests {
