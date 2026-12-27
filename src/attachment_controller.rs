@@ -256,17 +256,50 @@ const SAVING_LINE_AFTER: std::time::Duration = std::time::Duration::from_secs(1)
 
 /// The downloads of a reader. They run apart from its preview, and go on when
 /// another message opens.
-#[derive(Default)]
 struct Downloads {
+    runtime: tokio::runtime::Handle,
+    documents: Arc<dyn crate::documents::DocumentProvider>,
+    /// Makes a file the one that the preview's dialog is about.
+    hold: HoldFile,
     /// The files on their way or in the system's dialog, by their profile's
     /// core, so that a double click asks for one place.
     running: RefCell<HashSet<(usize, i64)>>,
     /// How many of the system's dialogs are open.
     asking: Cell<usize>,
+    /// The line that told of a failure in the preview, after the one it
+    /// replaced. It goes once the next download starts.
+    failure: RefCell<Option<(slint::SharedString, slint::SharedString)>>,
+    /// The dialog that shows only such a line, and no preview.
+    failure_alone: Cell<Option<i32>>,
 }
+
+impl Downloads {
+    /// Put back the preview's own line if it still tells of a failure.
+    fn forget_failure(&self, ui: &MailAttachments<'_>) {
+        if let Some((before, line)) = self.failure.take()
+            && ui.get_status() == line
+        {
+            ui.set_status(before);
+        }
+    }
+
+    /// Tell of a failure in the line of the preview's dialog.
+    fn tell(&self, ui: &MailAttachments<'_>, line: slint::SharedString) {
+        *self.failure.borrow_mut() = Some((ui.get_status(), line.clone()));
+        ui.set_status(line);
+    }
+}
+
+type HoldFile = Box<
+    dyn Fn(&ReaderRef, &Arc<flectar_mail_core::Core>, &flectar_mail_core::models::AttachmentMeta),
+>;
 
 /// A file that the user saves.
 struct Download {
+    core: Arc<flectar_mail_core::Core>,
+    file: flectar_mail_core::models::AttachmentMeta,
+    /// As the reader lists it.
+    name: String,
     host: ReaderHost,
     app: slint::Weak<AppWindow>,
     /// The preview that was open: how the file goes is told in it, as it covers
@@ -325,10 +358,32 @@ impl Download {
         }
     }
 
-    /// Tell of a failure in the open preview. Returns it if there is none.
+    /// Tell of a failure in the open preview, or in the message's own window,
+    /// which has no notice. Returns it if it's for the main window's notice.
     fn failed(&self, message: UiMessage) -> Option<UiMessage> {
-        let told = self.with_preview(|ui| ui.set_status(self.words(&message)));
-        (!told).then_some(message)
+        let told = self.with_preview(|ui| self.downloads.tell(ui, self.words(&message)));
+        (!told && !self.tell_in_own_window(&message)).then_some(message)
+    }
+
+    /// Open the preview's dialog in the message's own window with the file's
+    /// name and the reason, unless another file previews there.
+    fn tell_in_own_window(&self, message: &UiMessage) -> bool {
+        let Some(reader) = self.host.upgrade() else {
+            return false;
+        };
+        let ui = reader.global::<MailAttachments>();
+        let previews =
+            ui.get_open() && self.downloads.failure_alone.get() != Some(ui.get_revision());
+        if reader.key() == ReaderKey::Main || previews {
+            return false;
+        }
+        (self.downloads.hold)(&reader, &self.core, &self.file);
+        name_file(&ui, &self.name);
+        ui.set_status("".into());
+        self.downloads.tell(&ui, self.words(message));
+        ui.set_open(true);
+        self.downloads.failure_alone.set(Some(ui.get_revision()));
+        true
     }
 }
 
@@ -347,8 +402,6 @@ fn download(
     core: Arc<flectar_mail_core::Core>,
     file: flectar_mail_core::models::AttachmentMeta,
     name: String,
-    runtime: &tokio::runtime::Handle,
-    documents: Arc<dyn crate::documents::DocumentProvider>,
     downloads: &Rc<Downloads>,
 ) {
     let key = (Arc::as_ptr(&core) as usize, file.id);
@@ -356,16 +409,20 @@ fn download(
         return;
     }
     let ui = reader.global::<MailAttachments>();
+    downloads.forget_failure(&ui);
+    let opens = file.holds_files;
+    let id = file.id;
+    let source = Arc::clone(&core);
     let download = Rc::new(Download {
+        core,
+        file,
+        name,
         host: reader.host(),
         app: reader.app().as_weak(),
         preview: ui.get_open().then(|| ui.get_revision()),
         downloads: Rc::clone(downloads),
         key,
     });
-    let opens = file.holds_files;
-    let id = file.id;
-    let source = Arc::clone(&core);
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
     // None once the user chose Cancel, or if other files take its place.
     let request: DocumentFuture<Option<std::path::PathBuf>> = Box::pin(async move {
@@ -395,8 +452,7 @@ fn download(
         Some(crate::undo::saving(stop))
     };
     let unsay_saving = download.say_if_slow();
-    let handle = runtime.clone();
-    run_request(runtime, request, move |path| {
+    run_request(&downloads.runtime, request, move |path| {
         unsay_saving();
         let (path, failed) = match path {
             Ok(path) => (path, None),
@@ -425,16 +481,19 @@ fn download(
         let Some(path) = path else {
             return;
         };
+        let documents = Arc::clone(&download.downloads.documents);
+        let core = Arc::clone(&download.core);
+        let name = crate::documents::safe_name(&download.name, download.file.mime_type.as_deref());
         let request: DocumentFuture<bool> = Box::pin(async move {
             #[cfg(mobile)]
             let _turn = SAVE_DIALOG.lock().await;
             let dialog = crate::documents::download_dialog_for(&core).await;
-            let name = crate::documents::safe_name(&name, file.mime_type.as_deref());
             documents.export_with(path, name, dialog).await
         });
         let asking = &download.downloads.asking;
         asking.set(asking.get() + 1);
-        run_request(&handle, request, move |saved| {
+        let runtime = download.downloads.runtime.clone();
+        run_request(&runtime, request, move |saved| {
             let asking = &download.downloads.asking;
             asking.set(asking.get() - 1);
             if let Err(error) = saved
@@ -445,6 +504,16 @@ fn download(
             }
         });
     });
+}
+
+/// Name the file that the preview's dialog is about, and empty the dialog.
+fn name_file(ui: &MailAttachments<'_>, name: &str) {
+    ui.set_name(name.into());
+    ui.set_pages(0);
+    ui.set_image(Default::default());
+    ui.set_text("".into());
+    ui.set_is_image(false);
+    ui.set_revision(ui.get_revision().wrapping_add(1));
 }
 
 fn not_saved(error: &str) -> UiMessage {
@@ -671,7 +740,39 @@ pub(crate) fn register(
     });
     let state = inbox.clone();
     let handle = runtime.clone();
-    let downloads = Rc::new(Downloads::default());
+    // The file the dialog is about, and what ends the dialog with its message.
+    let hold = {
+        let (session, context) = (session.clone(), context.clone());
+        Rc::new(
+            move |core: &Arc<flectar_mail_core::Core>,
+                  message: i32,
+                  selected: &flectar_mail_core::models::AttachmentMeta| {
+                session.borrow_mut().selected = Some(selected.clone());
+                *context.borrow_mut() = Some((core.clone(), message));
+                if !watch.running() {
+                    let check = check.clone();
+                    watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
+                }
+            },
+        )
+    };
+    let hold_file = hold.clone();
+    let downloads = Rc::new(Downloads {
+        runtime: runtime.clone(),
+        documents,
+        hold: Box::new(
+            move |reader: &ReaderRef,
+                  core: &Arc<flectar_mail_core::Core>,
+                  file: &flectar_mail_core::models::AttachmentMeta| {
+                let message = reader.global::<EmailReader>().get_message_id();
+                hold_file(core, message, file);
+            },
+        ),
+        running: RefCell::default(),
+        asking: Cell::new(0),
+        failure: RefCell::default(),
+        failure_alone: Cell::default(),
+    });
     let pending_thumbnails = thumbnail_pending.clone();
     reader
         .global::<MailAttachments>()
@@ -772,10 +873,10 @@ pub(crate) fn register(
             let name = file_name(&selected).into_owned();
             if action == "download" || action == "download-current" {
                 core.ask_for_credentials_again();
-                let documents = documents.clone();
-                download(
-                    &reader, core, selected, name, &handle, documents, &downloads,
-                );
+                if downloads.failure_alone.take() == Some(ui.get_revision()) {
+                    close(&ui, &generation, &session);
+                }
+                download(&reader, core, selected, name, &downloads);
                 return;
             }
             if ui.get_busy() {
@@ -790,20 +891,10 @@ pub(crate) fn register(
             }
             let revision = generation.fetch_add(1, Ordering::SeqCst) + 1;
             let data = session.borrow().document.clone();
-            session.borrow_mut().selected = Some(selected.clone());
-            *context.borrow_mut() = Some((core.clone(), message));
-            if !watch.running() {
-                let check = check.clone();
-                watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
-            }
+            hold(&core, message, &selected);
             if action != "page" {
                 core.ask_for_credentials_again();
-                ui.set_name(name.as_str().into());
-                ui.set_pages(0);
-                ui.set_image(Default::default());
-                ui.set_text("".into());
-                ui.set_is_image(false);
-                ui.set_revision(ui.get_revision().wrapping_add(1));
+                name_file(&ui, &name);
                 session.borrow_mut().document = None;
             }
             ui.set_open(true);
