@@ -94,6 +94,13 @@ impl Answer {
                     "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
                     [message],
                 )?;
+                if kind == "gmail" {
+                    conn.execute("UPDATE threads SET gm_thrid = 100 WHERE id = ?1", [thread])?;
+                    conn.execute(
+                        "UPDATE messages SET gm_msgid = 100 WHERE id = ?1",
+                        [message],
+                    )?;
+                }
                 let draft = add_message(conn, thread, "me@test.dev", 4);
                 conn.execute(
                     "UPDATE messages SET is_draft = 1, uid = NULL,
@@ -814,6 +821,54 @@ async fn a_conversation_that_waits_stays_when_the_message_is_taken_back() {
         assert!(answer.core.cancel_send(send).await.unwrap());
         assert!(answer.waits().await, "{waits:?}");
     }
+}
+
+/// Gmail archives a conversation as a whole when its older mail isn't here, and
+/// so would take along what comes in while the message waits.
+#[tokio::test]
+async fn a_gmail_conversation_partly_here_goes_once_the_message_is_out() {
+    for new_mail in [false, true] {
+        let answer = Answer::begin_at("gmail").await;
+        answer
+            .write(|conn| Ok(conn.execute("UPDATE messages SET gm_msgid = gm_msgid + 1", [])?))
+            .await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        answer.core.settle_answered_archives().await;
+        assert_eq!(answer.folder().await, INBOX, "{new_mail}");
+        if new_mail {
+            let thread = answer.thread;
+            answer
+                .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", INBOX)))
+                .await;
+        }
+
+        answer.state(send, "done").await;
+        answer.core.wait_for_send(send).await.unwrap();
+        let there = if new_mail { INBOX } else { ARCHIVE };
+        assert_eq!(answer.folder().await, there, "{new_mail}");
+    }
+}
+
+/// One message of it is archived by its own id.
+#[tokio::test]
+async fn a_single_message_of_a_gmail_conversation_partly_here_goes_at_once() {
+    let answer = Answer::begin_at("gmail").await;
+    answer
+        .write(|conn| Ok(conn.execute("UPDATE messages SET gm_msgid = gm_msgid + 1", [])?))
+        .await;
+    let wish = answer
+        .core
+        .archive_answered(
+            answer.thread,
+            Some(answer.message),
+            true,
+            ArchiveFrom::Inbox,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    answer.send(wish).await;
+    assert_eq!(answer.folder().await, ARCHIVE);
 }
 
 #[tokio::test]
