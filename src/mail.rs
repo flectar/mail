@@ -3825,6 +3825,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_compose_markdown(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_markdown = enabled)
+            .await
+    }
+
     pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.reply_under_message = enabled)
             .await

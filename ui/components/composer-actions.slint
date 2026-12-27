@@ -13,6 +13,7 @@ import { SettingsSelect } from "settings-components.slint";
 import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
+import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
 import { FormFocus } from "../form-focus.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
@@ -846,11 +847,11 @@ export component ComposerToolbar inherits FocusScope {
                 }
             }
 
-            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list") + " · " + NumberKeys.bullet; clicked => { root.apply-format("bullet"); } }
+            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list") + " · " + NumberKeys.number; clicked => { root.apply-format("number"); } }
+            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote") + " · " + NumberKeys.quote; clicked => { root.apply-format("quote"); } }
             if root.code-tool && root.in-row(root.code-end) : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") + " · " + KeyboardKeys.text(@keys(Control + K)) : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
 
             if root.formatted && root.insert-tool && root.in-row(root.insert-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
@@ -932,11 +933,11 @@ export component ComposerToolbar inherits FocusScope {
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
                         { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
-                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
-                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
-                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
+                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, shortcut: NumberKeys.bullet, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
+                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, shortcut: NumberKeys.number, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
+                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, shortcut: NumberKeys.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
                         { id: "code", title: @tr("Inline code"), checkable: true, checked: root.code-active, group: 2, hidden: !root.code-tool || root.in-row(root.code-end) },
-                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
+                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, shortcut: KeyboardKeys.text(@keys(Control + K)), group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
                         { id: "insert", title: @tr("Insert"), icon: Icons.plus, submenu: "insert", group: 3, hidden: !root.insert-tool || root.in-row(root.insert-end) },
                         { id: "templates", title: @tr("Email templates"), icon: Icons.book, group: 3, hidden: !root.templates-tool || root.in-row(root.templates-end) },
                         { id: "translate", title: @tr("Translate…"), icon: Icons.languages, group: 3, hidden: !root.translate-tool || root.in-row(root.translate-end) },

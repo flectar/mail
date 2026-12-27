@@ -1556,8 +1556,37 @@ highlight** takes a color off. New messages, replies and forwards start in the
 font and size set in Settings → General → Composing. **Remove formatting**
 returns the selection to that style and keeps its links and alignment. From
 the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
-left, center and right, and Ctrl+\\ removes formatting (Command instead of
-Ctrl on a Mac).
+left, center and right, and Ctrl+\\ removes formatting. Ctrl+Shift+7 makes a
+numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the same
+keys take them off again. Ctrl+K links the selected text (Command instead of
+Ctrl on a Mac). The description of an event has these four keys too.
+
+Typing `- ` or `* ` at the start of a line makes a bulleted list, and `1. ` or
+`1) ` a numbered one, also in front of text that is there already. Backspace
+right after that, or one undo, brings back what you typed for `-`, `*` and `1)`.
+Pasted text and plain-text messages stay as they are.
+
+**Format Markdown as you type** in Settings → General → Composing does the same
+for more marks. It starts off. These turn into formatting as soon as you type
+the last character:
+
+| You type | You get |
+| --- | --- |
+| `**bold**`, `*italic*`, `***both***`, `~~struck~~` | The text formatted, without the marks |
+| `` `code` `` | Inline code |
+| `__bold__`, `_italic_` | The same, at the next space or sign |
+| `[text](https://example.com)` | A link, for web and mail addresses |
+| `# `, `## `, `### ` at the start of a line | A heading in one of the three sizes |
+| `> ` at the start of a line | A quote |
+| `---` and Enter | A horizontal line |
+| ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
+
+A mark counts only where you typed it yourself, so pasted text stays as it is.
+Marks with spaces inside them, in names such as `snake_case`, in sums such as
+`2*3*4`, in addresses and in code stay too, and so do marks behind a backslash.
+Backspace right after a change, or one undo, brings back what you typed, and it
+isn't changed again. The description of an event takes the marks for bold, italic,
+struck text, links and quotes.
 
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and
