@@ -517,6 +517,11 @@ animated value depends on changed, it was animated even if it stayed the same.
 So a window that opened, or a reply in it, drew the same picture again for as
 long as its longest animation takes.
 
+`0058-cut-a-line-in-one-walk.patch` is ours. A line that is too long for its
+width was gone through four times, letter by letter, to find where to cut it and
+which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
+measured once and used for all of that. The positions are the same.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -535,8 +540,8 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory
-and time, and don't have to outlive the others. 0049 only saves time too, but
+0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052 and 0058 only save
+memory and time, and don't have to outlive the others. 0049 only saves time too, but
 the application calls its function at its start, and 0042 only saves memory, but
 `src/packed_tiles.rs` calls it. When a Slint release keeps flings with reduced
 motion, scrolls a `Flickable` for a drag near its edge, reports a reliable layer
