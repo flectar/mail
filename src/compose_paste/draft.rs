@@ -11,7 +11,7 @@ use super::{
     is_zero_length, parse_color, parts, push_start_tag, push_text,
 };
 use crate::compose_quote::ComposeQuote;
-use crate::email_document::{TakenPictures, css_remote, is_remote, take_pictures};
+use crate::email_document::{PICTURE, TakenPictures, css_remote, is_remote, take_pictures};
 use crate::rich_compose::{
     CharacterStyle, ComposeStyleRun, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, quoted_plain_text,
 };

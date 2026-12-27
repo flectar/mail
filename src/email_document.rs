@@ -1119,7 +1119,8 @@ pub(crate) fn quoted_body(html: &str) -> QuotedBody {
 /// The addresses of the pictures that HTML holds itself, out of the way while it's read.
 pub(crate) struct TakenPictures(Vec<String>);
 
-const PICTURE: &str = "cid:flectar-picture-";
+/// What the short address starts with that stands for a taken picture.
+pub(crate) const PICTURE: &str = "cid:flectar-picture-";
 
 pub(crate) fn take_pictures(html: &str) -> (String, TakenPictures) {
     let mut without = String::with_capacity(html.len().min(MAX_INLINED_HTML_BYTES));
