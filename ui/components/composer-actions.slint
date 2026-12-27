@@ -5,7 +5,7 @@ import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics, UiDirection } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FindInText } from "composer-find.slint";
 import { InputShield } from "input-shield.slint";
@@ -14,6 +14,8 @@ import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { FormCard } from "form-card.slint";
+import { FileName } from "file-name.slint";
+import { LeftToRight } from "left-to-right.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
@@ -686,9 +688,9 @@ export component ComposerToolbar inherits Rectangle {
 
             if root.font-tools && root.in-row(root.bold-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
-            if root.formatted && root.in-row(root.bold-end) : ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold") + " · " + KeyboardKeys.text(@keys(Control + B)); clicked => { root.apply-format("bold"); } }
-            if root.formatted && root.in-row(root.italic-end) : ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic") + " · " + KeyboardKeys.text(@keys(Control + I)); clicked => { root.apply-format("italic"); } }
-            if root.formatted && root.in-row(root.underline-end) : ToolbarButton { icon: root.underline-active ? Icons.underline-filled : Icons.underline; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline") + " · " + KeyboardKeys.text(@keys(Control + U)); clicked => { root.apply-format("underline"); } }
+            if root.formatted && root.in-row(root.bold-end) : ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: UiDirection.join(@tr("Bold"), " · ", KeyboardKeys.text-in-line(@keys(Control + B))); clicked => { root.apply-format("bold"); } }
+            if root.formatted && root.in-row(root.italic-end) : ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: UiDirection.join(@tr("Italic"), " · ", KeyboardKeys.text-in-line(@keys(Control + I))); clicked => { root.apply-format("italic"); } }
+            if root.formatted && root.in-row(root.underline-end) : ToolbarButton { icon: root.underline-active ? Icons.underline-filled : Icons.underline; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: UiDirection.join(@tr("Underline"), " · ", KeyboardKeys.text-in-line(@keys(Control + U))); clicked => { root.apply-format("underline"); } }
             if root.formatted && root.in-row(root.strike-end) : ToolbarButton { icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
 
             if root.formatted && root.in-row(root.color-end) : ColorPicker {
@@ -725,7 +727,7 @@ export component ComposerToolbar inherits Rectangle {
                 chosen(value) => { root.apply-format("highlight:" + value); }
             }
 
-            if root.formatted && root.in-row(root.clear-end) : ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting") + " · " + KeyboardKeys.text(@keys(Control + BackSlash)); clicked => { root.apply-format("clear"); } }
+            if root.formatted && root.in-row(root.clear-end) : ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: UiDirection.join(@tr("Remove formatting"), " · ", KeyboardKeys.text-in-line(@keys(Control + BackSlash))); clicked => { root.apply-format("clear"); } }
 
             if root.formatted && root.in-row(root.alignment-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
@@ -981,8 +983,8 @@ export component ComposerToolbar inherits Rectangle {
             clicked => { root.plain-text-chosen(!root.plain-text); }
         }
 
-        ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo") + " · " + KeyboardKeys.text(@keys(Control + Z)); clicked => { root.undo(); } }
-        ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo") + " · " + KeyboardKeys.text(@keys(Control + Shift + Z)); clicked => { root.redo(); } }
+        ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: UiDirection.join(@tr("Undo"), " · ", KeyboardKeys.text-in-line(@keys(Control + Z))); clicked => { root.undo(); } }
+        ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: UiDirection.join(@tr("Redo"), " · ", KeyboardKeys.text-in-line(@keys(Control + Shift + Z))); clicked => { root.redo(); } }
     }
 }
 
@@ -1053,16 +1055,17 @@ export component ComposerAttachments inherits Rectangle {
                             accessible-role: none;
                         }
 
-                        attachment-name := Text {
+                        attachment-name := FileName {
                             x: 32px;
                             y: 4px;
                             width: parent.width - 64px;
                             height: max(16px, self.preferred-height);
-                            text: attachment.name;
+                            stem: attachment.stem;
+                            extension: attachment.extension;
                             color: root.body-color;
                             font-size: TypeScale.caption;
                             font-weight: 600;
-                            overflow: elide;
+                            vertical-alignment: top;
                         }
 
                         Text {
@@ -1111,16 +1114,17 @@ export component ComposerAttachments inherits Rectangle {
                             accessible-role: none;
                         }
 
-                        link-name := Text {
+                        link-name := FileName {
                             x: 32px;
                             y: 4px;
                             width: parent.width - 64px;
                             height: max(16px, self.preferred-height);
-                            text: link.name;
+                            stem: link.stem;
+                            extension: link.extension;
                             color: root.body-color;
                             font-size: TypeScale.caption;
                             font-weight: 600;
-                            overflow: elide;
+                            vertical-alignment: top;
                         }
 
                         Text {
@@ -1672,7 +1676,7 @@ export component LayoutBar inherits Rectangle {
 // moves, an outline shows the size the image will have from the opposite corner, and the
 // image takes that width when the drag ends. Images keep their shape and never grow past
 // their own width.
-export component ImageResizeFrame inherits Rectangle {
+export component ImageResizeFrame inherits LeftToRight {
     // The width and height the image shows at in the editor.
     in property <length> image-width;
     in property <length> image-height;
@@ -1911,6 +1915,7 @@ export component LayoutHtmlEditor inherits Rectangle {
                 height: html-answers.y - self.y - html-answers.above;
                 text <=> root.html;
                 input-label: html-heading.text;
+                code: true;
                 font-size: TypeScale.secondary;
             }
 

@@ -5,8 +5,9 @@
 use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts,
-    LocalizedMessage, MailListEntry, MailListNavigation, MailNavigationTarget, MotionSettings,
-    SearchChoice, SwipeSettings, TabRow, TabsUi,
+    LocalizedMessage, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget,
+    MotionSettings, SearchChoice, SidebarRow, SidebarRowKind, SwipeSettings, TabRow, TabsUi,
+    UiDirection,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -58,6 +59,9 @@ fn find(app: &AppWindow, label: &str) -> Option<ItemRc> {
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
         if item
             .accessible_string_property(AccessibleStringProperty::Label)
+            // From right to left marks keep a value apart from the words
+            // around it.
+            .map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""))
             .is_some_and(|text| text.starts_with(label))
         {
             ControlFlow::Break(item.clone())
@@ -137,14 +141,21 @@ fn click(app: &AppWindow, position: LogicalPosition) {
 }
 
 fn drag(app: &AppWindow, from: LogicalPosition, by: f32) {
+    drag_to(app, from, LogicalPosition::new(from.x + by, from.y));
+}
+
+fn drag_to(app: &AppWindow, from: LogicalPosition, to: LogicalPosition) {
     let window = app.window();
-    let to = LogicalPosition::new(from.x + by, from.y);
     window.dispatch_event(WindowEvent::PointerMoved { position: from });
     window.dispatch_event(WindowEvent::PointerPressed {
         position: from,
         button: PointerEventButton::Left,
     });
-    window.dispatch_event(WindowEvent::PointerMoved { position: to });
+    // Mail that is dragged comes along once the pointer has moved a little.
+    for position in [LogicalPosition::new((from.x + to.x) / 2.0, from.y), to] {
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+    }
     window.dispatch_event(WindowEvent::PointerReleased {
         position: to,
         button: PointerEventButton::Left,
@@ -158,6 +169,12 @@ fn key(app: &AppWindow, key: impl Into<slint::SharedString>) {
         .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     app.window()
         .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(app: &AppWindow, right_to_left: bool) {
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    app.global::<UiDirection>().set_right_to_left(right_to_left);
 }
 
 fn account() -> ModelRc<AccountRow> {
@@ -281,6 +298,138 @@ fn settings_replaces_the_screen_it_opens_from() {
     draw();
     click(&app, centre(&rail(&app, "Contacts")));
     assert_eq!(app.get_active_view(), "contacts");
+    app.hide().unwrap();
+}
+
+/// The divider follows the pointer and the arrow keys from either side.
+#[test]
+fn the_message_list_is_resized_from_either_side() {
+    let (app, window) = window(1320, 800);
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let log = saved.clone();
+    app.on_save_workspace_list_pane_width(move |width| log.borrow_mut().push(width));
+    let draw = show(&window, &app);
+    let divider = labelled(&app, "Message list width");
+    let start = centre(&divider).x;
+    let resize = |away: f32, wider: Key, narrower: Key| {
+        drag(&app, centre(&divider), away);
+        for arrow in [wider, wider, narrower, Key::Home] {
+            key(&app, arrow);
+        }
+        draw();
+        saved.take()
+    };
+    let widths = resize(80.0, Key::RightArrow, Key::LeftArrow);
+    let [dragged, once, twice, back, least] = widths[..] else {
+        panic!("not every change was saved: {widths:?}");
+    };
+    assert!(least < dragged && dragged < once && once < twice && back == once);
+    assert_eq!(centre(&divider).x, start);
+
+    turn(&app, true);
+    draw();
+    assert_eq!(centre(&divider).x, 1320.0 - start);
+    assert_eq!(resize(-80.0, Key::LeftArrow, Key::RightArrow), widths);
+    app.hide().unwrap();
+}
+
+/// Mail can be dropped on a folder on either side, which a phone shows in a
+/// drawer. A press beside the drawer closes it.
+#[test]
+fn folders_are_reached_on_either_side() {
+    let (app, window) = window(1320, 800);
+    app.set_selected_scope("Unified Starred".into());
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![SidebarRow {
+        kind: SidebarRowKind::UnifiedInbox,
+        show_row: true,
+        ..Default::default()
+    }])));
+    let api = app.global::<MailDragApi>();
+    api.on_make_transfer(|id, _| {
+        let mut data = slint::DataTransfer::default();
+        data.set_user_data(Rc::new(id));
+        data
+    });
+    api.on_can_drop_on_mailbox(|_, scope, _, _| scope == "Unified Inbox");
+    let dropped = Rc::new(Cell::new(0));
+    let received = dropped.clone();
+    api.on_drop_on_mailbox(move |data, _, _, _| {
+        received.set(*data.user_data().unwrap().downcast::<i32>().unwrap());
+        true
+    });
+    let selected = Rc::new(Cell::new(0));
+    let count = selected.clone();
+    app.on_select_scope(move |_| count.set(count.get() + 1));
+    let draw = show(&window, &app);
+    let mail = || labelled(&app, "First sender, First message");
+    for right_to_left in [false, true] {
+        turn(&app, right_to_left);
+        draw();
+        let folder = centre(&rail(&app, "Inbox"));
+        let mail = centre(&mail());
+        assert_eq!(folder.x > mail.x, right_to_left);
+        drag_to(&app, mail, folder);
+        assert_eq!(dropped.take(), 1);
+    }
+
+    app.window().set_size(slint::PhysicalSize::new(390, 800));
+    for right_to_left in [false, true] {
+        turn(&app, right_to_left);
+        draw();
+        let open = centre(&rail(&app, "Hide folders"));
+        assert_eq!(open.x > 195.0, right_to_left);
+        click(&app, open);
+        draw();
+        let folder = centre(&rail(&app, "Inbox"));
+        assert_eq!(folder.x > 195.0, right_to_left);
+        let beside = if right_to_left { 24.0 } else { 366.0 };
+        click(&app, LogicalPosition::new(beside, folder.y));
+        draw();
+        assert_eq!(selected.get(), 0);
+        assert!(!app.invoke_system_back_requested(), "the drawer is closed");
+
+        click(&app, open);
+        draw();
+        click(&app, folder);
+        assert_eq!(selected.take(), 1);
+        draw();
+    }
+    app.hide().unwrap();
+}
+
+/// A language chosen in Settings can turn the interface around at once.
+#[test]
+fn a_language_turns_the_open_settings_around() {
+    let (app, window) = window(1320, 900);
+    let list = |rows: [&str; 2]| ModelRc::from(rows.map(slint::SharedString::from));
+    app.set_language_choices(list(["English", "العربية"]));
+    app.set_language_codes(list(["en", "ar"]));
+    app.set_language_mode("en".into());
+    let weak = app.as_weak();
+    app.on_save_language(move |code| {
+        let app = weak.unwrap();
+        app.set_language_index(i32::from(code == "ar"));
+        turn(&app, code == "ar");
+    });
+    let draw = show(&window, &app);
+    click(&app, centre(&rail(&app, "Settings")));
+    app.set_settings_general_tab(3);
+    draw();
+    let before = centre(&select_showing(&app, "English").unwrap());
+    let choose = |from: &str, end: Key| {
+        click(&app, centre(&select_showing(&app, from).unwrap()));
+        draw();
+        key(&app, end);
+        key(&app, Key::Return);
+        draw();
+    };
+    choose("English", Key::End);
+    let after = centre(&select_showing(&app, "العربية").unwrap());
+    assert_eq!((after.x, after.y), (1320.0 - before.x, before.y));
+    assert!(centre(&rail(&app, "Accounts")).x > after.x);
+
+    choose("العربية", Key::Home);
+    assert_eq!(centre(&select_showing(&app, "English").unwrap()), before);
     app.hide().unwrap();
 }
 

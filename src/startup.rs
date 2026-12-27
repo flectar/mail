@@ -63,6 +63,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account: String,
     pub(crate) folder: String,
     pub(crate) sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sender_label: Option<Box<str>>,
     pub(crate) address: String,
     pub(crate) domain: String,
     pub(crate) initials: String,
@@ -113,6 +115,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             account: message.account.clone(),
             folder: message.folder.clone(),
             sender: message.sender.clone(),
+            sender_label: message.sender_label.clone(),
             address: message.address.clone(),
             domain: message.domain.clone(),
             initials: message.initials.clone(),
@@ -150,6 +153,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account: message.account,
             folder: message.folder,
             sender: message.sender,
+            sender_label: message.sender_label,
             address: message.address,
             domain: message.domain,
             initials: message.initials,
@@ -2084,6 +2088,7 @@ mod warm_start_tests {
             account: "Person".into(),
             folder: "Inbox".into(),
             sender: "Sender".into(),
+            sender_label: None,
             address: "sender@example.net".into(),
             domain: "example.net".into(),
             initials: "S".into(),
@@ -2694,6 +2699,141 @@ mod warm_start_tests {
     }
 
     #[test]
+    fn synced_language_updates_the_window_and_the_display_language_picker() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let mut settings = Settings {
+            language: "en".into(),
+            ..Settings::default()
+        };
+        harness.apply(&settings, SettingsChange::Startup);
+        for (locale, catalog, label) in [
+            ("it-IT", "it", "Lingua di sistema"),
+            ("en-US", "en", "System language"),
+        ] {
+            crate::direction::apply(&app.global(), true);
+            settings.language = locale.into();
+            harness.apply(&settings, SettingsChange::Synced);
+            assert!(!app.global::<crate::UiDirection>().get_right_to_left());
+            assert_eq!(app.get_language_mode(), catalog);
+            assert_eq!(crate::number_format::language(), catalog);
+            assert_eq!(app.get_language_choices().row_data(0).unwrap(), label);
+            let index = app.get_language_index() as usize;
+            assert_eq!(app.get_language_codes().row_data(index).unwrap(), catalog);
+        }
+    }
+
+    #[cfg(linux_desktop)]
+    #[test]
+    fn an_arabic_system_locale_waits_for_the_catalog_to_be_offered() {
+        // Slint and sys-locale both read the process locale. Isolate it
+        // from the other tests and exercise the real first-frame path.
+        const CHILD: &str = "FLECTAR_ARABIC_LOCALE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "startup::warm_start_tests::an_arabic_system_locale_waits_for_the_catalog_to_be_offered",
+                ])
+                .env(CHILD, "1")
+                .env("LANGUAGE", "ar_EG")
+                .env("LC_ALL", "ar_EG.UTF-8")
+                .env_remove("LC_MESSAGES")
+                .env_remove("LANG")
+                .status()
+                .unwrap();
+            assert!(result.success());
+            return;
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
+        // Give Slint a source string and an in-progress Arabic translation.
+        // Its first component keeps this bundle and the system's selection.
+        let context = i_slint_core::SlintContext::current().unwrap();
+        context.set_bundled_languages([("".into(), '.'), ("ar".into(), '٫')]);
+        let source = "System language";
+        let text = format!("{source}لغة النظام");
+        let split = source.len() as u32;
+        let labels = i_slint_core::translations::BundledStrings {
+            text: &text,
+            ranges: &[0..split, split..text.len() as u32],
+            count: 1,
+        };
+        let no_args: &[slint::SharedString] = &[];
+        let label = || context.translate_from_bundled_strings(&labels, 0, no_args);
+        assert_eq!(label(), "لغة النظام");
+        let app = AppWindow::new().unwrap();
+        crate::direction::apply(&app.global(), true);
+        apply_initial_presentation(&app, None);
+        assert_eq!(label(), "System language");
+        assert_eq!(app.get_language_mode(), "system");
+        assert_eq!(crate::number_format::language(), "en");
+        assert!(!app.global::<crate::UiDirection>().get_right_to_left());
+        assert_eq!(app.get_language_index(), 0);
+        assert_eq!(
+            app.get_language_choices().row_data(0).unwrap(),
+            "System language"
+        );
+
+        // Exercise the same selection and handoff with Arabic offered, without
+        // changing which languages a released build can select.
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let host = crate::AppLanguage::new(move |mode, selected| {
+            log.lock()
+                .unwrap()
+                .push((mode.to_owned(), selected.to_owned()));
+        });
+        crate::ui_language::connect_host(&app, host.clone(), || {});
+        let offered = &["en", "ar"];
+        crate::apply_language_from(&app, "system", offered);
+        assert_eq!(label(), "لغة النظام");
+        assert_eq!(app.get_language_index(), 0);
+        assert!(app.global::<crate::UiDirection>().get_right_to_left());
+        assert_eq!(crate::number_format::count(1234), "١٬٢٣٤");
+
+        // Explicit English wins on the same Arabic system, including on a
+        // fresh first frame with that preference restored.
+        crate::apply_language_from(&app, "en", offered);
+        assert_eq!(label(), "System language");
+        assert!(!app.global::<crate::UiDirection>().get_right_to_left());
+        assert_eq!(crate::number_format::count(1234), "1,234");
+        let saved = app.get_language_mode();
+        crate::apply_language_from(&app, "ar-SA", offered);
+        assert_eq!(app.get_language_mode(), "ar");
+        assert_eq!(label(), "لغة النظام");
+        assert!(app.global::<crate::UiDirection>().get_right_to_left());
+        let index = app.get_language_index() as usize;
+        assert_eq!(
+            app.get_language_choices().row_data(index).unwrap(),
+            "العربية"
+        );
+        host.replay();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("system".to_owned(), "en".to_owned()),
+                ("system".to_owned(), "ar".to_owned()),
+                ("en".to_owned(), "en".to_owned()),
+                ("ar".to_owned(), "ar".to_owned()),
+                ("ar".to_owned(), "ar".to_owned()),
+            ]
+        );
+        drop(app);
+        let reopened = AppWindow::new().unwrap();
+        apply_initial_presentation(
+            &reopened,
+            Some(Settings {
+                language: saved.to_string(),
+                ..Settings::default()
+            }),
+        );
+        assert_eq!(label(), "System language");
+        assert_eq!(reopened.get_language_mode(), "en");
+        assert!(!reopened.global::<crate::UiDirection>().get_right_to_left());
+    }
+
+    #[test]
     fn the_first_frame_shows_the_saved_presentation() {
         use flectar_mail_core::models::{
             Corners, FirstWeekday, InterfaceTextSize, ListDensity, MessageAppearance, ReduceMotion,
@@ -2708,6 +2848,7 @@ mod warm_start_tests {
             .set_size(slint::PhysicalSize::new(width, height));
         let system_text_size = app.get_base_text_size();
         let settings = Settings {
+            language: "it".into(),
             theme: "dark".into(),
             theme_preset: "teal".into(),
             message_appearance: MessageAppearance::Light,
@@ -2730,7 +2871,10 @@ mod warm_start_tests {
         };
 
         // As startup does, before the window is first shown.
-        apply_presentation(&app, &settings, SettingsChange::Startup);
+        crate::direction::apply(&app.global(), true);
+        apply_initial_presentation(&app, Some(settings));
+        assert_eq!(app.get_language_mode(), "it");
+        assert!(!app.global::<crate::UiDirection>().get_right_to_left());
         assert!(app.get_notification_open_in_window());
         app.show().unwrap();
 

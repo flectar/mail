@@ -2,6 +2,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint"
 import { TypeScale } from "../typography.slint";
 import { PressSurface } from "../look.slint";
 import { PickerCard, PickerRowArea } from "picker-card.slint";
+import { Numbers } from "../numbers.slint";
 
 // One choice a search picker shows.
 export struct SearchChoice {
@@ -66,5 +67,5 @@ export component SearchPicker inherits PickerCard {
 export component SenderPicker inherits SearchPicker {
     search-label: @tr("Search by name or address");
     empty-text: @tr("No matching addresses");
-    more-text: @tr("Showing {} of {} addresses. Type more to narrow them down.", root.rows.length, root.matches);
+    more-text: @tr("Showing {} of {} addresses. Type more to narrow them down.", Numbers.count(root.rows.length), Numbers.count(root.matches));
 }

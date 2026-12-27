@@ -12,7 +12,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics, UiDirection } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader, SidebarResizeHandle } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
@@ -106,7 +106,7 @@ export component CalendarEvent inherits Rectangle {
         y: (root.compact ? 3px : 7px) + root.inset-top;
         width: parent.width - 15px - root.inset-left;
         height: root.compact ? parent.height - 6px - root.inset-top : max(18px, self.preferred-height);
-        text: root.time-label == "" ? root.title : root.time-label + "  " + root.title;
+        text: UiDirection.join(root.time-label, "  ", root.title);
         color: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color;
         font-size: root.compact ? TypeScale.caption : TypeScale.secondary;
         font-weight: 700;
@@ -356,8 +356,8 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    label: calendar.account-name != "" ? calendar.account-name : calendar.email;
-                    detail: calendar.account-name != "" ? calendar.email : "";
+                    label: UiDirection.person-label(calendar.account-name != "" ? calendar.account-name : calendar.email);
+                    detail: calendar.account-name != "" ? UiDirection.address-label(calendar.email) : "";
                     avatar: calendar.initials;
                     avatar-image: calendar.avatar;
                     has-avatar-image: calendar.has-avatar;
@@ -670,19 +670,19 @@ export component FunctionalCalendarView inherits Rectangle {
     function show-source(source: CalendarSourceRow) {
         root.detail-kind = "calendar";
         root.detail-title = source.name != "" ? source.name : @tr("Calendar");
-        root.detail-subtitle = source.account-name != "" ? source.account-name : source.email;
+        root.detail-subtitle = UiDirection.person-label(source.account-name != "" ? source.account-name : source.email);
         root.detail-provider = source.provider;
         root.detail-date-time = "";
         root.detail-calendar = "";
         root.detail-account = source.account-name == "" || source.account-name == source.email
-            ? source.email : source.account-name + " · " + source.email;
+            ? UiDirection.address-label(source.email) : UiDirection.join(source.account-name, " · ", UiDirection.address-label(source.email));
         root.detail-location = "";
         root.detail-organizer = "";
         root.detail-access = source.read-only ? @tr("Read only") : @tr("Read and write");
         root.detail-sync = source.last-synced != "" ? @tr("Last synced {}", source.last-synced) : @tr("Not synced yet");
-        root.detail-status = (source.enabled ? @tr("Enabled") : @tr("Paused"))
-            + (source.is-default ? " · " + @tr("Default calendar") : "")
-            + (source.color != "" ? " · " + source.color : "");
+        root.detail-status = UiDirection.join(
+            UiDirection.join(source.enabled ? @tr("Enabled") : @tr("Paused"), " · ", source.is-default ? @tr("Default calendar") : ""),
+            " · ", source.color);
         root.detail-rsvp = "";
         root.detail-recurrence = "";
         root.detail-attendees = "";
@@ -709,7 +709,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-title = event.title;
         root.detail-subtitle = event.source == "local" ? @tr("Created in Flectar Mail") : @tr("Synced provider event");
         root.detail-provider = event.provider;
-        root.detail-date-time = event.date-label + " · " + event.detail;
+        root.detail-date-time = UiDirection.join(event.date-label, " · ", event.detail);
         root.detail-calendar = event.calendar != "" ? event.calendar : @tr("Default calendar");
         root.detail-account = event.account;
         root.detail-location = event.location;
@@ -1154,7 +1154,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     x: 6px + (bar.continues-before ? root.overhang + 4px : 0px);
                     width: parent.width - self.x - 4px - (bar.continues-after ? root.overhang : 0px);
                     height: parent.height;
-                    text: bar.time-label == "" ? bar.event.title : bar.time-label + "  " + bar.event.title;
+                    text: UiDirection.join(bar.time-label, "  ", bar.event.title);
                     color: ControlMetrics.contrast && bar-hit.has-hover ? ControlMetrics.contrast-ink : root.body-color;
                     font-size: TypeScale.caption;
                     font-weight: 600;
@@ -1413,7 +1413,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     Rectangle { x: 0px; width: 4px; height: parent.height; border-radius: self.width / 2; background: parent.border-color; }
                     agenda-title := Text { x: 14px; y: 8px; width: parent.width - 28px; height: max(24px, self.preferred-height); text: event.title; color: root.title-color; font-size: TypeScale.body-large; font-weight: 700; overflow: elide; vertical-alignment: center; }
                     if root.faded(event) : Rectangle { x: agenda-title.x; y: agenda-title.y + agenda-title.height / 2; width: min(agenda-title.width, agenda-title.preferred-width); height: 1px; background: root.title-color; }
-                    agenda-detail := Text { x: 14px; y: agenda-title.y + agenda-title.height + 2px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: root.secondary-color; font-size: TypeScale.secondary; overflow: elide; vertical-alignment: center; }
+                    agenda-detail := Text { x: 14px; y: agenda-title.y + agenda-title.height + 2px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: UiDirection.join(root.state(event), " · ", event.detail); color: root.secondary-color; font-size: TypeScale.secondary; overflow: elide; vertical-alignment: center; }
                     TouchArea {
                         accessible-role: button;
                         accessible-label: @tr("View details for {}", event.title);
@@ -1565,7 +1565,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         Rectangle { x: 8px; y: 10px; width: 4px; height: parent.height - 20px; border-radius: self.width / 2; background: root.event-color(event); }
                         day-list-name := Text { x: 20px; y: 8px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: event.title; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color; font-size: TypeScale.secondary; font-weight: 700; overflow: elide; vertical-alignment: center; }
                         if root.faded(event) : Rectangle { x: day-list-name.x; y: day-list-name.y + day-list-name.height / 2; width: min(day-list-name.width, day-list-name.preferred-width); height: 1px; background: day-list-name.color; }
-                        day-list-detail := Text { x: 20px; y: day-list-name.y + day-list-name.height + 2px; width: parent.width - 28px; height: max(16px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.secondary-color; font-size: TypeScale.caption; overflow: elide; vertical-alignment: center; }
+                        day-list-detail := Text { x: 20px; y: day-list-name.y + day-list-name.height + 2px; width: parent.width - 28px; height: max(16px, self.preferred-height); text: UiDirection.join(root.state(event), " · ", event.detail); color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.secondary-color; font-size: TypeScale.caption; overflow: elide; vertical-alignment: center; }
                         day-list-hit := TouchArea {
                             accessible-role: button;
                             accessible-label: @tr("View details for {}", event.title);

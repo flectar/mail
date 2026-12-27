@@ -2,9 +2,11 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { ZoomControls, ZoomApi } from "zoom-controls.slint";
 import { ToolbarIconButton } from "controls.slint";
+import { LeftToRight } from "left-to-right.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
+import { Numbers } from "../numbers.slint";
 
 component PageNavigation inherits HorizontalBox {
     in property <bool> compact: false;
@@ -17,7 +19,7 @@ component PageNavigation inherits HorizontalBox {
     padding: 0px; spacing: 4px; cross-axis-alignment: center;
     horizontal-stretch: root.fill ? 1 : 0;
     ToolbarIconButton { compact: root.compact; icon-color: AppTheme.secondary; icon: Icons.chevron-left; tooltip-text: @tr("Previous page"); interactive: !root.busy && root.page > 0; clicked => { root.render-page(root.page - 1, 200); } }
-    Text { text: @tr("Page {} of {}", root.page + 1, root.pages); color: AppTheme.secondary; font-size: TypeScale.caption; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: root.fill ? 1 : 0; }
+    Text { text: @tr("Page {} of {}", Numbers.count(root.page + 1), Numbers.count(root.pages)); color: AppTheme.secondary; font-size: TypeScale.caption; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: root.fill ? 1 : 0; }
     ToolbarIconButton { compact: root.compact; icon-color: AppTheme.secondary; icon: Icons.chevron-right; tooltip-text: @tr("Next page"); interactive: !root.busy && root.page + 1 < root.pages; clicked => { root.render-page(root.page + 1, 200); } }
 }
 
@@ -74,7 +76,7 @@ export component DocumentPreview inherits Rectangle {
             > root.width - 2 * (LayoutMetrics.divider-width + root.toolbar-inset);
     page-label-probe := Text {
         visible: false; accessible-role: none;
-        text: @tr("Page {} of {}", root.page + 1, root.pages); font-size: TypeScale.caption;
+        text: @tr("Page {} of {}", Numbers.count(root.page + 1), Numbers.count(root.pages)); font-size: TypeScale.caption;
     }
     // Framed like the email reader's message card: controls on top, then
     // the document on the page background.
@@ -143,10 +145,13 @@ export component TextPreview inherits Rectangle {
         width: parent.width - 2 * LayoutMetrics.divider-width; height: parent.height - 2 * LayoutMetrics.divider-width;
         content-width: self.visible-width;
         content-height: body.height + 2 * root.inset;
-        body := Text {
+        LeftToRight {
             x: root.inset; y: root.inset;
-            width: scroll.visible-width - 2 * root.inset; height: self.preferred-height;
-            text: root.text; wrap: word-wrap; color: AppTheme.body; font-size: TypeScale.body;
+            width: scroll.visible-width - 2 * root.inset; height: body.preferred-height;
+            body := Text {
+                width: parent.width;
+                text: root.text; wrap: word-wrap; color: AppTheme.body; font-size: TypeScale.body;
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ import { MailAttachments } from "../models.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { FileName } from "../components/file-name.slint";
 import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
@@ -37,7 +38,14 @@ export component AttachmentPreviewDialog inherits Rectangle {
                 header-row := HorizontalBox {
                     padding-left: max(StyleMetrics.layout-padding, header-clearance.leading);
                     padding-right: max(StyleMetrics.layout-padding, header-clearance.trailing);
-                    Text { text: MailAttachments.name; color: AppTheme.heading; font-size: TypeScale.title; overflow: elide; horizontal-stretch: 1; }
+                    FileName {
+                        horizontal-stretch: 1;
+                        stem: MailAttachments.stem;
+                        extension: MailAttachments.extension;
+                        color: AppTheme.heading;
+                        font-size: TypeScale.title;
+                        vertical-alignment: top;
+                    }
                     ToolbarIconButton { compact: root.compact; icon: Icons.download; icon-color: AppTheme.secondary; tooltip-text: @tr("Download"); interactive: !MailAttachments.busy; clicked => { MailAttachments.command("download-current", ""); } }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { MailAttachments.command("close", ""); } }
                 }

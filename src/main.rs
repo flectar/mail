@@ -58,6 +58,7 @@ mod date_format;
 mod dav_discovery;
 #[cfg(desktop)]
 mod default_email_app;
+mod direction;
 mod document_preview;
 pub mod documents;
 mod email_document;
@@ -325,7 +326,7 @@ use std::{
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use ui_dispatch::{UiSender, UiWake, bounded_ui_channel, recv_within};
-use ui_message::{AppWindowMessages, UiMessage, translated};
+use ui_message::{AppWindowMessages, UiMessage, translated, translated_unmarked};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
 };
@@ -1797,7 +1798,7 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
     let selected = if let Err(error) = slint::select_bundled_translation(selected) {
         tracing::warn!(%error, "could not select the translation");
-        // The texts and the numbers go together.
+        // The texts, their direction and the numbers go together.
         if slint::select_bundled_translation("en").is_err() {
             return;
         }
@@ -1806,6 +1807,9 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     } else {
         selected
     };
+    direction::apply(&app.global(), ui_language::reads_right_to_left(selected));
+    composer::direction_changed();
+    quick_reply::replies_changed();
     number_format::set_language(selected, preference);
     spelling::apply_display_language(language_mode);
     sidebar_model::reload_mailbox_names(app);
@@ -8442,22 +8446,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         cfg!(desktop),
     );
     mailto_links::install(&app, composers);
-    // Composer and conversation windows have their own globals, and follow
-    // the main window's look through here, as the system's own parts do.
-    {
-        let app_weak = app.as_weak();
-        app.on_appearance_changed(move || {
-            if let Some(app) = app_weak.upgrade() {
-                #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
-                window_chrome::appearance_changed(&app);
-                #[cfg(desktop)]
-                {
-                    composer::appearance_changed(&app);
-                    reader_window::appearance_changed(&app);
-                }
-            }
-        });
-    }
+    theme::follow_appearance(&app);
     undo::install(&app, &state, &runtime, platform.external_urls.clone());
     unsubscribe::install(&app, &state, &runtime, platform.external_urls.clone());
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());

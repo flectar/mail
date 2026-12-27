@@ -80,17 +80,14 @@ fn choices(
     this_device: String,
 ) -> Vec<Choice> {
     rows.filter(|row| question == Question::Export || (row.enabled && !row.read_only))
-        .map(|row| {
-            let name = if row.email.is_empty() {
-                row.name.to_string()
-            } else {
-                format!("{} · {}", row.name, row.email)
-            };
-            Choice {
-                calendar: Some(i64::from(row.id)),
-                name,
-                outlook: row.provider == "microsoft",
-            }
+        .map(|row| Choice {
+            calendar: Some(i64::from(row.id)),
+            name: crate::direction::join(
+                &[&row.name, &flectar_mail_core::display::address(&row.email)],
+                " · ",
+            )
+            .into(),
+            outlook: row.provider == "microsoft",
         })
         .chain([Choice {
             calendar: None,

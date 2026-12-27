@@ -7,7 +7,7 @@ import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { Icons, PopoverSurface, PressSurface, SystemMenu } from "../look.slint";
 
@@ -163,7 +163,7 @@ export component ComposerFromRow inherits Rectangle {
     private property <length> senders-top: MenuMetrics.ends + root.accounts-height + (root.sender-rows > 0 ? 9px : 0px);
     private property <length> senders-end: max(52px, root.senders-top + root.sender-rows * root.option-pitch + MenuMetrics.ends);
     private property <string> sender-label: root.sender-index >= 0 && root.sender-index < root.sender-names.length
-        ? root.sender-names[root.sender-index] : root.from-label;
+        ? root.sender-names[root.sender-index] : UiDirection.person-label(root.from-label);
     private property <string> signature-label: root.signature-index <= 0 || root.signature-index >= root.signature-names.length
         ? @tr("No signature") : root.signature-names[root.signature-index];
     private property <length> signature-width: root.compact ? 44px
@@ -530,7 +530,7 @@ export component ComposerFromRow inherits Rectangle {
                             y: 5px;
                             width: parent.width - 76px;
                             height: max(18px, self.preferred-height);
-                            text: account.name;
+                            text: UiDirection.person-label(account.name);
                             color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.title-color;
                             font-size: TypeScale.secondary;
                             font-weight: 600;
@@ -542,7 +542,7 @@ export component ComposerFromRow inherits Rectangle {
                             y: account-name.y + account-name.height - 1px;
                             width: parent.width - 76px;
                             height: max(16px, self.preferred-height);
-                            text: account.email;
+                            text: UiDirection.address-label(account.email);
                             color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;

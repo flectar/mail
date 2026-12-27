@@ -23,12 +23,14 @@ slint::slint! {
     import { ProviderButton } from "../ui/components/provider-button.slint";
     import { ActionTooltip, ActionTooltipLayer } from "../ui/components/tooltip-bubble.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
     export { ActionTooltip }
 
     export component TooltipHarness inherits Window {
         in-out property <bool> dark;
         in-out property <bool> extra-shown: true;
         in-out property <length> star-x: 200px;
+        in property <bool> star-align-start;
         preferred-width: 400px;
         preferred-height: 200px;
         background: root.dark ? #111111 : white;
@@ -44,7 +46,12 @@ slint::slint! {
             height: 50px;
             ToolbarIconButton { x: 60px; y: 10px; tooltip-text: "Archive message"; }
         }
-        ToolbarIconButton { x: root.star-x; y: 10px; tooltip-text: "Star message"; }
+        ToolbarIconButton {
+            x: root.star-x;
+            y: 10px;
+            tooltip-text: "Star message";
+            tooltip-align-left: root.star-align-start;
+        }
         // Against the window's trailing edge, like a toolbar's last action.
         ToolbarIconButton { x: 352px; y: 10px; tooltip-text: "More message actions"; }
         // A button that goes away while it is pointed at.
@@ -255,6 +262,33 @@ fn light(pixels: &[slint::Rgb8Pixel], x: f32, y: usize) -> bool {
 // The last dark pixel of a row, which for a bubble is its right edge.
 fn last_dark(pixels: &[slint::Rgb8Pixel], y: usize) -> Option<usize> {
     (0..WIDTH).rev().find(|x| dark(pixels, *x as f32, y))
+}
+
+/// A bubble that starts with its button runs on to the side the interface
+/// reads to, and its caret stays on the button.
+#[test]
+fn a_bubble_starts_with_its_button_from_either_side() {
+    let harness = Harness::new();
+    harness.ui.set_star_align_start(true);
+    for right_to_left in [false, true] {
+        i_slint_core::mirroring::set_right_to_left(right_to_left);
+        harness
+            .ui
+            .global::<UiDirection>()
+            .set_right_to_left(right_to_left);
+        harness.frame();
+        let (star, on) = if right_to_left {
+            (WIDTH as f32 - STAR, -40.0)
+        } else {
+            (STAR, 40.0)
+        };
+        harness.hover(star);
+        let frame = harness.frame();
+        assert!(dark(&frame, star + on, BUBBLE_Y));
+        assert!(!dark(&frame, star - on, BUBBLE_Y));
+        assert!(dark(&frame, star, CARET_Y));
+        harness.leave();
+    }
 }
 
 #[test]

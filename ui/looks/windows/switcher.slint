@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, TabStripMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, TabStripMetrics, UiDirection } from "../../design-system.slint";
 import { LayerEdge, Win } from "win.slint";
 
 // The slot around the workspaces in the Windows-style look
@@ -51,6 +51,8 @@ export component SwitcherSlot inherits Rectangle {
     // workspace. Outside the corner it is dimmed here.
     if root.dimmed && !root.compact && AppTheme.top-bar : Path {
         private property <float> r: Win.layer-radius / 1px;
+        // A path is drawn from the left in every language.
+        private property <bool> on-right: UiDirection.right-to-left;
 
         x: LayoutMetrics.product-rail-width;
         y: 0px;
@@ -60,9 +62,9 @@ export component SwitcherSlot inherits Rectangle {
         fill: AppTheme.scrim;
         accessible-role: none;
 
-        MoveTo { x: 0; y: 0; }
-        LineTo { x: r; y: 0; }
-        ArcTo { x: 0; y: r; radius-x: r; radius-y: r; sweep: false; }
+        MoveTo { x: on-right ? r : 0; y: 0; }
+        LineTo { x: on-right ? 0 : r; y: 0; }
+        ArcTo { x: on-right ? r : 0; y: r; radius-x: r; radius-y: r; sweep: on-right; }
         Close {}
     }
 

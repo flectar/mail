@@ -1122,7 +1122,7 @@ fn register_mail_export(
             {
                 accounts.push((
                     local.account_id,
-                    translated(&app, &UiMessage::plain("On this device")).to_string(),
+                    translated_unmarked(&app, &UiMessage::plain("On this device")),
                 ));
             }
             (state.core.clone(), accounts)
