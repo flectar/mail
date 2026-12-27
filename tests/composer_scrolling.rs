@@ -315,6 +315,7 @@ impl Harness<PhoneHarness> {
 const LINE: f32 = 18.0;
 const MARGIN: f32 = 14.0;
 const TEXT: &str = "Write your message…";
+const BADGE: &str = "Powered by Google Translate";
 
 /// A message of a hundred lines. A press chooses the line under it, as in the app.
 impl Harness<PhoneHarness> {
@@ -631,7 +632,36 @@ fn a_double_tap_on_the_text_counts_as_the_finger_goes_down() {
 /// lowest pages the bar with Send goes for it. While it is in the text, Send is there.
 #[test]
 fn a_low_page_keeps_send_and_the_place_with_the_cursor() {
+    keeps_send_and_the_place_with_the_cursor(&Harness::phone(844, 600));
+}
+
+/// Google's badge under a text it translated takes nothing from them there. It scrolls with the
+/// text, right under it.
+#[test]
+fn a_low_page_scrolls_google_s_badge_with_the_text() {
     let phone = Harness::phone(844, 600);
+    let composer = phone.ui.global::<ComposerUi>();
+    composer.on_google_translation_stands(|_| true);
+    composer.set_google_translations(1);
+    keeps_send_and_the_place_with_the_cursor(&phone);
+
+    phone.tap(TEXT);
+    composer.set_editor_content_height(10.0 * LINE);
+    for page in [124, 88] {
+        phone.raise_keyboard(600 - page);
+        phone.settle();
+        let shown = page_around(&phone.item(TEXT));
+        phone.wheel(400.0, (shown.start + shown.end) / 2.0, -1000.0);
+        phone.assert_in_view(BADGE);
+        let badge = phone.item(BADGE);
+        assert_eq!(page_around(&badge), shown);
+        let end = shown.start + MARGIN + 10.0 * LINE - composer.get_editor_scroll_y();
+        let under = place(&badge).start - end;
+        assert!((0.0..=12.0).contains(&under), "{under} under the text");
+    }
+}
+
+fn keeps_send_and_the_place_with_the_cursor(phone: &Harness<PhoneHarness>) {
     phone.write();
     for field in ["To", "Subject", TEXT] {
         phone.tap(field);
