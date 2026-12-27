@@ -3866,6 +3866,16 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+#: ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Attachment removed."
 msgstr ""
 
@@ -10725,10 +10735,6 @@ msgid "Save as file"
 msgstr ""
 
 #: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr ""
-
-#: ui/device-sync.slint
 msgid "I saved it"
 msgstr ""
 
@@ -11769,10 +11775,6 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature larger than 32 KB was not imported."
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
