@@ -250,7 +250,7 @@ async fn a_file_is_followed_to_another_server_without_the_login() {
     let address = Address::of(url.as_str(), Some(login), false).unwrap_or_else(|_| panic!());
     let sent = fetch(&address, &version("one")).await.unwrap().unwrap();
     assert!(file::read(&sent.text).unwrap().events.is_empty());
-    assert_eq!(sent.version, version("two"));
+    assert_eq!(sent.version, version("\"two\""));
     let (first, second) = (first.await.unwrap(), second.await.unwrap());
     assert!(first.contains("Basic YW5uOnMzY3JldA=="), "{first}");
     // A packed file could unpack to any size, so none is asked for.
