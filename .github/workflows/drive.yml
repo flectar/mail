@@ -1,0 +1,41 @@
+name: Buffers on four desktops
+on:
+  push:
+    branches: [tmp/shm-drive]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fedora:
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: The app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$(cat run-id)" --repo "$GITHUB_REPOSITORY" --dir pkg
+          find pkg -type f | head -20
+          a=$(find pkg -name '*.AppImage' | head -1); chmod +x "$a"; "$a" --appimage-extract >/dev/null; ls squashfs-root; rm -rf pkg
+          tar -xzf profile.tgz
+      - name: The desktop on Fedora 43
+        run: |
+          (sudo modprobe vgem || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" >/dev/null && sudo modprobe vgem; }) || echo "no vgem"
+          dev=; [ -d /dev/dri ] && { sudo chmod a+rw /dev/dri/*; dev="--device /dev/dri"; }
+          docker run --rm $dev --cap-add SYS_NICE --cap-add SYS_PTRACE -v "$PWD:/w" registry.fedoraproject.org/fedora:43 bash -c '
+            case ${{ matrix.desktop }} in gnome) p="gnome-shell";; kwin) p="kwin python3-dbus";; weston) p="weston weston-demo";; sway) p="sway grim";; esac
+            dnf install -y -q --setopt=install_weak_deps=False $p mesa-dri-drivers mesa-libEGL mesa-libgbm dbus-daemon glib2 python3 gsettings-desktop-schemas fontconfig google-noto-sans-fonts libxkbcommon >/tmp/dnf.log 2>&1 || tail -20 /tmp/dnf.log
+            bash /w/run.sh ${{ matrix.desktop }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pictures-${{ matrix.desktop }}
+          path: |
+            out/**/*.png
+            out/**/*.log
+          retention-days: 2
