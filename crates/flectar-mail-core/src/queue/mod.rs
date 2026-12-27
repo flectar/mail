@@ -1065,8 +1065,8 @@ struct Newest {
 }
 
 impl NewestMail {
-    /// How many messages of a folder are looked through. It is also as many as
-    /// every server takes in a command (RFC 9738).
+    /// How many messages of a folder are looked through. A server that limits
+    /// how many a command names shouldn't take fewer (RFC 9738).
     const MOST: u32 = 1_000;
     /// How many folders are kept.
     const FOLDERS: usize = 8;
