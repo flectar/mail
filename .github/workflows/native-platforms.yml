@@ -53,6 +53,7 @@ on:
       - "resources/fonts/*/README.md"
       - "resources/rpm/**"
       - "scripts/benchmark-startup.py"
+      - "scripts/build-appimage-runtime.sh"
       - "scripts/build-appimage.sh"
       - "scripts/build-deb.sh"
       - "scripts/build-flatpak.sh"
@@ -337,10 +338,32 @@ jobs:
       - name: Take the build's swap away again
         run: ./scripts/ci-swap.sh off
 
+      # The runtime takes most of a minute to build. As above, release tags
+      # build it from scratch and only main saves it.
+      - name: Look for the runtime that starts the AppImage
+        id: runtime
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: target/appimage-runtime
+          key: appimage-runtime-${{ matrix.arch }}-${{ hashFiles('packaging/appimage-runtime/**', 'scripts/build-appimage-runtime.sh') }}
+      # From fixed sources, in a container. Its log and packages.txt tell what
+      # went into it.
+      - name: Build the runtime that starts the AppImage
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: ./scripts/build-appimage-runtime.sh target/appimage-runtime
+      - name: Keep the runtime for later runs
+        if: github.ref == 'refs/heads/main' && steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: target/appimage-runtime
+          key: ${{ steps.runtime.outputs.cache-primary-key }}
+
       - name: Build AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           FLECTAR_SKIP_BUILD: "1"
+          APPIMAGE_RUNTIME: target/appimage-runtime/runtime-${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}
         run: ./scripts/build-appimage.sh
 
       # Only a running AppImage shows that the pinned tools and runtime made
