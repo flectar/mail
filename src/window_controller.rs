@@ -49,52 +49,37 @@ struct Lifecycle {
     last_tray_click: Cell<Option<Instant>>,
 }
 
+/// The tray icon, which is there for as long as this is kept.
+pub(super) type KeptTray = Rc<std::cell::OnceCell<FlectarTray>>;
+
 pub(super) fn create_and_register_window_lifecycle(
     app: &AppWindow,
     runtime: &tokio::runtime::Handle,
+    start_hidden: bool,
     #[cfg(desktop)] instance: Option<Rc<single_instance::Primary>>,
-) -> Result<Option<FlectarTray>, slint::PlatformError> {
-    #[cfg(not(any(mobile, feature = "flatpak")))]
-    let tray = Some(FlectarTray::new()?);
-    #[cfg(any(mobile, feature = "flatpak"))]
-    let tray: Option<FlectarTray> = None;
+) -> Result<KeptTray, slint::PlatformError> {
+    let tray = KeptTray::default();
+    if cfg!(any(mobile, feature = "flatpak")) {
+        // No icon there.
+    } else if start_hidden {
+        let _ = tray.set(make_tray(app, runtime)?);
+    } else {
+        // The window doesn't wait for the icon, which takes a Mac about 30 ms.
+        let (app, runtime, tray) = (app.as_weak(), runtime.clone(), Rc::clone(&tray));
+        crate::next_frame::after_first_frame(move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            match make_tray(&app, &runtime) {
+                Ok(made) => drop(tray.set(made)),
+                Err(error) => tracing::error!(%error, "no tray icon"),
+            }
+        });
+    }
 
     app.set_integrations_available(cfg!(desktop));
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
-
-    if let Some(tray) = tray.as_ref() {
-        // The icon follows its setting however that changes: from Settings,
-        // a restored backup or a reset.
-        tray.set_enabled(app.get_show_tray_icon());
-        let tray_for_setting = tray.as_weak();
-        app.on_show_tray_icon_changed(move |shown| {
-            if let Some(tray) = tray_for_setting.upgrade() {
-                tray.set_enabled(shown);
-            }
-        });
-        crate::tray::attach(app, tray, runtime);
-
-        let app_for_tray = app.as_weak();
-        tray.on_show_window(move || {
-            if let Some(app) = app_for_tray.upgrade() {
-                activate(&app, None);
-            }
-        });
-        let app_for_tray_click = app.as_weak();
-        tray.on_toggle_window(move || {
-            if let Some(app) = app_for_tray_click.upgrade() {
-                toggle_from_tray(&app);
-            }
-        });
-        let app_for_tray_quit = app.as_weak();
-        tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
-            Some(app) => ask_to_quit(&app),
-            None => {
-                let _ = slint::quit_event_loop();
-            }
-        });
-    }
 
     // Opening the running app from the Dock or Finder shows its window.
     #[cfg(target_os = "macos")]
@@ -182,6 +167,44 @@ pub(super) fn create_and_register_window_lifecycle(
         }
     });
 
+    Ok(tray)
+}
+
+fn make_tray(
+    app: &AppWindow,
+    runtime: &tokio::runtime::Handle,
+) -> Result<FlectarTray, slint::PlatformError> {
+    let tray = FlectarTray::new()?;
+    // The icon follows its setting however that changes: from Settings,
+    // a restored backup or a reset.
+    tray.set_enabled(app.get_show_tray_icon());
+    let tray_for_setting = tray.as_weak();
+    app.on_show_tray_icon_changed(move |shown| {
+        if let Some(tray) = tray_for_setting.upgrade() {
+            tray.set_enabled(shown);
+        }
+    });
+    crate::tray::attach(app, &tray, runtime);
+
+    let app_for_tray = app.as_weak();
+    tray.on_show_window(move || {
+        if let Some(app) = app_for_tray.upgrade() {
+            activate(&app, None);
+        }
+    });
+    let app_for_tray_click = app.as_weak();
+    tray.on_toggle_window(move || {
+        if let Some(app) = app_for_tray_click.upgrade() {
+            toggle_from_tray(&app);
+        }
+    });
+    let app_for_tray_quit = app.as_weak();
+    tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
+        Some(app) => ask_to_quit(&app),
+        None => {
+            let _ = slint::quit_event_loop();
+        }
+    });
     Ok(tray)
 }
 
