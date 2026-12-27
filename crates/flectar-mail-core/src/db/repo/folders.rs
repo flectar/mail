@@ -1067,13 +1067,11 @@ pub fn set_uid_state(
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
-    highestmodseq: Option<i64>,
 ) -> Result<bool> {
     Ok(conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
-         WHERE id = ?1
-           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
-        params![id, uidvalidity, uidnext, highestmodseq],
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3
+         WHERE id = ?1 AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3)",
+        params![id, uidvalidity, uidnext],
     )? != 0)
 }
 
@@ -1287,12 +1285,15 @@ pub struct ServerStatus {
     pub uidnext: Option<i64>,
     pub messages: Option<i64>,
     pub unseen: Option<i64>,
+    /// The highest mod-sequence the folder was compared at in full, if the
+    /// server has them.
+    pub highestmodseq: Option<i64>,
 }
 
 /// The last reported status of each of an account's folders, by folder id.
 pub fn server_statuses(conn: &Connection, account_id: i64) -> Result<HashMap<i64, ServerStatus>> {
     let mut stmt = conn.prepare(
-        "SELECT id, uidvalidity, uidnext, server_messages, server_unseen
+        "SELECT id, uidvalidity, uidnext, server_messages, server_unseen, highestmodseq
          FROM folders WHERE account_id = ?1",
     )?;
     let rows = stmt.query_map(params![account_id], |row| {
@@ -1303,6 +1304,7 @@ pub fn server_statuses(conn: &Connection, account_id: i64) -> Result<HashMap<i64
                 uidnext: row.get(2)?,
                 messages: row.get(3)?,
                 unseen: row.get(4)?,
+                highestmodseq: row.get(5)?,
             },
         ))
     })?;
@@ -1312,22 +1314,28 @@ pub fn server_statuses(conn: &Connection, account_id: i64) -> Result<HashMap<i64
 /// Records the counts the server reported for a folder once a sync has
 /// caught up with them, and how many of its unread messages are kept only
 /// there; returns whether that changed. UIDNEXT and UIDVALIDITY come from
-/// the folder's SELECT, which `set_uid_state` records.
+/// the folder's SELECT, which `set_uid_state` records. `highestmodseq` is the
+/// one reported with the counts, once the folder's flags and removals were
+/// both compared since, and `None` otherwise.
 pub fn set_server_counts(
     conn: &Connection,
     id: i64,
     messages: Option<i64>,
     unseen: Option<i64>,
+    highestmodseq: Option<i64>,
 ) -> Result<bool> {
     changes_server_only(conn, id, || {
         conn.execute(
             &format!(
                 "UPDATE folders SET server_messages = :messages, server_unseen = :unseen,
-                   server_only_unseen = {}
+                   highestmodseq = :highestmodseq, server_only_unseen = {}
                  WHERE id = :id",
                 server_only_unseen_sql(":unseen", "backfill_done")
             ),
-            named_params! { ":id": id, ":messages": messages, ":unseen": unseen },
+            named_params! {
+                ":id": id, ":messages": messages, ":unseen": unseen,
+                ":highestmodseq": highestmodseq,
+            },
         )
     })
 }
@@ -1595,17 +1603,17 @@ mod tests {
         )
         .unwrap();
 
-        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
-        set_server_counts(&conn, 2, Some(9), Some(3)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(5), None).unwrap();
+        set_server_counts(&conn, 2, Some(9), Some(3), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(3));
         assert_eq!(server_only_unseen(&conn, &[2]).unwrap(), Some(2));
         assert_eq!(server_only_unseen(&conn, &[1, 2]).unwrap(), Some(5));
 
         // Mail read here first counts as kept, not missing.
-        set_server_counts(&conn, 1, Some(40), Some(1)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(1), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(0));
         // A server that gave no count tells nothing.
-        set_server_counts(&conn, 2, Some(9), None).unwrap();
+        set_server_counts(&conn, 2, Some(9), None, None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[2]).unwrap(), None);
         assert_eq!(server_only_unseen(&conn, &[1, 2]).unwrap(), Some(0));
     }
@@ -1626,7 +1634,7 @@ mod tests {
 
         // While the history downloads, its unread mail is on its way here.
         set_backfill(&conn, 1, Some(40), false).unwrap();
-        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(5), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
         // Once it is here, the server's last count tells.
         set_backfill(&conn, 1, Some(1), true).unwrap();
@@ -1637,23 +1645,23 @@ mod tests {
         // Read here, with the server not told yet: it still counts it.
         conn.execute("UPDATE messages SET is_read = 1", []).unwrap();
         pending("mark_read");
-        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(5), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
         // Told.
         conn.execute("UPDATE pending_actions SET state = 'done'", [])
             .unwrap();
-        set_server_counts(&conn, 1, Some(40), Some(4)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(4), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
         // Sending changes no folder's unread mail.
         pending("send");
-        set_server_counts(&conn, 1, Some(40), Some(3)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(3), None).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(3));
 
         // Another mail history counts other mail.
         forget_server_only_unseen(&conn, 1).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
         // Downloading it again forgets it too.
-        set_server_counts(&conn, 1, Some(40), Some(3)).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(3), None).unwrap();
         set_backfill(&conn, 1, Some(40), false).unwrap();
         assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
     }
@@ -1933,7 +1941,7 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         let projects = upsert(&conn, 1, "Projects", Some("/"), None).unwrap();
-        set_uid_state(&conn, projects, Some(5), Some(10), None).unwrap();
+        set_uid_state(&conn, projects, Some(5), Some(10)).unwrap();
         set_last_seen_uid(&conn, projects, 9).unwrap();
         set_backfill(&conn, projects, Some(1), true).unwrap();
         let notes = upsert_jmap(&conn, 1, "notes", "Notes", None).unwrap();
@@ -2362,7 +2370,7 @@ mod tests {
     fn a_new_uidvalidity_unlinks_the_mail_that_came_from_the_server() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        set_uid_state(&conn, 1, Some(5), Some(10), None).unwrap();
+        set_uid_state(&conn, 1, Some(5), Some(10)).unwrap();
         set_last_seen_uid(&conn, 1, 9).unwrap();
         set_backfill(&conn, 1, Some(1), true).unwrap();
         let (_, received) = testutil::seed_message(&conn, "sender@example.com", "Hi", false);
