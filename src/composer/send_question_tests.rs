@@ -2,7 +2,7 @@
 //! now, or at the time picked for the message.
 
 use super::kept_drafts_tests::{drafts, setup_with_core};
-use super::tests::{Setup, on_screen, press, press_key, settle};
+use super::tests::{Setup, on_screen, pick_time, press, press_key, settle};
 use super::*;
 use slint::platform::Key;
 
@@ -41,7 +41,7 @@ impl Asked {
     }
 
     fn schedule(&self, at: Time) {
-        self.session.time_picked(TimeFor::Send, Some(at));
+        pick_time(&self.session, TimeFor::Send, Some(at));
         settle(self.setup.app.window());
     }
 
@@ -162,7 +162,7 @@ fn attach_files_forgets_the_picked_time() {
 fn a_reminder_stays_as_it_was_set() {
     let asked = Asked::message();
     let remind = in_two_days() + chrono::Duration::days(3);
-    asked.session.time_picked(TimeFor::Remind, Some(remind));
+    pick_time(&asked.session, TimeFor::Remind, Some(remind));
     let shown = asked.ui().get_remind_time();
     asked.schedule(in_two_days());
     asked.answer("Send without subject");
@@ -173,19 +173,51 @@ fn a_reminder_stays_as_it_was_set() {
     assert_eq!(kept, remind.timestamp_millis());
 }
 
+/// However the picker closes without a time, the composer hears of it.
+#[test]
+fn a_picker_left_without_a_time_tells_the_composer() {
+    let asked = Asked::message();
+    let window = asked.setup.app.window();
+    let picker = asked.setup.app.global::<WhenUi>();
+    let escape = || press_key(window, Key::Escape);
+    let beside = || {
+        let position = slint::LogicalPosition::new(20.0, 450.0);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    };
+    let back = || assert!(asked.setup.app.invoke_navigate_back());
+    for leave in [&escape as &dyn Fn(), &beside, &back] {
+        asked.ui().invoke_schedule_send();
+        settle(window);
+        assert!(picker.get_open());
+        asked.setup.composers.network_back();
+        assert!(asked.session.network_came_back.get());
+        leave();
+        settle(window);
+        assert!(!picker.get_open());
+        assert!(!asked.session.network_came_back.get());
+    }
+    assert_eq!(asked.sends(), 0);
+}
+
 /// A time the clock passed while the question was open is asked for again, as the picker
 /// does with one it passed. Nothing goes out for it.
 #[test]
 fn a_time_that_passed_is_asked_for_again() {
     let asked = Asked::message();
     asked.schedule(in_two_days());
-    let question = asked.session.send_question.get().unwrap();
     let passed = chrono::Local::now() - chrono::Duration::minutes(1);
-    asked.session.send_question.set(Some(SendQuestion {
-        send_at: Some(passed.timestamp_millis()),
-        ..question
-    }));
+    let mut question = asked.session.send_question.borrow_mut();
+    question.as_mut().unwrap().send.send_at = Some(passed.timestamp_millis());
+    drop(question);
+    asked.setup.composers.network_back();
     asked.answer("Send without subject");
+    assert!(
+        asked.session.network_came_back.get(),
+        "the files of the message wait until it has its time"
+    );
     let picker = asked.setup.app.global::<WhenUi>();
     assert!(picker.get_open());
     assert_eq!(picker.get_purpose(), "send");

@@ -339,6 +339,17 @@ pub fn resurface(conn: &Connection, thread_id: i64, at: i64) -> Result<()> {
     recompute(conn, thread_id)
 }
 
+/// The conversations whose newest mail is from `since` on, newest first.
+pub fn with_mail_since(conn: &Connection, since: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT id FROM threads WHERE last_message_at >= ?1 ORDER BY last_message_at DESC",
+    )?;
+    let threads = statement
+        .query_map([since], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(threads)
+}
+
 /// Put a conversation that came back where its own mail places it again.
 pub fn settle(conn: &Connection, thread_id: i64) -> Result<()> {
     let changed = conn.execute(
@@ -503,6 +514,62 @@ fn places_sql(grouping: MailGrouping) -> String {
         put_away = filed("IN ('trash', 'spam')"),
         archived = super::folders::ARCHIVED,
     )
+}
+
+/// Reads the details of every row in a JSON list of ids at once. SQLite takes
+/// the columns outside the aggregates from the message with the highest MAX,
+/// which is the latest one the list is of, or else the latest of all: 2^52
+/// milliseconds are far past any date.
+fn row_details_sql(grouping: MailGrouping) -> String {
+    let key = match grouping {
+        MailGrouping::Conversations => "thread_id",
+        MailGrouping::Messages => "id",
+    };
+    let listed = in_any("SELECT value FROM json_each(?2)");
+    format!(
+        "SELECT row, to_json, folder_id, SUM(size) FILTER (WHERE listed OR NOT ?4), listed,
+                MAX(date + listed * 4503599627370496)
+         FROM (SELECT m.{key} AS row, m.to_json, m.folder_id, m.size, m.date,
+                      (?3 AND m.is_draft = 1
+                       AND EXISTS (SELECT 1 FROM pending_actions pa
+                                   WHERE pa.message_id = m.id AND {SCHEDULED_SEND}))
+                      OR {listed} AS listed
+               FROM messages m
+               WHERE m.{key} IN (SELECT value FROM json_each(?1)))
+         GROUP BY row"
+    )
+}
+
+/// What only the columns of a list show of the rows `ids`, by their ids.
+pub fn row_details(
+    conn: &Connection,
+    grouping: MailGrouping,
+    ids: &[i64],
+    listed: &ListedMail,
+) -> Result<std::collections::HashMap<i64, RowDetails>> {
+    let details = conn
+        .prepare_cached(&row_details_sql(grouping))?
+        .query_map(
+            params![
+                serde_json::to_string(ids)?,
+                serde_json::to_string(&listed.folders)?,
+                listed.scheduled,
+                listed.alone
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    RowDetails {
+                        to: parse_addrs(&row.get::<_, String>(1)?, 1)?,
+                        folder_id: row.get(2)?,
+                        size: row.get(3)?,
+                        listed: row.get(4)?,
+                    },
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(details)
 }
 
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
@@ -2180,6 +2247,168 @@ mod tests {
                 "{grouping:?}: {plan:?}"
             );
         }
+    }
+
+    /// The query for the details of the rows `ids` in the list of folder 1.
+    fn details_of(
+        ids: String,
+        grouping: MailGrouping,
+    ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+        let folders = Box::new("[1]".to_owned());
+        (
+            row_details_sql(grouping),
+            vec![Box::new(ids), folders, Box::new(false), Box::new(false)],
+        )
+    }
+
+    /// The columns read their rows' own messages, all rows in one query.
+    #[test]
+    fn the_columns_of_a_page_are_one_look_among_its_messages() {
+        let conn = crate::db::testutil::conn();
+        for (grouping, search) in [
+            (
+                MailGrouping::Conversations,
+                "SEARCH m USING INDEX idx_messages_thread (thread_id=?)",
+            ),
+            (
+                MailGrouping::Messages,
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+            ),
+        ] {
+            let plan = query_plan(&conn, details_of("[1,2]".into(), grouping)).unwrap();
+            assert!(plan.iter().any(|step| step == search), "{plan:?}");
+            assert!(!plan.iter().any(|step| step == "SCAN m"), "{plan:?}");
+        }
+    }
+
+    /// So the columns cost a page the same however much other mail there is.
+    #[test]
+    fn the_columns_of_a_page_take_the_steps_of_its_rows() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        // One more than the page: past the last entry of an index there is
+        // nothing to compare, which saves a step.
+        seed_inbox_mail(&conn, 1, 51, 1);
+        let ids = serde_json::to_string(&(1..=50).collect::<Vec<i64>>()).unwrap();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let read = || listed_in_steps(&conn, details_of(ids.clone(), grouping));
+            let alone = read();
+            assert_eq!(alone.0.len(), 50);
+            seed_inbox_mail(&conn, 10_000 * (1 + grouping as i64), 5_000, 1);
+            assert_eq!(read(), alone, "{grouping:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversations_columns_are_of_its_latest_message_and_its_whole_size() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (7, 1, 'Sent', 'sent');
+             INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+             VALUES (1, 1, 'plans', 30), (2, 1, 'trip', 5);
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                   to_json, date, size)
+             VALUES (1, 1, 1, 7, 1, 'reply', '[{\"name\":\"Ada\",\"email\":\"ada@example.com\"}]', 30, 200),
+                    (2, 1, 1, 1, 2, 'first', '[{\"name\":null,\"email\":\"me@test.dev\"}]', 10, 1000),
+                    (3, 1, 1, 1, 3, 'unsized', '[]', 20, NULL),
+                    (4, 2, 1, 1, 4, 'other', '[]', 5, NULL);",
+        )
+        .unwrap();
+
+        let ada = Address {
+            name: Some("Ada".into()),
+            email: "ada@example.com".into(),
+        };
+        let everywhere = ListedMail::default();
+        let read = |ids: &[i64], listed: &ListedMail| {
+            row_details(&conn, MailGrouping::Conversations, ids, listed).unwrap()
+        };
+        let conversations = read(&[1, 2, 404], &everywhere);
+        assert_eq!(
+            conversations,
+            std::collections::HashMap::from([
+                (
+                    1,
+                    RowDetails {
+                        to: vec![ada],
+                        folder_id: Some(7),
+                        size: Some(1200),
+                        listed: false,
+                    }
+                ),
+                (
+                    2,
+                    RowDetails {
+                        to: Vec::new(),
+                        folder_id: Some(1),
+                        size: None,
+                        listed: false,
+                    }
+                ),
+            ])
+        );
+        let messages = row_details(&conn, MailGrouping::Messages, &[2], &everywhere).unwrap();
+        assert_eq!(messages[&2].size, Some(1000));
+        assert_eq!(messages[&2].to[0].email, "me@test.dev");
+
+        // The list of a folder shows the latest message there, and the size
+        // of the conversation all the same.
+        let folder = |alone| ListedMail {
+            folders: vec![1],
+            scheduled: false,
+            alone,
+        };
+        conn.execute("DELETE FROM messages WHERE id = 3", [])
+            .unwrap();
+        let inbox = &read(&[1], &folder(false))[&1];
+        assert_eq!(inbox.to[0].email, "me@test.dev");
+        assert_eq!((inbox.folder_id, inbox.size), (Some(1), Some(1200)));
+        assert!(inbox.listed);
+
+        // A row of Drafts or Scheduled has the size of what it stands for.
+        assert_eq!(read(&[1], &folder(true))[&1].size, Some(1000));
+        // Beside the draft that waits is one that nobody scheduled.
+        conn.execute_batch(
+            r#"UPDATE messages SET is_draft = 1;
+               INSERT INTO pending_actions (account_id, kind, message_id, payload, state,
+                                            not_before, created_at)
+               VALUES (1, 'send', 1, '{"scheduled":true}', 'pending', 0, 0);"#,
+        )
+        .unwrap();
+        let waiting = ListedMail {
+            scheduled: true,
+            alone: true,
+            ..ListedMail::default()
+        };
+        let scheduled = &read(&[1], &waiting)[&1];
+        assert_eq!(scheduled.to[0].email, "ada@example.com");
+        assert_eq!(scheduled.size, Some(200));
+    }
+
+    /// Gmail and JMAP keep a message in more than one folder.
+    #[test]
+    fn columns_find_the_message_a_list_has_through_another_folder() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES (8, 1, 'Travel', NULL);
+             INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+             VALUES (1, 1, 'trip', 30);
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id, date, size)
+             VALUES (1, 1, 1, 1, 1, 'filed', 10, 5), (2, 1, 1, 1, 2, 'later', 30, 7);
+             INSERT INTO message_folders (message_id, folder_id) VALUES (1, 8);",
+        )
+        .unwrap();
+        let travel = ListedMail {
+            folders: vec![8],
+            alone: true,
+            ..ListedMail::default()
+        };
+        let details = row_details(&conn, MailGrouping::Conversations, &[1], &travel).unwrap();
+        assert!(details[&1].listed);
+        assert_eq!(details[&1].size, Some(5));
     }
 
     /// A row says how much of its mail is in Trash, which is all of it where
