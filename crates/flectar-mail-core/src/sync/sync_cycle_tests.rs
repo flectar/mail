@@ -2,6 +2,7 @@
 use super::*;
 use crate::db::repo::messages::NewMessage;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -2014,6 +2015,7 @@ async fn a_refused_search_for_new_mail_skips_none() {
             reported: None,
             known: None,
             highest: None,
+            whole: false,
         },
         &hist_tx,
         &mut None,
@@ -2140,6 +2142,7 @@ const NO_CHECK: FolderCheck = FolderCheck {
     reported: None,
     known: None,
     highest: None,
+    whole: false,
 };
 
 /// A header FETCH the server turns down after sending some of the messages
@@ -5597,6 +5600,9 @@ struct Shelved {
     sent: u32,
 }
 
+/// The mod-sequence and the flags of each message of a folder by its UID.
+type MailNumbers = BTreeMap<u32, (u64, &'static str)>;
+
 /// What the test does while the server waits with an answer.
 type Meanwhile = Box<dyn FnOnce() + Send>;
 
@@ -5610,6 +5616,8 @@ struct Shelves {
     cut_at: Option<(&'static str, usize)>,
     /// Turn down a command that holds this, the first or a later one.
     denied: Option<(&'static str, usize)>,
+    /// Turn down every command that holds this.
+    unknown: Option<&'static str>,
     /// Turn down opening this folder.
     refused: Option<&'static str>,
     /// What happens before the answer to a command that holds this.
@@ -5619,8 +5627,11 @@ struct Shelves {
     elsewhere: Option<Elsewhere>,
     commands: Vec<String>,
     numbers: Numbers,
-    /// Each folder's mod-sequence, with the mail it stands for.
-    numbered: HashMap<&'static str, (u64, String)>,
+    /// Each folder's mod-sequence, and that of each message by its UID, with
+    /// the flags it stands for.
+    numbered: HashMap<&'static str, (u64, MailNumbers)>,
+    /// The highest mod-sequence of all.
+    changes: u64,
 }
 
 /// Whether [`Shelves`] have CONDSTORE.
@@ -5653,37 +5664,56 @@ impl Shelves {
     }
 
     /// The folder's mod-sequence, which rises with any change to its mail.
-    fn number(&mut self, path: &'static str) -> u64 {
-        let shared = self.numbers == Numbers::Shared;
-        let mail: String = self
-            .folders
-            .iter()
-            .filter(|folder| shared || folder.0 == path)
-            .flat_map(|folder| &folder.3)
-            .map(|mail| format!("{} {};", mail.uid, mail.flags))
-            .collect();
-        let (number, stands_for) = self.numbered.entry(path).or_default();
+    fn number(&mut self, path: &str) -> u64 {
         match self.numbers {
             Numbers::None => panic!("asked for a mod-sequence"),
             Numbers::Zero => return 0,
-            Numbers::Stuck if *number > 0 => {}
-            _ if *number > 0 && *stands_for == mail => {}
-            _ => (*number, *stands_for) = (*number + 3, mail),
+            _ => {}
         }
-        *number
+        let changes = &mut self.changes;
+        let mut next = || {
+            *changes = (*changes).max(1) + 1;
+            *changes
+        };
+        for (path, _, _, mail) in &self.folders {
+            let (highest, numbers) = self
+                .numbered
+                .entry(*path)
+                .or_insert_with(|| (1, BTreeMap::new()));
+            if self.numbers == Numbers::Stuck && *highest > 1 {
+                continue;
+            }
+            let mail: BTreeMap<_, _> = mail.iter().map(|mail| (mail.uid, mail.flags)).collect();
+            let before = numbers.len();
+            numbers.retain(|uid, _| mail.contains_key(uid));
+            if numbers.len() < before {
+                *highest = next();
+            }
+            for (uid, flags) in mail {
+                if numbers.get(&uid).is_none_or(|before| before.1 != flags) {
+                    *highest = next();
+                    numbers.insert(uid, (*highest, flags));
+                }
+            }
+        }
+        match self.numbers {
+            Numbers::Shared => self.changes,
+            _ => self.numbered[path].0,
+        }
     }
 
-    /// The folders opened to compare them since the last call.
+    /// The folders whose flags or messages were compared since the last call.
     fn compared(&mut self) -> Vec<String> {
         let mut selected = String::new();
         let mut compared = Vec::new();
         for command in std::mem::take(&mut self.commands) {
             if let Some((_, path)) = command.split_once("SELECT ") {
                 selected = path.trim().trim_matches('"').to_owned();
-            } else if command.contains("SEARCH UNDELETED") {
+            } else if command.contains("SEARCH UNDELETED") || command.contains("(UID FLAGS)") {
                 compared.push(selected.clone());
             }
         }
+        compared.dedup();
         compared
     }
 
@@ -5745,6 +5775,12 @@ impl Shelves {
                 return format!("{tag} NO not now\r\n");
             }
         }
+        if self
+            .unknown
+            .is_some_and(|unknown| command.contains(unknown))
+        {
+            return format!("{tag} BAD unknown\r\n");
+        }
         match (fields[1], fields.get(2).copied()) {
             ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
             ("CAPABILITY", _) => {
@@ -5801,6 +5837,9 @@ impl Shelves {
                     .3
                     .iter()
                     .filter(|mail| in_set(set, mail.uid))
+                    .filter(|mail| {
+                        !command.contains("UNDELETED") || !mail.flags.contains("Deleted")
+                    })
                     .map(|mail| format!(" {}", mail.uid))
                     .collect();
                 format!("* SEARCH{found}\r\n{tag} OK searched\r\n")
@@ -5808,9 +5847,26 @@ impl Shelves {
             ("UID", Some("FETCH")) => {
                 let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
                 let mut reply = String::new();
+                let since = command
+                    .split_once("(CHANGEDSINCE ")
+                    .map(|(_, since)| since.trim_end().trim_end_matches(')').parse::<u64>());
+                let changed = since.map(|since| {
+                    let since = since.unwrap();
+                    self.number(selected);
+                    let mut numbers = self.numbered[selected.as_str()].1.clone();
+                    numbers.retain(|_, (number, _)| *number > since);
+                    numbers
+                });
                 for (index, mail) in self.folder(selected).3.iter().enumerate() {
                     if !in_set(fields[3], mail.uid) {
                         continue;
+                    }
+                    let mut number = String::new();
+                    if let Some(changed) = &changed {
+                        let Some((changed, _)) = changed.get(&mail.uid) else {
+                            continue;
+                        };
+                        number = format!(" MODSEQ ({changed})");
                     }
                     let Shelved {
                         uid,
@@ -5819,7 +5875,7 @@ impl Shelves {
                         flags,
                         sent,
                     } = mail;
-                    let number = index + 1;
+                    let place = index + 1;
                     if command.contains("HEADER.FIELDS") {
                         let answers = answers
                             .map(|name| format!("In-Reply-To: <{name}@example.test>\r\n"))
@@ -5830,14 +5886,15 @@ impl Shelves {
                              Date: {sent} Dec 2026 10:00:00 +0000\r\n\r\n"
                         );
                         reply.push_str(&format!(
-                            "* {number} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"{date}\" \
+                            "* {place} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"{date}\" \
                              RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT DATE)] \
                              {{{}}}\r\n{header})\r\n",
                             header.len()
                         ));
                     } else {
-                        reply
-                            .push_str(&format!("* {number} FETCH (UID {uid} FLAGS ({flags}))\r\n"));
+                        reply.push_str(&format!(
+                            "* {place} FETCH (UID {uid} FLAGS ({flags}){number})\r\n"
+                        ));
                     }
                 }
                 format!("{reply}{tag} OK fetched\r\n")
@@ -7161,7 +7218,7 @@ async fn what_changed_here_during_a_check_in_full_stays() {
 /// A name or a command, and what another program does then.
 type Elsewhere = (&'static str, fn(&mut Shelves));
 
-const ELSEWHERE: [Elsewhere; 4] = [
+const ELSEWHERE: [Elsewhere; 5] = [
     ("star", |server| {
         server.mark("Lists", "one", "\\Seen \\Flagged")
     }),
@@ -7174,6 +7231,11 @@ const ELSEWHERE: [Elsewhere; 4] = [
     ("replaced", |server| {
         server.remove("Lists", "one");
         server.put("Lists", "three", "\\Seen");
+    }),
+    // The new mail alone explains the counts.
+    ("new mail", |server| {
+        server.mark("Lists", "one", "\\Seen \\Flagged");
+        server.put("Lists", "three", "");
     }),
 ];
 
@@ -7276,21 +7338,21 @@ async fn a_check_in_full_opens_the_folders_whose_number_changed() {
 
             change(&mut account.server());
             account.check().await.unwrap();
-            if useful && what != "replaced" {
+            if useful {
+                let searched = account
+                    .server()
+                    .commands
+                    .iter()
+                    .any(|command| command.contains("SEARCH UNDELETED"));
+                assert_eq!(searched, what == "replaced", "{about}");
                 assert_eq!(account.server().compared(), ["Lists"], "{about}");
                 assert_same_flags(&account, &about).await;
             }
             account.server().commands.clear();
             check_all(&mut account).await;
             assert_same_flags(&account, &about).await;
-            if useful {
-                // New mail that explains the counts leaves the rest to the
-                // check in full.
-                let compared = account.server().compared();
-                assert!(!compared.contains(&"More".to_owned()), "{about}");
-                check_all(&mut account).await;
-                assert!(account.server().compared().is_empty(), "{about}");
-            }
+            let compared = account.server().compared();
+            assert_eq!(compared, if useful { &[] } else { &every[..] }, "{about}");
         }
     }
 }
@@ -7305,6 +7367,7 @@ async fn a_number_never_stands_for_more_than_was_compared() {
                 let about = format!("{at} {cut} {full}");
                 let mut account = compared_account(Numbers::Right).await;
                 account.server().mark("Lists", "one", "\\Seen \\Flagged");
+                account.server().remove("Lists", "two");
                 if cut {
                     account.server().cut_at = Some((at, 1));
                 } else {
@@ -7323,6 +7386,72 @@ async fn a_number_never_stands_for_more_than_was_compared() {
             }
         }
     }
+}
+
+/// Another program marks a message as deleted and takes that back, or changes
+/// one far below the newest. A server that has the numbers but can't tell
+/// what changed since is asked for the recent flags.
+#[tokio::test]
+async fn the_changes_since_a_number_bring_all_that_another_program_did() {
+    for unknown in [None, Some("CHANGEDSINCE")] {
+        let mut account = compared_account(Numbers::Right).await;
+        account.server().unknown = unknown;
+        let about = format!("{unknown:?}");
+        account.server().mark("Lists", "one", "\\Seen \\Deleted");
+        account.check().await.unwrap();
+        let shown = account.shown().await;
+        assert!(!shown.iter().any(|(_, _, name)| name == "one"), "{about}");
+        account.server().mark("Lists", "one", "\\Seen \\Flagged");
+        account.check().await.unwrap();
+        assert_same_flags(&account, &about).await;
+
+        account.server().folder("Lists").2 = 5000;
+        account.server().put("Lists", "newest", "\\Seen");
+        account.check().await.unwrap();
+        account.server().mark("Lists", "one", "\\Seen");
+        account.check().await.unwrap();
+        // Outside the window of the recent flags.
+        assert_eq!(account.row("one").await.is_starred, unknown.is_some());
+        account.server().compared();
+        check_all(&mut account).await;
+        assert!(account.server().compared().is_empty(), "{about}");
+    }
+}
+
+/// Another program marks very many messages as read, most of them older than
+/// what the app keeps. They are read and stored a batch at a time.
+#[tokio::test]
+async fn a_change_of_very_many_messages_comes_a_batch_at_a_time() {
+    let mut account = compared_account(Numbers::Right).await;
+    let older = 2 * FLAG_BATCH + 100;
+    for number in 0..older {
+        account.server().put("More", &format!("older {number}"), "");
+    }
+    account.server().put("More", "newest", "");
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            let more = folders.iter().find(|folder| folder.path == "More");
+            let (id, newest) = (more.unwrap().id, older as i64 + 2);
+            repo::folders::set_last_seen_uid(conn, id, newest - 1)?;
+            repo::folders::set_backfill(conn, id, Some(newest), true)
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    account.server().commands.clear();
+
+    for mail in &mut account.server().folder("More").3 {
+        mail.flags = "\\Seen \\Flagged";
+    }
+    account.check().await.unwrap();
+    assert!(account.row("newest").await.is_starred);
+    assert_eq!(account.server().compared(), ["More"]);
+    check_all(&mut account).await;
+    assert!(account.server().compared().is_empty());
 }
 
 /// A server that loses the connection at the question for the numbers is
@@ -7418,6 +7547,13 @@ fn a_number_counts_only_with_the_uidvalidity_it_came_with() {
         assert_eq!(other.mod_sequence(false), None);
     }
     assert!(check(7, None).unchanged() && !check(7, Some(13)).unchanged());
+    // What changed since is asked for only where the number counts on.
+    assert_eq!(check(7, Some(13)).since(), Some(12));
+    assert_eq!(check(7, Some(13)).reconcile(0, 0, true), (true, false));
+    for other in [check(8, Some(13)), check(7, Some(11))] {
+        assert_eq!(other.since(), None);
+        assert_eq!(other.reconcile(0, 0, true), (true, true));
+    }
 }
 
 /// What another program does with `$muted` counts here, but not what merely

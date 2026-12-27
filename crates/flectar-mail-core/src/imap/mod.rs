@@ -4,7 +4,7 @@
 //! Incremental sync is done with new-UID fetches, windowed flag polls, and
 //! UID-set reconciliation, which is correct on every server. Where the server
 //! has CONDSTORE (RFC 7162), the mod-sequence that STATUS reports tells which
-//! mailboxes need none of that.
+//! mailboxes need none of that, and which flags changed.
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::mime::{self, MimePlan, PartLocation};
@@ -1561,55 +1561,70 @@ async fn uid_fetch_replies<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
-    use async_imap::imap_proto::{Response, Status};
     let tag = session
         .run_command(format!("UID FETCH {uid_set} {query}"))
         .await
         .map_err(read_error)?;
     loop {
-        let response = session
-            .read_response()
-            .await
-            .map_err(|error| read_error(error.into()))?
-            .ok_or_else(|| CoreError::Imap("connection closed before FETCH completed".into()))?;
-        match response.parsed() {
-            Response::Done {
-                tag: received,
-                status,
-                outcome,
-            } if *received == tag => {
-                if *status == Status::Ok {
-                    return Ok(FetchEnd::Done);
-                }
-                return match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
-                    CoreError::ImapRefused(reply) => Ok(FetchEnd::Refused(reply)),
-                    wait => Err(wait),
-                };
-            }
-            Response::Done { .. } => {
-                return Err(CoreError::ImapParse(
-                    "unexpected FETCH completion tag".into(),
-                ));
-            }
-            Response::Data {
-                status: Status::Bye,
-                outcome,
-            } => {
-                let text = outcome.information.as_deref().unwrap_or_default().trim();
-                return Ok(FetchEnd::Closed(
-                    format!("BYE {text}").trim_end().to_owned(),
-                ));
-            }
-            Response::Fetch(_, attributes) => {
-                if let Some(uid) = attributes.iter().find_map(|attr| match attr {
-                    AttributeValue::Uid(uid) => Some(*uid),
-                    _ => None,
-                }) {
-                    consume(uid, attributes);
-                }
-            }
-            _ => {}
+        if let Some(end) = read_fetch_reply(session, &tag, read_error, &mut consume).await? {
+            return Ok(end);
         }
+    }
+}
+
+/// Reads one reply to the FETCH `tag`, and returns how that ended once it
+/// did.
+async fn read_fetch_reply<T>(
+    session: &mut async_imap::Session<T>,
+    tag: &async_imap::imap_proto::RequestId,
+    read_error: fn(async_imap::error::Error) -> CoreError,
+    consume: &mut impl FnMut(u32, &[AttributeValue<'_>]),
+) -> Result<Option<FetchEnd>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{Response, Status};
+    let response = session
+        .read_response()
+        .await
+        .map_err(|error| read_error(error.into()))?
+        .ok_or_else(|| CoreError::Imap("connection closed before FETCH completed".into()))?;
+    match response.parsed() {
+        Response::Done {
+            tag: received,
+            status,
+            outcome,
+        } if received == tag => {
+            if *status == Status::Ok {
+                return Ok(Some(FetchEnd::Done));
+            }
+            match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
+                CoreError::ImapRefused(reply) => Ok(Some(FetchEnd::Refused(reply))),
+                wait => Err(wait),
+            }
+        }
+        Response::Done { .. } => Err(CoreError::ImapParse(
+            "unexpected FETCH completion tag".into(),
+        )),
+        Response::Data {
+            status: Status::Bye,
+            outcome,
+        } => {
+            let text = outcome.information.as_deref().unwrap_or_default().trim();
+            Ok(Some(FetchEnd::Closed(
+                format!("BYE {text}").trim_end().to_owned(),
+            )))
+        }
+        Response::Fetch(_, attributes) => {
+            if let Some(uid) = attributes.iter().find_map(|attr| match attr {
+                AttributeValue::Uid(uid) => Some(*uid),
+                _ => None,
+            }) {
+                consume(uid, attributes);
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1947,6 +1962,73 @@ async fn fetch_flags_inner(
     )
     .await?;
     Ok(out)
+}
+
+/// The flags of the messages that changed after a mod-sequence, for servers
+/// with CONDSTORE. Another program can have changed any number of them, so
+/// they are read a batch at a time, and each answer has its own time. Until
+/// all are read, the session can't be asked anything else.
+pub struct ChangedFlags {
+    /// The FETCH whose answers are still to be read.
+    reading: Option<async_imap::imap_proto::RequestId>,
+}
+
+impl ChangedFlags {
+    pub async fn ask<T>(
+        session: &mut async_imap::Session<T>,
+        uid_set: &str,
+        since: i64,
+    ) -> Result<Self>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let query = format!("UID FETCH {uid_set} (UID FLAGS) (CHANGEDSINCE {since})");
+        let tag = with_deadline("UID FETCH changes", METADATA_TIMEOUT, async {
+            session.run_command(query).await.map_err(command_error)
+        })
+        .await?;
+        Ok(Self { reading: Some(tag) })
+    }
+
+    /// The next of them, as many as `most`. Fewer are the last.
+    pub async fn next<T>(
+        &mut self,
+        session: &mut async_imap::Session<T>,
+        most: usize,
+    ) -> Result<Vec<(u32, FetchedFlags)>>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let mut batch = Vec::new();
+        while batch.len() < most
+            && let Some(tag) = &self.reading
+        {
+            let end = with_deadline(
+                "UID FETCH changes",
+                METADATA_TIMEOUT,
+                read_fetch_reply(
+                    session,
+                    tag,
+                    command_error,
+                    &mut |uid: u32, attributes: &[AttributeValue<'_>]| {
+                        // A report of something else has no flags to go by.
+                        let is_flags = |attribute: &AttributeValue<'_>| {
+                            matches!(attribute, AttributeValue::Flags(_))
+                        };
+                        if attributes.iter().any(is_flags) {
+                            batch.push((uid, fetched_flags(attributes)));
+                        }
+                    },
+                ),
+            )
+            .await?;
+            if let Some(end) = end {
+                self.reading = None;
+                end.into_result()?;
+            }
+        }
+        Ok(batch)
+    }
 }
 
 /// When the server got each message of `uid_set`, in milliseconds.
@@ -4829,6 +4911,38 @@ mod tests {
         );
         let lost = store_flags_reading(&mut session, "6", "\\Seen", true, each).await;
         assert!(matches!(lost, Err(CoreError::Imap(_))), "{lost:?}");
+        drop(script.await.unwrap());
+    }
+
+    /// After another program changed many messages, that is a long answer.
+    #[tokio::test(start_paused = true)]
+    async fn flags_changed_since_a_number_have_time_for_each_answer() {
+        use super::{ChangedFlags, METADATA_TIMEOUT};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID FETCH 1:900 (UID FLAGS) (CHANGEDSINCE 12)\r\n")
+                .await;
+            for uid in 1..=300 {
+                tokio::time::sleep(METADATA_TIMEOUT / 10).await;
+                let changed = format!("FETCH (UID {uid} FLAGS (\\Seen) MODSEQ ({}))", uid + 12);
+                server.send(&format!("* {uid} {changed}")).await;
+            }
+            server.send("* 301 FETCH (UID 301 MODSEQ (900))").await;
+            server.send(&format!("{tag} OK fetched")).await;
+            server
+        });
+        let mut changed = ChangedFlags::ask(&mut session, "1:900", 12).await.unwrap();
+        for (uids, count) in [(1..=200, 200), (201..=300, 100)] {
+            let flags = changed.next(&mut session, 200).await.unwrap();
+            assert_eq!(flags.len(), count);
+            assert!(
+                flags
+                    .iter()
+                    .all(|(uid, flags)| uids.contains(uid) && flags.seen)
+            );
+        }
+        assert!(changed.next(&mut session, 200).await.unwrap().is_empty());
         drop(script.await.unwrap());
     }
 

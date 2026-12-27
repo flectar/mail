@@ -114,6 +114,8 @@ const KEEP_OPEN_MOST: std::time::Duration = std::time::Duration::from_secs(10 * 
 /// connection alive through NAT/firewall idle timeouts.
 const IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const FLAG_WINDOW: i64 = 1000; // most recent N UIDs get flag reconciliation
+/// The most changed messages that are read, and stored in one job, at a time.
+const FLAG_BATCH: usize = 2000;
 const SYNC_COMMAND_QUEUE_CAPACITY: usize = 64;
 const PRIORITY_FETCH_QUEUE_CAPACITY: usize = 128;
 /// One sync answers every request waiting, so a few are plenty.
@@ -2884,9 +2886,9 @@ async fn run_cycle(
     }
 
     // Every fifth cycle re-checks read state and removals in every folder but
-    // those whose mod-sequence stands: without one, STATUS does not report
-    // stars, labels, or a message read while another was marked unread. In
-    // between, a folder is opened only when the server reports a change, and
+    // those with a mod-sequence: without one, STATUS does not report stars,
+    // labels, or a message read while another was marked unread. In between,
+    // a folder is opened only when the server reports a change, and
     // re-checked for whatever of it new mail does not explain. A manual check
     // opens the Inbox, so it needs no report.
     let full = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
@@ -2911,6 +2913,7 @@ async fn run_cycle(
             reported: reported.get(&folder.path).copied(),
             known: known.get(&folder.id).copied(),
             highest: None,
+            whole: false,
         }
     };
     // A special-use \All mailbox repeats messages stored in other folders.
@@ -2956,6 +2959,7 @@ async fn run_cycle(
         let mut inbox_check = check(inbox, &known, foreground_only);
         let full = inbox_check.in_full(pass);
         (inbox_check.flags, inbox_check.removals) = (full, full);
+        inbox_check.whole = full;
         inbox_check.flags |= inbox_pushed.flags;
         inbox_check.removals |= inbox_pushed.removals;
         let selected = imap::select(session, &inbox.path).await?;
@@ -3047,6 +3051,7 @@ async fn run_cycle(
         let folder_check = FolderCheck {
             flags: full,
             removals: full,
+            whole: full,
             highest: highest.get(&folder.id).copied(),
             ..plain
         };
@@ -3622,7 +3627,7 @@ fn one_number_for_all(reported: &HashMap<String, imap::MailboxStatus>) -> bool {
 /// Which folders a cycle compares with the server.
 #[derive(Clone, Copy, Debug, Default)]
 struct Pass {
-    /// All but those whose mod-sequence stands.
+    /// All that have no mod-sequence to go by.
     full: bool,
     /// Those as well.
     complete: bool,
@@ -3645,6 +3650,9 @@ struct FolderCheck {
     known: Option<repo::folders::ServerStatus>,
     /// The newest UID the app has in it, if that was read already.
     highest: Option<i64>,
+    /// Whether that goes for all of its recent window, whatever the
+    /// mod-sequence says.
+    whole: bool,
 }
 
 impl FolderCheck {
@@ -3656,10 +3664,21 @@ impl FolderCheck {
         Some(same && known.uidvalidity == now.uid_validity.map(i64::from))
     }
 
+    /// The mod-sequence up to which every change is here, if the server can
+    /// tell what changed after it. One that is higher than the server's own
+    /// is from before the server went back to a backup.
+    fn since(&self) -> Option<i64> {
+        let (now, known) = (self.reported?, self.known?);
+        let since = known.highestmodseq?;
+        let counts_on = since <= now.mod_sequence?
+            && known.uidvalidity == now.uid_validity.map(i64::from)
+            && !self.whole;
+        counts_on.then_some(since)
+    }
+
     /// Whether the folder is compared in full in `pass`.
     fn in_full(&self, pass: Pass) -> bool {
-        let stands = self.unchanged() && self.numbered_as_before() == Some(true);
-        self.flags || pass.complete || (pass.full && !stands)
+        self.flags || pass.complete || (pass.full && self.since().is_none())
     }
 
     /// Whether the folder is opened in `pass`.
@@ -3668,8 +3687,8 @@ impl FolderCheck {
     }
 
     /// The mod-sequence to keep. One stands for everything in the folder, so
-    /// only once its flags and removals were both `compared` with the server,
-    /// or if they had been at the very same.
+    /// only once all of it was `compared` with the server, or if it had been
+    /// at the very same.
     fn mod_sequence(&self, compared: bool) -> Option<i64> {
         let settled = compared || self.numbered_as_before() == Some(true);
         self.reported?.mod_sequence.filter(|_| settled)
@@ -3694,10 +3713,10 @@ impl FolderCheck {
     /// Which of read state and removals to re-check once `arrivals` new
     /// messages, `unseen_arrivals` of them unread, were fetched: those asked
     /// for, and whatever part of a reported change the arrivals don't
-    /// explain. A folder still catching up is compared once it has. Without
-    /// arrivals, a new mod-sequence stands for a star, a label or a message
-    /// marked as deleted. New mail raises it too, and then the next full pass
-    /// compares.
+    /// explain. A folder still catching up is compared once it has. A new
+    /// mod-sequence can stand for any change. The server tells which flags
+    /// changed `since` the one before, and those tell whether messages are
+    /// marked as deleted.
     fn reconcile(&self, arrivals: u32, unseen_arrivals: u32, caught_up: bool) -> (bool, bool) {
         let baseline = self
             .known
@@ -3710,10 +3729,10 @@ impl FolderCheck {
             .unseen
             .is_some_and(|now| unseen + i64::from(unseen_arrivals) == i64::from(now));
         let messages_explained = messages + i64::from(arrivals) == i64::from(now.messages);
-        let other = arrivals == 0 && self.numbered_as_before() == Some(false);
+        let other = self.numbered_as_before() == Some(false);
         (
             self.flags || other || !unseen_explained,
-            self.removals || other || !messages_explained,
+            self.removals || (other && self.since().is_none()) || !messages_explained,
         )
     }
 }
@@ -3997,7 +4016,9 @@ async fn compare_folder(
     if !flags && !removals {
         return Ok(false);
     }
+    let since = check.since().filter(|_| flags);
     let highest = match check.highest {
+        _ if since.is_some() => None,
         None if flags => Some(
             ctx.db
                 .read(move |conn| repo::messages::max_uid_in_folder(conn, folder_id))
@@ -4006,10 +4027,20 @@ async fn compare_folder(
         highest => highest,
     }
     .filter(|_| flags);
-    let remote_flags = match highest {
-        Some(highest) => fetch_recent_flags(session, highest).await?,
-        None => Vec::new(),
+    let mut kept = KeptFlags::default();
+    let remote_flags = match (since, highest) {
+        (Some(since), _) => match fetch_changed_flags(ctx, session, folder, since).await? {
+            Some((stored, rest)) => {
+                kept = stored;
+                rest
+            }
+            None => return Ok(false),
+        },
+        (None, Some(highest)) => fetch_recent_flags(session, highest).await?,
+        (None, None) => Vec::new(),
     };
+    removals |=
+        since.is_some() && (kept.search || remote_flags.iter().any(|(_, flags)| flags.deleted));
     let remote_uids = if removals {
         Some(imap::uid_search_undeleted(session).await?)
     } else {
@@ -4017,7 +4048,8 @@ async fn compare_folder(
     };
     let (before, counts) = (folder.clone(), check.reported);
     // While older mail comes, its flags can be from before a change.
-    let mod_sequence = check.mod_sequence(flags && removals && folder.backfill_done);
+    let all = since.is_some() || (flags && removals);
+    let mod_sequence = check.mod_sequence(all && folder.backfill_done);
     let uid_next = selected.uid_next;
     let compared = ctx
         .db
@@ -4038,7 +4070,11 @@ async fn compare_folder(
             }
             let changes = tx.total_changes();
             let mut threads = Vec::new();
-            let mut left = store_flags(&tx, folder_id, &remote_flags, &mut threads)?;
+            let stored = store_flags(&tx, &before, &remote_flags, &mut threads)?;
+            if since.is_some() && stored.search && remote_uids.is_none() {
+                return Ok((None, false));
+            }
+            let mut left = kept.left || stored.left;
             let mut missing = Vec::new();
             if let Some(uids) = remote_uids {
                 let compared = remove_gone(&tx, &before, uids, &mut threads)?;
@@ -4383,6 +4419,13 @@ async fn sync_selected(
                 .await?;
         }
         let (flags, mut removals) = check.reconcile(arrivals, unseen_arrivals, !forward_remaining);
+        let since = check.since().filter(|_| flags);
+        let changed = match since {
+            // What came just now has its flags from after the report.
+            Some(since) => fetch_changed_flags(ctx, session, folder, since).await?,
+            None => None,
+        };
+        removals |= since.is_some() && changed.is_none();
         // The scan first sees all the mail that came back under a new UID,
         // over several cycles when it is a lot.
         if is_inbox && let Some(baseline) = inbox_baseline.as_mut() {
@@ -4390,8 +4433,12 @@ async fn sync_selected(
             baseline.removals_due = removals;
             removals &= !forward_remaining;
         }
-        compared = flags && removals && fresh_folder.backfill_done;
-        if flags {
+        compared = (since.is_some() || (flags && removals)) && fresh_folder.backfill_done;
+        if let Some((stored, rest)) = changed {
+            let kept = keep_flags(ctx, folder, rest).await?;
+            compared &= !stored.left && !kept.left;
+            removals |= stored.search || kept.search;
+        } else if flags {
             compared &= reconcile_flags(ctx, session, &fresh_folder).await?;
         }
         if removals {
@@ -5675,6 +5722,38 @@ async fn store_headers(
     Ok(stored)
 }
 
+/// The flags that changed after the mod-sequence `since` in the mail the app
+/// has seen of `folder`. All but the last batch are stored already. `None` if
+/// the server turns that down, although it says it has CONDSTORE.
+async fn fetch_changed_flags(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    folder: &Folder,
+    since: i64,
+) -> Result<Option<(KeptFlags, RemoteFlags)>> {
+    let mut kept = KeptFlags::default();
+    if folder.last_seen_uid == 0 {
+        return Ok(Some((kept, Vec::new())));
+    }
+    let seen = format!("1:{}", folder.last_seen_uid);
+    let mut changed = imap::ChangedFlags::ask(session, &seen, since).await?;
+    loop {
+        let batch = match changed.next(session, FLAG_BATCH).await {
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::info!(folder = %folder.path, %reply, "comparing the recent flags instead");
+                return Ok(None);
+            }
+            batch => batch?,
+        };
+        if batch.len() < FLAG_BATCH {
+            return Ok(Some((kept, batch)));
+        }
+        let stored = keep_flags(ctx, folder, batch).await?;
+        kept.left |= stored.left;
+        kept.search |= stored.search;
+    }
+}
+
 /// Reconcile read/star flags for the most recent window of UIDs. Returns
 /// whether that settled all of them.
 async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) -> Result<bool> {
@@ -5684,27 +5763,35 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
         .read(move |conn| repo::messages::max_uid_in_folder(conn, folder_id))
         .await?;
     let remote_flags = fetch_recent_flags(session, max_uid).await?;
-    if remote_flags.is_empty() {
-        return Ok(true);
-    }
+    Ok(!keep_flags(ctx, folder, remote_flags).await?.left)
+}
 
-    let (changed, left) = ctx
+/// Stores the server's flags of `folder` in a job of its own.
+async fn keep_flags(
+    ctx: &SyncCtx,
+    folder: &Folder,
+    remote_flags: Vec<(u32, FetchedFlags)>,
+) -> Result<KeptFlags> {
+    if remote_flags.is_empty() {
+        return Ok(KeptFlags::default());
+    }
+    let folder = folder.clone();
+    let (changed, kept) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = Vec::new();
-            let left = store_flags(&tx, folder_id, &remote_flags, &mut changed_threads)?;
+            let kept = store_flags(&tx, &folder, &remote_flags, &mut changed_threads)?;
             tx.commit()?;
-            Ok((changed_threads, left))
+            Ok((changed_threads, kept))
         })
         .await?;
-
     if !changed.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated {
             thread_ids: changed,
         });
     }
-    Ok(!left)
+    Ok(kept)
 }
 
 /// The flags of the most recent window of UIDs, up to `highest`.
@@ -5719,23 +5806,40 @@ async fn fetch_recent_flags(
     imap::fetch_flags(session, &format!("{lo}:{highest}")).await
 }
 
-/// Stores the server's flags, and adds the threads they changed. Returns
-/// whether it left any for a change made here that is still on its way, which
-/// may be taken back.
+/// The flags the server has for messages, by UID.
+type RemoteFlags = Vec<(u32, FetchedFlags)>;
+
+/// What [`store_flags`] found besides.
+#[derive(Clone, Copy, Debug, Default)]
+struct KeptFlags {
+    /// It left some for a change made here that is still on its way, which
+    /// may be taken back.
+    left: bool,
+    /// A message is marked as deleted, or isn't here although the app has
+    /// seen it, as after another program marked it and took that back. Only
+    /// a comparison of the messages settles that.
+    search: bool,
+}
+
+/// Stores the server's flags, and adds the threads they changed.
 fn store_flags(
     conn: &Connection,
-    folder_id: i64,
+    folder: &Folder,
     remote_flags: &[(u32, FetchedFlags)],
     changed_threads: &mut Vec<i64>,
-) -> Result<bool> {
-    let mut left = false;
+) -> Result<KeptFlags> {
+    let mut kept = KeptFlags::default();
+    let cursor = folder.backfill_cursor.unwrap_or(i64::MAX);
     for (uid, flags) in remote_flags {
-        let Some(row) = repo::messages::by_folder_uid(conn, folder_id, i64::from(*uid))? else {
+        let uid = i64::from(*uid);
+        let Some(row) = repo::messages::by_folder_uid(conn, folder.id, uid)? else {
+            kept.search |= !flags.deleted && uid >= cursor;
             continue;
         };
+        kept.search |= flags.deleted;
         // Local pending intent wins over remote state.
         if repo::actions::has_pending_for_message(conn, row.id)? {
-            left = true;
+            kept.left = true;
             continue;
         }
         let flags_changed = row.is_read != flags.seen || row.is_starred != flags.flagged;
@@ -5757,7 +5861,7 @@ fn store_flags(
             }
         }
     }
-    Ok(left)
+    Ok(kept)
 }
 
 /// Remove local messages that vanished or are marked `\\Deleted` on the

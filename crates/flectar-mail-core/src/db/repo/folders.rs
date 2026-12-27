@@ -1275,8 +1275,8 @@ pub struct ServerStatus {
     pub uidnext: Option<i64>,
     pub messages: Option<i64>,
     pub unseen: Option<i64>,
-    /// The highest mod-sequence the folder was compared at in full, if the
-    /// server has them.
+    /// The mod-sequence up to which every change of the folder is here, if
+    /// the server has them.
     pub highestmodseq: Option<i64>,
 }
 
@@ -1305,8 +1305,8 @@ pub fn server_statuses(conn: &Connection, account_id: i64) -> Result<HashMap<i64
 /// caught up with them, and how many of its unread messages are kept only
 /// there; returns whether that changed. UIDNEXT and UIDVALIDITY come from
 /// the folder's SELECT, which `set_uid_state` records. `highestmodseq` is the
-/// one reported with the counts, once the folder's flags and removals were
-/// both compared since, and `None` otherwise.
+/// one reported with the counts, if every change up to it is here, and `None`
+/// leaves the one from before.
 pub fn set_server_counts(
     conn: &Connection,
     id: i64,
@@ -1318,7 +1318,8 @@ pub fn set_server_counts(
         conn.execute(
             &format!(
                 "UPDATE folders SET server_messages = :messages, server_unseen = :unseen,
-                   highestmodseq = :highestmodseq, server_only_unseen = {}
+                   highestmodseq = COALESCE(:highestmodseq, highestmodseq),
+                   server_only_unseen = {}
                  WHERE id = :id",
                 server_only_unseen_sql(":unseen", "backfill_done")
             ),
