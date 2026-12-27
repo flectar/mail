@@ -606,3 +606,62 @@ fn a_mark_far_back_in_a_long_line_is_not_looked_for() {
         assert_eq!(document.text() == words, formatted);
     }
 }
+
+#[test]
+fn cost_of_a_key_in_a_long_message() {
+    use std::time::{Duration, Instant};
+    let line = "Some words of a long message, about eighty letters in every line of the text.\n";
+    let long = line.repeat(200_000 / line.len());
+    let mut report = String::new();
+    let mut median = |name: &str, start: &str, last: &str, markdown: Option<Markdown>| {
+        let mut times: Vec<Duration> = (0..41)
+            .map(|_| {
+                let mut document = with_text(&long, 100_000);
+                insert(&mut document, "\n", true, Markdown::Off);
+                for character in start.chars() {
+                    insert(
+                        &mut document,
+                        &character.to_string(),
+                        true,
+                        Markdown::Message,
+                    );
+                }
+                let caret = document.selection.1 as usize;
+                let mut text = document.text.clone();
+                text.insert_str(caret, last);
+                let caret = to_i32(caret + last.len());
+                let begun = Instant::now();
+                match markdown {
+                    Some(markdown) => document.type_text(&text, caret, caret, last, markdown),
+                    None => document.synchronize_key_edit(&text, caret, caret, last),
+                };
+                begun.elapsed()
+            })
+            .collect();
+        times.sort();
+        report += &format!(
+            "{name}: {:?} ({:?} to {:?})\n",
+            times[20], times[4], times[36]
+        );
+    };
+    for _ in 0..2 {
+        median("letter, before", "a", "b", None);
+        median("letter, off", "a", "b", Some(Markdown::Off));
+        median("letter, on", "a", "b", Some(Markdown::Message));
+        median("star that ends nothing, before", "a ", "*", None);
+        median(
+            "star that ends nothing, on",
+            "a ",
+            "*",
+            Some(Markdown::Message),
+        );
+        median("last star of bold, before", "**bold*", "*", None);
+        median(
+            "last star of bold, on",
+            "**bold*",
+            "*",
+            Some(Markdown::Message),
+        );
+    }
+    panic!("{report}");
+}
