@@ -1284,7 +1284,7 @@ fn a_reply_quotes_the_chosen_message() {
 /// one that had the label already.
 #[test]
 fn a_label_key_unchecks_the_row_that_had_the_label() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     mail.write("INSERT INTO labels (id, name, keyword) VALUES (90, 'Receipts', 'receipts')");
     mail.write("INSERT INTO message_labels (message_id, label_id) VALUES (29, 90)");
     mail.choose(Scope::UNIFIED_INBOX);
@@ -1324,7 +1324,7 @@ fn a_label_key_unchecks_the_row_that_had_the_label() {
 /// already.
 #[test]
 fn a_move_unchecks_the_row_that_was_there_already() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     mail.choose(Scope::UNIFIED_INBOX);
     mail.settle();
     let folder = Scope::Folder(2);
@@ -1364,7 +1364,7 @@ fn a_move_unchecks_the_row_that_was_there_already() {
 /// row goes with a word why.
 #[test]
 fn a_move_out_of_an_old_list_leaves_what_went_elsewhere() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     let handle = mail.runtime.handle();
     crate::undo::install(&mail.app, &mail.state, handle, ExternalUrlOpener::default());
     mail.write(
