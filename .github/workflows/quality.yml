@@ -158,6 +158,7 @@ jobs:
           python3 scripts/test-wait-for-first-macs.py
           python3 scripts/test-pdf-packaging.py
           python3 scripts/test-android-jni.py
+          python3 scripts/test-thread-keys.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
           python3 scripts/test-macos-signing-setup.py

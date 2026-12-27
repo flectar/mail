@@ -38,3 +38,10 @@ webpki-roots = "1"
 [dev-dependencies]
 qrcode = { version = "0.14", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[build-dependencies]
+cc = "1"
+
+# Used by build.rs through platform/thread-keys/link.rs, which cargo-machete doesn't scan.
+[package.metadata.cargo-machete]
+ignored = ["cc"]
