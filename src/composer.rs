@@ -6,6 +6,7 @@
 use super::*;
 use crate::mail::{DraftRefused, NotQueued, NotSent};
 use crate::rich_compose::{EditMark, EditState, PastedLayout};
+use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
     SenderIdentity, Settings, Signature,
@@ -88,6 +89,9 @@ pub(super) struct Composers {
     sessions: RefCell<Vec<Rc<ComposeSession>>>,
     /// Counts the drafts asked for, as only the last one opens.
     drafts_asked: Cell<u64>,
+    /// The next composer opens in a window of its own, beside a message being written.
+    #[cfg(desktop)]
+    opens_beside: Cell<bool>,
     /// Wakes the composers when a quoted message's image finished loading.
     quote_wake: UiWake,
     quote_poll_pending: Cell<bool>,
@@ -467,6 +471,8 @@ pub(super) fn install(
         ),
         sessions: RefCell::default(),
         drafts_asked: Cell::default(),
+        #[cfg(desktop)]
+        opens_beside: Cell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
         dropped: RefCell::default(),
@@ -859,6 +865,24 @@ impl OpenedDraft {
             || self.has_links
             || !self.body.is_empty()
     }
+}
+
+/// Why a message doesn't open to be edited.
+fn tell_refused(app: &AppWindow, refused: DraftRefused) {
+    crate::undo::tell(
+        app,
+        match refused {
+            DraftRefused::NotAllowed => return crate::undo::not_allowed(app),
+            DraftRefused::SignIn => {
+                UiMessage::plain("Sign in again on this device to keep getting mail.")
+            }
+            DraftRefused::Unreachable => UiMessage::plain(
+                "This message couldn't be downloaded. Check the connection and try again.",
+            ),
+            DraftRefused::NotDownloaded => UiMessage::plain("This message couldn't be downloaded."),
+            DraftRefused::Failed(error) => UiMessage::detail("Could not open draft: {}", error),
+        },
+    );
 }
 
 fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> bool {
@@ -1316,6 +1340,11 @@ impl Composers {
         reader: ReaderKey,
     ) -> Option<Rc<ComposeSession>> {
         match reader {
+            #[cfg(desktop)]
+            _ if self.opens_beside.get() => {
+                let host = new_window(app)?;
+                self.start_session(app, host)
+            }
             ReaderKey::Main => self.start(app),
             #[cfg(desktop)]
             ReaderKey::Window(_) => {
@@ -1688,6 +1717,11 @@ impl Composers {
                 return None;
             }
         };
+        // The text of a message to edit is the original's, so it opens with that.
+        if action == "edit_as_new" && !stored.read {
+            self.edit_once_here(app, &core, reader, stored.source.message_id);
+            return None;
+        }
         self.open_loaded(
             app,
             &core,
@@ -1896,6 +1930,92 @@ impl Composers {
         Some(session)
     }
 
+    /// The message open in the main window goes to Drafts. False when it can't, and says why.
+    #[cfg(any(test, not(desktop)))]
+    fn put_open_away(&self) -> bool {
+        let Some(open) = self.in_app().filter(|open| !open.is_blank()) else {
+            return true;
+        };
+        open.save_to_drafts();
+        if open.disposed.get() {
+            return true;
+        }
+        open.restore();
+        false
+    }
+
+    /// Edits message `message`, which `reader` shows, as new once its text is here, unless
+    /// something else was opened since.
+    fn edit_once_here(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        core: &CoreMailSource,
+        reader: ReaderKey,
+        message: i64,
+    ) {
+        let asked = self.drafts_asked.get().wrapping_add(1);
+        self.drafts_asked.set(asked);
+        crate::undo::loading(app);
+        core.file_core().ask_for_credentials_again();
+        let request: documents::DocumentFuture<_> = {
+            let core = core.clone();
+            let missing = flectar_mail_core::models::MissingFile::text_of(message, Vec::new());
+            Box::pin(async move { Ok(core.whole_compose_source(&missing, true).await) })
+        };
+        let composers = Rc::downgrade(self);
+        let core = core.clone();
+        documents::run_request(&self.runtime, request, move |fetched| {
+            let Some(composers) = composers.upgrade() else {
+                return;
+            };
+            let Some(app) = composers.app.upgrade() else {
+                return;
+            };
+            if composers.drafts_asked.get() != asked {
+                return;
+            }
+            crate::undo::loaded();
+            let source = match fetched.unwrap_or(Err(WhyMissing::Failed)) {
+                Ok(source) => source,
+                Err(why) => {
+                    let refused = match why {
+                        WhyMissing::SignIn => DraftRefused::SignIn,
+                        WhyMissing::Unreachable => DraftRefused::Unreachable,
+                        WhyMissing::Failed | WhyMissing::Gone => DraftRefused::NotDownloaded,
+                    };
+                    tell_refused(&app, refused);
+                    return;
+                }
+            };
+            // A message the user started meanwhile stays where it is. A phone has one window,
+            // where it goes to Drafts, as a minimized one does.
+            #[cfg(desktop)]
+            let beside = composers.in_app().is_some_and(|open| !open.is_blank());
+            #[cfg(desktop)]
+            composers.opens_beside.set(beside);
+            #[cfg(not(desktop))]
+            if !composers.put_open_away() {
+                return;
+            }
+            let stored = mail::StoredSource {
+                source,
+                read: true,
+                lacks_images: false,
+            };
+            composers.open_loaded(
+                &app,
+                &core,
+                reader,
+                "edit_as_new",
+                stored,
+                false,
+                Some(message),
+            );
+            #[cfg(desktop)]
+            composers.opens_beside.set(false);
+        });
+    }
+
     fn open_draft(
         self: &Rc<Self>,
         app: &AppWindow,
@@ -2068,22 +2188,7 @@ impl Composers {
             }
             Err(refused) => refused,
         };
-        crate::undo::tell(
-            app,
-            match refused {
-                DraftRefused::NotAllowed => return crate::undo::not_allowed(app),
-                DraftRefused::SignIn => {
-                    UiMessage::plain("Sign in again on this device to keep getting mail.")
-                }
-                DraftRefused::Unreachable => UiMessage::plain(
-                    "This message couldn't be downloaded. Check the connection and try again.",
-                ),
-                DraftRefused::NotDownloaded => {
-                    UiMessage::plain("This message couldn't be downloaded.")
-                }
-                DraftRefused::Failed(error) => UiMessage::detail("Could not open draft: {}", error),
-            },
-        );
+        tell_refused(app, refused);
     }
 
     /// Opens draft `draft_id`, which the AI agent `agent` asked to send, for
