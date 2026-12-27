@@ -311,6 +311,17 @@ pub(crate) fn body_hash(entry: &Entry) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// In place of the hash of an item that is here, but whose record this version
+/// can't take on: the hash of no body. A change here doesn't go up over the
+/// record, and the device tries it again at every run, but once the item is
+/// deleted here it goes for the group too (see [`track`]).
+pub(crate) const UNREADABLE: [u8; 32] = [0; 32];
+
+/// Whether this device has taken the record on, or made it.
+pub(crate) fn taken_on(hashes: &BTreeMap<RecordId, [u8; 32]>, id: &RecordId) -> bool {
+    hashes.get(id).is_some_and(|hash| *hash != UNREADABLE)
+}
+
 pub(crate) fn load_local_hashes(conn: &Connection) -> Result<BTreeMap<RecordId, [u8; 32]>> {
     let mut statement = conn.prepare("SELECT record_id, hash FROM device_sync_local")?;
     let rows = statement.query_map([], |row| {
@@ -383,6 +394,27 @@ pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Resu
                  JOIN device_sync_mirror m ON m.record_id = own.record_id
                  WHERE m.collection = 'device'))",
         params![account_id],
+    )?;
+    Ok(())
+}
+
+/// The items that `ended` names go from here as their time passed, or a reply
+/// came, and nobody deleted them: `ended` is SQL for their sync ids, with
+/// `params`. Where this version can't read the group's record, that may have
+/// another time by now. Called before they go, this has [`track`] not upload
+/// their deletion, and the record comes back once this device can read it.
+pub(crate) fn leave_unreadable(
+    conn: &Connection,
+    ended: &str,
+    params: impl rusqlite::Params,
+) -> Result<()> {
+    // The hash is `UNREADABLE`.
+    conn.execute(
+        &format!(
+            "DELETE FROM device_sync_local
+             WHERE hash = zeroblob(32) AND lower(hex(record_id)) IN ({ended})"
+        ),
+        params,
     )?;
     Ok(())
 }
@@ -466,7 +498,7 @@ fn awaits_group_copy(
     hashes: &BTreeMap<RecordId, [u8; 32]>,
     mirror: &BTreeMap<RecordId, Mirrored>,
 ) -> bool {
-    !hashes.contains_key(id)
+    !taken_on(hashes, id)
         && mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
@@ -564,7 +596,11 @@ fn queue_changed(
         if hashes.get(id) == Some(&hash) {
             continue;
         }
-        if !outbox.contains_key(id) && awaits_group_copy(id, entry, hashes, mirror) {
+        // A change that waits to go up over a record this version can't take on
+        // was written with what the group had, and stays as it is.
+        let unreadable = hashes.get(id) == Some(&UNREADABLE);
+        if (unreadable || !outbox.contains_key(id)) && awaits_group_copy(id, entry, hashes, mirror)
+        {
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
@@ -1283,6 +1319,44 @@ mod tests {
             },
         );
         assert_eq!(run.compactable(100, 10).unwrap(), vec![(old, 2)]);
+    }
+
+    /// Both devices are new to a preference. On one of them somebody chose,
+    /// the other one's app was closed all the while and only updated.
+    #[test]
+    fn a_chosen_preference_wins_over_the_default_of_a_device_that_updated() {
+        let id = [4u8; 16];
+        let reply = |value: bool| Entry {
+            collection: "pref".into(),
+            schema: 1,
+            body: json!({"key": "replyUnderMessage", "value": value}),
+        };
+        for (here, there, there_ms, joined) in [
+            (false, true, 20, true),
+            (false, true, u64::MAX >> 8, true),
+            (true, false, 20, true),
+            (true, false, u64::MAX >> 8, true),
+            (false, false, 20, false),
+        ] {
+            let conn = testutil::conn();
+            create_row(&conn, "https://sync.test", &[], false, 1).unwrap();
+            let clock = Arc::new(Clock::new([7; 16], None));
+            // The first run looks for changes before it pulls.
+            let local = BTreeMap::from([(id, reply(here))]);
+            assert_eq!(track(&conn, &local, &clock).unwrap(), 1);
+            let row = load_row(&conn).unwrap().unwrap();
+            let mut run = RunStore::load(&conn, &row, clock).unwrap();
+            let change = Remote {
+                record_id: id,
+                seq: 1,
+                stamp: stamp(there_ms, 8),
+                content: Content::Entry(reply(there)),
+            };
+            run.apply(&[change], 1).unwrap();
+            let case = format!("{here} {there} {there_ms}");
+            assert_eq!(run.incoming[&id].next, Some(reply(joined)), "{case}");
+            assert_eq!(run.outbox.contains_key(&id), joined != there, "{case}");
+        }
     }
 
     /// The server gives the last version of each record, so a number missing

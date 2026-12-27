@@ -9,7 +9,8 @@
 //! sign-ins and app keys travel sealed (`sign_ins`, `app_keys`).
 
 use super::store::{
-    Incoming, RecordId, body_hash, deleted_together, mirrored_deletion, set_local_hash,
+    Incoming, RecordId, UNREADABLE, body_hash, deleted_together, mirrored_deletion, mirrored_entry,
+    set_local_hash,
 };
 use crate::accounts::mailbox_key;
 use crate::db::repo;
@@ -20,6 +21,7 @@ use crate::models::{
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,8 +48,14 @@ const MAX_BODY_BYTES: usize = 250 * 1024;
 
 /// The schema this version writes and reads for `collection`, or `None` for
 /// a collection it does not know. A version that adds fields keeps the
-/// schema: older versions keep the fields they don't know when they rewrite
-/// a record (see [`keep_unknown_fields`]). One that changes what existing
+/// schema: older versions keep those they don't know when they rewrite a
+/// record (see [`keep_unknown_fields`]). That holds for the fields of the
+/// record itself and for an account's `settings`, not for what is inside a
+/// field, such as `connection` or the value of a preference: there they drop
+/// what they don't know. Once they update, they take on what the group has
+/// for a new account setting (see [`take_on_new_settings`]), and a preference
+/// new to them. A new field anywhere else needs a way of its own for that,
+/// or its default goes over what other devices have. One that changes what existing
 /// fields mean raises it: records with a newer schema stay unread here, and
 /// this device leaves them alone until it updates.
 pub(crate) fn schema(collection: &str) -> Option<u32> {
@@ -161,6 +169,14 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     // keyboards differ between them.
     "keyboardShortcuts",
 ];
+
+/// What a synced preference is until somebody chooses.
+pub(super) fn default_preference(key: &str) -> Option<Value> {
+    serde_json::to_value(Settings::default())
+        .ok()?
+        .get(key)
+        .cloned()
+}
 
 /// Settings that become records besides the synced preferences: signatures,
 /// profiles, and what each account carries.
@@ -346,8 +362,9 @@ fn account_body(
 /// the protocol asks: a newer version's fields survive this device's
 /// rewrite instead of bouncing between versions. Every body this version
 /// writes holds all the fields it knows, null when empty, so a field
-/// missing from it is one this version doesn't know. Each device writes
-/// all of its own record.
+/// missing from it is one this version doesn't know. Only an account setting
+/// that the server's copy lacks too can be one that nobody has chosen yet (see
+/// [`leave_out_defaults`]). Each device writes all of its own record.
 fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
     if entry.collection == DEVICE || entry.collection != mirrored.collection || !readable(mirrored)
     {
@@ -361,6 +378,30 @@ fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
         )
     {
         carry_unknown(settings, theirs, PER_DEVICE_ACCOUNT_SETTINGS);
+        leave_out_defaults(settings, theirs);
+    }
+}
+
+/// Take out of an account's `settings` those that the server's copy lacks and
+/// that are still as they start: a device that updates would otherwise send
+/// them as if somebody had chosen them, over a choice made elsewhere that it
+/// hasn't heard of. One that is chosen goes up, and from then on the server's
+/// copy has it, so that going back to the default goes up as well.
+fn leave_out_defaults(settings: &mut Value, theirs: &Value) {
+    let (Some(settings), Some(theirs)) = (settings.as_object_mut(), theirs.as_object()) else {
+        return;
+    };
+    if settings.keys().all(|key| theirs.contains_key(key)) {
+        return;
+    }
+    // Read without the new ones, they come out as the defaults.
+    let known = settings
+        .iter()
+        .filter(|(key, _)| theirs.contains_key(*key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(defaults) = all_account_settings(&known) {
+        settings.retain(|key, value| theirs.contains_key(key) || defaults.get(key) != Some(value));
     }
 }
 
@@ -373,6 +414,81 @@ fn carry_unknown(local: &mut Value, mirrored: &Value, skip: &[&str]) {
         if !local.contains_key(key) && !skip.contains(&key.as_str()) {
             local.insert(key.clone(), value.clone());
         }
+    }
+}
+
+/// Take on the account settings that this version knows and the one before it
+/// here didn't, as the group has them. The mirror kept them all along (see
+/// [`keep_unknown_fields`]), while the account's stored settings lack them.
+/// Left so, they would read as this version's defaults, which would go to
+/// every device as if they had been chosen here.
+///
+/// Runs whenever the app starts, before anything reads or saves an account's
+/// settings: saving them stores the defaults too. Returns how many accounts
+/// took something on.
+pub(crate) fn take_on_new_settings(conn: &mut Connection) -> Result<usize> {
+    let tx = conn.transaction()?;
+    let accounts: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id, sync_id, settings_json FROM accounts WHERE sync_id IS NOT NULL")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut changed = 0;
+    for (account, sync_id, stored) in accounts {
+        let (Some(id), Ok(mut stored)) = (
+            sync_id_bytes(&sync_id),
+            serde_json::from_str::<Map<String, Value>>(&stored),
+        ) else {
+            continue;
+        };
+        let Some(written) = all_account_settings(&stored) else {
+            continue;
+        };
+        // One that is left out when empty isn't among them.
+        let new: Vec<String> = written
+            .keys()
+            .filter(|key| {
+                !stored.contains_key(*key) && !PER_DEVICE_ACCOUNT_SETTINGS.contains(&key.as_str())
+            })
+            .cloned()
+            .collect();
+        if new.is_empty() {
+            continue;
+        }
+        let Some(mirrored) =
+            mirrored_entry(&tx, &id)?.filter(|mirrored| mirrored.collection == ACCOUNT)
+        else {
+            continue;
+        };
+        // The group's until this device can read it.
+        if !readable(&mirrored) {
+            set_local_hash(&tx, &id, Some(UNREADABLE))?;
+            continue;
+        }
+        let mut taken = false;
+        for key in new {
+            if let Some(theirs) = mirrored.body["settings"].get(&key) {
+                stored.insert(key, theirs.clone());
+                taken = true;
+            }
+        }
+        if !taken {
+            continue;
+        }
+        let settings: AccountSettings = serde_json::from_value(Value::Object(stored))?;
+        repo::accounts::set_settings(&tx, account, &settings)?;
+        changed += 1;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// `stored` account settings as this version writes them, with its defaults
+/// for those that are missing.
+fn all_account_settings(stored: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let settings: AccountSettings = serde_json::from_value(Value::Object(stored.clone())).ok()?;
+    match serde_json::to_value(settings).ok()? {
+        Value::Object(settings) => Some(settings),
+        _ => None,
     }
 }
 
@@ -694,6 +810,9 @@ pub(crate) enum FollowUp {
 enum Outcome {
     /// Taken on: a later change of it here is a local edit.
     Applied,
+    /// Taken on with something only this device had, which the next run
+    /// uploads.
+    Joined,
     /// Needs something that has not arrived yet, such as its account; a
     /// later run tries again.
     Waiting,
@@ -703,6 +822,10 @@ enum Outcome {
     /// Deleted for the group, and this device has its own: a later look
     /// shares it again if the account it belongs to syncs again.
     Kept,
+    /// Written by a newer version in a way this one can't take on: every run
+    /// tries it again, and until this device has updated, no change here goes
+    /// up over it. Deleted here, the item still goes for the group.
+    Unreadable,
 }
 
 /// The name that a record's id derives from, for a collection of named ones.
@@ -740,9 +863,13 @@ pub(crate) struct Applied {
     pub settled: Vec<RecordId>,
 }
 
-/// Whether this version reads the record, rather than leaving it alone.
+/// Whether this version reads the record, rather than leaving it alone. An
+/// account's holds many settings, and one with a value this version doesn't
+/// know can't be taken on. Nor may a change here go up, with this device's
+/// own value for that setting.
 pub(super) fn readable(entry: &Entry) -> bool {
     newest_schema(&entry.collection).is_some_and(|known| entry.schema <= known)
+        && (entry.collection != ACCOUNT || PortableAccountConfig::deserialize(&entry.body).is_ok())
 }
 
 /// Collections that other records refer to come first, and within one,
@@ -794,6 +921,9 @@ pub(crate) fn apply(
         // Edited here while the run talked to the server: the edit and the
         // other device's change merge, and the next run uploads the result.
         if local_before.get(&id) != local_now.get(&id) {
+            if local_now.contains_key(&id) && next.is_some_and(|next| !readable(next)) {
+                set_local_hash(conn, &id, Some(UNREADABLE))?;
+            }
             if let (Some(next), Some(local)) = (next, local_now.get(&id))
                 && readable(next)
                 && local.collection == next.collection
@@ -808,13 +938,15 @@ pub(crate) fn apply(
                     schema: next.schema,
                     body,
                 };
-                if let Err(error) = isolated(
+                match isolated(
                     conn,
                     &mut settings,
                     &mut applied,
                     |conn, settings, applied| apply_put(conn, settings, &id, &merged, applied),
                 ) {
-                    tracing::warn!(%error, "a synced item could not be applied");
+                    Ok(Outcome::Unreadable) => set_local_hash(conn, &id, Some(UNREADABLE))?,
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "a synced item could not be applied"),
                 }
             }
             continue;
@@ -825,7 +957,7 @@ pub(crate) fn apply(
             &mut applied,
             |conn, settings, applied| {
                 Ok(match (previous, next) {
-                    (_, Some(next)) if !readable(next) => Outcome::Waiting,
+                    (_, Some(next)) if !readable(next) => Outcome::Unreadable,
                     (_, Some(next)) => apply_put(conn, settings, &id, next, applied)?,
                     (Some(previous), None) if went_with_account(conn, settings, &id, previous)? => {
                         Outcome::Kept
@@ -858,17 +990,27 @@ pub(crate) fn apply(
             Outcome::Ignored
         });
         match outcome {
-            Outcome::Applied => set_local_hash(conn, &id, next.map(body_hash))?,
+            Outcome::Applied | Outcome::Joined => {
+                set_local_hash(conn, &id, next.map(body_hash))?;
+            }
             // Not this device's item: it never uploads or deletes it.
             Outcome::Ignored | Outcome::Kept => set_local_hash(conn, &id, None)?,
             Outcome::Waiting => {}
+            Outcome::Unreadable => {
+                let here = local_now.contains_key(&id);
+                set_local_hash(conn, &id, here.then_some(UNREADABLE))?;
+            }
         }
         // What an account that syncs again kept here differs from the record,
         // and goes up at the next look.
         let shares_own = next.is_some_and(|entry| entry.collection == ACCOUNT)
             && !applied.rejoined.is_empty()
             && rejoined(conn, &id, &applied)?;
-        if !matches!(outcome, Outcome::Waiting | Outcome::Kept) && !shares_own {
+        let unsettled = matches!(
+            outcome,
+            Outcome::Joined | Outcome::Waiting | Outcome::Kept | Outcome::Unreadable
+        );
+        if !unsettled && !shares_own {
             applied.settled.push(id);
         }
     }
@@ -1090,11 +1232,12 @@ fn apply_account(
         Ok(config) => config,
         Err(error) => {
             tracing::warn!(%error, "a synced account does not fit this version");
-            return Ok(Outcome::Ignored);
+            return Ok(Outcome::Unreadable);
         }
     };
+    // A newer version may allow what this one refuses.
     if crate::validate_portable_account(&config).is_err() {
-        return Ok(Outcome::Ignored);
+        return Ok(Outcome::Unreadable);
     }
     let mut name = config.name.as_deref().and_then(clean_account_name);
     let sync_id = sync_id_hex(id);
@@ -1106,6 +1249,7 @@ fn apply_account(
         )
         .optional()?;
     let mut rejoins = false;
+    let mut outcome = Outcome::Applied;
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
         // become one account, under one id every device agrees on.
@@ -1169,7 +1313,11 @@ fn apply_account(
                 name = name.or_else(|| current.name.clone());
                 applied.rejoined.push(local_id);
             }
-            let settings_json = merged_account_settings(&current.settings, &config.settings);
+            let synced = own_where_none_chosen(&current.settings, &config.settings, body)?;
+            if synced != config.settings {
+                outcome = Outcome::Joined;
+            }
+            let settings_json = merged_account_settings(&current.settings, &synced);
             let elsewhere = current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
@@ -1298,7 +1446,7 @@ fn apply_account(
         }
     }
     applied.accounts_changed = true;
-    Ok(Outcome::Applied)
+    Ok(outcome)
 }
 
 /// Create or update a template from another device. Shortcuts are unique:
@@ -1734,6 +1882,28 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
     merged.connection.proxy = current.connection.proxy.clone();
     merged.connection.server_timeout_secs = current.connection.server_timeout_secs;
     merged
+}
+
+/// The settings `synced` of an account's record `body`, with this device's own
+/// for those that the record lacks: nobody in the group has chosen there (see
+/// [`leave_out_defaults`]), so a choice made here stays, and goes up.
+fn own_where_none_chosen(
+    own: &AccountSettings,
+    synced: &AccountSettings,
+    body: &Value,
+) -> Result<AccountSettings> {
+    let own = serde_json::to_value(own)?;
+    let mut settings = serde_json::to_value(synced)?;
+    // One that is left out when empty isn't among them.
+    for (key, value) in settings.as_object_mut().into_iter().flatten() {
+        if body["settings"].get(key).is_none()
+            && !PER_DEVICE_ACCOUNT_SETTINGS.contains(&key.as_str())
+            && let Some(own) = own.get(key)
+        {
+            *value = own.clone();
+        }
+    }
+    Ok(serde_json::from_value(settings)?)
 }
 
 /// After a run's records are applied: each record taken on or left alone
@@ -2197,7 +2367,8 @@ mod tests {
             account_entry(&config, json!({})).schema,
             JMAP_SHARED_MAILBOX_SCHEMA
         );
-        assert!(readable(&account_entry(&config, json!({}))));
+        let body = record.body.clone();
+        assert!(readable(&account_entry(&config, body.clone())));
         // So has one the user can't send from, which versions that know only
         // those they can send from leave alone.
         config.settings.receives_only = true;
@@ -2205,7 +2376,7 @@ mod tests {
             account_entry(&config, json!({})).schema,
             RECEIVING_SHARED_MAILBOX_SCHEMA
         );
-        assert!(readable(&account_entry(&config, json!({}))));
+        assert!(readable(&account_entry(&config, body)));
         assert!(!readable(&Entry {
             schema: RECEIVING_SHARED_MAILBOX_SCHEMA + 1,
             ..record
@@ -2277,6 +2448,60 @@ mod tests {
             super::super::store::track(&conn, &local, &clock).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn an_item_deleted_here_goes_for_the_group_though_its_record_cant_be_read() {
+        use super::super::store::{load_local_hashes, load_mirror, load_outbox};
+        use super::super::store::{taken_on, track, untracked};
+        let conn = testutil::conn();
+        let id = [0xab; 16];
+        template(&conn, "Thanks", None, &sync_id_hex(&id));
+        let clock = Clock::new([1; 16], None);
+        let local = || {
+            let mirror = load_mirror(&conn).unwrap();
+            let own = ([1; 16], json!({}));
+            let mut local = snapshot(&conn, &Names::default(), &mirror, own).unwrap();
+            local.retain(|_, entry| entry.collection == TEMPLATE);
+            (local, mirror)
+        };
+        assert_eq!(track(&conn, &local().0, &clock).unwrap(), 1);
+        conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+
+        // A newer version wrote it, also over a record that isn't here.
+        let mut newer = local().0[&id].clone();
+        newer.schema = 2;
+        let elsewhere = [0xcd; 16];
+        let mut incoming = BTreeMap::new();
+        for id in [id, elsewhere] {
+            mirror_row(&conn, &id, &newer);
+            let next = Some(newer.clone());
+            let previous = None;
+            incoming.insert(id, Incoming { previous, next });
+        }
+        let before = local().0;
+        let applied = apply(&conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        settle(&conn, &applied.settled, &before).unwrap();
+        // The next run looks at both again.
+        let hashes = load_local_hashes(&conn).unwrap();
+        assert!(!taken_on(&hashes, &id) && !taken_on(&hashes, &elsewhere));
+
+        // Until then a check finds nothing, nor after a change here.
+        for change in ["name", "'Cheers'"] {
+            let sql = format!("UPDATE snippets SET name = {change}");
+            conn.execute(&sql, []).unwrap();
+            let (here, mirror) = local();
+            assert!(!untracked(&conn, &here, &mirror).unwrap());
+            assert_eq!(track(&conn, &here, &clock).unwrap(), 0);
+        }
+
+        conn.execute("DELETE FROM snippets", []).unwrap();
+        let (here, mirror) = local();
+        assert!(untracked(&conn, &here, &mirror).unwrap());
+        assert_eq!(track(&conn, &here, &clock).unwrap(), 1);
+        let outbox = load_outbox(&conn).unwrap();
+        assert!(outbox[&id].content.is_deleted());
+        assert!(!outbox.contains_key(&elsewhere));
     }
 
     /// What this device makes of `id`, given what the server has.
@@ -2373,6 +2598,320 @@ mod tests {
         let merged = merged_account_settings(&config.settings, &testutil::account_settings());
         assert_eq!(merged.archive_by, ArchiveBy::OneFolder);
         assert!(merged.archived_by_date);
+    }
+
+    /// Fails when a synced type gets a new field. In an account's settings it
+    /// has to be written always. In the types after that, versions that don't
+    /// know the field drop it, and its default goes over what other devices
+    /// have when one updates (see [`schema`]): it needs an answer to both
+    /// before it is added here.
+    #[test]
+    fn new_fields_in_synced_types_need_a_thought() {
+        use crate::models::{AutomaticCopies, CustomTheme};
+        // The names of a type's fields, as they are written.
+        fn fields(value: &dyn std::fmt::Debug) -> Vec<String> {
+            format!("{value:#?}")
+                .lines()
+                .filter_map(|line| line.strip_prefix("    ")?.split_once(": "))
+                .filter(|(name, _)| name.starts_with(|first: char| first.is_ascii_lowercase()))
+                .map(|(name, _)| {
+                    let mut words = name.split('_');
+                    let first = words.next().unwrap_or_default().to_owned();
+                    words.fold(first, |name, word| {
+                        name + &word[..1].to_uppercase() + &word[1..]
+                    })
+                })
+                .collect()
+        }
+        let settings = testutil::account_settings();
+        let written = serde_json::to_value(&settings).unwrap();
+        let left_out: Vec<String> = fields(&settings)
+            .into_iter()
+            .filter(|field| written.get(field).is_none())
+            .collect();
+        assert_eq!(
+            left_out,
+            ["archiveRefused", "microsoftTenant", "companyDirectory"]
+        );
+
+        assert_eq!(
+            fields(&settings.connection).join(" "),
+            "incomingSecurity smtpSecurity trustedCertificatePem certificateExceptions \
+             dheServers proxy incomingLogin smtpLogin smtpUsername serverTimeoutSecs \
+             oauthLoginEmail"
+        );
+        assert_eq!(fields(&AutomaticCopies::default()), ["cc", "bcc"]);
+        assert_eq!(fields(&SignatureDefaults::default()), ["newId", "replyId"]);
+        assert_eq!(
+            fields(&CustomTheme::default()).join(" "),
+            "lightPrimary lightPageBackground lightSurface lightText lightBorder darkPrimary \
+             darkPageBackground darkSurface darkText darkBorder"
+        );
+    }
+
+    /// An account that archives by month in the group, on a device whose
+    /// version before didn't know that setting. Returns the account's id here
+    /// and its record.
+    fn updated_device(conn: &Connection) -> (i64, RecordId, Entry) {
+        let sync_id = "ab".repeat(16);
+        let local = account(conn, "ada@example.com", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(conn, local).unwrap().unwrap();
+        config.settings.archive_by = crate::archive_by_date::ArchiveBy::Month;
+        config.settings.archived_by_date = true;
+        repo::accounts::set_settings(conn, local, &config.settings).unwrap();
+        let theirs = own_record(conn, id, None);
+        mirror_row(conn, &id, &theirs);
+        set_local_hash(conn, &id, Some(body_hash(&theirs))).unwrap();
+        conn.execute(
+            "UPDATE accounts SET settings_json = json_remove(settings_json, '$.archiveBy',
+                    '$.archivedByDate', '$.unsyncedFolders')",
+            [],
+        )
+        .unwrap();
+        (local, id, theirs)
+    }
+
+    /// How many changes of the account go up at the next look, and what the
+    /// first says of archiving.
+    fn goes_up(conn: &Connection, id: RecordId) -> (usize, Option<Value>) {
+        use super::super::store::{load_mirror, load_outbox, track, untracked};
+        let mirror = load_mirror(conn).unwrap();
+        let local = snapshot(conn, &Names::default(), &mirror, ([1; 16], json!({}))).unwrap();
+        let account = BTreeMap::from([(id, local[&id].clone())]);
+        let found = untracked(conn, &account, &mirror).unwrap();
+        let queued = track(conn, &account, &Clock::new([1; 16], None)).unwrap();
+        assert_eq!(found, queued > 0);
+        let waiting = load_outbox(conn).unwrap().remove(&id);
+        let body = waiting.and_then(|pending| pending.content.into_entry());
+        let archive_by = body.map(|entry| entry.body["settings"]["archiveBy"].clone());
+        (queued, archive_by)
+    }
+
+    #[test]
+    fn an_updated_device_takes_on_an_account_setting_new_to_it() {
+        use crate::archive_by_date::ArchiveBy;
+        let mut conn = testutil::conn();
+        let (local, id, mut theirs) = updated_device(&conn);
+        // What a device keeps to itself stays out of it.
+        theirs.body["settings"]["unsyncedFolders"] = json!(["Theirs"]);
+        mirror_row(&conn, &id, &theirs);
+
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 1);
+        let mut settings = repo::accounts::get_config(&conn, local)
+            .unwrap()
+            .unwrap()
+            .settings;
+        assert_eq!(settings.archive_by, ArchiveBy::Month);
+        assert!(settings.archived_by_date);
+        assert!(settings.unsynced_folders.is_empty());
+        assert_eq!(goes_up(&conn, id), (0, None));
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+
+        // Going back to the default is a choice from then on.
+        settings.archive_by = ArchiveBy::OneFolder;
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("oneFolder"))));
+    }
+
+    #[test]
+    fn a_new_account_setting_goes_up_with_what_was_changed_before_the_update() {
+        let mut conn = testutil::conn();
+        let (_, id, _) = updated_device(&conn);
+        conn.execute("UPDATE accounts SET name = 'Office'", [])
+            .unwrap();
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 1);
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("month"))));
+    }
+
+    #[test]
+    fn an_account_setting_an_updated_device_cannot_read_is_left_alone() {
+        let mut conn = testutil::conn();
+        let (local, id, mut theirs) = updated_device(&conn);
+        theirs.body["settings"]["archiveBy"] = json!("decade");
+        mirror_row(&conn, &id, &theirs);
+        set_local_hash(&conn, &id, Some(body_hash(&theirs))).unwrap();
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert!(!config.settings.archived_by_date);
+        assert_eq!(goes_up(&conn, id), (0, None));
+
+        // Nor after the next run, which looks at the record again, when
+        // something else of the account changes here.
+        let run = || {
+            let mirror = super::super::store::load_mirror(&conn).unwrap();
+            let local = || {
+                let own = ([1; 16], json!({}));
+                snapshot(&conn, &Names::default(), &mirror, own).unwrap()
+            };
+            let waiting = BTreeMap::from([(id, theirs.clone())]);
+            let applied = apply(&conn, &BTreeMap::new(), &waiting, &local(), &local()).unwrap();
+            settle(&conn, &applied.settled, &local()).unwrap();
+        };
+        run();
+        let mut settings = config.settings;
+        settings.sender_name = Some("Ada".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        assert_eq!(goes_up(&conn, id), (0, None));
+        run();
+        assert_eq!(goes_up(&conn, id), (0, None));
+
+        // The record arrives while the account changes here.
+        set_local_hash(&conn, &id, Some(body_hash(&theirs))).unwrap();
+        let before = BTreeMap::from([(id, own_record(&conn, id, None))]);
+        repo::accounts::set_name(&conn, local, Some("Home")).unwrap();
+        let now = BTreeMap::from([(id, own_record(&conn, id, None))]);
+        let (previous, next) = (None, Some(theirs.clone()));
+        let incoming = BTreeMap::from([(id, Incoming { previous, next })]);
+        apply(&conn, &incoming, &BTreeMap::new(), &before, &now).unwrap();
+        let hashes = super::super::store::load_local_hashes(&conn).unwrap();
+        assert_eq!(hashes.get(&id), Some(&UNREADABLE));
+
+        // A change that waited before the update goes up as it is.
+        let mut waiting = theirs.clone();
+        waiting.body["name"] = json!("Office");
+        conn.execute(
+            "INSERT INTO device_sync_outbox (record_id, base_seq, stamp_ms, stamp_counter,
+               stamp_device, collection, schema, body) VALUES (?1, 1, 2, 0, ?1, ?2, 1, ?3)",
+            params![&id[..], ACCOUNT, waiting.body.to_string()],
+        )
+        .unwrap();
+        let mirror = super::super::store::load_mirror(&conn).unwrap();
+        let here = snapshot(&conn, &Names::default(), &mirror, ([1; 16], json!({}))).unwrap();
+        let clock = Clock::new([1; 16], None);
+        super::super::store::track_only(&conn, &here, &clock).unwrap();
+        let outbox = super::super::store::load_outbox(&conn).unwrap();
+        assert_eq!(outbox[&id].content.entry(), Some(&waiting));
+    }
+
+    #[test]
+    fn an_account_record_this_version_refuses_is_left_alone() {
+        let conn = testutil::conn();
+        let (_, id, mut theirs) = updated_device(&conn);
+        theirs.body["username"] = json!("a".repeat(600));
+        assert!(readable(&theirs));
+        mirror_row(&conn, &id, &theirs);
+        let next = Some(theirs);
+        let previous = None;
+        let applied = apply_incoming(&conn, id, Incoming { previous, next });
+        assert!(applied.settled.is_empty());
+        conn.execute("UPDATE accounts SET name = 'Office'", [])
+            .unwrap();
+        assert_eq!(goes_up(&conn, id), (0, None));
+    }
+
+    /// The group's record lacks a setting that is new to this device, too:
+    /// nobody has chosen, or this device hasn't heard of it yet.
+    #[test]
+    fn an_account_setting_goes_up_once_somebody_chooses() {
+        use crate::archive_by_date::ArchiveBy;
+        let mut conn = testutil::conn();
+        let (local, id, chosen) = updated_device(&conn);
+        let mut before = chosen.clone();
+        let settings = before.body["settings"].as_object_mut().unwrap();
+        settings.remove("archiveBy");
+        settings.remove("archivedByDate");
+        mirror_row(&conn, &id, &before);
+        set_local_hash(&conn, &id, Some(body_hash(&before))).unwrap();
+
+        // An update alone sends nothing.
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        assert_eq!(goes_up(&conn, id), (0, None));
+
+        // With another change here, a choice made elsewhere still counts,
+        // whichever is newer.
+        let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let mut settings = config.settings;
+        settings.sender_name = Some("Ada".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        let ours = own_record(&conn, id, Some(&before));
+        assert_eq!(ours.body["settings"].get("archiveBy"), None);
+        let mut both = chosen.clone();
+        both.body["settings"]["senderName"] = json!("Ada");
+        for newer in [false, true] {
+            let merge = super::super::merge::body;
+            assert_eq!(merge(Some(&before.body), &ours, &chosen, newer), both.body);
+            assert_eq!(merge(Some(&before.body), &chosen, &ours, newer), both.body);
+        }
+
+        settings.archive_by = ArchiveBy::Year;
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("year"))));
+    }
+
+    /// A device joins a group in which nobody has chosen how to archive.
+    #[test]
+    fn a_joining_device_keeps_and_shares_a_choice_the_group_doesnt_have() {
+        use crate::archive_by_date::ArchiveBy;
+        let conn = testutil::conn();
+        let (local, id, chosen) = updated_device(&conn);
+        let config = || repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let mut settings = config().settings;
+        settings.archive_by = ArchiveBy::Month;
+        settings.archived_by_date = true;
+        settings.sender_name = Some("Mine".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        let mut group = chosen.clone();
+        let theirs = group.body["settings"].as_object_mut().unwrap();
+        theirs.remove("archiveBy");
+        theirs.remove("archivedByDate");
+        let take_on = |record: &Entry| {
+            mirror_row(&conn, &id, record);
+            let next = Some(record.clone());
+            let previous = None;
+            let applied = apply_incoming(&conn, id, Incoming { previous, next });
+            settle(
+                &conn,
+                &applied.settled,
+                &BTreeMap::from([(id, own_record(&conn, id, Some(record)))]),
+            )
+            .unwrap();
+            config().settings
+        };
+
+        // What the group has counts, and what it lacks goes up.
+        let joined = take_on(&group);
+        assert_eq!(joined.archive_by, ArchiveBy::Month);
+        assert_eq!(joined.sender_name, None);
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("month"))));
+        conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+
+        // Once somebody in the group has chosen, that counts.
+        let mut back = chosen.clone();
+        back.body["settings"]["archiveBy"] = json!("oneFolder");
+        assert_eq!(take_on(&back).archive_by, ArchiveBy::OneFolder);
+        assert_eq!(goes_up(&conn, id), (0, None));
+        // Without a choice on either side nothing goes up.
+        settings.archive_by = ArchiveBy::OneFolder;
+        settings.archived_by_date = false;
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        take_on(&group);
+        assert_eq!(goes_up(&conn, id), (0, None));
+    }
+
+    /// An account that this device keeps its own way, as the group's record
+    /// opens it with another sign-in.
+    #[test]
+    fn an_update_leaves_the_groups_record_of_an_account_kept_another_way() {
+        let mut conn = testutil::conn();
+        let (local, id, _) = updated_device(&conn);
+        let mut ours = own_record(&conn, id, None);
+        let mut theirs = ours.clone();
+        theirs.body["authKind"] = json!("oauth2");
+        for record in [&mut ours, &mut theirs] {
+            let settings = record.body["settings"].as_object_mut().unwrap();
+            settings.remove("archiveBy");
+            settings.remove("archivedByDate");
+        }
+        mirror_row(&conn, &id, &theirs);
+        // What the version before settled on.
+        set_local_hash(&conn, &id, Some(body_hash(&ours))).unwrap();
+
+        assert_eq!(take_on_new_settings(&mut conn).unwrap(), 0);
+        assert_eq!(goes_up(&conn, id), (0, None));
+        let config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert_eq!(config.auth_kind, AuthKind::Password);
     }
 
     /// The shared accounts a JMAP account declined travel even when none is
@@ -3181,6 +3720,94 @@ mod tests {
         assert!(snooze_records(&phone).is_empty());
     }
 
+    #[test]
+    fn what_ends_here_by_itself_stays_for_the_group_if_its_record_cant_be_read() {
+        use super::super::store::{load_mirror, load_outbox, track};
+        let (conn, thread) = device_with(&"cc".repeat(16), Some("plans@example.com"), 10);
+        let thread = thread.unwrap();
+        let local = || {
+            let mirror = load_mirror(&conn).unwrap();
+            let own = ([1; 16], json!({}));
+            let mut local = snapshot(&conn, &Names::default(), &mirror, own).unwrap();
+            local.retain(|_, entry| {
+                [SNOOZE, REMINDER, SCHEDULED].contains(&entry.collection.as_str())
+            });
+            local
+        };
+        // A newer version wrote each of them, with a later time.
+        let moved = || {
+            for (id, mut entry) in local() {
+                entry.schema = 99;
+                mirror_row(&conn, &id, &entry);
+                set_local_hash(&conn, &id, Some(UNREADABLE)).unwrap();
+            }
+        };
+        let deleted = || {
+            track(&conn, &local(), &Clock::new([1; 16], None)).unwrap();
+            load_outbox(&conn).unwrap().len()
+        };
+
+        // Two snoozes and two reminders, one of each without its mail, and a
+        // message that another device sent.
+        repo::snoozes::set(&conn, thread, 1, 1_000, None).unwrap();
+        conn.execute(
+            "INSERT INTO synced_snoozes (sync_id, account_id, anchor, wake_at)
+             VALUES (?1, 1, '{}', 1000)",
+            params!["ab".repeat(16)],
+        )
+        .unwrap();
+        for message in ["plans@example.com", "elsewhere@example.com"] {
+            repo::reply_reminders::set(&conn, 1, message, 1_000).unwrap();
+        }
+        let send = repo::synced_sends::Shared {
+            account_id: 1,
+            message_id: "sent@example.com",
+            send_at: 1_000,
+            origin: &"09".repeat(16),
+            draft_ref: Some("v1"),
+            state: "sent",
+            error: None,
+            claimed_by: None,
+            claim_until: None,
+            sending: None,
+        };
+        repo::synced_sends::put_shared(&conn, &"cd".repeat(16), &send, 0).unwrap();
+        moved();
+        assert_eq!(local().len(), 5);
+
+        repo::snoozes::wake(&conn, thread, 1_000).unwrap();
+        repo::snoozes::drop_expired(&conn, 2_000).unwrap();
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+               from_addr, date, is_read, is_draft, is_outgoing)
+             SELECT thread_id, 1, folder_id, 900, 'reply@example.com', 'Re: Plans',
+                    'client@example.com', date + 1, 0, 0, 0
+             FROM messages WHERE thread_id = ?1",
+            params![thread],
+        )
+        .unwrap();
+        repo::reply_reminders::check(&conn, 2_000).unwrap();
+        repo::reply_reminders::drop_stale(&conn, 2_000).unwrap();
+        repo::synced_sends::prune_finished(&conn, 1).unwrap();
+        assert!(local().is_empty());
+        assert_eq!(deleted(), 0);
+
+        // What the user ends still goes for the group, a message cancelled
+        // here once it is forgotten.
+        repo::snoozes::set(&conn, thread, 1, 3_000, None).unwrap();
+        let cancelled = repo::synced_sends::Shared {
+            message_id: "cancelled@example.com",
+            state: "cancelled",
+            ..send
+        };
+        repo::synced_sends::put_shared(&conn, &"ef".repeat(16), &cancelled, 0).unwrap();
+        moved();
+        repo::snoozes::clear(&conn, thread).unwrap();
+        repo::synced_sends::prune_finished(&conn, 1).unwrap();
+        assert!(local().is_empty());
+        assert_eq!(deleted(), 2);
+    }
+
     fn reminder_records(conn: &Connection) -> Vec<(RecordId, Entry)> {
         snapshot(
             conn,
@@ -3630,6 +4257,28 @@ mod tests {
         assert_eq!(shared.waiting(&Shared::THEIRS), None);
         assert_eq!(shared.waiting(&Shared::OURS), Some(None), "its own goes");
         assert_eq!(shared.waiting(&Shared::ACCOUNT), Some(None));
+    }
+
+    #[test]
+    fn a_scheduled_message_goes_with_its_account_though_its_record_cant_be_read() {
+        let shared = Shared::new();
+        let before = shared.local();
+        let mut incoming = BTreeMap::new();
+        for id in [Shared::OURS, Shared::THEIRS] {
+            let mut newer = before[&id].clone();
+            newer.schema = 2;
+            mirror_row(&shared.conn, &id, &newer);
+            let (previous, next) = (Some(before[&id].clone()), Some(newer));
+            incoming.insert(id, Incoming { previous, next });
+        }
+        let applied = apply(&shared.conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        settle(&shared.conn, &applied.settled, &before).unwrap();
+        assert_eq!(shared.track(), 0);
+
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        assert_eq!(shared.waiting(&Shared::OURS), Some(None));
+        assert_eq!(shared.waiting(&Shared::THEIRS), None, "it's theirs to end");
     }
 
     #[test]
