@@ -175,6 +175,18 @@ fn frames_after_a_rest_show_the_same(
     assert!(surface.release_spare_memory());
     let given_back = before - shared_kb();
     assert!(given_back >= 900, "a rest gives back {given_back} KB");
+    // The next frame, however small, brings all of it back for the one after.
+    let small = softbuffer::Rect {
+        x: 5,
+        y: 5,
+        width: size(1),
+        height: size(1),
+    };
+    let mut buffer = surface.buffer_mut().unwrap();
+    buffer[(5 * width + 5) as usize] = shown[0];
+    buffer.present_with_damage(&[small]).unwrap();
+    let missing = before.saturating_sub(shared_kb());
+    assert!(missing < 100, "{missing} KB are still missing");
 
     let mut random = 1_u32;
     let mut below = |end: u32| {

@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus four patches, which are ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus five patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -48,6 +48,12 @@ finds zeros in the buffer and presents only what it drew. Slint covers all it
 draws over first, so it never reads what was there. Without shared memory the
 buffer stays.
 
+`0044-x11-pages-back-after-the-first-frame.patch` has the first frame after that
+ask for all pages of the picture again, once it is on its way to the X server.
+That frame is a small one as a rule, such as what a pointer that starts to move
+changes. A click that follows draws much of the window, and would otherwise wait
+for each page it draws on.
+
 The copy asks for pages 256 KB at a time (`MADV_POPULATE_WRITE`, Linux 5.14) and
 fills them right away, and from 10 MB on a second thread takes half of it.
 
@@ -73,8 +79,8 @@ the root, Android and OHOS workspaces patch the crate and that their lockfiles
 resolve it locally. The test copies and gives back pages and compares frames
 drawn into either buffer with whole ones. The other draws thousands of frames
 on an Xvfb of its own, resizes and drops surfaces, and checks that no memory is
-kept and that a window shows the same when its buffer is given back between
-frames.
+kept, that a window shows the same when its buffer is given back between
+frames, and that the first of them brings the buffer back.
 
 Patch 0041 goes once a softbuffer release keeps the cookie from being dropped.
 When a release also draws into a released front buffer and can give back
