@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Draws the app's own look, to see a change before it is released. The README's
+# pictures are photographs of the released app instead (scripts/photographs), so
+# don't commit those this puts in resources/screenshots. Only mobile-agenda and
+# tablet-agenda there still come from here.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
