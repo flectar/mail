@@ -21,7 +21,7 @@ fn offered() -> Reading {
     );
     // The list says what Archive does here.
     reading.show(1);
-    offer(&reading.inbox.app, true);
+    offer_archive(&reading.inbox.app, true);
     reading.turn();
     reading
 }
@@ -420,7 +420,7 @@ fn give_key(app: &AppWindow, keys: &[&str]) {
 fn the_key_sends_and_archives_from_the_field_and_the_composer() {
     let reading = offered();
     let app = &reading.inbox.app;
-    offer(app, false);
+    offer_archive(app, false);
     let keys = Keys::main(app);
     keys.focus();
     reading.type_in("Yes, please.");
