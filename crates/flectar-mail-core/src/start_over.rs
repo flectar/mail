@@ -123,6 +123,7 @@ const LEFT: &[&str] = &[
     "pending_actions",
     // Read aside and made again: see `pop3_ledger`.
     "pop3_uidls",
+    "read_only_here",
     "reply_reminders",
     "route_cache",
     "sign_in_arrivals",
