@@ -133,6 +133,12 @@ the device, its iOS version and the keyboard.
    below the line, the cursor should stay in that.
 5. Drag the handles of a selection over a few lines and scroll the message. They
    should stay at the letters and go with them.
+6. Copy text with a link and bold letters from Safari and paste it into a
+   message, once more with **Paste and Match Style**, then a picture. iOS
+   shouldn't ask whether the app may paste. Copy a list from a message you
+   received into Notes, which should keep its bullets and bold words.
+7. Close the message while the keyboard shows. The keyboard should go too, and
+   so should the one of an account's form.
 
 ## Accounts and sign-in
 

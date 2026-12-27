@@ -497,6 +497,11 @@ public final class FlectarActivity extends NativeActivity {
         FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT < 28) {
+            // Until Android 9 only a thread with a looper can ask for it first,
+            // which Rust's isn't (FormattedClipboard).
+            getSystemService(android.content.ClipboardManager.class);
+        }
         if (Build.VERSION.SDK_INT >= 35) {
             // Without a color for their bar, Android colors its buttons for
             // the light background of the theme, on a dark page too.

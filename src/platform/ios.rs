@@ -1,5 +1,6 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
+mod clipboard;
 mod documents;
 mod edge_swipe;
 mod feedback;
@@ -11,6 +12,7 @@ mod spelling;
 mod status_bar;
 mod window;
 
+pub(crate) use clipboard::{clipboard_html, clipboard_picture, set_clipboard_html};
 #[cfg(uikit_look)]
 pub(crate) use edge_swipe::system_menu_closes;
 pub(crate) use edge_swipe::watch_edge_swipes;
@@ -345,17 +347,6 @@ pub(crate) fn lists_installed_fonts() -> bool {
 /// Google sign-in here names its OAuth client by client ID, whatever key
 /// signed the app.
 pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
-    None
-}
-
-/// The host does not read the clipboard's HTML yet, so pastes are plain text.
-pub(crate) fn clipboard_html() -> Option<String> {
-    None
-}
-
-/// The host does not read a picture from the clipboard; pictures paste as
-/// files picked through the document picker.
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
     None
 }
 

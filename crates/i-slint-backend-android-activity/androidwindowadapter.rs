@@ -662,22 +662,27 @@ impl AndroidWindowAdapter {
                                 long_press_timeout();
                             }
                             let menu = self.show_menu_on_release.get();
+                            #[cfg(feature = "native-activity")]
+                            let on_text = menu
+                                || self
+                                    .long_press
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|press| press.reached_text.get());
+                            // A quick tap has only got to the text now that the finger lifted. The menu
+                            // is filled from what Android knows of that, so it comes after it.
+                            #[cfg(feature = "native-activity")]
+                            if on_text {
+                                self.flush_ime_update();
+                            }
                             if menu {
                                 self.cancel_menu_on_release();
                                 self.java_helper
                                     .show_action_menu()
                                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             }
-                            // A quick tap has only got to the text now that the finger lifted.
                             #[cfg(feature = "native-activity")]
-                            if menu
-                                || self
-                                    .long_press
-                                    .borrow()
-                                    .as_ref()
-                                    .is_some_and(|press| press.reached_text.get())
-                            {
-                                self.flush_ime_update();
+                            if on_text {
                                 self.java_helper
                                     .show_cursor_handle()
                                     .unwrap_or_else(|e| print_jni_error(&self.app, e));

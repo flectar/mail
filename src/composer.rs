@@ -3683,8 +3683,8 @@ impl ComposeSession {
             return true;
         }
         // A picture copied on its own, such as a screenshot, goes in as an image.
-        let image = crate::reader_clipboard::image_png()
-            .and_then(|png| crate::rich_compose::InlineImage::from_file_bytes(png, ""));
+        let image = crate::reader_clipboard::picture()
+            .and_then(|file| crate::rich_compose::InlineImage::from_file_bytes(file, ""));
         match image {
             Some(image) => {
                 self.insert_image(image);

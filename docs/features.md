@@ -1001,7 +1001,8 @@ When a selection crosses from Arabic into English, the highlight can split
 into two areas on the same line. Copy keeps the letters in reading order.
 On the desktop, **Copy formatted selection** also keeps bold and the other
 marks, links, lists, tables, headings and quotes, and the direction of each
-paragraph and isolated phrase, in the HTML it puts on the clipboard.
+paragraph and isolated phrase, in the HTML it puts on the clipboard. On an
+iPhone or an Android phone, **Copy** does so.
 
 Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
 one, wrapping with the window rather than at the sender's line length. Mail
@@ -1495,11 +1496,13 @@ colors and highlights. Its usual font, size and color give way to the message's,
 as do backgrounds that only belonged to the page. Copying and pasting within a
 message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
-style of the text around it. On phones, text pastes as plain text.
+style of the text around it. On an iPhone or an Android phone the system's own
+menu at the text copies and pastes the same way, and has an entry to paste the
+text alone. On HarmonyOS, a message copies as plain text.
 
 **Image…** under **Insert** puts pictures in the text at the cursor, and
-pasting a screenshot or a picture copied from another app does the same on the
-desktop. Files dropped on a message go in too, pictures in the text and other
+pasting a screenshot or a picture copied from another app does the same. On a
+desktop, files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
 new one. The Flatpak gets dropped files through the desktop's file portal,
 which GNOME Files and Dolphin use under Wayland. Files from other apps, or

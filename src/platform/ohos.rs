@@ -311,8 +311,13 @@ pub fn configure_clipboard_image(reader: fn() -> Option<Vec<u8>>) {
     let _ = CLIPBOARD_IMAGE.set(reader);
 }
 
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+pub(crate) fn clipboard_picture() -> Option<Vec<u8>> {
     CLIPBOARD_IMAGE.get().and_then(|reader| reader())
+}
+
+/// The host only copies plain text.
+pub(crate) fn set_clipboard_html(_html: &str, _text: &str) -> bool {
+    false
 }
 
 /// Whether this build may send people to the web checkout for Flectar Mail Sync.
@@ -392,5 +397,6 @@ pub(crate) fn touch_feedback(_window: &slint::Window, _touch: crate::touch_feedb
 pub(crate) fn hold_time(_window: &slint::Window) -> Option<std::time::Duration> {
     None
 }
+
 /// The host doesn't tell of a tap on the status bar.
 pub(crate) fn watch_status_bar(_app: &crate::AppWindow) {}

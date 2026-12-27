@@ -3999,7 +3999,13 @@ export component MailReadingPane inherits FocusScope {
                                                     mouse-cursor: ControlMetrics.press-cursor;
                                                     clicked => {
                                                         if action.id == "copy" {
-                                                            root.copy-to-clipboard(root.selected_text);
+                                                            // A phone has no other Copy, so this one takes the
+                                                            // formatting along, as in the phone's own apps.
+                                                            if PopupMenuSpace.touch {
+                                                                EmailReader.command("copy-rich");
+                                                            } else {
+                                                                root.copy-to-clipboard(root.selected_text);
+                                                            }
                                                             root.copy_email_status("Copied selected text");
                                                             EmailReader.command("clear-selection");
                                                         } else if action.id == "select-all" {

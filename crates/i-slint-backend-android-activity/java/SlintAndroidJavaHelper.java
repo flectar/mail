@@ -8,6 +8,7 @@ package dev.slint.android;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -242,6 +243,7 @@ class InputHandle extends ImageView {
 class SlintInputView extends View {
     private int mInputType = EditorInfo.TYPE_CLASS_TEXT;
     private int mImeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
+    private boolean mKeepsFormatting = false;
     private SlintEditable mEditable;
     private SlintInputConnection mInputConnection;
     private EditState mLastKnownSlintState;
@@ -276,6 +278,7 @@ class SlintInputView extends View {
     private static final int MENU_COPY = 1;
     private static final int MENU_PASTE = 2;
     private static final int MENU_SELECT_ALL = 3;
+    private static final int MENU_PASTE_AS_PLAIN_TEXT = 4;
 
     static final class EditState {
         final String text;
@@ -599,6 +602,8 @@ class SlintInputView extends View {
                 action = MENU_PASTE;
             } else if (id == android.R.id.selectAll) {
                 action = MENU_SELECT_ALL;
+            } else if (id == android.R.id.pasteAsPlainText) {
+                action = MENU_PASTE_AS_PLAIN_TEXT;
             } else {
                 return false;
             }
@@ -713,6 +718,10 @@ class SlintInputView extends View {
     // What the keyboard's Return key says. BaseInputConnection turns the action into that key.
     void setImeAction(int imeAction) {
         mImeAction = imeAction;
+    }
+
+    void setKeepsFormatting(boolean keepsFormatting) {
+        mKeepsFormatting = keepsFormatting;
     }
 
     public void setTextInputEditingState(EditState state) {
@@ -955,6 +964,7 @@ class SlintInputView extends View {
                 menu.add(Menu.FIRST, MENU_SELECT_ALL, 3, android.R.string.selectAll)
                         .setAlphabeticShortcut('a')
                         .setIcon(a.getDrawable(3));
+                menu.add(Menu.FIRST, MENU_PASTE_AS_PLAIN_TEXT, 4, android.R.string.paste_as_plain_text);
 
                 a.recycle();
 
@@ -976,6 +986,7 @@ class SlintInputView extends View {
                 menu.findItem(MENU_COPY).setVisible(hasSelection && !password);
                 menu.findItem(MENU_PASTE).setVisible(editable && clipboard.hasPrimaryClip());
                 menu.findItem(MENU_SELECT_ALL).setVisible(start > 0 || end < mEditable.length());
+                menu.findItem(MENU_PASTE_AS_PLAIN_TEXT).setVisible(editable && canPasteAsPlainText());
                 return true;
             }
 
@@ -1003,6 +1014,19 @@ class SlintInputView extends View {
             }
         };
         mCurrentActionMode = startActionMode(action, ActionMode.TYPE_FLOATING);
+    }
+
+    // As TextView.canPasteAsPlainText, for a text that keeps the formatting of what is pasted.
+    boolean canPasteAsPlainText() {
+        ClipDescription clip = mKeepsFormatting
+                ? getContext().getSystemService(ClipboardManager.class).getPrimaryClipDescription()
+                : null;
+        if (clip == null) {
+            return false;
+        }
+        return clip.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && clip.isStyledText()
+                        && clip.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN));
     }
 
     void deferActionMenu(boolean deferred) {
@@ -1260,12 +1284,13 @@ public class SlintAndroidJavaHelper {
 
     public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
             int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType, boolean search,
-            boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
+            boolean keepsFormatting, boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
         mActivity.runOnUiThread(() -> {
             if (newClient) {
                 mInputView.setTextInputClient(inputType);
                 mInputView.setImeAction(search ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_UNSPECIFIED);
             }
+            mInputView.setKeepsFormatting(keepsFormatting);
             if (updateEditingState) {
                 // Android's selection start is the anchor, and its end is the cursor.
                 mInputView.setTextInputEditingState(
@@ -1407,7 +1432,14 @@ public class SlintAndroidJavaHelper {
     }
 
     public void set_clipboard(String text) {
-        mActivity.runOnUiThread(() -> mActivity.getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText(null, text)));
+        mActivity.runOnUiThread(() -> {
+            try {
+                mActivity.getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText(null, text));
+            } catch (RuntimeException e) {
+                // It is more than Android passes between apps.
+                Log.w("slint", "Failed to copy to the clipboard", e);
+            }
+        });
     }
 }

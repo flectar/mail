@@ -69,6 +69,10 @@ Slint tells the core when a finger did something, but not when a mouse did. It
 counts how long a finger is held from when the application gets to it, which a
 busy one does late.
 
+The menu at a text copies and pastes its letters alone, also where the
+application keeps their formatting. Copying more than about 1 MB of text ended
+the application, as Android passes no more than that.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
@@ -271,6 +275,14 @@ as Android's own fields do
 `0037-when-a-press-was-made.patch`, and counts a long press from when the finger
 came down.
 
+`0020-copy-and-paste-with-formatting.patch` leaves Cut, Copy and Paste to an
+application that keeps the formatting of what is pasted (the core's
+`0041-text-input-on-ios.patch`), by pressing its keys for them. The menu then
+also has Android's own Paste as plain text, whenever the clipboard has
+formatting, as in Android's text fields
+([`TextView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
+Text that is too large to copy only leaves the clipboard as it was, as there.
+
 ## Verification and removal
 
 ```sh
@@ -313,9 +325,11 @@ first and a long press goes by the text that was pressed,
 such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
 word before the finger lifts, `0017-magnify-the-letters-at-a-handle.patch` when
 one shows a magnifier, `0018-search-key-and-numbers.patch` when one asks for
-that key and leaves out what isn't a digit, and
-`0019-when-a-mouse-clicked.patch` when one tells when a mouse was pressed. When
-no patch is left, because Flectar Mail also takes Back as a key itself, remove
+that key and leaves out what isn't a digit, `0019-when-a-mouse-clicked.patch`
+when one tells when a mouse was pressed, and
+`0020-copy-and-paste-with-formatting.patch` when one leaves these three to the
+application and copes with a text that is too large. When no patch is left,
+because Flectar Mail also takes Back as a key itself, remove
 the vendored crate, this directory, the manifest patch, the root workspace
 exclusion, the `.gitignore` and `.gitattributes` entries, the verifier, its CI
 step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the Android
