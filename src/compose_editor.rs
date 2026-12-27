@@ -140,8 +140,6 @@ pub struct CosmicComposeEditor {
     click_count: u8,
     /// What the press selected at once, which a drag goes on from.
     pressed: Option<PressedSelection>,
-    /// The selection as the last press or move left it.
-    pointer_selection: Option<ComposeSelection>,
     /// The images and layout blocks the layout shows, by the slot their space's metadata names.
     layout_objects: Vec<LaidOutObject>,
     /// Images decoded at the size they're shown, premultiplied RGBA, by image and size: only
@@ -285,7 +283,6 @@ impl CosmicComposeEditor {
             last_pointer_down: None,
             click_count: 0,
             pressed: None,
-            pointer_selection: None,
             layout_objects: Vec::new(),
             image_pixels: HashMap::new(),
             layout_pictures: HashMap::new(),
@@ -307,7 +304,6 @@ impl CosmicComposeEditor {
         self.last_pointer_down = None;
         self.click_count = 0;
         self.pressed = None;
-        self.pointer_selection = None;
         // Layout blocks' pictures are as large as the window is wide.
         self.layout_objects.clear();
         self.layout_pictures.clear();
@@ -556,7 +552,8 @@ impl CosmicComposeEditor {
 
     /// Moves the cursor and the selection by a press at `x`, `y` and what follows it: "down",
     /// "move" and "up", or "cancel". In a text of iOS a finger's press is a "touch", which leaves
-    /// the selection alone that it is on. With `touch` a finger does it and not a mouse.
+    /// the selection alone that it is on. One that Android has held is a "hold", which selects the
+    /// word there. With `touch` a finger does it and not a mouse.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_pointer(
         &mut self,
@@ -592,7 +589,7 @@ impl CosmicComposeEditor {
             y: y_physical,
         };
         match kind {
-            "down" | "touch" => {
+            "down" | "touch" | "hold" => {
                 self.pointer_down = true;
                 self.click_count = self.next_click_count(x, y, touch, waited);
                 self.pressed = None;
@@ -615,13 +612,15 @@ impl CosmicComposeEditor {
                     .pointer(&mut self.editor, &mut self.font_system, press);
                 if !shift {
                     // A click on an image selects it, as other editors select pictures.
-                    let image = self.image_at(x_physical as f32, y_physical as f32);
+                    let (x, y) = (x_physical as f32, y_physical as f32);
+                    let image = self.image_at(x, y);
+                    let holds_word = kind == "hold" && self.is_on_text(x, y);
                     self.pressed = match (self.click_count, image) {
                         (1 | 2, Some((line, image))) => {
                             Some(PressedSelection::of(SelectBy::Characters, line, image))
                         }
-                        (1, None) => None,
-                        (2, None) => Some(self.span_at_cursor(SelectBy::Words, touch)),
+                        (1, None) if !holds_word => None,
+                        (1 | 2, None) => Some(self.span_at_cursor(SelectBy::Words, touch)),
                         _ => Some(self.span_at_cursor(SelectBy::Paragraphs, touch)),
                     };
                     if let Some(pressed) = self.pressed {
@@ -630,18 +629,6 @@ impl CosmicComposeEditor {
                 }
             }
             "move" if self.pointer_down => {
-                // Android selects the word under a finger that holds still, and the finger goes
-                // on from it by words.
-                let left_a_cursor = self
-                    .pointer_selection
-                    .is_some_and(|left| left.start == left.end);
-                if left_a_cursor && selection.start != selection.end {
-                    self.pressed = Some(PressedSelection::new(
-                        SelectBy::Words,
-                        self.paragraphs.cursor(selection.start.min(selection.end)),
-                        self.paragraphs.cursor(selection.start.max(selection.end)),
-                    ));
-                }
                 self.paragraphs
                     .pointer(&mut self.editor, &mut self.font_system, drag);
                 if let Some(pressed) = self.pressed {
@@ -657,8 +644,7 @@ impl CosmicComposeEditor {
             _ => return None,
         }
 
-        self.pointer_selection = Some(self.selection_from_editor());
-        self.pointer_selection
+        Some(self.selection_from_editor())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1273,6 +1259,22 @@ impl CosmicComposeEditor {
         })
     }
 
+    /// Whether a place is on the text of a line, rather than beside it. As in Android's own text
+    /// fields, what is below the text counts for its last line.
+    fn is_on_text(&self, x: f32, y: f32) -> bool {
+        self.editor.with_buffer(|buffer| {
+            buffer
+                .layout_runs()
+                .find(|run| y < run.line_top + run.line_height)
+                .or_else(|| buffer.layout_runs().last())
+                .is_some_and(|run| {
+                    let ends = run.glyphs.iter().map(|glyph| (glyph.x, glyph.x + glyph.w));
+                    ends.reduce(|(left, right), (start, end)| (left.min(start), right.max(end)))
+                        .is_some_and(|(left, right)| (left..=right).contains(&x))
+                })
+        })
+    }
+
     /// Whether a place is on the selection, rather than beside the text or below it.
     fn is_on_selection(&self, x: f32, y: f32) -> bool {
         let Some((start, end)) = self.editor.selection_bounds() else {
@@ -1717,28 +1719,13 @@ struct PressedSelection {
 }
 
 impl PressedSelection {
-    /// From `start` to `end`, which both show beside the letter that is selected there.
-    fn new(by: SelectBy, start: Cursor, end: Cursor) -> Self {
+    /// `range` of the paragraph `line`. Each end shows beside the letter that is selected there.
+    fn of(by: SelectBy, line: usize, range: Range<usize>) -> Self {
         Self {
             by,
-            start: Cursor {
-                affinity: Affinity::After,
-                ..start
-            },
-            end: Cursor {
-                affinity: Affinity::Before,
-                ..end
-            },
+            start: Cursor::new_with_affinity(line, range.start, Affinity::After),
+            end: Cursor::new_with_affinity(line, range.end, Affinity::Before),
         }
-    }
-
-    /// `range` of the paragraph `line`.
-    fn of(by: SelectBy, line: usize, range: Range<usize>) -> Self {
-        Self::new(
-            by,
-            Cursor::new(line, range.start),
-            Cursor::new(line, range.end),
-        )
     }
 
     /// The anchor and the cursor of a drag that has come to `span`. Whichever way it goes, what
@@ -2756,15 +2743,30 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_after_androids_long_press_goes_by_words() {
+    fn a_finger_held_on_android_selects_the_word_there_and_goes_on_by_words() {
         let mut text = PressedText::with("Ask Roadmap today");
         text.touch = true;
-        assert_eq!(text.point("down", 7, 0.2), (7, 7));
-        // The backend selects the word at the cursor while the finger rests.
-        text.document.update_selection(4, 11);
+        assert_eq!(text.point("hold", 7, 0.2), (4, 11));
         assert_eq!(text.point("move", 7, 0.7), (4, 11));
         assert_eq!(text.point("move", 13, 0.5), (4, 17));
         assert_eq!(text.point("move", 1, 0.5), (11, 0));
+        // Where words touch it is the one under the finger, at either half of a letter.
+        for along in [0.2, 0.8] {
+            let mut text = PressedText::with("世界地图");
+            text.touch = true;
+            assert_eq!(text.point("hold", 3, along), (3, 6), "{along}");
+        }
+        // Beside the text it only places the cursor, below it the last line is meant.
+        for (content, x, y, selected) in [
+            ("Ask Roadmap", 300.0, 5.0, (11, 11)),
+            ("Ask\n\nRoadmap", 1.0, 27.0, (4, 4)),
+            ("Ask\nRoadmap", 5.0, 200.0, (4, 11)),
+        ] {
+            let mut text = PressedText::with(content);
+            text.touch = true;
+            let found = text.point_at("hold", x, y);
+            assert_eq!(found, selected, "{x}, {y} in {content:?}");
+        }
     }
 
     #[test]

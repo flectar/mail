@@ -2580,14 +2580,15 @@ impl TextInput {
 
     /// Selects the word where a long press started; while the press is held, dragging then
     /// extends the selection by words. A held double or triple press keeps its selection, and
-    /// nothing is selected at a line break or at the end of the text.
+    /// nothing is selected at a line break or at the end of the text. An application that draws
+    /// the text itself knows which letter the finger is on, and selects the word there.
     pub fn select_word_on_long_press(
         self: Pin<&Self>,
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) {
         let pressed = self.pressed.get();
-        if pressed > 1 {
+        if pressed > 1 || self.is_drawn_elsewhere() {
             return;
         }
         // The anchor is where the press started; moves may have shifted the cursor.

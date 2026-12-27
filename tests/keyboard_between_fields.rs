@@ -652,6 +652,12 @@ fn handles_hang_where_the_app_shows_the_text() {
         (0., 0., line.height),
         "one the app doesn't know is the field's own"
     );
+
+    // Which word a held finger is on is up to the app.
+    let shown = field.as_pin_ref();
+    shown.set_selection_offsets(&window.window_adapter(), &item, 1, 1);
+    shown.select_word_on_long_press(&window.window_adapter(), &item);
+    assert_eq!(told().anchor_position, None, "the cursor alone");
 }
 
 /// A line that runs in both directions goes on elsewhere where they meet, so each end of a

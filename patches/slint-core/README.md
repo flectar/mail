@@ -137,6 +137,10 @@ finger goes past. iOS's own text fields wait until it lifts or has been held.
 The cursor goes on blinking while a phone's magnifier shows it, so a finger that
 rests to look where it is loses sight of it.
 
+On Android a held finger selects the word at the cursor of a text input. Where
+an application draws the text itself, the input doesn't know which letter the
+finger is on, so it could take the word beside that.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -481,6 +485,9 @@ which an application can't follow. The blinking's timer asks whether it was
 stopped, as one that is due together with the timer that stops it still runs
 once.
 
+`0043-a-held-finger-on-drawn-text.patch` leaves the word to such an application,
+which selects it once the finger has been held.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -517,7 +524,8 @@ letter, pastes a line without its line break, asks the font for emoji first for
 an emoji, takes a finger's second tap beside the first, counts clicks by when
 they were made, selects what is between two words by itself, takes back a whole
 emoji with Backspace, keeps a finger above a text in its first line, moves the
-cursor on iOS as a finger lifts and keeps it in sight in a magnifier, remove the
+cursor on iOS as a finger lifts, keeps it in sight in a magnifier and leaves a
+held finger to an application that draws the text, remove the
 vendored crate, this directory, the three manifest patches, the root workspace
 exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
 paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

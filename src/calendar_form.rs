@@ -1042,7 +1042,9 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 drop(state);
                 #[cfg(mobile)]
                 match kind.as_str() {
-                    "land" | "down" | "touch" => crate::input_method::text_pressed(app.window()),
+                    "land" | "down" | "touch" | "hold" => {
+                        crate::input_method::text_pressed(app.window());
+                    }
                     "up" => crate::input_method::show_keyboard_again(app.window()),
                     _ => {}
                 }

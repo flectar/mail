@@ -23,10 +23,12 @@ slint::slint! {
         width: 400px;
         height: 400px;
         in property <bool> as-ios;
+        in property <bool> as-android;
         in property <string> preedit-text;
         in-out property <string> told;
         TextPressArea {
             as-ios: root.as-ios;
+            as-android: root.as-android;
             preedit-text: root.preedit-text;
             commit-preedit => { root.told += "commit "; }
             pointed(kind, at, event) => { root.told += kind + " "; }
@@ -96,8 +98,14 @@ fn a_held_finger_takes_the_cursor_along_on_ios_and_selects_elsewhere() {
         let time = WindowInner::from_pub(page.window()).time_of_press();
         time.map_or(0, |time| Duration::from(time).as_millis() as i64)
     });
-    for (as_ios, land, press) in [(false, "", "down"), (true, "land", "touch")] {
+    for (system, land, press, hold) in [
+        ("another", "", "down", "down"),
+        ("Android", "", "down", "hold"),
+        ("iOS", "land", "touch", "touch"),
+    ] {
+        let as_ios = system == "iOS";
         page.set_as_ios(as_ios);
+        page.set_as_android(system == "Android");
 
         finger(&page, Started, 100.0, 60);
         assert_eq!(told(&page), land);
@@ -108,9 +116,9 @@ fn a_held_finger_takes_the_cursor_along_on_ios_and_selects_elsewhere() {
         finger(&page, Started, 100.0, 495);
         assert_eq!(told(&page), land);
         wait(10);
-        assert_eq!(told(&page), if as_ios { "" } else { press });
+        assert_eq!(told(&page), if as_ios { "" } else { hold });
         wait(10);
-        assert_eq!(told(&page), if as_ios { press } else { "" });
+        assert_eq!(told(&page), if as_ios { hold } else { "" });
         // The text input of iOS has the cursor go along.
         finger(&page, Moved, 130.0, 16);
         finger(&page, Moved, 160.0, 16);
@@ -156,7 +164,7 @@ fn a_held_finger_takes_the_cursor_along_on_ios_and_selects_elsewhere() {
         // What is being composed goes on on iOS, whose text input moves the cursor inside
         // of it. Elsewhere a tap puts it into the text, and only then the cursor.
         page.set_preedit_text("nihao".into());
-        for held in [60, 1000] {
+        for (held, press) in [(60, press), (1000, hold)] {
             finger(&page, Started, 100.0, held);
             finger(&page, Ended, 100.0, 100);
             let commits = format!("commit {press} up");
@@ -175,7 +183,7 @@ fn a_held_finger_takes_the_cursor_along_on_ios_and_selects_elsewhere() {
         wait(1000);
 
         // The other hand can begin to compose something while the finger is down.
-        for held in [60, 1000] {
+        for (held, press) in [(60, press), (1000, hold)] {
             finger(&page, Started, 100.0, 60);
             page.set_preedit_text("ni".into());
             wait(held);

@@ -4429,7 +4429,7 @@ impl ComposeSession {
     /// A press, move or release in the editor at `x`, `y`, which is at
     /// `window` in the window, by a finger when `touch`.
     fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
-        if matches!(kind, "down" | "touch" | "cancel") {
+        if matches!(kind, "down" | "touch" | "hold" | "cancel") {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
@@ -4456,7 +4456,7 @@ impl ComposeSession {
         self.magnify(&host, kind, touch, dragged, (x, y), window);
         #[cfg(mobile)]
         match kind {
-            "land" | "down" | "touch" => crate::input_method::text_pressed(host.window()),
+            "land" | "down" | "touch" | "hold" => crate::input_method::text_pressed(host.window()),
             "up" => crate::input_method::show_keyboard_again(host.window()),
             _ => {}
         }
@@ -4476,7 +4476,7 @@ impl ComposeSession {
         (window_x, window_y): (f32, f32),
     ) {
         match kind {
-            "down" => {
+            "down" | "hold" => {
                 self.touch_down.set(touch.then_some((x, y)));
                 self.dismiss_magnifier();
             }
