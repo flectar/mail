@@ -1835,6 +1835,7 @@ export component AppWindow inherits Window {
     in property <int> contact_suggestion_count: 0;
     in property <string> calendar_month_title: "";
     in property <string> calendar_period_title: "";
+    in property <string> calendar_date_samples: "Wed, May 20, 2026";
     in property <string> calendar_week_label: "";
     in property <string> calendar_selected_date: "";
     in property <string> calendar_selected_date_label: "";
@@ -3216,6 +3217,7 @@ export component AppWindow inherits Window {
             sources: root.calendar_sources;
             month-title: root.calendar_month_title;
             period-title: root.calendar_period_title;
+            date-samples: root.calendar_date_samples;
             week-label: root.calendar_week_label;
             selected-date: root.calendar_selected_date;
             selected-date-label: root.calendar_selected_date_label;
