@@ -75,7 +75,7 @@ mod system {
     use crate::notifications::Unpackaged;
     use crate::platform::windows_install::same_file;
     use std::path::{Path, PathBuf};
-    use std::sync::{OnceLock, mpsc};
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
     use windows::Win32::Foundation::{HWND, MAX_PATH, PROPERTYKEY};
     use windows::Win32::Storage::EnhancedStorage::{
         PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand,
@@ -86,7 +86,7 @@ mod system {
     };
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-        CoTaskMemFree, IPersistFile, STGM, STGM_READ, STGM_READWRITE,
+        CoTaskMemFree, CoUninitialize, IPersistFile, STGM, STGM_READ, STGM_READWRITE,
     };
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -115,45 +115,103 @@ mod system {
         copy().is_some()
     }
 
+    /// The choice still to be shown, and whether a thread is at it.
+    struct Work {
+        next: Option<AppIcon>,
+        running: bool,
+    }
+
+    static WORK: Mutex<Work> = Mutex::new(Work {
+        next: None,
+        running: false,
+    });
+
+    fn work() -> MutexGuard<'static, Work> {
+        WORK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Show `icon` on this copy's notifications and name it in its shortcuts.
     /// It happens off the UI thread, since these are files and Explorer
-    /// answers in its own time, and only the latest choice is applied.
+    /// answers in its own time, and only the latest choice is applied. The
+    /// thread ends when nothing is left to do.
+    ///
+    /// With the default icon there is nothing to do unless another one was
+    /// chosen before, which the notifications' picture tells: it is the
+    /// default one only while the shortcuts are too. Any other icon is named
+    /// again at each start, as Setup writes the Start menu shortcut anew with
+    /// the default one.
     pub(in crate::app_icon) fn show(icon: AppIcon) {
-        static WORKER: OnceLock<Option<mpsc::Sender<AppIcon>>> = OnceLock::new();
-        let worker = WORKER.get_or_init(|| {
-            let app_id = copy()?.app_id;
-            let (sender, choices) = mpsc::channel();
-            let started = std::thread::Builder::new()
-                .name("flectar-app-icon".into())
-                .spawn(move || {
-                    // SAFETY: this thread's own apartment, kept for its life.
-                    if let Err(error) =
-                        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()
-                    {
-                        tracing::warn!(%error, "app icon: COM is unavailable");
-                        return;
-                    }
-                    while let Ok(mut icon) = choices.recv() {
-                        while let Ok(later) = choices.try_recv() {
-                            icon = later;
-                        }
-                        let picture = notification_picture(icon);
-                        if let Err(error) =
-                            crate::notifications::write_picture(app_id, picture)
-                        {
-                            tracing::warn!(%error, "app icon: could not write the notification icon");
-                        }
-                        name_icon(app_id, icon);
-                    }
-                });
-            if let Err(error) = started {
-                tracing::warn!(%error, "app icon: could not start the shortcut thread");
-                return None;
+        let Some(copy) = copy() else {
+            return;
+        };
+        let app_id = copy.app_id;
+        let mut work = work();
+        if work.running {
+            work.next = Some(icon);
+            return;
+        }
+        if icon == AppIcon::default()
+            && crate::notifications::has_picture(app_id, notification_picture(icon))
+        {
+            return;
+        }
+        let started = std::thread::Builder::new()
+            .name("flectar-app-icon".into())
+            .spawn(move || show_choices(app_id));
+        match started {
+            Ok(_) => {
+                *work = Work {
+                    next: Some(icon),
+                    running: true,
+                };
             }
-            Some(sender)
-        });
-        if let Some(worker) = worker {
-            let _ = worker.send(icon);
+            Err(error) => {
+                tracing::warn!(%error, "app icon: could not start the shortcut thread");
+            }
+        }
+    }
+
+    /// Show the latest choice until there is no later one.
+    fn show_choices(app_id: &str) {
+        // SAFETY: this thread's own apartment, left below.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok();
+        if let Err(error) = &com {
+            tracing::warn!(%error, "app icon: COM is unavailable");
+        }
+        while let Some(icon) = next_choice() {
+            if com.is_ok() {
+                show_choice(app_id, icon);
+            }
+        }
+        if com.is_ok() {
+            // SAFETY: initialized above, and nothing of COM is left.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    /// The choice to show now. Without one the thread counts as ended, so
+    /// that the next choice starts another.
+    fn next_choice() -> Option<AppIcon> {
+        let mut work = work();
+        let next = work.next.take();
+        work.running = next.is_some();
+        next
+    }
+
+    /// The picture is the first to leave the default icon and the last to come
+    /// back to it. So if the app ends in between, the next start finds another
+    /// picture and does the rest.
+    fn show_choice(app_id: &str, icon: AppIcon) {
+        let default = icon == AppIcon::default();
+        if default {
+            name_icon(app_id, icon);
+        }
+        if let Err(error) = crate::notifications::write_picture(app_id, notification_picture(icon))
+        {
+            tracing::warn!(%error, "app icon: could not write the notification icon");
+        }
+        if !default {
+            name_icon(app_id, icon);
         }
     }
 
