@@ -339,6 +339,17 @@ pub fn resurface(conn: &Connection, thread_id: i64, at: i64) -> Result<()> {
     recompute(conn, thread_id)
 }
 
+/// The conversations whose newest mail is from `since` on, newest first.
+pub fn with_mail_since(conn: &Connection, since: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT id FROM threads WHERE last_message_at >= ?1 ORDER BY last_message_at DESC",
+    )?;
+    let threads = statement
+        .query_map([since], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(threads)
+}
+
 /// Put a conversation that came back where its own mail places it again.
 pub fn settle(conn: &Connection, thread_id: i64) -> Result<()> {
     let changed = conn.execute(
