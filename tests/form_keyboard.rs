@@ -1819,6 +1819,14 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
         assert!(app.focused() == field, "{name} keeps the keyboard");
         // Held any longer, it would keep the closed form in being.
         drop(field);
+        if app.app.global::<StoreDamage>().get_open() {
+            // It takes no key before half a second has gone by without one,
+            // counted in turns of a timer.
+            for _ in 0..12 {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                app.settle();
+            }
+        }
         app.key(Key::Escape);
         app.settle();
         assert!(composer.get_open(), "{name}");
@@ -1874,6 +1882,7 @@ fn a_message_opens_beneath_what_has_the_keyboard() {
     app.reset();
     // Settings is a page too.
     app.settings("General");
+    composer.set_to("ann@example.com".into());
     app.compose();
     assert_eq!(app.focused_label(), text);
     app.app.hide().unwrap();
