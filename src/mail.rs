@@ -3,7 +3,7 @@ use crate::list_columns::Columns;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
-use flectar_mail_core::message_page::MessagePage;
+use flectar_mail_core::message_page::{MessagePage, PictureFiles};
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     ArchiveAnswered, Core, DraftHold, NotArchived, ReminderChoice,
@@ -2486,17 +2486,18 @@ impl CoreMailSource {
             if !stored_only {
                 self.repeated_ends.open(message_id);
             }
-            let Some(message) = self.reader_body(message_id, stored_only).await? else {
+            let Some((message, files)) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let page = kept_page(&message, files);
             let search = self
                 .repeated_ends
-                .search(&self.core, &message, repeated_end_wait)
+                .search(&self.core, &message, page.as_ref(), repeated_end_wait)
                 .await;
             let reply_list = self.reply_list(&message).await;
             let reply_to_line = self.reply_to_line(&message).await;
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
-            let mut message = detail_to_conversation_message(row, &message, &sends, true)
+            let mut message = detail_to_conversation_message(row, &message, &sends, true, page)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await.map(Box::new);
             message.repeated_end = self
@@ -2545,12 +2546,14 @@ impl CoreMailSource {
             self.repeated_ends
                 .note_unread(thread_id, unread.map(|message| message.id));
         }
-        let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
+        let Some((selected, files)) = self.reader_body(selected_message_id, stored_only).await?
+        else {
             return Ok(None);
         };
+        let mut page = kept_page(&selected, files);
         let search = self
             .repeated_ends
-            .search(&self.core, &selected, repeated_end_wait)
+            .search(&self.core, &selected, page.as_ref(), repeated_end_wait)
             .await;
         let reply_list = self.reply_list(&selected).await;
         let reply_to_line = self.reply_to_line(&selected).await;
@@ -2566,7 +2569,8 @@ impl CoreMailSource {
             .iter()
             .filter_map(|message| {
                 let body_loaded = message.id == selected_message_id;
-                detail_to_conversation_message(row, message, &sends, body_loaded)
+                let page = body_loaded.then(|| page.take()).flatten();
+                detail_to_conversation_message(row, message, &sends, body_loaded, page)
             })
             .collect::<Vec<_>>();
         if messages.is_empty() {
@@ -2614,17 +2618,17 @@ impl CoreMailSource {
         &self,
         message_id: i64,
         stored_only: bool,
-    ) -> Result<Option<MessageDetail>, String> {
+    ) -> Result<Option<(MessageDetail, PictureFiles)>, String> {
         let body = if stored_only {
-            self.core.get_stored_body(message_id).await
+            self.core.get_stored_page(message_id).await
         } else {
-            self.core.get_body(message_id).await.map(Some)
+            self.core.get_page(message_id).await.map(Some)
         };
-        let Some(mut message) = body.map_err(|error| error.to_string())? else {
+        let Some((mut message, files)) = body.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
         let _ = self.core.fill_reply_addresses(&mut message).await;
-        Ok(Some(message))
+        Ok(Some((message, files)))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
@@ -7111,6 +7115,7 @@ fn detail_to_message(
     message: &MessageDetail,
     sends: &[ScheduledSend],
     body_loaded: bool,
+    html: Option<MessagePage>,
 ) -> MailMessage {
     let sender = message
         .from
@@ -7118,14 +7123,6 @@ fn detail_to_message(
         .clone()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| message.from.email.clone());
-    let html = body_loaded.then(|| {
-        kept_html(
-            message.html_body.as_deref(),
-            message.text_body.as_deref(),
-            &message.snippet,
-        )
-    });
-    let html = html.flatten().map(MessagePage::from);
     let html_part = body_loaded
         && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 
@@ -7262,14 +7259,26 @@ fn detail_to_conversation_message(
     message: &MessageDetail,
     sends: &[ScheduledSend],
     body_loaded: bool,
+    html: Option<MessagePage>,
 ) -> Option<MailMessage> {
-    let mut projected = detail_to_message(row, message, sends, body_loaded);
+    let mut projected = detail_to_message(row, message, sends, body_loaded, html);
     projected.id = i32::try_from(message.id).ok()?;
     projected.thread_id = Some(message.thread_id);
     projected.account_id = message.account_id;
     projected.message_count = 1;
     projected.is_outgoing = message.is_outgoing;
     Some(projected)
+}
+
+/// The [`kept_html`] of a message whose body is here, with short addresses for
+/// the pictures in `files`.
+fn kept_page(message: &MessageDetail, files: PictureFiles) -> Option<MessagePage> {
+    let html = kept_html(
+        message.html_body.as_deref(),
+        message.text_body.as_deref(),
+        &message.snippet,
+    );
+    html.map(|html| MessagePage::new(html, files))
 }
 
 /// The HTML of a message whose body is here. One with only text has none, and
@@ -7628,7 +7637,7 @@ mod tests {
                 text_repair: Default::default(),
             };
             change(&mut message);
-            detail_to_message(&row, &message, &[], true)
+            detail_to_message(&row, &message, &[], true, None)
                 .remote_image_sender
                 .as_ref()
                 .map(|sender| sender.as_str().to_owned())
