@@ -2636,6 +2636,7 @@ mod interaction_tests {
                 provider: "generic",
                 name: format!("Calendar {id}"),
                 color: String::new(),
+                color_here: false,
                 read_only: false,
                 enabled: true,
                 is_default: id == 1,

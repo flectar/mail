@@ -720,19 +720,38 @@ fn with_owner(c: &ConnectedClient, mut managed: JmapCalendars) -> JmapCalendars 
 /// server, and lists them as [`calendars_to_manage`] does. A color or a default
 /// chosen for a calendar that syncs here applies here too, once the server
 /// took it (see [`repo::jmap_calendars::chosen_here`]): whether the
-/// calendars here changed so.
+/// calendars here changed so. A color the server refuses stays on this
+/// device, when the calendar syncs here.
 pub(crate) async fn change_calendars(
     db: &Db,
     c: &ConnectedClient,
     account_id: i64,
     change: CalendarChange,
 ) -> Result<(bool, JmapCalendars)> {
-    let listed = set_calendars(c, &change).await?;
+    let (listed, refusal) = match set_calendars(c, &change).await {
+        Err(error @ CoreError::JmapRefused(_))
+            if matches!(change, CalendarChange::Recolor { .. }) =>
+        {
+            (listed(c).await?, Some(error))
+        }
+        answered => (answered?, None),
+    };
     let (changed, managed) = db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let changed =
-                repo::jmap_calendars::chosen_here(&tx, account_id, &change, &listed.calendars)?;
+            let changed = repo::jmap_calendars::chosen_here(
+                &tx,
+                account_id,
+                &change,
+                &listed.calendars,
+                refusal.is_some(),
+            )?;
+            if let Some(error) = refusal {
+                if !changed {
+                    return Err(error);
+                }
+                tracing::warn!(account_id, %error, "a calendar's color stays on this device");
+            }
             let managed = repo::jmap_calendars::managed(
                 &tx,
                 account_id,
@@ -844,7 +863,13 @@ async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<L
         if kept {
             return Err(CoreError::Jmap("the server always keeps it synced".into()));
         }
-        return Err(CoreError::Jmap(reason(error)));
+        // A rate limit may pass (RFC 8620 section 5.3), and a change the
+        // server doesn't answer for may have gone through.
+        return Err(if error.is_null() || error["type"] == "rateLimit" {
+            CoreError::Jmap(reason(error))
+        } else {
+            CoreError::JmapRefused(reason(error))
+        });
     }
     Ok(Listed {
         may_create: may_create_calendars(c, &remote),
