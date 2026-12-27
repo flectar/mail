@@ -25,6 +25,7 @@ pub(crate) mod graph_sends;
 pub mod jmap_calendars;
 pub mod jmap_contacts;
 pub mod labels;
+pub mod list_columns;
 pub mod list_orders;
 pub mod local;
 pub mod messages;

@@ -9,6 +9,7 @@ use crate::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
         calendar_range_millis, calendar_sources, core_calendar_event,
     },
+    list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
@@ -63,6 +64,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account: String,
     pub(crate) folder: String,
     pub(crate) sender: String,
+    #[serde(default)]
+    pub(crate) to_others: bool,
     pub(crate) address: String,
     pub(crate) domain: String,
     pub(crate) initials: String,
@@ -99,8 +102,9 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
-    // file, and file chips act on attachment ids that a stored body can
-    // replace; the list shows both once the mail store answers.
+    // file as recipients do, and file chips act on attachment ids that a
+    // stored body can replace; the list shows them once the mail store
+    // answers.
 }
 
 impl From<&mail::MailMessage> for WarmStartMessage {
@@ -113,6 +117,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             account: message.account.clone(),
             folder: message.folder.clone(),
             sender: message.sender.clone(),
+            to_others: message.to_others,
             address: message.address.clone(),
             domain: message.domain.clone(),
             initials: message.initials.clone(),
@@ -150,6 +155,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account: message.account,
             folder: message.folder,
             sender: message.sender,
+            to_others: message.to_others,
             address: message.address,
             domain: message.domain,
             initials: message.initials,
@@ -208,6 +214,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
         }
     }
@@ -355,6 +362,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The order of the saved rows, which `next_cursor` continues.
     #[serde(default)]
     pub(crate) order: ListOrder,
+    /// The columns of the list, as the store has them.
+    #[serde(default)]
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: Vec<Account>,
     /// The active profile's accounts, which the saved rows show.
@@ -375,6 +385,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) inbox_count: usize,
     pub(crate) grouping: MailGrouping,
     pub(crate) order: ListOrder,
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: &'a [Account],
     pub(crate) profile_accounts: Option<&'a [i64]>,
@@ -400,6 +411,7 @@ impl WarmStartSnapshot {
             inbox_count: projection.inbox_count,
             grouping: projection.grouping,
             order: projection.order,
+            columns: projection.columns,
             next_cursor: projection.next_cursor,
             accounts: projection
                 .accounts
@@ -521,6 +533,13 @@ pub(crate) fn apply_warm_start_snapshot(
     // The mailbox is a conditional element keyed on Slint's account model.
     // Publishing only the cached rows leaves that entire view uninstantiated.
     apply_connected_account_rows(app, account_rows);
+    let scope = state.borrow().scope;
+    let own_mail = scope.lists_own_mail("");
+    let mut columns = list_columns::Columns::parse(&snapshot.columns);
+    if own_mail {
+        columns = columns.of_own_mail();
+    }
+    list_columns::show_columns(app, &columns, scope, own_mail);
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_startup_hydrated(true);
@@ -804,7 +823,10 @@ pub(crate) async fn load_startup_snapshot(
     let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
-    let settings = core.load_settings().await.ok();
+    let mut settings = core.load_settings().await.ok();
+    if let Some(settings) = &mut settings {
+        list_columns::give_room_back_at_start(&core, settings).await;
+    }
     // The first page is listed the way the saved preference groups mail.
     let _ = core.set_grouping(
         settings
@@ -1556,6 +1578,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::ListColumnsUi>().set_width_before(
+        settings
+            .list_pane_width_before_table
+            .map_or(0, normalized_workspace_list_pane_width) as f32,
+    );
     app.global::<crate::SidebarPane>().set_chosen(
         settings
             .workspace_sidebar_width
@@ -1872,6 +1899,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &[account()],
             profile_accounts: None,
@@ -2209,6 +2237,7 @@ mod warm_start_tests {
             account: "Person".into(),
             folder: "Inbox".into(),
             sender: "Sender".into(),
+            to_others: false,
             address: "sender@example.net".into(),
             domain: "example.net".into(),
             initials: "S".into(),
@@ -2270,6 +2299,7 @@ mod warm_start_tests {
                 inside_message: false,
             }),
             attachment_total: 1,
+            details: None,
             detached: false,
             rights: Default::default(),
             in_trash: Default::default(),
@@ -2316,6 +2346,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Messages,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: Some(WarmStartCursor::Message(MessageCursor {
                 date: 123,
                 message_id: 9,
@@ -2400,6 +2431,7 @@ mod warm_start_tests {
             inbox_count: messages.len(),
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &accounts,
             profile_accounts: None,

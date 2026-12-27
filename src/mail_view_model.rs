@@ -8,6 +8,7 @@ use crate::mail::ListedFor;
 use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
+use std::collections::BTreeSet;
 
 pub(super) fn refresh_from_source(
     app: &AppWindow,
@@ -920,6 +921,7 @@ pub(super) fn render_current(
     app.global::<SwipeSettings>()
         .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
+    crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
     crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
@@ -1937,6 +1939,11 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.subject == b.subject
         && a.preview == b.preview
         && a.time == b.time
+        && a.to_others == b.to_others
+        && a.recipient == b.recipient
+        && a.size == b.size
+        && a.mailbox == b.mailbox
+        && a.mailbox_role == b.mailbox_role
         && a.unread == b.unread
         && a.starred == b.starred
         && a.has_attachments == b.has_attachments
@@ -1976,6 +1983,8 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
             let favicon_small = favicons.map(|icons| slint_image(&icons.small));
             let profile = account_presentation.profile(email.account_id);
+            let details = email.details.as_ref();
+            let mailbox = details.map(|details| details.folder.as_str());
             EmailRow {
                 id: email.id,
                 account_id: i32::try_from(email.account_id).unwrap_or(-1),
@@ -2003,6 +2012,21 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     None => mail_list_time(email.date_ms, &now),
                 }
                 .into(),
+                to_others: email.to_others,
+                recipient: details
+                    .map(|details| details.recipients.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                size: details
+                    .and_then(|details| details.size)
+                    .map(crate::number_format::bytes)
+                    .unwrap_or_default()
+                    .into(),
+                mailbox: mailbox.unwrap_or_default().into(),
+                mailbox_role: mailbox
+                    .filter(|_| details.is_some_and(|details| details.standard_folder))
+                    .and_then(StandardMailbox::from_label)
+                    .map_or(MailboxRole::None, StandardMailbox::role),
                 unread: email.unread,
                 starred: email.starred,
                 has_attachments: email.has_attachments,
@@ -2079,6 +2103,41 @@ pub(super) fn upcoming_time(at_ms: i64, now: &chrono::DateTime<Local>) -> String
         }
         _ => formats.date_time(DateStyle::Short, at.naive_local()),
     }
+}
+
+/// The longest texts of [`mail_list_time`], or `ahead` of [`upcoming_time`],
+/// one in each line. Which month and which half of the day is the widest
+/// depends on the language and the font, so all of them are here, and any
+/// digit can be the widest.
+pub(super) fn longest_list_times(ahead: bool) -> String {
+    let formats = date_format::current();
+    let mut texts = BTreeSet::new();
+    for month in 1..=12 {
+        let date = chrono::NaiveDate::from_ymd_opt(2020, month, 20).expect("a date");
+        for style in [DateStyle::ShortDayMonth, DateStyle::Short] {
+            if ahead {
+                for hour in [10, 22] {
+                    let at = date.and_hms_opt(hour, 0, 0).expect("a time");
+                    texts.insert(formats.date_time(style, at));
+                }
+            } else {
+                texts.insert(formats.date(style, date));
+            }
+        }
+    }
+    texts.extend([10, 22].map(|hour| formats.time(hour, 0)));
+    in_the_widest_digits(texts)
+}
+
+/// These texts, each line with all of its digits the same.
+pub(super) fn in_the_widest_digits(texts: impl IntoIterator<Item = String>) -> String {
+    let lines: BTreeSet<_> = texts
+        .into_iter()
+        .flat_map(|text| {
+            ["0", "4", "8"].map(|digit| text.replace(|c: char| c.is_ascii_digit(), digit))
+        })
+        .collect();
+    Vec::from_iter(lines).join("\n")
 }
 
 /// The time or date in a conversation's message headers.
@@ -2376,6 +2435,7 @@ pub(super) fn refresh_message_dates(
     runtime: &tokio::runtime::Handle,
 ) {
     refresh_rows_only(app, state, runtime);
+    crate::list_columns::show(app, &state.borrow());
     let date_ms = {
         let state = state.borrow();
         state.selected_id.and_then(|id| {
@@ -2436,6 +2496,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.global::<SwipeSettings>()
         .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
+    crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
     crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
@@ -2978,6 +3039,21 @@ mod tests {
     }
 
     #[test]
+    fn a_column_of_dates_knows_the_longest_it_can_show() {
+        let received = longest_list_times(false);
+        for text in ["Jan 00, 0000", "Sep 88, 8888", "Dec 44", "00:00"] {
+            assert!(received.lines().any(|line| line == text), "{text}");
+        }
+        let now = Local.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+        let next_year = Local.with_ymd_and_hms(2027, 11, 13, 8, 0, 0).unwrap();
+        let shown = upcoming_time(next_year.timestamp_millis(), &now);
+        let shown = shown.replace(|c: char| c.is_ascii_digit(), "8");
+        let ahead = longest_list_times(true);
+        assert!(ahead.lines().any(|line| line == shown), "{shown}");
+        assert!(!received.contains(&shown), "{shown}");
+    }
+
+    #[test]
     fn times_ahead_name_the_year_once_it_is_another() {
         let at = |year, month, day, hour| {
             let naive = chrono::NaiveDate::from_ymd_opt(year, month, day)
@@ -3175,6 +3251,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            to_others: false,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),
@@ -3227,6 +3304,7 @@ mod tests {
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
             rights: Default::default(),
             in_trash: Default::default(),
