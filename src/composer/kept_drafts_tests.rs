@@ -1587,6 +1587,172 @@ fn show_the_sent_message(setup: &Setup) {
     state.selected_id = Some(50);
 }
 
+/// Opens a received message to edit as new, whose HTML shows `pictures`, its parts: each one's
+/// name, type and file.
+fn edited_with_pictures(
+    text: &str,
+    pictures: &[(&'static str, &'static str, Vec<u8>)],
+) -> (Setup, CoreMailSource, Rc<ComposeSession>) {
+    let mut html = format!("<p>Hi <b>Ben</b></p>{text}");
+    for (name, ..) in pictures {
+        html.push_str(&format!("<p><img src=\"cid:{name}@x\"></p>"));
+    }
+    edited(html, "Bring the plan".into(), pictures, false)
+}
+
+/// Opens a message with `html` and `plain` text and `pictures` as its parts to edit as new:
+/// one that was received, or the local copy of a sent one, whose parts have no files here.
+fn edited(
+    html: String,
+    plain: String,
+    pictures: &[(&'static str, &'static str, Vec<u8>)],
+    sent: bool,
+) -> (Setup, CoreMailSource, Rc<ComposeSession>) {
+    let (setup, core) = setup_with_core();
+    a_sent_message(&setup, &core);
+    let mut parts = Vec::new();
+    for (name, mime_type, file) in pictures {
+        let path = setup._dir.path().join(name);
+        std::fs::write(&path, file).unwrap();
+        let path = (!sent).then(|| path.to_string_lossy().into_owned());
+        parts.push((*name, *mime_type, file.len() as i64, path));
+    }
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_outgoing = ?1", [sent])?;
+            conn.execute(
+                "UPDATE message_bodies SET html_body = ?1, text_body = ?2",
+                [html, plain],
+            )?;
+            conn.execute("DELETE FROM attachments", [])?;
+            for (index, (name, mime_type, size, path)) in parts.into_iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO attachments (message_id, part_id, filename, mime_type, size,
+                                              content_id, is_inline, file_path)
+                     VALUES (50, ?1, ?2, ?3, ?4, ?2 || '@x', 1, ?5)",
+                    (index.to_string(), name, mime_type, size, path),
+                )?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let session = setup
+        .composers
+        .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", None)
+        .unwrap();
+    (setup, core, session)
+}
+
+fn photo(bytes: usize) -> Vec<u8> {
+    let mut file = Vec::new();
+    image::DynamicImage::new_rgb8(40, 20)
+        .write_to(
+            &mut std::io::Cursor::new(&mut file),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    file.resize(bytes.max(file.len()), 0);
+    file
+}
+
+fn missing_names(session: &ComposeSession) -> Vec<String> {
+    let missing = session.missing_files();
+    missing.iter().map(|file| file.name()).collect()
+}
+
+/// What the composer can't show of a message edited as new comes along as a file, and what it
+/// shows doesn't come twice (#1788).
+#[test]
+fn an_edited_copy_attaches_the_pictures_it_cannot_show() {
+    let shown = photo(0);
+    let (_setup, _core, session) = edited_with_pictures(
+        "",
+        &[
+            ("shown.png", "image/png", shown.clone()),
+            ("phone.heic", "image/heic", b"\0\0\0\x18ftypheic".to_vec()),
+            ("large.png", "image/png", photo((8 << 20) + 1)),
+        ],
+    );
+    let document = session.document.borrow();
+    let images: Vec<_> = document.images().collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(*images[0].data, *shown);
+    assert!(document.text().starts_with("Hi Ben"));
+    let mut files = missing_names(&session);
+    files.sort();
+    assert_eq!(files, ["large.png", "phone.heic"]);
+}
+
+/// A logo in a signature laid out in a table stays there and doesn't come as a file as well.
+#[test]
+fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
+    use base64::Engine;
+    let logo = photo(0);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&logo);
+    let address = format!("data:image/png;base64,{encoded}");
+    let signature = format!(
+        "<table><tr><td><img src=\"{address}\" alt=\"Logo\"></td><td><b>Ana</b></td></tr></table>"
+    );
+    let mut document = RichComposeDocument::default();
+    // Its text has the letters a reference to a picture starts with.
+    document.load("Acid: 5 ml", 10, 10);
+    document.replace_signature(None, 10, Some(&signature), false, true);
+    let html = document.body_html().unwrap();
+    let plain = crate::rich_compose::with_plain_text_quotes(&document.plain_text());
+    assert!(html.contains(&address));
+    let keeps_the_logo = |session: &ComposeSession| {
+        let document = session.document.borrow();
+        assert_eq!(document.text(), "Acid: 5 ml\n\n-- \n\u{fffc}");
+        assert!(document.layouts().next().unwrap().html.contains(&address));
+    };
+
+    let picture = ("image1.png", "image/png", logo.clone());
+    let (_setup, _core, session) = edited(html.clone(), plain.clone(), &[picture], true);
+    keeps_the_logo(&session);
+    assert!(missing_names(&session).is_empty());
+
+    // The block can't hold the other picture.
+    let html = html.replace(&address, "cid:logo.png@x").replacen(
+        "<td>",
+        "<td><img src=\"cid:phone.heic@x\">",
+        1,
+    );
+    assert!(html.contains("phone.heic"));
+    let pictures = [
+        ("logo.png", "image/png", logo),
+        ("phone.heic", "image/heic", b"\0\0\0\x18ftypheic".to_vec()),
+    ];
+    let (_setup, _core, session) = edited(html, plain, &pictures, false);
+    keeps_the_logo(&session);
+    assert_eq!(missing_names(&session), ["phone.heic"]);
+}
+
+/// Its HTML can hold more than a message may send, which it says as it opens.
+#[test]
+fn an_edited_copy_over_the_limit_says_so() {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(photo(13 << 20));
+    let two = format!("<p><img src=\"data:image/png;base64,{encoded}\"></p>").repeat(2);
+    let (setup, _core, session) = edited_with_pictures(&two, &[]);
+    assert_eq!(session.document.borrow().images().count(), 2);
+    let notice = setup.app.global::<ComposerUi>().get_message();
+    assert_eq!(
+        notice.key,
+        "Images and attachments can take up to 25 MB in all."
+    );
+}
+
+/// All its pictures do when its text is too long to open with its formatting.
+#[test]
+fn an_edited_copy_with_too_much_text_attaches_all_pictures() {
+    let long = "<i></i>".repeat(crate::compose_paste::MAX_HTML_BYTES / 7 + 1);
+    let picture = ("shown.png", "image/png", photo(0));
+    let (_setup, _core, session) = edited_with_pictures(&long, &[picture]);
+    assert_eq!(session.document.borrow().images().count(), 0);
+    assert_eq!(missing_names(&session), ["shown.png"]);
+}
+
 /// A message edited as new leaves nothing behind until something in it changes, also with
 /// what goes into it by itself, and any one change is kept (#1508).
 #[test]
