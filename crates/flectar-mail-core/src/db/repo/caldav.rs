@@ -113,10 +113,19 @@ pub fn insert_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<i6
 }
 
 /// Replace a connection's server details after a successful discovery. The
-/// last sync error no longer applies.
+/// last sync error no longer applies. Neither does what the principal
+/// schedules for (see [`scheduling`]) once the connection signs in to
+/// another server, as another user or to another principal: its next sync
+/// asks again.
 pub fn update_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<()> {
     conn.execute(
         "UPDATE calendar_connections SET
+            auto_schedule = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN auto_schedule END,
+            schedule_addresses = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_addresses END,
+            schedule_checked_at = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_checked_at END,
             base_url = ?2, username = ?3, principal_url = ?4, home_set_url = ?5,
             enabled = ?6, last_error = NULL
          WHERE id = ?1",
@@ -173,24 +182,31 @@ pub fn scheduling(
     )))
 }
 
+/// Keeps what the principal of `connection` schedules for, as its server
+/// said at `checked_at`. False, with nothing changed, when the connection
+/// signs in to another server, as another user or to another principal
+/// since it asked (see [`update_connection`]), or is gone.
 pub fn set_scheduling(
     conn: &Connection,
-    connection_id: i64,
+    connection: &ConnectionConfig,
     scheduling: &crate::caldav::discovery::Scheduling,
     checked_at: i64,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    let changed = conn.execute(
         "UPDATE calendar_connections
          SET auto_schedule = ?2, schedule_addresses = ?3, schedule_checked_at = ?4
-         WHERE id = ?1",
+         WHERE id = ?1 AND base_url IS ?5 AND username IS ?6 AND principal_url IS ?7",
         params![
-            connection_id,
+            connection.id,
             scheduling.auto_schedule,
             serde_json::to_string(&scheduling.addresses)?,
-            checked_at
+            checked_at,
+            connection.base_url,
+            connection.username,
+            connection.principal_url,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// The account's own connection of `kind`, one other than CalDAV, which
@@ -223,16 +239,26 @@ pub fn account_connections(conn: &Connection, account_id: i64) -> Result<Vec<Con
 }
 
 /// The CalDAV servers whose calendars of a user sync here, each by its
-/// address and the name it is signed in to with. One calendar's own address
-/// brings none of the user's others, and names no principal.
-pub fn caldav_sign_ins(conn: &Connection) -> Result<Vec<(String, String)>> {
-    Ok(conn
+/// address, the name it is signed in to with and the addresses its
+/// principal schedules for, as its last sync found them (see
+/// [`scheduling`]). One calendar's own address brings none of the user's
+/// others, and names no principal.
+pub fn caldav_sign_ins(conn: &Connection) -> Result<Vec<(String, String, Vec<String>)>> {
+    let rows: Vec<(i64, String, String)> = conn
         .prepare(
-            "SELECT base_url, username FROM calendar_connections
+            "SELECT id, base_url, username FROM calendar_connections
              WHERE kind = 'generic' AND principal_url IS NOT NULL ORDER BY id",
         )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .map(|(id, base_url, username)| {
+            let scheduled_for = scheduling(conn, id)?
+                .map(|(scheduling, _)| scheduling.addresses)
+                .unwrap_or_default();
+            Ok((base_url, username, scheduled_for))
+        })
+        .collect()
 }
 
 /// Whether the account syncs with a calendar server, which a subscription's

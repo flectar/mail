@@ -10644,7 +10644,13 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             let switching: Vec<_> = repo::caldav::account_connections(conn, 1)?
                 .into_iter()
                 .filter(|connection| {
-                    super::super::calendars::syncs_the_same(connection, &offer.base_url, &logins)
+                    super::super::calendars::syncs_the_same(
+                        conn,
+                        connection,
+                        &offer.base_url,
+                        &logins,
+                    )
+                    .unwrap()
                 })
                 .collect();
             assert_eq!(

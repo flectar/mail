@@ -15998,12 +15998,12 @@ impl Core {
             let Some(offer) = repo::jmap_calendars::offer_of(conn, account_id)? else {
                 return Err(not_offered());
             };
-            let connections: Vec<_> = repo::caldav::account_connections(conn, account_id)?
-                .into_iter()
-                .filter(|connection| {
-                    jmap::calendars::syncs_the_same(connection, &offer.base_url, logins)
-                })
-                .collect();
+            let mut connections = Vec::new();
+            for connection in repo::caldav::account_connections(conn, account_id)? {
+                if jmap::calendars::syncs_the_same(conn, &connection, &offer.base_url, logins)? {
+                    connections.push(connection);
+                }
+            }
             if !connections.is_empty() {
                 Ok(Syncing::Caldav(offer, connections))
             } else if repo::jmap_calendars::of_account(conn, account_id)?.is_some() {
@@ -16234,12 +16234,21 @@ impl Core {
     }
 
     pub async fn list_calendar_connections(&self) -> Result<Vec<CalendarConnection>> {
-        let (mut connections, offers) = self
+        let (mut connections, offers, scheduled_for) = self
             .calendar_db
             .read(|conn| {
+                let connections = repo::caldav::list_connections(conn)?;
+                let mut scheduled_for = HashMap::new();
+                for connection in &connections {
+                    scheduled_for.insert(
+                        connection.id,
+                        jmap::calendars::scheduled_for(conn, connection.id)?,
+                    );
+                }
                 Ok((
-                    repo::caldav::list_connections(conn)?,
+                    connections,
                     repo::jmap_calendars::offers(conn)?,
+                    scheduled_for,
                 ))
             })
             .await?;
@@ -16272,6 +16281,9 @@ impl Core {
                     connection.kind,
                     &connection.base_url,
                     &connection.username,
+                    scheduled_for
+                        .get(&connection.id)
+                        .map_or(&[][..], Vec::as_slice),
                     &offer.base_url,
                     logins,
                 );
@@ -31271,7 +31283,9 @@ mod invitation_tests {
                                 auto_schedule,
                                 addresses: vec!["me@test.dev".into()],
                             };
-                            repo::caldav::set_scheduling(conn, 5, &owner, now_ms())
+                            let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
+                            repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
+                            Ok(())
                         })
                         .await
                         .unwrap();
@@ -31359,7 +31373,9 @@ mod invitation_tests {
                     auto_schedule: true,
                     addresses: vec!["me@test.dev".into()],
                 };
-                repo::caldav::set_scheduling(conn, 5, &owner, now_ms())
+                let connection = repo::caldav::get_connection(conn, 5)?.unwrap();
+                repo::caldav::set_scheduling(conn, &connection, &owner, now_ms())?;
+                Ok(())
             })
             .await
             .unwrap();
