@@ -473,6 +473,19 @@ title was joined with a row of the list, and the sidebar between them was drawn
 again. Now the two areas are joined, whether old or new, that add the least
 between them. Slint's main branch still joins the new one only.
 
+`0048-no-layout-for-an-unseen-input.patch` lays out the text of an input that
+shows nothing only while something reads the window's texts, as a screen reader
+does. The app draws a message's text itself and keeps such an input over it for
+the keyboard. Slint shaped the whole text there with every letter, and kept the
+layout: 2.9 MB for 42,000 characters and 71 MB for a very long quote. The input
+now has its cursor at its origin, as high as a line, and the app puts that where
+it draws the cursor. It takes no presses then, as those are the app's. The window
+adapter says whether there is a reader (`has_text_reader`) and when that changes
+(`text_reader_changed`), and the app hears the cursor's place again then. A key
+that moves the cursor by lines, and a focus that brings a short text into view,
+still lay it out, for as long as they take. The tests are in
+`tests/unseen_input.rs`.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -521,6 +534,9 @@ eighteenth and the twenty-second patch. The thirteenth, the fourteenth and those
 for bindings and icons only save memory and time, and don't have to outlive the others. When a Slint release
 one that puts thread-local values in a box only save memory and time, and don't
 have to outlive the others. When a Slint release
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth, the
+one for text without spare room and the one for an unseen input only save
+memory and time, and don't have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets

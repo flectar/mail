@@ -2953,6 +2953,14 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     }
 
     #[cfg(enable_accesskit)]
+    fn has_text_reader(&self) -> bool {
+        // It is borrowed while it builds the tree for someone.
+        self.accesskit_adapter().is_some_and(|adapter| {
+            adapter.try_borrow().map_or(true, |adapter| adapter.has_text_reader())
+        })
+    }
+
+    #[cfg(enable_accesskit)]
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {

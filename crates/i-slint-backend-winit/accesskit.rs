@@ -130,21 +130,26 @@ impl AccessKitAdapter {
                         self.global_property_tracker.as_ref(),
                     )
                 });
-                self.initial_tree_sent = true;
+                let first = !std::mem::replace(&mut self.initial_tree_sent, true);
                 self.pending_update = false;
                 self.updated();
-                None
+                first.then_some(DeferredAccessKitAction::TextReaderChanged)
             }
             accesskit_winit::WindowEvent::ActionRequested(r) => self.handle_request(r),
             accesskit_winit::WindowEvent::AccessibilityDeactivated => {
-                self.initial_tree_sent = false;
+                let had_reader = std::mem::take(&mut self.initial_tree_sent);
                 self.pending_update = false;
                 self.update_timer.stop();
                 self.last_update = None;
                 self.nodes.text_state.clear_all();
-                None
+                had_reader.then_some(DeferredAccessKitAction::TextReaderChanged)
             }
         }
+    }
+
+    /// Whether something reads the window's tree, and with it the texts.
+    pub fn has_text_reader(&self) -> bool {
+        self.initial_tree_sent
     }
 
     pub fn handle_focus_item_change(&mut self) {
@@ -1101,6 +1106,7 @@ impl From<accesskit_winit::Event> for SlintEvent {
 pub enum DeferredAccessKitAction {
     SetFocus(ItemRc),
     InvokeAccessibleAction(ItemRc, AccessibilityAction),
+    TextReaderChanged,
 }
 
 impl DeferredAccessKitAction {
@@ -1112,6 +1118,9 @@ impl DeferredAccessKitAction {
             }
             DeferredAccessKitAction::InvokeAccessibleAction(item, accessibility_action) => {
                 item.accessible_action(accessibility_action);
+            }
+            DeferredAccessKitAction::TextReaderChanged => {
+                WindowInner::from_pub(window).text_reader_changed();
             }
         }
     }

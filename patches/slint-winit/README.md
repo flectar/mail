@@ -483,6 +483,10 @@ Wayland, and tells it whether to glide as on KDE. Only events with a time are
 from a touchpad. The parts of a step that some compositors send for a wheel have
 none and go one to one, as before.
 
+`0048-tell-of-a-screen-reader.patch` tells the core whether a program reads the
+window's accessibility tree, and when that starts and stops. The core's patch 0048
+lays out the text of an input that shows nothing only then.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -622,4 +626,6 @@ patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
 Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
 patch 0004, and patch 0044 with patch 0042.
+backend passes them, and the kind of glide goes with the core's 0032. Patch 0048
+goes with the core's 0048.
 Remove the vendored crate when none is left.

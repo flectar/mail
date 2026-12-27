@@ -1154,6 +1154,9 @@ pub struct TextInput {
     text_change_tracker: crate::properties::ChangeTracker,
     /// The text that shows in place of this input's, see [`Self::set_drawn_text`].
     drawn_text: RefCell<Option<Rc<dyn DrawnText>>>,
+    /// Whether the application last heard the cursor's place in the text's layout, rather than
+    /// the input's origin (see [`Self::is_laid_out`]).
+    told_place_in_layout: Cell<bool>,
 }
 
 /// A text that the application draws itself. An unseen [`TextInput`] over it takes what is typed,
@@ -1259,7 +1262,9 @@ impl Item for TextInput {
         self_rc: &ItemRc,
         cursor: &mut super::MouseCursorInner,
     ) -> InputEventResult {
-        if !self.enabled() {
+        // Without a layout the input isn't where its text is, and the application, which draws
+        // that, takes the presses on it.
+        if !self.enabled() || (self.pressed.get() == 0 && !self.is_laid_out(window_adapter)) {
             return InputEventResult::EventIgnored;
         }
 
@@ -1631,7 +1636,9 @@ impl Item for TextInput {
                 }
                 // A press puts the cursor where it is seen. Otherwise the application can still
                 // move it, as after a press that it handles itself, so this waits for that.
-                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
+                let reveals =
+                    matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation);
+                if reveals || self.has_told_another_place(window_adapter) {
                     let item = self_rc.downgrade();
                     self_rc.slint_context().single_shot(Default::default(), move || {
                         let Some(item) = item.upgrade() else { return };
@@ -1639,11 +1646,14 @@ impl Item for TextInput {
                         if let Some(text_input) = item.downcast::<TextInput>()
                             && text_input.as_pin_ref().has_focus()
                         {
-                            text_input.as_pin_ref().scroll_into_visible(
-                                &window_adapter,
-                                &item,
-                                crate::items::ScrollBehavior::Smooth,
-                            );
+                            text_input.as_pin_ref().tell_cursor_again(&window_adapter, &item);
+                            if reveals {
+                                text_input.as_pin_ref().scroll_into_visible(
+                                    &window_adapter,
+                                    &item,
+                                    crate::items::ScrollBehavior::Smooth,
+                                );
+                            }
                         }
                     });
                 }
@@ -1963,11 +1973,17 @@ impl TextInput {
 
         let mut reset_preferred_x_pos = true;
 
-        let visual_move = |x: Coord, dy: Coord| {
-            let mut pos = self.cursor_rect(window_adapter, self_rc).center();
-            pos.x = x;
-            pos.y += dy;
-            self.byte_offset_for_position(pos, window_adapter, self_rc)
+        // Without `x`, the cursor stays in its column.
+        let visual_move = |x: Option<Coord>, dy: Coord| {
+            self.with_layout(window_adapter, self_rc, |cursor| {
+                let column = if self.is_laid_out(window_adapter) {
+                    self.preferred_x_pos.get()
+                } else {
+                    cursor.min_x()
+                };
+                let pos = LogicalPoint::new(x.unwrap_or(column), cursor.center().y + dy);
+                window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos)
+            })
         };
         let logical_move = |offset: usize| (offset, TextCursorAffinity::NextCharacter);
 
@@ -1992,11 +2008,11 @@ impl TextInput {
             }
             TextCursorDirection::NextLine => {
                 reset_preferred_x_pos = false;
-                visual_move(self.preferred_x_pos.get(), font_height)
+                visual_move(None, font_height)
             }
             TextCursorDirection::PreviousLine => {
                 reset_preferred_x_pos = false;
-                visual_move(self.preferred_x_pos.get(), -font_height)
+                visual_move(None, -font_height)
             }
             TextCursorDirection::PreviousCharacter => logical_move({
                 let mut i = last_cursor_pos;
@@ -2014,8 +2030,8 @@ impl TextInput {
             TextCursorDirection::BackwardByWord => {
                 logical_move(prev_word_boundary(&text, last_cursor_pos.saturating_sub(1)))
             }
-            TextCursorDirection::StartOfLine => visual_move(0 as Coord, 0 as Coord),
-            TextCursorDirection::EndOfLine => visual_move(Coord::MAX, 0 as Coord),
+            TextCursorDirection::StartOfLine => visual_move(Some(0 as Coord), 0 as Coord),
+            TextCursorDirection::EndOfLine => visual_move(Some(Coord::MAX), 0 as Coord),
             TextCursorDirection::StartOfParagraph => {
                 logical_move(prev_paragraph_boundary(&text, last_cursor_pos.saturating_sub(1)))
             }
@@ -2030,7 +2046,7 @@ impl TextInput {
                     return false;
                 }
                 reset_preferred_x_pos = false;
-                visual_move(self.preferred_x_pos.get(), -offset)
+                visual_move(None, -offset)
             }
             TextCursorDirection::PageDown => {
                 let offset = self.page_height().get() - font_height;
@@ -2038,7 +2054,7 @@ impl TextInput {
                     return false;
                 }
                 reset_preferred_x_pos = false;
-                visual_move(self.preferred_x_pos.get(), offset)
+                visual_move(None, offset)
             }
         };
 
@@ -2152,10 +2168,7 @@ impl TextInput {
                 self.preferred_x_pos.set(pos.x);
             }
             if trigger_callbacks == TextChangeNotify::TriggerCallbacks {
-                Self::FIELD_OFFSETS
-                    .cursor_position_changed()
-                    .apply_pin(self)
-                    .call(&(crate::api::LogicalPosition::from_euclid(pos),));
+                self.tell_cursor(pos, window_adapter);
                 if self.has_focus() {
                     let cursor_rect = cursor_rect.translate(self_rc.geometry().origin.to_vector());
                     self_rc.try_scroll_rect_into_visible(
@@ -2183,6 +2196,87 @@ impl TextInput {
             && self.selection_foreground_color().alpha() == 0
             && self.selection_background_color().alpha() == 0
             && self.text_cursor_width().get() <= 0 as Coord
+    }
+
+    /// Whether the letters of the text have places. Nobody asks for those of an input of which
+    /// nothing shows, unless something reads the window's texts. Such an input isn't laid out,
+    /// which for a long text takes much time and memory with every letter typed. Its cursor is
+    /// always at its origin then, and the application puts that where it draws the cursor.
+    fn is_laid_out(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) -> bool {
+        !self.shows_nothing()
+            || window_adapter
+                .internal(crate::InternalToken)
+                .is_some_and(|window_adapter| window_adapter.has_text_reader())
+    }
+
+    /// Calls `f` with the cursor's rectangle in the layout of the text. An input that isn't laid
+    /// out is for as long as that takes.
+    fn with_layout<R>(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+        f: impl FnOnce(LogicalRect) -> R,
+    ) -> R {
+        let result = f(window_adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            self,
+            self_rc,
+            self.cursor_position(&self.text()),
+            self.cursor_affinity.get(),
+        ));
+        #[cfg(feature = "shared-parley")]
+        if !self.is_laid_out(window_adapter)
+            && let Some(cache) = window_adapter.renderer().text_layout_cache()
+        {
+            cache.release(self_rc);
+        }
+        result
+    }
+
+    fn tell_cursor(self: Pin<&Self>, pos: LogicalPoint, window_adapter: &Rc<dyn WindowAdapter>) {
+        self.told_place_in_layout.set(self.is_laid_out(window_adapter));
+        Self::FIELD_OFFSETS
+            .cursor_position_changed()
+            .apply_pin(self)
+            .call(&(crate::api::LogicalPosition::from_euclid(pos),));
+    }
+
+    /// Whether something has started or stopped reading the window's texts since the application
+    /// last heard the cursor's place, which is another then (see [`Self::is_laid_out`]).
+    fn has_told_another_place(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) -> bool {
+        self.shows_nothing() && self.told_place_in_layout.get() != self.is_laid_out(window_adapter)
+    }
+
+    /// Tells the application the cursor's place again if it is another now.
+    pub(crate) fn tell_cursor_again(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) {
+        if self.has_told_another_place(window_adapter) {
+            self.tell_cursor(self.cursor_rect(window_adapter, self_rc).origin, window_adapter);
+            self.update_ime(window_adapter, self_rc);
+        }
+    }
+
+    /// Where the text shows, relative to the parent item. An input that told the application its
+    /// origin as the cursor's place starts at the cursor, and not where the text does. `None` for
+    /// such a text that is higher than the window: it fits nowhere, and its layout takes long.
+    pub(crate) fn text_geometry(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> Option<LogicalRect> {
+        let geometry = self_rc.geometry();
+        if !self.shows_nothing() || self.told_place_in_layout.get() {
+            return Some(geometry);
+        }
+        let window = window_adapter.window();
+        let window_height = window.size().to_logical(window.scale_factor()).height;
+        (geometry.height() as f32 <= window_height).then(|| {
+            self.with_layout(window_adapter, self_rc, |cursor| {
+                geometry.translate(-cursor.origin.to_vector())
+            })
+        })
     }
 
     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
@@ -2626,6 +2720,16 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> LogicalRect {
+        if !self.is_laid_out(window_adapter) {
+            let line_height = window_adapter
+                .renderer()
+                .char_size(self.font_request(self_rc), RenderString::line_height_factor(self), ' ')
+                .height;
+            return LogicalRect::new(
+                LogicalPoint::default(),
+                LogicalSize::new(self.text_cursor_width().get(), line_height),
+            );
+        }
         window_adapter.renderer().text_input_cursor_rect_for_byte_offset(
             self,
             self_rc,
@@ -2715,9 +2819,10 @@ impl TextInput {
         self_rc: &ItemRc,
         scroll_behavior: crate::items::ScrollBehavior,
     ) {
-        let geometry = self_rc.geometry();
-        let cursor_rect =
-            self.cursor_rect(window_adapter, self_rc).translate(geometry.origin.to_vector());
+        let cursor_rect = self
+            .cursor_rect(window_adapter, self_rc)
+            .translate(self_rc.geometry().origin.to_vector());
+        let geometry = self.text_geometry(window_adapter, self_rc).unwrap_or(cursor_rect);
         self_rc.try_scroll_rect_into_visible(geometry, cursor_rect, scroll_behavior);
     }
 
@@ -2727,7 +2832,14 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> (usize, TextCursorAffinity) {
-        window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos)
+        let renderer = window_adapter.renderer();
+        if self.is_laid_out(window_adapter) {
+            return renderer.text_input_byte_offset_for_position(self, self_rc, pos);
+        }
+        self.with_layout(window_adapter, self_rc, |cursor| {
+            let pos = pos + cursor.origin.to_vector();
+            renderer.text_input_byte_offset_for_position(self, self_rc, pos)
+        })
     }
 
     /// Whether what a user types goes into the text.
