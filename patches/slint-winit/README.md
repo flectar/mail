@@ -510,6 +510,22 @@ windows rest. The software renderer passes it on to the patched softbuffer, whic
 gives back the second buffer of a window on Wayland. See
 `patches/softbuffer/README.md`.
 
+`0042-macos-one-surface-at-rest.patch` has the presenter of patch 0011 draw
+straight into an IOSurface and keep no picture of its own beside them. A window
+that had been drawing held four pictures of its size, 68 MB at 1320 by 800
+points on a Retina screen, and at rest it needs the one on screen. Before Slint
+draws the damage, the surface gets what changed since it was last drawn into,
+copied from the one on screen. The surface on screen is never drawn into, even
+while the window server doesn't hold it. While the other two are held, nothing
+is drawn, so Slint keeps the damage for the next redraw.
+`release_spare_frames` lets the system take the memory of the surfaces that
+aren't on screen (`IOSurfaceSetPurgeable`). One the system emptied gets the
+whole picture before it is drawn into again. Changing whether the frames keep
+their alpha draws the window whole, as the surfaces only hold opaque pixels
+until then. What a surface lacks is kept track of in
+`renderer/sw/kept_surfaces.rs`, which has no macOS in it, so that its tests run
+everywhere.
+
 ## Verification and removal
 
 ```sh
@@ -523,6 +539,7 @@ cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
 cargo test --locked --test surrounding_deletion
+cargo test --locked --test window_surfaces
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -585,5 +602,6 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 backend passes them, and the kind of glide goes with the core's 0032.
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0040 goes with
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
-Patch 0041 goes with the patched softbuffer.
+Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
+patch 0011, and its test is `tests/window_surfaces.rs`.
 Remove the vendored crate when none is left.
