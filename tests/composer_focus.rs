@@ -1,7 +1,7 @@
 //! Where the keyboard goes in a message: from the subject to the text with Tab
 //! (#1807), through the toolbar, which is one stop with arrow keys inside, and
-//! back to where it was as the email templates or the addresses to send from
-//! close.
+//! back to where it was as the email templates, the addresses to send from or
+//! the times for sending and reminding (#1847) close.
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -25,6 +25,8 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
+    import { WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
+    export { WhenUi }
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountRow, EmailTemplateRow } from "../ui/models.slint";
@@ -43,6 +45,11 @@ slint::slint! {
             height: parent.height;
             compact: root.compact;
             windowed: true;
+        }
+
+        if WhenUi.open : WhenDialog {
+            width: parent.width;
+            height: parent.height;
         }
     }
 }
@@ -412,4 +419,82 @@ fn the_focus_is_back_as_the_addresses_close() {
         }
     }
     assert_eq!(*chosen.borrow(), [3, 3]);
+}
+
+/// The cursor is back after Schedule send and Remind me if no reply, and a
+/// button that brings them up on a phone leaves its keyboard down.
+#[test]
+fn the_cursor_is_back_as_the_times_close() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let open = {
+        let ui = writing.ui.as_weak();
+        move || ui.unwrap().global::<WhenUi>().set_open(true)
+    };
+    // A message that can go out.
+    composer.set_account_id(1);
+    writing
+        .ui
+        .global::<AccountMailPreferences>()
+        .set_composer_preferences_ready(true);
+    composer.on_schedule_send(open.clone());
+    composer.on_remind(open);
+    for name in ["Schedule send", "Remind me if no reply"] {
+        composer.set_body("".into());
+        writing.settle();
+        writing.click(name);
+        assert!(writing.ui.global::<WhenUi>().get_open(), "{name}");
+        assert_ne!(writing.focused(), TEXT, "{name}");
+        writing.key(Key::Escape);
+        assert!(!writing.ui.global::<WhenUi>().get_open(), "{name}");
+        writing.key("a");
+        assert_eq!(composer.get_body(), "a", "{name}");
+    }
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(true);
+    writing.click("Schedule send");
+    writing.key(Key::Escape);
+    assert_ne!(writing.focused(), TEXT);
+    // Times for other mail leave the message alone.
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(false);
+    writing.click("Subject");
+    writing.ui.global::<WhenUi>().set_open(true);
+    writing.settle();
+    writing.key(Key::Escape);
+    assert_ne!(writing.focused(), TEXT);
+}
+
+/// The button to edit the quoted message goes away with it, and typing goes
+/// on in the text.
+#[test]
+fn the_text_has_the_cursor_once_the_quote_is_text() {
+    for name in [
+        "Edit the quoted message as text",
+        "Remove the quoted message",
+    ] {
+        // A window for each, as a thread has one platform.
+        std::thread::spawn(move || {
+            let writing = Writing::new("reply");
+            let composer = writing.ui.global::<ComposerUi>();
+            composer.set_quote("reply".into());
+            let gone = {
+                let ui = writing.ui.as_weak();
+                move || ui.unwrap().global::<ComposerUi>().set_quote("".into())
+            };
+            composer.on_edit_quote(gone.clone());
+            composer.on_remove_quote(gone);
+            writing.settle();
+            writing.click(name);
+            assert_eq!(composer.get_quote(), "", "{name}");
+            writing.key("a");
+            assert_eq!(composer.get_body(), "a", "{name}");
+        })
+        .join()
+        .unwrap();
+    }
 }

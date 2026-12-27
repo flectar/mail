@@ -11,6 +11,7 @@ import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, Co
 import { EmailTemplates } from "email-templates.slint";
 import { TemplateExit, TemplateForm } from "../template-form.slint";
 import { DiscardQuestion } from "../dialogs/discard-question.slint";
+import { WhenUi } from "../dialogs/when-dialog.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
@@ -520,8 +521,8 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
-    // Where FormFocus keeps what had the focus before the templates or the
-    // addresses to send from.
+    // Where FormFocus keeps what had the focus before the templates, the
+    // addresses to send from or the times for sending and reminding.
     private property <int> focus-place;
     private property <int> focus-opening;
     function keep-focus() {
@@ -545,14 +546,24 @@ export component EmailComposer inherits Rectangle {
         root.keep-focus();
         root.templates-open = true;
     }
-    // A cursor goes back to its field. The focus of a tool goes to the text,
-    // but doesn't bring up a phone's keyboard.
     changed templates-open => {
-        if root.templates-open || !root.return-focus() { return; }
+        if !root.templates-open && root.return-focus() { root.leave-tool(); }
+    }
+    // A cursor stays in its field. The focus of a tool goes to the text, but
+    // doesn't bring up a phone's keyboard.
+    function leave-tool() {
         if body-input.has-focus || (!TextInputInterface.text-input-focused && !FormFocus.on-screen-keyboard) {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
         }
+    }
+    // The times lie over the whole window, which offers them for other mail too.
+    private property <bool> times-open: WhenUi.open;
+    private property <bool> asked-for-time;
+    changed times-open => {
+        if root.times-open || !root.asked-for-time { return; }
+        root.asked-for-time = false;
+        if root.return-focus() { root.leave-tool(); }
     }
 
     // Leaves the font picker without a font, back at the text it was for.
@@ -1477,7 +1488,11 @@ export component EmailComposer inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Edit the quoted message as text");
-                        clicked => { root.edit-quote(); }
+                        // The button goes away with the quote.
+                        clicked => {
+                            root.edit-quote();
+                            root.leave-tool();
+                        }
                     }
 
                     IconButton {
@@ -1488,7 +1503,10 @@ export component EmailComposer inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: root.quote == "forward" ? @tr("Remove the forwarded message") : @tr("Remove the quoted message");
-                        clicked => { root.remove-quote(); }
+                        clicked => {
+                            root.remove-quote();
+                            root.leave-tool();
+                        }
                     }
                 }
 
@@ -1700,9 +1718,17 @@ export component EmailComposer inherits Rectangle {
             subtle-border-color: root.subtle-border-color;
             signature: root.signature-mode;
             submit(send-now) => { root.submit(send-now); }
-            schedule-send => { root.schedule-send(); }
+            schedule-send => {
+                root.keep-focus();
+                root.schedule-send();
+                root.asked-for-time = WhenUi.open;
+            }
             remind-time: root.remind-time;
-            remind => { root.remind(); }
+            remind => {
+                root.keep-focus();
+                root.remind();
+                root.asked-for-time = WhenUi.open;
+            }
             save-signature => { root.save-signature(); }
             pick-attachments => { root.pick-attachments(); }
             link-sharing: root.link-sharing;
