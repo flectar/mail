@@ -1,5 +1,6 @@
 #[path = "rich_compose/as_you_type.rs"]
 mod as_you_type;
+pub(crate) use as_you_type::Markdown;
 #[path = "rich_compose/find.rs"]
 mod find;
 #[path = "rich_compose/paragraph.rs"]

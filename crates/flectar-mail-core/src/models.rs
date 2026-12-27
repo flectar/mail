@@ -5003,6 +5003,9 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// Marks such as `**bold**` turn into formatting while a message is written.
+    #[serde(default)]
+    pub compose_markdown: bool,
     /// On the desktop, a field under the open message takes a reply to it.
     #[serde(default)]
     pub reply_under_message: bool,
@@ -5556,6 +5559,7 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            compose_markdown: false,
             reply_under_message: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
@@ -6325,6 +6329,7 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
