@@ -1090,6 +1090,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     window
         .global::<KeyboardKeys>()
         .on_chord(crate::keyboard_keys::chord);
+    crate::label_keys::find_number_keys(&window.global::<crate::NumberKeys>());
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -3227,6 +3228,7 @@ impl ComposeSession {
                 && event.state.is_pressed()
                 && let Some(window) = help.upgrade()
             {
+                crate::label_keys::note_digit(event);
                 window.global::<crate::ActionTooltip>().set_keyboard(true);
             }
             #[cfg(linux_desktop)]

@@ -1137,8 +1137,8 @@ fn the_editor_takes_typed_and_picked_times() {
     ui.global::<CalendarDescription>().set_anchor(0);
     ui.global::<CalendarDescription>().set_cursor(6);
     settle();
-    reveal(&ui, "Add or edit link");
-    click(&ui, "Add or edit link");
+    reveal(&ui, "Add or edit link · Ctrl+K");
+    click(&ui, "Add or edit link · Ctrl+K");
     assert!(ui.global::<CalendarDescription>().get_link_editor_open());
     render(&window, "extras-shared-link-dialog");
     let links = Rc::new(RefCell::new(Vec::new()));
@@ -1156,6 +1156,18 @@ fn the_editor_takes_typed_and_picked_times() {
     );
     assert!(!ui.global::<CalendarDescription>().get_link_editor_open());
     assert!(labelled(&ui, "Event description").is_some());
+    // The keys the toolbar's lists and quotes have in a message.
+    click(&ui, "Event description");
+    for (digit, kind) in [("7", "number"), ("8", "bullet"), ("9", "quote")] {
+        let shift: SharedString = Key::Shift.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        with_modifier(&ui, Key::Control, digit.into());
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+        assert_eq!(formats.borrow().last().map(String::as_str), Some(kind));
+    }
     // The opt-in palette bounds also work for the compact toolbar at the
     // bottom of a phone's scrolling form, in both themes.
     ui.window().set_size(slint::PhysicalSize::new(390, 844));
