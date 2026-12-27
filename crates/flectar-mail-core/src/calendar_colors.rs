@@ -22,10 +22,11 @@ pub(crate) fn unused(taken: &[String]) -> &'static str {
 }
 
 /// Google's calendar colors by their `colorId`, which counts from 1: what
-/// the Calendar API says (its `colors.get`), which is still how Google's old
-/// calendar drew them, and what Google's own pages and apps draw. Google
-/// documents neither how it draws them nor that the two differ. The pairs are
-/// those in the documentation of Google Calendar Simple API
+/// the Calendar API says (its `colors.get`), and what Google's pages draw.
+/// People can choose Google's "classic" colors there, which are the API's,
+/// instead of its "modern" ones, which are these. The API doesn't say which
+/// they chose. The pairs are those in the documentation of Google Calendar
+/// Simple API
 /// (<https://github.com/kuzmoyev/google-calendar-simple-api>,
 /// docs/source/colors.rst), which is under the MIT License in
 /// LICENSES/Google-Calendar-Simple-API-MIT.txt.
