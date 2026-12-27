@@ -1476,7 +1476,8 @@ async fn a_save_that_never_arrived_leaves_no_doubt() {
 }
 
 /// Another app replaces the Email of a draft and sends that while the draft is
-/// saved here. No send waits, so the draft gets a Message-ID of its own.
+/// saved here, which the server's search doesn't show. No send waits, so the
+/// draft gets a Message-ID of its own.
 #[tokio::test]
 async fn a_draft_replaced_during_its_save_becomes_one_of_its_own() {
     let (_dir, ctx, config, mock, draft, save) = with_save(MockJmap {
@@ -1491,6 +1492,88 @@ async fn a_draft_replaced_during_its_save_becomes_one_of_its_own() {
     let id = message_id_of(&ctx, draft).await;
     assert_ne!(id.as_deref(), Some("plans@mail.example"));
     mock.task.abort();
+}
+
+/// Another app files the message it sent as a new Email and deletes the draft,
+/// while the text here is a newer one. Whether that is saved first or sent at
+/// once, the send asks, and the draft goes out when it's sent again. A draft that
+/// was only deleted there goes out without a question, and so does one where the
+/// server can't show what became of it.
+#[tokio::test]
+async fn a_draft_sent_elsewhere_as_a_new_email_asks_before_it_goes_out() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for saved in [true, false] {
+        for (known, asks) in [
+            ("here", true),
+            ("on the server", true),
+            ("nowhere", false),
+            ("deleted", false),
+        ] {
+            let case = format!("saved: {saved}, known: {known}");
+            let change = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1"), plans_draft("E2")],
+                places: draft_e1(),
+                changes: Some(change),
+                imported: Some(Arc::default()),
+                no_header_search: known == "here" || known == "nowhere",
+                ..MockJmap::default()
+            })
+            .await;
+            written_since(&ctx, draft).await;
+            put(&mock, "E1", Value::Null);
+            let out = if known == "deleted" {
+                Value::Null
+            } else {
+                sent.clone()
+            };
+            put(&mock, "E2", out);
+            if saved {
+                let saves = save(&ctx, draft).await;
+                if known == "here" {
+                    sync_again(&ctx, &config, &mock).await;
+                }
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(action(&ctx, saves).await.0, "done", "{case}");
+                let id = message_id_of(&ctx, draft).await;
+                assert_eq!(id.as_deref() == Some("plans@mail.example"), asks, "{case}");
+            }
+            let first = send_of(&ctx, draft, json!({})).await;
+            if !saved && known == "here" {
+                sync_again(&ctx, &config, &mock).await;
+            }
+            run_due(&ctx, &config, &mock).await;
+            let (state, _, payload) = action(&ctx, first).await;
+            if !asks {
+                assert_eq!(state, "done", "{case}");
+                assert_eq!(submitted(&mock).len(), 1, "{case}");
+                mock.task.abort();
+                continue;
+            }
+            assert_eq!(
+                (state.as_str(), &payload["uncertain"]),
+                ("failed", &json!(true)),
+                "{case}"
+            );
+            assert!(submitted(&mock).is_empty(), "{case}");
+            assert!(is_draft(&ctx, draft).await, "{case}");
+            assert!(
+                here(&ctx).await.contains(&Some("E2".to_owned())),
+                "what went out shows here, {case}"
+            );
+            let again = send_of(&ctx, draft, json!({})).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, again).await.0, "done", "{case}");
+            let ours = submitted(&mock);
+            assert_eq!(ours.len(), 1, "{case}: {ours:?}");
+            assert_eq!(
+                there(&mock),
+                [ours[0].as_str().unwrap(), "E2"],
+                "nothing else is left, {case}"
+            );
+            mock.task.abort();
+        }
+    }
 }
 
 /// The save removed the version before itself, so that one never went out, and

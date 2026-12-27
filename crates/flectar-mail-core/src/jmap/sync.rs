@@ -5318,6 +5318,14 @@ async fn save_draft_action(
         Standing::Draft | Standing::Scheduled | Standing::Sent | Standing::Gone => {}
     }
     // Another app may have replaced the Email with one that went out since.
+    let known = (message_id.as_str(), draft_mailbox.as_str());
+    if !saving
+        && standing == Standing::Gone
+        && existing_remote.is_some()
+        && went_out_anew(ctx, config, c, draft_id, known).await?
+    {
+        return Err(second_send(ctx, draft_id, true).await?);
+    }
     if saving
         && standing == Standing::Gone
         && let Some(gone) = &existing_remote
@@ -5325,7 +5333,7 @@ async fn save_draft_action(
         if !noted.is_empty() {
             // What an interrupted save adds late is known by the Message-ID.
             note_made_anew(ctx, draft_id).await?;
-        } else if leave_gone(ctx, draft_id, gone).await? {
+        } else if leave_gone(ctx, config, c, (draft_id, gone), known).await? {
             return Box::pin(save_draft_action(ctx, config, c, action)).await;
         }
     }
@@ -5383,7 +5391,7 @@ async fn save_draft_action(
     if users
         && matches!(before, Ok(Some(drafts::Before::Gone)))
         && let Some(gone) = &existing_remote
-        && leave_gone(ctx, draft_id, gone).await?
+        && leave_gone(ctx, config, c, (draft_id, gone), known).await?
     {
         // The version just added has the Message-ID of that one.
         return Box::pin(save_draft_action(ctx, config, c, action)).await;
@@ -5449,9 +5457,22 @@ async fn note_made_anew(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
 /// app deleted the draft, or replaced it with a version that may have gone out
 /// since, with the same Message-ID. The draft gets another one, unless a send
 /// of it waits, by whose Message-ID the other devices know it. That send then
-/// asks before it counts such a message as this one. Returns whether the draft
-/// has to be saved with another Message-ID.
-async fn leave_gone(ctx: &SyncCtx, draft_id: i64, gone: &str) -> Result<bool> {
+/// asks before it counts such a message as this one. The draft also keeps it
+/// when one is known to have gone out with it, by which the next send asks.
+/// Returns whether the draft has to be saved with another Message-ID.
+async fn leave_gone(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    (draft_id, gone): (i64, &str),
+    known: (&str, &str),
+) -> Result<bool> {
+    let waits = ctx
+        .db
+        .read(move |conn| repo::actions::send_waits(conn, draft_id));
+    if !waits.await? && went_out_anew(ctx, config, c, draft_id, known).await? {
+        return Ok(false);
+    }
     let gone = gone.to_owned();
     ctx.db
         .write(move |conn| {
@@ -5468,6 +5489,32 @@ async fn leave_gone(ctx: &SyncCtx, draft_id: i64, gone: &str) -> Result<bool> {
             Ok(apart)
         })
         .await
+}
+
+/// Whether a message with the draft's `message_id` is known to have gone out,
+/// here or on the server, outside Drafts, its `mailbox`. One that only the server
+/// showed is stored here. A server that can't search for it shows none.
+async fn went_out_anew(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    (message_id, mailbox): (&str, &str),
+) -> Result<bool> {
+    let here = ctx
+        .db
+        .read(move |conn| repo::draft_versions::went_out(conn, draft_id));
+    if here.await? {
+        return Ok(true);
+    }
+    let sent = match sent_with(c, mailbox, message_id).await {
+        Err(jmap_client::Error::Method(error)) if cannot_search(&error) => None,
+        sent => sent.map_err(client::map_error)?,
+    };
+    if let Some(sent) = &sent {
+        drafts::store_sent(ctx, config, drafts::read_sent(c, sent).await?).await?;
+    }
+    Ok(sent.is_some())
 }
 
 /// Whether the account may take the draft out of Drafts, as the server last
