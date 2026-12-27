@@ -2534,7 +2534,7 @@ impl RichComposeDocument {
     /// formatting and images pasting keeps. Returns `None`, leaving the document untouched,
     /// when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
-        let (text, styles) = crate::compose_paste::styled_text(html, &self.base)
+        let (text, styles) = crate::compose_paste::message_text(html, &self.base)
             .filter(|(text, _)| !text.trim().is_empty())?;
         Some(self.reopen(text, styles, None))
     }
@@ -9016,6 +9016,29 @@ mod tests {
         untouched.load("Kept", 4, 4);
         assert!(untouched.load_foreign_html("<div><br></div>").is_none());
         assert_eq!(untouched.text(), "Kept");
+    }
+
+    /// A few photos are over what a paste may take, and text of that size still is (#1788).
+    #[test]
+    fn a_message_edited_as_new_keeps_photos_larger_than_a_paste() {
+        use base64::Engine;
+        let mut photo = png(40, 20);
+        photo.resize(crate::compose_paste::MAX_HTML_BYTES / 2, 0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let photo_html = format!("<div><img src=\"data:image/png;base64,{encoded}\"></div>");
+        let html = format!("<p>Hi <b>Jamie</b></p>{photo_html}{photo_html}<p>Bye</p>");
+        assert!(html.len() > crate::compose_paste::MAX_HTML_BYTES);
+
+        let mut document = RichComposeDocument::default();
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+        let jamie = document.text().find("Jamie").unwrap();
+        assert_eq!(document.style_at(jamie).unwrap().marks, BOLD);
+        assert!(crate::compose_paste::styled_text(&html, &document.base).is_none());
+
+        let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
+        assert!(document.load_foreign_html(&long).is_none());
     }
 
     #[test]

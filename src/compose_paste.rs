@@ -36,6 +36,22 @@ pub(crate) fn styled_text(
     if html.len() > MAX_HTML_BYTES {
         return None;
     }
+    read_styled(html, base)
+}
+
+/// [`styled_text`] of a whole message, where the files of the pictures its HTML holds don't
+/// count: a few photos are larger than any text.
+pub(crate) fn message_text(
+    html: &str,
+    base: &CharacterStyle,
+) -> Option<(String, Vec<ComposeStyleRun>)> {
+    if html.len() > MAX_HTML_BYTES && draft::take_pictures(html).0.len() > MAX_HTML_BYTES {
+        return None;
+    }
+    read_styled(html, base)
+}
+
+fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     let parts = parts(html);
     let marked = is_marked(&parts);
     // Mail written in Outlook spaces its paragraphs with empty ones, in a style sheet that takes

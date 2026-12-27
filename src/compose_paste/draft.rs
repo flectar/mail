@@ -144,11 +144,11 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
 }
 
 /// The files of a draft's pictures, which its HTML holds, out of the way while it's read.
-struct Pictures(Vec<String>);
+pub(super) struct Pictures(Vec<String>);
 
 const PICTURE: &str = "cid:flectar-picture-";
 
-fn take_pictures(html: &str) -> (String, Pictures) {
+pub(super) fn take_pictures(html: &str) -> (String, Pictures) {
     const START: &str = "data:image/";
     let mut without = String::with_capacity(html.len().min(MAX_HTML_BYTES));
     let mut pictures = Vec::new();
