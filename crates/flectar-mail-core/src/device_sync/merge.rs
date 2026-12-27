@@ -1,7 +1,7 @@
 //! Three-way merges of record bodies: a field changed on one side only keeps
 //! that change; a field both sides changed goes to the newer change.
 
-use super::collections::{PREF, SCHEDULED};
+use super::collections::{ACCOUNT, PREF, SCHEDULED, choices_over_defaults};
 use crate::remote_images::MAX_RULES;
 use flectar_mail_sync_client::Entry;
 use serde_json::{Map, Value};
@@ -17,6 +17,8 @@ pub(super) fn body(
     let mut body = merge(base, &local.body, &remote.body, remote_newer);
     if remote.collection == SCHEDULED {
         super::scheduled::settle(base, &local.body, &remote.body, &mut body);
+    } else if remote.collection == ACCOUNT {
+        choices_over_defaults(base, &local.body, &remote.body, &mut body);
     } else if remote.collection == PREF
         && body["key"] == "remoteImageSenders"
         && let Some(entries) = body.get_mut("value").and_then(Value::as_object_mut)
