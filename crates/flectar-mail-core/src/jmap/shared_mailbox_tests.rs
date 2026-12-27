@@ -71,6 +71,7 @@ pub(super) async fn opened(mock: &Mock, account: client::SessionAccount<'_>) -> 
         "example-password",
         &mock.connected.base_url,
         account,
+        &mut None,
     )
     .await
     .unwrap()

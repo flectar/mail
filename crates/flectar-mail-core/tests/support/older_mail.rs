@@ -255,17 +255,14 @@ async fn serve_jmap(server: Server, stream: TcpStream, connection: usize) -> std
             ("200 OK", jmap_session(server.port))
         } else {
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let mut responses = Vec::new();
+            let mut responses: Vec<Value> = Vec::new();
             for call in request["methodCalls"].as_array().unwrap() {
                 let method = call[0].as_str().unwrap();
+                let args = with_ids(&call[1], &responses);
                 server
-                    .request(format!("{connection} {method} {}", call[1]))
+                    .request(format!("{connection} {method} {args}"))
                     .await;
-                responses.push(json!([
-                    method,
-                    server.jmap_answer(method, &call[1]),
-                    call[2]
-                ]));
+                responses.push(json!([method, server.jmap_answer(method, &args), call[2]]));
             }
             let answer = json!({"methodResponses": responses, "sessionState": "session-0"});
             ("200 OK", answer)
@@ -277,6 +274,19 @@ async fn serve_jmap(server: Server, stream: TcpStream, connection: usize) -> std
         );
         stream.write_all(http.as_bytes()).await?;
     }
+}
+
+/// The arguments of a call, with the ids that it takes from the answer to an
+/// earlier call of its request (RFC 8620 section 3.7).
+fn with_ids(args: &Value, answered: &[Value]) -> Value {
+    let mut args = args.clone();
+    if let Some(from) = args.as_object_mut().unwrap().remove("#ids") {
+        let mut answers = answered.iter();
+        let answer = answers.find(|answer| answer[2] == from["resultOf"]);
+        let ids = answer.unwrap()[1].pointer(from["path"].as_str().unwrap());
+        args["ids"] = ids.unwrap().clone();
+    }
+    args
 }
 
 impl Server {
@@ -343,10 +353,18 @@ impl Server {
             }),
             "Email/changes" => {
                 let since: usize = args["sinceState"].as_str().unwrap().parse().unwrap();
-                let created: Vec<_> = emails[since..].iter().map(|email| &email["id"]).collect();
+                let most = args["maxChanges"]
+                    .as_u64()
+                    .map_or(usize::MAX, |most| most as usize);
+                let until = emails.len().min(since.saturating_add(most));
+                let created: Vec<_> = emails[since..until]
+                    .iter()
+                    .map(|email| &email["id"])
+                    .collect();
                 json!({
-                    "accountId": "mail-account", "oldState": args["sinceState"], "newState": state,
-                    "hasMoreChanges": false, "created": created, "updated": [], "destroyed": []
+                    "accountId": "mail-account", "oldState": args["sinceState"],
+                    "newState": until.to_string(), "hasMoreChanges": until < emails.len(),
+                    "created": created, "updated": [], "destroyed": []
                 })
             }
             "Email/query" => {

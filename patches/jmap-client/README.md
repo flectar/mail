@@ -1,4 +1,4 @@
-# A proxy, TLS settings, uncompressed responses, null removals, one crypto library, capability fields, existing ids and the reasons of refusals for jmap-client
+# A proxy, TLS settings, uncompressed responses, null removals, one crypto library, capability fields, existing ids, the reasons of refusals and sessions read elsewhere for jmap-client
 
 Flectar Mail sends its JMAP requests through its own HTTP client, which goes
 through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
@@ -54,10 +54,16 @@ alone, which may leave it out (RFC 9457 section 3.1.2), and turns an object it
 can't read into a parse error without a status. A rejected sign-in then
 wouldn't be known as one.
 
+The crate asks for the session itself, always at `/.well-known/jmap`, which
+most servers redirect, and over a connection it then closes. Flectar Mail
+remembers where an account's session was, and asks there over the connection
+its other requests go on to use. The crate can't make a client of a session
+it didn't ask for.
+
 ## Sources and adaptation
 
 `crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus eight patches, which are ours.
+`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus nine patches, which are ours.
 `0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
 `Client`, and gives it to every HTTP client the crate builds: the session
 request, `send`, `refresh_session`, blob upload and download, and the event
@@ -77,8 +83,10 @@ fields the crate doesn't model comes through as `Capabilities::Other`, with
 them. `0007-existing-id.patch` keeps the `existingId` of a refused object.
 `0008-problem-details.patch` compares the media type alone, without its
 parameters and in any case (RFC 9110 section 8.3.1), and takes the status from
-the response, also when the object can't be read. The latest release, 0.4.5,
-still needs all eight.
+the response, also when the object can't be read. `0009-open-session.patch`
+splits `ClientBuilder::connect` in two: `ClientBuilder::open` makes the client
+of a session, and `ClientBuilder::headers` gives the headers to ask for one
+with. The latest release, 0.4.5, still needs all nine.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.
@@ -98,8 +106,9 @@ When a jmap-client release lets callers choose the proxy, the TLS
 configuration and whether responses come compressed, removes keywords and
 mailboxes with null, builds without aws-lc when ring is chosen, keeps the
 fields of capabilities it doesn't model, gives the `existingId` of a refused
-object, reads problem details whatever parameters their Content-Type has, and
-keeps the response's status with them, remove the vendored crate, this
+object, reads problem details whatever parameters their Content-Type has,
+keeps the response's status with them, and makes a client of a session the
+caller read, remove the vendored crate, this
 directory, the three manifest patches, the root workspace exclusion, the
 `.gitignore` and `.gitattributes` entries, the verifier, its CI step, and its
 paragraph in
