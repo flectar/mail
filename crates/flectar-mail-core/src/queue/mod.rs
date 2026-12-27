@@ -474,7 +474,7 @@ fn is_permanent(error: &CoreError) -> bool {
         CoreError::Imap(message) => message
             .trim()
             .to_ascii_lowercase()
-            .starts_with("this imap server does not support safe permanent deletion"),
+            .starts_with(&imap::NO_SAFE_DELETION.to_ascii_lowercase()),
         // All SMTP 5xx replies are permanent failures of the current request.
         CoreError::SmtpAuthPolicy { .. } => true,
         CoreError::Smtp(message) => has_permanent_smtp_reply(message),
@@ -589,9 +589,17 @@ pub(crate) async fn fail_action(
     let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
-    let changed_thread = ctx
+    let (changed_thread, newly_kept) = ctx
         .db
-        .write(move |conn| mark_failed_and_rollback(conn, &failed, &saved_message))
+        .write(move |conn| {
+            let kept = |conn: &rusqlite::Connection| -> Result<bool> {
+                Ok(deletes(&failed.kind)
+                    && crate::cleanup::keeps_old_mail(conn)?.contains(&failed.account_id))
+            };
+            let before = kept(conn)?;
+            let changed = mark_failed_and_rollback(conn, &failed, &saved_message)?;
+            Ok((changed, !before && kept(conn)?))
+        })
         .await?;
 
     if let Some(thread_id) = changed_thread {
@@ -604,6 +612,11 @@ pub(crate) async fn fail_action(
         state: "failed".into(),
         error: Some(message),
     });
+    if newly_kept {
+        ctx.bus.emit(CoreEvent::OldMailKept {
+            account_id: action.account_id,
+        });
+    }
     let automatic = action.payload["automatic"].as_bool() == Some(true);
     if changes_mail(&action.kind) && !automatic {
         ctx.bus.emit(CoreEvent::ChangeFailed {

@@ -196,7 +196,7 @@ pub(super) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>) {
     runtime.spawn(async move {
         loop {
             match events.recv().await {
-                Ok(CoreEvent::ServerRulesChanged { .. })
+                Ok(CoreEvent::ServerRulesChanged { .. } | CoreEvent::OldMailKept { .. })
                 | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let _ = slint::invoke_from_event_loop(refresh);
                 }
@@ -232,12 +232,21 @@ impl Controller {
                     core.mail_rules().await?,
                     core.rule_choices().await?,
                     core.server_rules().await?,
+                    core.keeps_old_mail().await?,
                 ))
             },
-            |_app, result| {
-                let Ok((rules, (accounts, folders, labels), servers)) = result else {
+            |app, result| {
+                let Ok((rules, (accounts, folders, labels), servers, keeping)) = result else {
                     return;
                 };
+                let keeping = accounts
+                    .iter()
+                    .filter(|account| keeping.contains(&account.id))
+                    .map(|account| account.email.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                app.global::<MailRules>()
+                    .set_keeps_old_mail(keeping.into());
                 with_controller(|controller| {
                     let rows = rules
                         .iter()

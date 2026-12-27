@@ -33,21 +33,37 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const MOST: usize = 2000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// The accounts whose server turned down deleting a message for good, as it
+/// can't delete single ones. The refusals are forgotten with other finished
+/// actions, so the server is asked again after a while.
+pub(crate) fn keeps_old_mail(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT account_id FROM pending_actions
+         WHERE kind = 'delete_permanently' AND state = 'failed' AND instr(last_error, ?1) > 0
+         ORDER BY account_id",
+    )?;
+    let rows = stmt.query_map(params![crate::imap::NO_SAFE_DELETION], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
 /// their way out already, for good or to another account, with their thread. A
 /// folder keeps all its mail if it has had the role for less long, or if it
-/// lets no mail out, and so do shared mailboxes.
+/// lets no mail out, and so do shared mailboxes and accounts whose server
+/// can't delete single messages, whose mail would else come first each time.
 pub(crate) fn old_mail(
     conn: &Connection,
     role: &str,
     before: i64,
     limit: usize,
 ) -> Result<Vec<(i64, i64)>> {
+    let kept = serde_json::to_string(&keeps_old_mail(conn)?)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.thread_id FROM messages m
          WHERE m.thread_id IS NOT NULL AND m.is_starred = 0
            AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
+           AND m.account_id NOT IN (SELECT value FROM json_each(?4))
            AND ((EXISTS (SELECT 1 FROM folders f
                          WHERE f.id = m.folder_id AND f.role = ?1 AND f.can_remove_mail = 1
                            AND COALESCE(f.role_since, 0) < ?2)
@@ -65,7 +81,7 @@ pub(crate) fn old_mail(
          LIMIT ?3"
     ))?;
     let rows = stmt.query_map(
-        params![role, before, i64::try_from(limit).unwrap_or(i64::MAX)],
+        params![role, before, i64::try_from(limit).unwrap_or(i64::MAX), kept],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -152,6 +168,12 @@ impl Core {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
         Ok(deleted)
+    }
+
+    /// The accounts whose old mail stays in Trash and Junk, as their server
+    /// can't delete single messages.
+    pub async fn keeps_old_mail(&self) -> Result<Vec<i64>> {
+        self.db.read(|conn| keeps_old_mail(conn)).await
     }
 
     /// Keeps mail in Trash for `trash_days` and in Junk for `junk_days`

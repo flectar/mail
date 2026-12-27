@@ -2698,6 +2698,11 @@ pub async fn expunge_all(session: &mut Session) -> Result<()> {
     with_deadline("EXPUNGE", METADATA_TIMEOUT, expunge_all_inner(session)).await
 }
 
+/// How the refusal to delete one message for good starts, on a server without
+/// UIDPLUS.
+pub(crate) const NO_SAFE_DELETION: &str =
+    "this IMAP server does not support safe permanent deletion";
+
 /// Expunge only the selected UID. A mailbox-wide EXPUNGE could also erase
 /// messages another client has marked deleted, so UIDPLUS is required.
 pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<()> {
@@ -2705,16 +2710,16 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
         if uid == 0 {
             return Err(CoreError::Imap("IMAP UID must be greater than zero".into()));
         }
-        let capabilities = session.capabilities().await
-            .map_err(command_error)?;
+        let capabilities = session.capabilities().await.map_err(command_error)?;
         if !capabilities.has_str("UIDPLUS") {
-            return Err(CoreError::Imap(
-                "this IMAP server does not support safe permanent deletion of individual messages (UIDPLUS)".into(),
-            ));
+            return Err(CoreError::Imap(format!(
+                "{NO_SAFE_DELETION} of individual messages (UIDPLUS)"
+            )));
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
         uid_expunge_checked(session, uid).await
-    }).await
+    })
+    .await
 }
 
 /// Expunges the UID set `uids` from the selected folder. async-imap's expunge

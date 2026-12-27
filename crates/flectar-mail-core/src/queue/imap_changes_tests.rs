@@ -662,6 +662,32 @@ async fn old_mail_in_junk_is_deleted_on_the_server() {
     assert!(outcomes.contains(&deletions), "{outcomes:?}");
 }
 
+/// A server that can't delete single messages keeps old mail. It is asked
+/// once, not at every cleanup, and the account can be named (#1836).
+#[tokio::test]
+async fn old_mail_a_server_cant_delete_is_asked_for_once() {
+    let mut world = World::with_junk(1..=2).await;
+    world
+        .server
+        .now(|ways| ways.capabilities = "IMAP4rev1 MOVE");
+    assert!(world.core.keeps_old_mail().await.unwrap().is_empty());
+    let mut events = world.core.bus.subscribe();
+    world.core.set_folder_cleanup(0, 30).await.unwrap();
+    world.run().await;
+    assert_eq!(world.mail_in("Junk"), [1, 2]);
+    let refused = outcome("delete_permanently", "failed", 2);
+    assert!(world.outcomes().await.contains(&refused));
+
+    assert_eq!(world.core.empty_old_mail().await.unwrap(), 0);
+    assert!(world.outcomes().await.contains(&refused));
+    assert_eq!(world.core.keeps_old_mail().await.unwrap(), [1]);
+    let mut told = 0;
+    while let Ok(event) = events.try_recv() {
+        told += usize::from(matches!(event, CoreEvent::OldMailKept { account_id: 1 }));
+    }
+    assert_eq!(told, 1);
+}
+
 /// The same for a message whose turn comes by itself.
 #[tokio::test]
 async fn a_message_in_junk_is_deleted_by_itself() {
