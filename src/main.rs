@@ -2971,6 +2971,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let _tray = create_and_register_window_lifecycle(
         &app,
         &runtime,
+        start_hidden,
         #[cfg(desktop)]
         instance.clone(),
     )?;
