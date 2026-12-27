@@ -942,7 +942,7 @@ pub(super) fn render_current(
     }
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
-    state.borrow().queue_warm_start_update();
+    crate::startup::warm_start_changed(state);
     schedule_favicon_fetches(app, state, runtime, &listed);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
@@ -2469,7 +2469,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.set_unified_count(sidebar_badge_text(inbox_count).into());
     app.set_search_filter(search_filter.into());
     app.set_can_load_more(can_load_more);
-    state.borrow().queue_warm_start_update();
+    crate::startup::warm_start_changed(state);
 }
 
 pub(super) fn sidebar_badge_text(count: usize) -> String {

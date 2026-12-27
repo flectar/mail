@@ -139,7 +139,7 @@ fn a_refresh_leaves_the_label_picker_the_labels_it_found() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -217,7 +217,7 @@ fn new_mail_opens_a_long_oldest_first_list_where_it_is() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -309,7 +309,7 @@ fn much_new_mail_keeps_the_open_conversation() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -523,7 +523,7 @@ fn a_conversation_before_a_list_opened_further_down_returns_to_its_place() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -649,7 +649,7 @@ fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -858,7 +858,7 @@ impl Mailbox {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         state.core = Some(core.clone());
         state.using_core = true;
@@ -1579,7 +1579,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -1785,7 +1785,7 @@ fn a_blocked_address_shows_as_in_the_open_message() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -1919,7 +1919,7 @@ fn a_suggested_address_shows_as_in_the_open_message() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     let accounts = runtime.block_on(core.file_core().list_accounts());
     state.connected_accounts = accounts.unwrap();

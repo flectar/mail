@@ -1554,7 +1554,7 @@ mod new_mail_account_tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         apply_new_mail_account(&app, None);
         apply_connected_account_rows(&app, vec![row(1, false), row(2, false), row(3, true)]);

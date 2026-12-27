@@ -279,7 +279,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let notice = app.global::<Notice>();

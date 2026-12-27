@@ -235,7 +235,7 @@ fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Bui
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
