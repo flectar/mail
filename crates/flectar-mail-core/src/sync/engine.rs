@@ -40,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 
+use super::fetched_attachment::FetchedAttachment;
 use super::pacing::{self, BulkPermit, Pause};
 use super::rest::Rest;
 
@@ -323,7 +324,7 @@ pub(crate) enum PriorityFetchCmd {
     Body(i64),
     Attachment {
         attachment_id: i64,
-        complete: oneshot::Sender<std::result::Result<Vec<u8>, String>>,
+        complete: oneshot::Sender<std::result::Result<FetchedAttachment, String>>,
     },
     /// Search the account's server past the mail kept here.
     Search {
@@ -536,11 +537,11 @@ impl AccountHandle {
     /// `message_size` bytes, all of which may have to come for it. It's
     /// waited for as long as its data comes, or on IMAP and Gmail, whose
     /// workers don't tell, as long as a message of that size may take.
-    pub async fn fetch_attachment(
+    pub(crate) async fn fetch_attachment(
         &self,
         attachment_id: i64,
         message_size: Option<i64>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FetchedAttachment> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -683,7 +684,7 @@ mod account_handle_tests {
                 while let Some(PriorityFetchCmd::Attachment { complete, .. }) = body_rx.recv().await
                 {
                     tokio::time::sleep(hour).await;
-                    let _ = complete.send(Ok(b"plan".to_vec()));
+                    let _ = complete.send(Ok(b"plan".to_vec().into()));
                 }
             });
             let mut handle = AccountHandle::for_test_bodies(7, body_tx, worker);
@@ -696,7 +697,7 @@ mod account_handle_tests {
                 // 256 seconds for 16 MiB, and 10 more.
                 assert_eq!(started.elapsed(), Duration::from_secs(266), "{protocol:?}");
             } else {
-                assert_eq!(fetched.unwrap(), b"plan", "{protocol:?}");
+                assert_eq!(fetched.unwrap().into_bytes(), b"plan", "{protocol:?}");
                 assert_eq!(started.elapsed(), hour, "{protocol:?}");
             }
         }
@@ -1172,9 +1173,9 @@ async fn run_body_fetcher(
                         ));
                         break;
                     };
-                    match fetch_attachment_bytes(&ctx, active_session, attachment_id).await {
-                        Ok(bytes) => {
-                            result = Ok(bytes);
+                    match fetch_attachment(&ctx, active_session, attachment_id).await {
+                        Ok(fetched) => {
+                            result = Ok(fetched);
                             break;
                         }
                         Err(error) => {
@@ -1315,11 +1316,11 @@ async fn run_body_fetcher(
     }
 }
 
-async fn fetch_attachment_bytes(
+async fn fetch_attachment(
     ctx: &SyncCtx,
     session: &mut Session,
     attachment_id: i64,
-) -> Result<Vec<u8>> {
+) -> Result<FetchedAttachment> {
     let (message_id, section) = ctx
         .db
         .read(move |conn| {
@@ -1355,10 +1356,19 @@ async fn fetch_attachment_bytes(
     let uid =
         u32::try_from(uid).map_err(|_| CoreError::NotFound("remote attachment location".into()))?;
     let part = attachment_location(ctx, session, message_id, folder_id, uid, section).await?;
-    let fetched = imap::fetch_attachment_section(session, uid, &part)
-        .await?
-        .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", part.section)))?;
-    crate::mime::decode_attachment_section(&fetched.mime_header, &fetched.body)
+    let dir = crate::attachment_cache_dir(
+        &ctx.db,
+        &ctx.paths,
+        message.account_id,
+        message_id,
+        attachment_id,
+    )
+    .await?;
+    imap::fetch_attachment_section(session, uid, &part, |header, body| {
+        crate::waiting::blocking(|| FetchedAttachment::decode(&dir, header, body))
+    })
+    .await?
+    .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", part.section)))?
 }
 
 /// Where IMAP finds the attachment at `section`. Only a current plan says

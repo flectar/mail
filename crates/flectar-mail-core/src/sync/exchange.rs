@@ -3087,7 +3087,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                     }
                     error.to_string()
                 });
-                let _ = complete.send(result);
+                let _ = complete.send(result.map(Into::into));
             }
             // Exchange accounts aren't searched on their servers yet, which
             // the app knows (see `search_server`).

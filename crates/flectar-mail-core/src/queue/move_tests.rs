@@ -1379,7 +1379,7 @@ async fn a_draft_to_go_on_with_is_all_here_before_it_moves() {
             };
             let row = db.read(move |conn| repo::messages::get_row(conn, draft_id));
             let has_place = row.await.unwrap().unwrap().uid.is_some();
-            let file = has_place.then(|| b"The plan".to_vec());
+            let file = has_place.then(|| b"The plan".to_vec().into());
             let _ = complete.send(file.ok_or_else(|| "no place on the server".to_owned()));
         }
     });
