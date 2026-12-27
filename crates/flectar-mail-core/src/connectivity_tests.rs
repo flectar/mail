@@ -320,6 +320,28 @@ async fn a_change_wakes_only_accounts_that_are_offline() {
     assert!(!idle.take() && !any.take());
 }
 
+/// The calendars this device subscribed to belong to no account.
+#[tokio::test]
+async fn a_return_wakes_the_calendars_published_on_the_web() {
+    let (_directory, core, _ids, _heard) = core(&[]).await;
+    let mut nudges = core.cal_tasks.watch(THIS_DEVICE).await;
+    core.wake_accounts(true, false).await;
+    assert!(nudges.try_recv().is_err(), "it subscribes to none");
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO calendar_connections (account_id, kind, base_url, last_error)
+                 VALUES (0, 'subscription', '', 'offline')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.wake_accounts(false, false).await;
+    assert!(nudges.try_recv().is_ok());
+}
+
 /// Many accounts don't connect in the same second, and those that are
 /// offline go first.
 #[tokio::test]

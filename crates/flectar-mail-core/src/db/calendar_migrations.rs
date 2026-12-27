@@ -179,6 +179,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
     Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
     Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -431,6 +432,7 @@ mod tests {
             "calendar_handed_reminders",
             "calendar_reminders",
             "calendar_secret_moves",
+            "calendar_subscriptions",
             "calendars",
             "calendars_out_of_view",
             "jmap_calendar_events",
@@ -1572,6 +1574,113 @@ mod tests {
             })
             .unwrap();
         assert_eq!(stored, ("#3B87E0FF".to_owned(), None));
+    }
+
+    #[test]
+    fn connections_take_subscriptions_and_keep_what_they_had() {
+        let before_it = MIGRATIONS
+            .iter()
+            .position(|migration| {
+                matches!(migration, Migration::TableRebuild(sql) if sql.contains("calendar_subscriptions"))
+            })
+            .unwrap() as i64;
+        let mut conn = staged(before_it);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at,
+                remote_account_id, calendar_state, event_state)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500,
+                     NULL, NULL, NULL),
+                    (2, 7, 'jmap', 'https://jmap.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL, 'u1', 'calendars-1', 'events-1');
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/', 't1'), (20, 7, 2, 'c1', NULL);
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000);
+             INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (2, 'c1', '{}');",
+        )
+        .unwrap();
+        let contents = |conn: &Connection| -> Vec<String> {
+            [
+                "SELECT name || ' ' || sql FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+                   AND name <> 'idx_calendar_connections_provider' ORDER BY name",
+                "SELECT json_array(name, type, \"notnull\", dflt_value)
+                 FROM pragma_table_info('calendar_connections') ORDER BY name",
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                                   home_set_url, enabled, last_error, auto_schedule,
+                                   schedule_addresses, schedule_checked_at,
+                                   remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+                "SELECT json_array(id, connection_id, url, sync_token) FROM calendars ORDER BY id",
+                "SELECT json_array(id, calendar_id, ical_uid) FROM calendar_events",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendars",
+                "SELECT json_array(connection_id) FROM calendar_secret_moves",
+            ]
+            .into_iter()
+            .flat_map(|sql| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+        };
+        let before = contents(&conn);
+
+        // The app stops while the table is gone.
+        let Migration::TableRebuild(sql) = &MIGRATIONS[before_it as usize] else {
+            panic!("another step");
+        };
+        let (until_then, _) = sql
+            .split_once("ALTER TABLE calendar_connections_new")
+            .unwrap();
+        let stopped =
+            crate::db::migrations::rebuild_tables(&mut conn, "calendar", before_it + 1, |tx| {
+                tx.execute_batch(until_then)?;
+                Err(CoreError::Other("stopped".into()))
+            });
+        assert!(stopped.is_err());
+        assert_eq!(contents(&conn), before);
+
+        upgrade_to(&mut conn, before_it + 1).unwrap();
+
+        assert_eq!(contents(&conn), before);
+        // This device takes any number of subscriptions, an account none.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (3, 0, 'subscription', ''), (4, 0, 'subscription', '');
+             INSERT INTO calendar_subscriptions
+               (connection_id, address_key, refresh_ms, next_check_at)
+             VALUES (3, 30, 1000, 0), (4, 40, 1000, 0);",
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'subscription', '')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (7, 'jmap', 'https://other.test/', 'u2')",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+        conn.execute("DELETE FROM calendar_connections WHERE id = 3", [])
+            .unwrap();
+        let left: Vec<(i64, i64)> = conn
+            .prepare("SELECT connection_id, reminders FROM calendar_subscriptions")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, [(4, 0)]);
+        assert!(!foreign_key_violations(&conn));
     }
 
     #[test]

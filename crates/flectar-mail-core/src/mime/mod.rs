@@ -2411,8 +2411,11 @@ fn is_data_url(url: &str) -> bool {
         .eq("data:".chars())
 }
 
-/// The URL schemes mail may link and load from.
-const MAIL_URL_SCHEMES: [&str; 6] = ["http", "https", "mailto", "tel", "cid", "data"];
+/// The URL schemes mail may link and load from. The app subscribes to a
+/// calendar at a webcal address, and loads nothing from one in a message.
+const MAIL_URL_SCHEMES: [&str; 8] = [
+    "http", "https", "mailto", "tel", "cid", "data", "webcal", "webcals",
+];
 
 static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(mail_sanitizer);
 
@@ -7984,6 +7987,7 @@ mod tests {
              <a href=\"data:text/html,<p>Sign in</p>\">One</a>\
              <a href=\" \tDa\nTa:text/html,x\">Two</a>\
              <a href=\"https://example.com/data:x\">Three</a>\
+             <a href=\"webcal://example.com/games.ics\">Four</a>\
              <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Logo\"></body></html>",
         );
         // Without `http-equiv` the refresh's content is inert text.
@@ -7994,6 +7998,10 @@ mod tests {
         assert!(cleaned.contains(">Two</a>"), "cleaned: {cleaned}");
         assert!(
             cleaned.contains("href=\"https://example.com/data:x\""),
+            "cleaned: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("href=\"webcal://example.com/games.ics\""),
             "cleaned: {cleaned}"
         );
         assert!(
