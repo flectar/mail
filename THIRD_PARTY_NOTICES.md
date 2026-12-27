@@ -94,6 +94,18 @@ TLS, compression, null removal, crypto library, capability, existing id and
 problem details patches, source checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
+## rustls-platform-verifier
+
+The operating system checks server certificates through the locally patched
+`rustls-platform-verifier` 0.7.1 crate, copyright © 2022 1Password and used
+under its `MIT` option. It retains its license texts in
+[`crates/rustls-platform-verifier/LICENSE-MIT`](crates/rustls-platform-verifier/LICENSE-MIT)
+and
+[`crates/rustls-platform-verifier/LICENSE-APACHE`](crates/rustls-platform-verifier/LICENSE-APACHE).
+The upstream source is <https://github.com/rustls/rustls-platform-verifier>.
+Its patch, source checksum, and removal condition are documented in
+[`patches/rustls-platform-verifier/README.md`](patches/rustls-platform-verifier/README.md).
+
 ## web_atoms
 
 html5ever, which reads HTML mail, takes its named character references from

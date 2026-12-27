@@ -51,6 +51,9 @@ pub use dhe::{
     retain_for_servers as retain_dhe_servers, validate as validate_dhe_servers,
 };
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(any(platform_trust, test))]
 mod platform;
 #[cfg(platform_trust)]
@@ -72,6 +75,9 @@ fn system_verifier() -> Arc<dyn ServerCertVerifier> {
 #[cfg(not(platform_trust))]
 fn os_verifier() -> Arc<dyn ServerCertVerifier> {
     match rustls_platform_verifier::Verifier::new(provider()) {
+        #[cfg(windows)]
+        Ok(verifier) => Arc::new(windows::WindowsVerifier::new(verifier)),
+        #[cfg(not(windows))]
         Ok(verifier) => Arc::new(verifier),
         Err(error) => {
             // Only a system CA bundle can be missing, on a minimal Linux
