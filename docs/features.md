@@ -194,8 +194,9 @@ this** gives all of them the view of the list you are in. For a conversation,
 the recipient and the folder are those of its latest message in the list, and
 the size is that of all its messages together. In Sent, Drafts and Scheduled the
 sender's column names the recipients. Elsewhere it says "To:" before them for
-mail that you sent. Search results name the latest message of all, and a search in
-Drafts names the draft. The columns stay on this device and aren't in a backup.
+mail that you sent. Search results name the latest message of all. A search in
+Drafts, Trash or Spam names the message there. The columns stay on this device
+and aren't in a backup.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-thread-dark.png">

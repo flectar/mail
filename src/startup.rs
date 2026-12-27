@@ -819,7 +819,10 @@ pub(crate) async fn load_startup_snapshot(
     let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
-    let settings = core.load_settings().await.ok();
+    let mut settings = core.load_settings().await.ok();
+    if let Some(settings) = &mut settings {
+        list_columns::give_room_back_at_start(&core, settings).await;
+    }
     // The first page is listed the way the saved preference groups mail.
     let _ = core.set_grouping(
         settings

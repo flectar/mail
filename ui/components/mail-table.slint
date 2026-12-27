@@ -171,7 +171,7 @@ component HeadCell inherits ColumnCell {
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
                     self.first-pointer = self.pointer;
-                    self.first-width = root.width;
+                    self.first-width = root.column.width * root.text-scale;
                 } else if event.kind == PointerEventKind.move && self.pressed {
                     let moved = self.pointer - self.first-pointer;
                     ListColumnsUi.resize(root.column.key,
@@ -191,10 +191,8 @@ export component MailTableHead inherits FocusVisibleScope {
     private property <int> chosen;
     private property <int> current: min(root.chosen, root.last);
     private property <ListColumn> column: ListColumnsUi.columns[root.current];
-    // Where the focused column is in the window, for its menu, and how wide it
-    // shows there, which can be less than it is saved with.
+    // Where the focused column is in the window, for its menu.
     private property <length> column-x;
-    private property <length> column-width;
     // The column whose head is dragged, or -1, where the pointer has it, and
     // the column whose place it takes.
     private property <int> dragged: -1;
@@ -214,8 +212,10 @@ export component MailTableHead inherits FocusVisibleScope {
         }
     }
 
+    // From the width that is saved, as squeezed columns show with less, each
+    // by the same share.
     function resize(by: length) {
-        ListColumnsUi.resize(root.column.key, root.column-width + by);
+        ListColumnsUi.resize(root.column.key, root.column.width + by);
         ListColumnsUi.resized();
     }
 
@@ -251,7 +251,6 @@ export component MailTableHead inherits FocusVisibleScope {
         for entry[index] in ListColumnsUi.columns : HeadCell {
             private property <bool> under-focus: index == root.current;
             private property <length> menu-x: self.under-focus ? self.absolute-position.x : -1px;
-            private property <length> shown-width: self.under-focus ? self.width / self.text-scale : -1px;
             // The first and the last head go on to where the list ends.
             private property <bool> under-drag: root.dragged >= 0
                 && (index == 0 || root.drag-x >= self.absolute-position.x - 4px)
@@ -287,13 +286,7 @@ export component MailTableHead inherits FocusVisibleScope {
                 root.chosen = index;
                 menu.open-at(x, y, false);
             }
-            init => {
-                if self.under-focus {
-                    root.column-x = self.menu-x;
-                    root.column-width = self.shown-width;
-                }
-            }
-            changed shown-width => { if self.under-focus { root.column-width = self.shown-width; } }
+            init => { if self.under-focus { root.column-x = self.menu-x; } }
             changed menu-x => { if self.under-focus { root.column-x = self.menu-x; } }
         }
     }

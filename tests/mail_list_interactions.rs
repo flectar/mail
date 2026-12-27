@@ -2032,16 +2032,59 @@ fn columns_move_resize_and_hide_from_their_heads() {
     let (x, ..) = bounds(&head(window, "Date").expect("the date's head"));
     drag(&list, x - 4.0, middle, -20.0);
     assert_eq!(took(), ["resize date 140", "resized"]);
+}
 
-    // Where the columns are squeezed, the keys start from the width that
-    // shows too, or the first presses would change nothing to see.
-    window.set_size(slint::PhysicalSize::new(600, 640));
-    settle(&list.window, Duration::ZERO);
-    let (.., width, _) = bounds(&head(window, "Date").expect("the date's head"));
-    assert!(width < 110.0, "{width}");
-    press(&list, Some(Key::Shift), Key::LeftArrow);
-    let narrower = format!("resize date {}", (width - 16.0).round());
-    assert_eq!(took(), [narrower.as_str(), "resized"]);
+/// Also where the columns need more than there is, and show with less than
+/// they are saved with.
+#[test]
+fn a_column_gets_wider_and_narrower_as_its_commands_say() {
+    use slint::platform::Key;
+    let (list, asked) = table();
+    let window = list.ui.window();
+    let date = || bounds(&head(window, "Date").expect("the date's head"));
+    // Gives the table the width that was asked for, and says what shows.
+    let resized = || {
+        let asked = std::mem::take(&mut *asked.borrow_mut());
+        let width = asked[0].strip_prefix("resize date ").expect("a resize");
+        let columns = list.ui.global::<ListColumnsUi>().get_columns();
+        let mut column = columns.row_data(3).expect("the date's column");
+        column.width = width.parse().expect("a width");
+        columns.set_row_data(3, column);
+        settle(&list.window, Duration::ZERO);
+        date().2
+    };
+    let command = |title| {
+        press(&list, Some(Key::Shift), Key::F10);
+        choose(&list, title);
+        resized()
+    };
+    for (size, squeezed) in [(900, false), (600, true)] {
+        window.set_size(slint::PhysicalSize::new(size, 640));
+        settle(&list.window, Duration::ZERO);
+        let (x, y, first, height) = date();
+        assert_eq!(first < 110.0, squeezed, "{first}");
+        click(window, x + first / 2.0, y + height / 2.0);
+        settle(&list.window, Duration::ZERO);
+
+        let wider = command("Wider");
+        assert!(wider > first + 1.0, "{size}: {first} to {wider}");
+        let narrower = command("Narrower");
+        assert!(narrower < wider - 1.0, "{size}: {wider} to {narrower}");
+        press(&list, Some(Key::Shift), Key::RightArrow);
+        let wider = resized();
+        assert!(wider > narrower + 1.0, "{size}: {narrower} to {wider}");
+        press(&list, Some(Key::Shift), Key::LeftArrow);
+        let narrower = resized();
+        assert!(narrower < wider - 1.0, "{size}: {wider} to {narrower}");
+
+        // The date's line is before it, so it gets wider to the left.
+        drag(&list, date().0 - 4.0, y + height / 2.0, -10.0);
+        let dragged = resized();
+        assert!(dragged > narrower + 1.0, "{size}: {narrower} to {dragged}");
+        drag(&list, date().0 - 4.0, y + height / 2.0, 10.0);
+        let back = resized();
+        assert!(back < dragged - 1.0, "{size}: {dragged} to {back}");
+    }
 }
 
 #[test]

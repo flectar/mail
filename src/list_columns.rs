@@ -288,6 +288,22 @@ fn give_room_back(
     }
 }
 
+/// The same when the app starts. The last table can have gone with its folder,
+/// label or account, or the app can have ended before it saved one.
+pub(super) async fn give_room_back_at_start(core: &CoreMailSource, settings: &mut Settings) {
+    let Some(before) = settings.list_pane_width_before_table else {
+        return;
+    };
+    if core.has_tables() {
+        return;
+    }
+    if let Err(error) = core.set_workspace_list_pane_width(before, None).await {
+        tracing::warn!(%error, "the width of the mail lists could not be saved");
+    }
+    settings.workspace_list_pane_width = before;
+    settings.list_pane_width_before_table = None;
+}
+
 /// The list in view, once the store is open.
 fn shown_list(state: &InboxState) -> Option<(CoreMailSource, Scope)> {
     let core = state.core.clone().filter(|_| state.using_core)?;

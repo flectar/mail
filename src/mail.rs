@@ -8901,6 +8901,67 @@ mod search_pagination_adapter_tests {
         assert_eq!(saved.rest, source.columns(folder));
     }
 
+    /// A folder that goes takes its table along, and with the last one the
+    /// width that was made for it.
+    #[tokio::test]
+    async fn the_next_start_gives_the_lists_width_back_without_a_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        let projects = Scope::Folder(9);
+        source
+            .core
+            .db
+            .write(|conn| {
+                Ok(conn.execute(
+                    "INSERT INTO folders (id, account_id, path) VALUES (9, 1, 'Projects')",
+                    [],
+                )?)
+            })
+            .await
+            .unwrap();
+        source.set_columns(projects, Columns::parse("sender,subject"));
+        source.save_columns(projects).await.unwrap();
+        source
+            .set_workspace_list_pane_width(720, Some(420))
+            .await
+            .unwrap();
+        drop(source);
+
+        let start = async || {
+            let started = crate::startup::load_startup_snapshot(
+                Paths::for_tests(dir.path()),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    dir.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+                Scope::UNIFIED_INBOX,
+                &crate::startup_metrics::StartupMetrics::from_environment(),
+            )
+            .await
+            .unwrap();
+            let widths = |settings: &Settings| {
+                (
+                    settings.workspace_list_pane_width,
+                    settings.list_pane_width_before_table,
+                )
+            };
+            let shown = widths(started.settings.as_ref().unwrap());
+            let saved = widths(&started.core.load_settings().await.unwrap());
+            assert_eq!(shown, saved);
+            (started.core, shown)
+        };
+        let (source, widths) = start().await;
+        assert_eq!(widths, (720, Some(420)), "the folder is a table");
+        source
+            .core
+            .db
+            .write(|conn| Ok(conn.execute("DELETE FROM folders WHERE id = 9", [])?))
+            .await
+            .unwrap();
+        drop(source);
+        assert_eq!(start().await.1, (420, None));
+    }
+
     /// A row names the folder and the people of the mail that its list or
     /// search found, not of whatever came last in the conversation.
     #[tokio::test]
