@@ -17,6 +17,9 @@ export component ComposeDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> attachment-picker-supported: true;
     in property <string> notice;
+    // Something of the window lies over the message, such as a form or a
+    // question. It keeps the keyboard while a message opens beneath it.
+    in property <bool> covered;
     // The app's Back, which closes what is open in the composer first.
     callback back-requested();
 
@@ -128,6 +131,7 @@ export component ComposeDialog inherits Rectangle {
         compact-height: root.height;
         attachment-picker-supported: root.attachment-picker-supported;
         notice: root.notice;
+        covered: root.covered;
         can-resize: !root.compact;
         maximized: root.maximized;
         minimize => { ComposerUi.minimized = true; }

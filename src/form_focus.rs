@@ -183,6 +183,29 @@ where
             }
         }
     });
+    let before_composer = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
+    let weak = window.as_weak();
+    forms.on_composer_opens({
+        let before_composer = before_composer.clone();
+        let (opened, opener) = (opened.clone(), opener.clone());
+        move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if window.global::<crate::FormFocus>().get_composer_covers() {
+                return;
+            }
+            let item = focused(window.window());
+            let mut before = before_composer.borrow_mut();
+            before.clear();
+            before.extend(item.as_ref().map(|item| item.downgrade()));
+            // A form can go away meanwhile, but what it was opened from stays.
+            if opened.borrow().covers(item.as_ref()) {
+                before.push(opener.borrow().clone());
+            }
+        }
+    });
+    let forms_open = opened.clone();
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
         let opener = opener.take();
@@ -208,21 +231,6 @@ where
         }
         false
     });
-    let before_composer = Rc::new(RefCell::new(ItemWeak::default()));
-    let weak = window.as_weak();
-    forms.on_composer_opens({
-        let before_composer = before_composer.clone();
-        move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            if window.global::<crate::FormFocus>().get_composer_covers() {
-                return;
-            }
-            let item = focused(window.window());
-            before_composer.replace(item.map(|item| item.downgrade()).unwrap_or_default());
-        }
-    });
     let weak = window.as_weak();
     forms.on_composer_closed(move |page_has_keys| {
         let before = before_composer.take();
@@ -235,10 +243,10 @@ where
             return true;
         }
         // A phone's keyboard doesn't come up for a field on the page.
-        let Some(item) = before.upgrade().filter(|item| {
-            shown(item)
-                && !(phone && item.downcast::<TextInput>().is_some())
-                && !(page_has_keys && is_button(item))
+        let before = before.iter().filter_map(ItemWeak::upgrade).find(shown);
+        let Some(item) = before.filter(|item| {
+            !(phone && item.downcast::<TextInput>().is_some())
+                && !(page_has_keys && is_button(item) && !forms_open.borrow().hold(item))
         }) else {
             return false;
         };

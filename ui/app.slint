@@ -3907,6 +3907,7 @@ export component AppWindow inherits Window {
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
             attachment-picker-supported: root.document_apis_supported;
+            covered: root.question-open || root.store-damage-shown || MailAttachments.open || AccountMailPreferences.reader-open;
             notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
             x: 0px;
             y: 0px;

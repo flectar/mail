@@ -1765,6 +1765,82 @@ fn the_page_has_the_keyboard_as_a_message_closes() {
     app.app.hide().unwrap();
 }
 
+/// What lies over the whole window keeps the keyboard while a message opens
+/// beneath it, as when another app shares something. The message has it once
+/// that closes, and the page after the message.
+#[test]
+fn a_message_opens_beneath_what_has_the_keyboard() {
+    let app = App::new();
+    let composer = app.app.global::<ComposerUi>();
+    let text = "Write your message…";
+    let ask: fn(&App) -> Opened = |app| {
+        app.app
+            .global::<UnsavedChanges>()
+            .invoke_ask(UnsavedForm::Contact);
+        Ok(())
+    };
+    let over = [
+        "Save search",
+        "Move to",
+        "Snooze until",
+        "Unsubscribe from Weekly news?",
+        "Import contacts",
+        "New email template",
+        "Import accounts and mail",
+        "Company directory",
+        "Quarterly plan.pdf",
+        "OpenPGP message",
+    ];
+    let forms = over.map(|name| {
+        let form = FORMS.iter().find(|form| form.0 == name).unwrap();
+        (form.0, form.1)
+    });
+    for (name, open) in forms.into_iter().chain([("a question", ask)]) {
+        app.app.set_active_view("contacts".into());
+        app.settle();
+        let search = app
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        app.click(&search);
+        let page = app.focused();
+        open(&app).unwrap();
+        app.settle();
+        let field = app.focused();
+        assert!(field.is_some() && field != page, "{name} has the keyboard");
+        composer.set_to("ann@example.com".into());
+        app.compose();
+        assert!(app.focused() == field, "{name} keeps the keyboard");
+        app.key(Key::Escape);
+        app.settle();
+        assert!(composer.get_open(), "{name}");
+        assert_eq!(app.focused_label(), text, "once {name} is closed");
+        composer.set_open(false);
+        app.settle();
+        if name != "a question" {
+            assert!(app.focused() == page, "the page after {name}");
+        }
+        app.reset();
+    }
+
+    // A form of the page itself is beneath the message, and has it again.
+    app.app.set_active_view("files".into());
+    app.app.global::<FilesUi>().set_dialog("folder".into());
+    app.settle();
+    let field = app.focused();
+    assert_eq!(app.focused_form().as_deref(), Some("New folder"));
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    composer.set_open(false);
+    app.settle();
+    assert!(app.focused() == field, "the form of the page has it again");
+    app.reset();
+    // Settings is a page too.
+    app.settings("General");
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    app.app.hide().unwrap();
+}
+
 /// Tab stays in a message that lies over the page (#1848), and leaves the bar
 /// of one that is minimized.
 #[test]

@@ -7952,6 +7952,7 @@ mod tests {
 
     /// The main window as a phone shows it, with mail links and what other apps share.
     fn on_a_phone(app: &AppWindow, composers: &Rc<Composers>) {
+        crate::form_focus::connect(app);
         on_screen(app);
         app.window().set_size(slint::PhysicalSize::new(400, 800));
         settle(app.window());
