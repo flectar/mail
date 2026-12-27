@@ -184,6 +184,10 @@ struct ShmBuffer {
     /// We store the sequence number instead of the `Cookie` since we cannot hold a self-referential
     /// reference to the `connection` field.
     done_processing: Option<SequenceNumber>,
+
+    /// The segment's pages were given back, and the next frame asks for them again.
+    #[cfg(target_os = "linux")]
+    released: bool,
 }
 
 impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> for X11Impl<D, W> {
@@ -286,6 +290,8 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             Buffer::Shm(ShmBuffer {
                 seg: None,
                 done_processing: None,
+                #[cfg(target_os = "linux")]
+                released: false,
             })
         } else {
             // SHM is not available.
@@ -383,6 +389,26 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
                 Some("Mismatch between reply and window data".into()),
                 None,
             ))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_spare_memory(&mut self) -> bool {
+        // The X server may still read the last frame. What it showed stays with it.
+        if self.buffer.finish_wait(self.display.connection()).is_err() {
+            return false;
+        }
+        match &mut self.buffer {
+            Buffer::Shm(ShmBuffer {
+                seg: Some((seg, _)),
+                released,
+                ..
+            }) => {
+                seg.release_pages();
+                *released = true;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -503,6 +529,9 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle + ?Sized> BufferInterface
                             shm.begin_wait(imp.display.connection())
                                 .swbuf_err("Failed to draw image to window")
                         })?;
+
+                    #[cfg(target_os = "linux")]
+                    shm.bring_pages_back(imp.display.connection());
                 }
             }
         }
@@ -674,6 +703,20 @@ impl ShmBuffer {
         Ok(())
     }
 
+    /// The first frame after a rest is a small one as a rule, such as what a pointer that starts
+    /// to move changes, and a larger one follows. That one finds all pages of its picture, as
+    /// they come back here, while nobody waits.
+    #[cfg(target_os = "linux")]
+    fn bring_pages_back(&mut self, conn: &impl Connection) {
+        if mem::take(&mut self.released) {
+            // This frame needn't wait for them.
+            let _ = conn.flush();
+            if let Some((seg, _)) = &mut self.seg {
+                seg.populate();
+            }
+        }
+    }
+
     /// Begin waiting for the SHM processing to finish.
     fn begin_wait(&mut self, c: &impl Connection) -> Result<(), PushBufferError> {
         // `finish_wait` collects the reply. Dropping the cookie would add its number to x11rb's list
@@ -741,6 +784,34 @@ impl ShmSegment {
             size,
             buffer_size,
         })
+    }
+
+    /// Give all of its pages back to the system. Whoever has it mapped reads zeros from now on.
+    #[cfg(target_os = "linux")]
+    fn release_pages(&self) {
+        use rustix::fs::{fallocate, FallocateFlags};
+
+        let _ = fallocate(
+            &self.id,
+            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+            0,
+            self.size as u64,
+        );
+    }
+
+    /// Ask for the pages of the picture at once. That changes nothing in those that are there, so
+    /// the X server may read them. Before Linux 5.14 there is no such request, and writing makes
+    /// them one by one.
+    #[cfg(target_os = "linux")]
+    fn populate(&mut self) {
+        // SAFETY: the segment is mapped from `ptr` on and at least this long.
+        let _ = unsafe {
+            mm::madvise(
+                self.ptr.as_ptr().cast(),
+                self.buffer_size,
+                mm::Advice::LinuxPopulateWrite,
+            )
+        };
     }
 
     /// Get this shared memory segment as a reference.
