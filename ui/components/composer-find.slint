@@ -157,6 +157,8 @@ export component ComposerFind inherits FocusScope {
     function start() {
         sought.focus();
         sought.select-all();
+        // `changed` isn't called for a cursor that is there as the bar opens.
+        FindInText.has-cursor = sought.has-focus || substitute.has-focus;
     }
     function find(direction: int) {
         FindInText.find(FindInText.query, direction);
