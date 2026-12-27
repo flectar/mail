@@ -688,8 +688,9 @@ export component EmailComposer inherits Rectangle {
     private property <length> toolbar-height: root.short ? 1px : 44px;
     // What a phone's page leaves the rows and the text, with Send right above the keyboard.
     // On one too low for a row and a line, the text has the room to itself while the cursor
-    // is in there, or in the find bar above it. While it is in a row, that row comes first, and the bar with Send goes
-    // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
+    // is in there, or in the find bar above it. While it is in a row, that row comes first,
+    // and the bar with Send goes where it would leave less than 24 px of the text to tap
+    // (WCAG 2.5.8).
     private property <length> page-room: root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height;
     private property <length> writing-room: max(0px, root.page-room - finder.preferred-height);
     private property <length> line-height: max(24px, root.editor-caret-height * 1px);
