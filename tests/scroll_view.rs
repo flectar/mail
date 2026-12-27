@@ -129,7 +129,8 @@ macro_rules! overlaid {
                 export component Overlaid inherits Window {
                     in-out property <length> place;
                     out property <int> swipes;
-                    out property <int> clicks;
+                    in-out property <int> clicks;
+                    out property <int> double-clicks;
                     width: 300px;
                     height: 400px;
                     init => { MotionSettings.enabled = false; }
@@ -151,6 +152,7 @@ macro_rules! overlaid {
 
                                     TouchArea {
                                         clicked => { root.clicks += 1; }
+                                        double-clicked => { root.double-clicks += 1; }
                                     }
                                 }
                             }
@@ -692,6 +694,10 @@ macro_rules! a_finger_stops_a_gliding_list {
             assert_eq!(ui.get_clicks(), 0, "and clicked nothing");
             tap(&screen);
             assert_eq!(ui.get_clicks(), 1, "the next one clicks a row");
+            assert_eq!(ui.get_double_clicks(), 0, "and is the first of two");
+            tap(&screen);
+            assert_eq!((ui.get_clicks(), ui.get_double_clicks()), (2, 1));
+            ui.set_clicks(1);
 
             // One that stays on it, and then moves, takes the list along.
             flick(&screen);

@@ -109,12 +109,18 @@ can scroll keeps a press to itself for 100 ms, and one inside another does so
 again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
 by then, nor the backend that a text input without the focus is held.
 
+Slint 1.19 never counts two quick taps of a finger as a double click. It starts
+a new count when another item is pressed than the one under the last event, and
+there is none any more once a finger has lifted. Two taps on a word in a text
+input moved the cursor there twice. It also asks for both within 10 logical
+pixels, as with a mouse, and a finger often misses that.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
 `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
-the eleventh, the twelfth, the sixteenth, the eighteenth and the
-twenty-second bring Slint's own changes, the others are ours.
+the eleventh, the twelfth, the sixteenth, the eighteenth, the twenty-second and
+the thirty-fifth bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -383,6 +389,16 @@ selected before that, and not selected any more if the touch is taken away. The
 Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
 it.
 
+`0036-two-taps-of-a-finger.patch` counts by the item that held the last press.
+This is [Slint #14830](https://github.com/slint-ui/slint/pull/14830), which
+Slint 1.20 has, without its test cases. The presses that our own patches pass on
+count in the same way. A finger's second tap may be up to 40 logical pixels
+beside the first, which is ours.
+[Android's own fields](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/view/ViewConfiguration.java)
+allow 100 and
+[HarmonyOS](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-arkui/arkui-ts/ts-basic-gestures-tapgesture.md)
+60, and a text field of iOS took them up to 55 apart in a simulator.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -398,7 +414,8 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
+eighteenth and the twenty-second patch, and of the thirty-fifth all but how far
+apart two taps may be. The thirteenth and the fourteenth only
 save memory and time, and don't have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
@@ -414,8 +431,9 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
-letter, pastes a line without its line break and asks the font for emoji first
-for an emoji, remove the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
-its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
-three lockfiles and `packaging/flatpak/cargo-sources.json`.
+letter, pastes a line without its line break, asks the font for emoji first for
+an emoji and takes a finger's second tap beside the first, remove the vendored
+crate, this directory, the three manifest patches, the root workspace exclusion,
+the `.gitattributes` entry, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
