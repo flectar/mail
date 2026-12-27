@@ -1117,12 +1117,9 @@ fn lenient_qp_decode(input: &[u8]) -> Vec<u8> {
     };
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
-    while i < input.len() {
-        if input[i] != b'=' {
-            out.push(input[i]);
-            i += 1;
-            continue;
-        }
+    while let Some(plain) = memchr::memchr(b'=', &input[i..]) {
+        out.extend_from_slice(&input[i..i + plain]);
+        i += plain;
         // Soft break: '=' then optional spaces/tabs, then CRLF or LF.
         let mut j = i + 1;
         while j < input.len() && (input[j] == b' ' || input[j] == b'\t') {
@@ -1147,6 +1144,7 @@ fn lenient_qp_decode(input: &[u8]) -> Vec<u8> {
         out.push(b'=');
         i += 1;
     }
+    out.extend_from_slice(&input[i..]);
     out
 }
 
@@ -2959,7 +2957,7 @@ fn find_html_tag(html: &str, tag: &str, from: usize, closing: bool) -> Option<us
     let bytes = html.as_bytes();
     let name_offset = if closing { 2 } else { 1 };
     let mut cursor = from;
-    while let Some(relative) = bytes.get(cursor..)?.iter().position(|&byte| byte == b'<') {
+    while let Some(relative) = memchr::memchr(b'<', bytes.get(cursor..)?) {
         let start = cursor + relative;
         let name_start = start + name_offset;
         let name_end = name_start.checked_add(tag.len())?;
@@ -10042,5 +10040,191 @@ mod tests {
         let (rewritten, images) = extract_data_uri_images(html, "example.com");
         assert!(images.is_empty());
         assert_eq!(rewritten, html);
+    }
+
+    /// The decoder as it was, a byte at a time.
+    fn qp_decode_by_bytes(input: &[u8]) -> Vec<u8> {
+        let hex = |b: u8| -> Option<u8> {
+            match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                _ => None,
+            }
+        };
+        let mut out = Vec::with_capacity(input.len());
+        let mut i = 0;
+        while i < input.len() {
+            if input[i] != b'=' {
+                out.push(input[i]);
+                i += 1;
+                continue;
+            }
+            // Soft break: '=' then optional spaces/tabs, then CRLF or LF.
+            let mut j = i + 1;
+            while j < input.len() && (input[j] == b' ' || input[j] == b'\t') {
+                j += 1;
+            }
+            if input.get(j) == Some(&b'\r') && input.get(j + 1) == Some(&b'\n') {
+                i = j + 2;
+                continue;
+            }
+            if input.get(j) == Some(&b'\n') {
+                i = j + 1;
+                continue;
+            }
+            if let (Some(high), Some(low)) = (
+                input.get(i + 1).copied().and_then(hex),
+                input.get(i + 2).copied().and_then(hex),
+            ) {
+                out.push(high * 16 + low);
+                i += 3;
+                continue;
+            }
+            out.push(b'=');
+            i += 1;
+        }
+        out
+    }
+
+    /// The search as it was, a byte at a time.
+    fn find_html_tag_by_bytes(html: &str, tag: &str, from: usize, closing: bool) -> Option<usize> {
+        let bytes = html.as_bytes();
+        let name_offset = if closing { 2 } else { 1 };
+        let mut cursor = from;
+        while let Some(relative) = bytes.get(cursor..)?.iter().position(|&byte| byte == b'<') {
+            let start = cursor + relative;
+            let name_start = start + name_offset;
+            let name_end = name_start.checked_add(tag.len())?;
+            let closing_matches = !closing || bytes.get(start + 1) == Some(&b'/');
+            if closing_matches
+                && bytes
+                    .get(name_start..name_end)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(tag.as_bytes()))
+                && bytes
+                    .get(name_end)
+                    .is_none_or(|byte| *byte == b'>' || *byte == b'/' || byte.is_ascii_whitespace())
+            {
+                return Some(start);
+            }
+            cursor = start + 1;
+        }
+        None
+    }
+
+    /// `count` of `pieces` in an order that is the same in every run.
+    fn made_up(pieces: &[&str], count: usize, state: &mut u64) -> String {
+        (0..count)
+            .map(|_| {
+                *state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                pieces[(*state >> 33) as usize % pieces.len()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quoted_printable_decodes_as_it_did_byte_by_byte() {
+        let same = |input: &[u8]| {
+            assert_eq!(
+                lenient_qp_decode(input),
+                qp_decode_by_bytes(input),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        };
+        let long = "a long line ".repeat(5_000);
+        for input in [
+            "",
+            "=",
+            "==",
+            "a=",
+            "a=4",
+            "a=4g",
+            "=C3=a9",
+            "a= \t\r\nb",
+            "a= \t\nb",
+            "a= \t",
+            "a=\rb",
+            "a=\r",
+            "no escapes at all\r\n",
+            &long,
+            &format!("{long}={long}=\r\n="),
+        ] {
+            same(input.as_bytes());
+        }
+        assert_eq!(lenient_qp_decode(b"a=3Db= \r\nc=zz="), b"a=bc=zz=");
+        let pieces = [
+            "=", "=", "=", " ", "\t", "\r", "\n", "\r\n", "3", "D", "e", "g", "text", "=C3=A9", "é",
+        ];
+        let mut state = 188;
+        for round in 0..5_000 {
+            same(made_up(&pieces, round % 40, &mut state).as_bytes());
+        }
+        for _ in 0..500 {
+            let bytes: Vec<u8> = (0..200)
+                .map(|_| match rand::random::<u8>() {
+                    0..=80 => b'=',
+                    byte => byte,
+                })
+                .collect();
+            same(&bytes);
+        }
+    }
+
+    #[test]
+    fn html_tags_are_found_where_they_were_byte_by_byte() {
+        let same = |html: &str| {
+            for tag in ["html", "body", "div"] {
+                for closing in [false, true] {
+                    for from in [0, 1, html.len() / 2, html.len(), html.len() + 1] {
+                        assert_eq!(
+                            find_html_tag(html, tag, from, closing),
+                            find_html_tag_by_bytes(html, tag, from, closing),
+                            "{tag} {closing} {from} {html:?}"
+                        );
+                    }
+                }
+            }
+        };
+        for html in [
+            "",
+            "<",
+            "</",
+            "<body",
+            "</body",
+            "<body>",
+            "text</body>",
+            "no tags",
+        ] {
+            same(html);
+        }
+        let first = "<body title='<body>'><script>'</body>'</script></body>";
+        assert_eq!(find_html_tag(first, "body", 1, true), Some(30));
+        let pieces = [
+            "<",
+            "</",
+            ">",
+            "/",
+            " ",
+            "body",
+            "BODY",
+            "html",
+            "div",
+            "bodyguard",
+            "<body>",
+            "</body>",
+            "</BoDy >",
+            "<div title='<body>'>",
+            "<!-- </body> -->",
+            "é",
+            "text ",
+            "<script>'</html>'</script>",
+        ];
+        let mut state = 188;
+        for round in 0..3_000 {
+            same(&made_up(&pieces, round % 30, &mut state));
+        }
     }
 }
