@@ -36,6 +36,10 @@ struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
     hidden_release: Timer,
+    /// The hidden window has let go of what it can since it last showed.
+    released_while_hidden: Cell<bool>,
+    /// The app started in the background, and its window hasn't shown yet.
+    never_shown: Cell<bool>,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -66,6 +70,7 @@ pub(super) fn create_and_register_window_lifecycle(
     start_hidden: bool,
     #[cfg(desktop)] instance: Option<Rc<single_instance::Primary>>,
 ) -> Result<KeptTray, slint::PlatformError> {
+    LIFECYCLE.with(|lifecycle| lifecycle.never_shown.set(start_hidden));
     let tray = KeptTray::default();
     if cfg!(any(mobile, feature = "flatpak")) {
         // No icon there.
@@ -388,6 +393,11 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
     schedule_dock_icon_sync(app.as_weak());
+    release_if_still_hidden(app);
+}
+
+/// Let go of what the hidden window shows, unless it is shown again soon.
+fn release_if_still_hidden(app: &AppWindow) {
     let app = app.as_weak();
     LIFECYCLE.with(|lifecycle| {
         lifecycle.hidden_release.start(
@@ -461,8 +471,13 @@ fn release_hidden(app: &AppWindow) {
     if app.window().is_visible() || other_windows() > 0 {
         return;
     }
-    // A menu that was open goes with the view it belongs to.
-    if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+    let never_shown = LIFECYCLE.with(|lifecycle| {
+        lifecycle.released_while_hidden.set(true);
+        lifecycle.never_shown.get()
+    });
+    // Before the window first shows there is no view, and `instantiate` would
+    // make all the others. A menu that was open goes with the view it belongs to.
+    if !never_shown && app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
         // Rows that came or went since the window hid move the list first, so
         // that the place it is left at counts them.
         instantiate(app);
@@ -566,6 +581,8 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     crate::window_places::shown(crate::window_places::Kind::Main, app);
     let (maximized, fullscreen) = LIFECYCLE.with(|lifecycle| {
         lifecycle.minimized.set(false);
+        lifecycle.released_while_hidden.set(false);
+        lifecycle.never_shown.set(false);
         lifecycle.hidden_state.take()
     });
     restore_window_state(app, maximized, fullscreen);
@@ -678,7 +695,8 @@ pub(super) fn activate(app: &AppWindow, activation_token: Option<String>) {
 }
 
 /// Return memory freed by startup work that ran while the window is hidden,
-/// as after a background start. Hiding the window trims on its own.
+/// as after a background start, and let go of the rest a while later. Hiding
+/// the window does both on its own.
 pub(super) fn trim_while_hidden(app: &AppWindow) {
     if app.window().is_visible() {
         return;
@@ -690,6 +708,14 @@ pub(super) fn trim_while_hidden(app: &AppWindow) {
             release_free_memory,
         );
     });
+    // More mail doesn't put it off. While other windows are open, the last one
+    // to close asks for it.
+    let asked = LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.running() || lifecycle.released_while_hidden.get()
+    });
+    if !asked && other_windows() == 0 {
+        release_if_still_hidden(app);
+    }
 }
 
 /// Run `hook` once the window is visible: now, or when a background start
