@@ -961,8 +961,9 @@ impl CosmicComposeEditor {
         let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
         let x = ((caret_x + position.x) * scale_factor).max(0.0);
         let y = ((caret_y + position.y) * scale_factor).max(0.0);
-        let cursor = self.editor.with_buffer(|buffer| buffer.hit(x, y))?;
-        let cursor = self.paragraphs.snap(cursor);
+        let cursor = self
+            .editor
+            .with_buffer(|buffer| self.paragraphs.hit(buffer, x, y))?;
         usize::try_from(self.paragraphs.document_offset(cursor)).ok()
     }
 
@@ -3760,8 +3761,8 @@ mod tests {
             );
         });
         for (shift, key, expected) in [
-            (true, "\u{f703}", (at + 1, at + 2)),
-            (true, "\u{f703}", (at + 1, at + 3)),
+            (true, "\u{f702}", (at + 1, at + 2)),
+            (true, "\u{f702}", (at + 1, at + 3)),
             (false, "\u{f702}", (at + 1, at + 1)),
         ] {
             let next = surface
