@@ -194,7 +194,7 @@ fn plan(conn: &rusqlite::Connection, account_id: i64) -> Result<Plan> {
             let change = match action.payload["targetFolderId"].as_i64() {
                 _ if action.kind == "remove_transferred" => Some(Change::Delete),
                 _ if action.kind == "delete_permanently" => {
-                    (folder.role.as_deref() == Some(roles::TRASH)).then_some(Change::Delete)
+                    still_deletes(&action, folder).then_some(Change::Delete)
                 }
                 target => target
                     .and_then(|target| folders.get(&target))

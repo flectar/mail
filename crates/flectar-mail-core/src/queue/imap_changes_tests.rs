@@ -604,6 +604,60 @@ async fn mail_in_trash_is_deleted_at_once() {
     assert!(world.here().await.is_empty());
 }
 
+/// Junk that empties itself of old mail does so on the server too, but for
+/// what somebody took out before the server heard of it.
+#[tokio::test]
+async fn old_mail_in_junk_is_deleted_on_the_server() {
+    const JUNK: i64 = 5;
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=5, ways).await;
+    world.server.change(|mailboxes| {
+        mailboxes.insert("Junk".into(), (400, Vec::new()));
+    });
+    let junk = world.core.db.write(|conn| {
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+             VALUES (?1, 1, 'Junk', 'spam', 7)",
+            [JUNK],
+        )?;
+        Ok(())
+    });
+    junk.await.unwrap();
+    world.perform(ActionKind::Spam, 1..=4).await;
+    world.run().await;
+    assert_eq!(world.mail_in("Junk"), [1, 2, 3, 4]);
+    let long_ago = world.core.db.write(|conn| {
+        conn.execute("UPDATE messages SET folder_since = 1", [])?;
+        Ok(())
+    });
+    long_ago.await.unwrap();
+    world.server.commands();
+
+    world.core.set_folder_cleanup(0, 30).await.unwrap();
+    world.perform(ActionKind::NotSpam, 3..=3).await;
+    world.perform(ActionKind::Trash, 4..=4).await;
+    world.run().await;
+    let deleted = "UID EXPUNGE 400:401".to_owned();
+    assert!(world.server.commands().contains(&deleted));
+    assert!(world.mail_in("Junk").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [5, 3]);
+    assert_eq!(world.mail_in("Trash"), [4]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(
+        here.collect::<Vec<_>>(),
+        [(3, INBOX), (4, TRASH), (5, INBOX)]
+    );
+    let outcomes = world.outcomes().await;
+    for (state, count) in [("done", 2), ("failed", 2)] {
+        let deletions = outcome("delete_permanently", state, count);
+        assert!(outcomes.contains(&deletions), "{outcomes:?}");
+    }
+}
+
 /// A server can be so slow that the turn is over while what it refused is
 /// halved. Each turn still settles some of it, as the next one begins with all
 /// that is left.
