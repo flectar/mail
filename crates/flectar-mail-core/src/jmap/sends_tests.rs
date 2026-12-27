@@ -76,7 +76,7 @@ async fn pass(
     wake: &mut mpsc::Receiver<()>,
 ) -> Result<bool> {
     let (checks, now) = (FolderChecks::default(), now_ms());
-    let mail = sync_mail(ctx, config, &mock.connected, now, &checks, now);
+    let mail = sync_mail(ctx, config, &mock.connected, now, &checks, now, None);
     let (more, sent) = sends::beside(ctx, config, &mock.connected, wake, mail).await?;
     Ok(sent.leaves_work(ctx, config.id).await? || more)
 }

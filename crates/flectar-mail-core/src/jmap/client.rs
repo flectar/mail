@@ -156,6 +156,9 @@ pub struct ConnectedClient {
     /// Whether the user can send from the account.
     pub supports_submission: bool,
     pub may_create_top_level_mailbox: bool,
+    /// The server didn't answer for its mailboxes and new mail in one request
+    /// (see `sync::ask_for_news`).
+    pub(super) asks_apart: AtomicBool,
     /// The longest the server holds the account's submissions, in seconds,
     /// when the Session told.
     submission_delay: Option<u64>,
@@ -206,6 +209,14 @@ impl Answer {
                 "accountNotFound" | "accountNotSupportedByMethod" | "forbidden" | "unknownMethod"
             ),
         }
+    }
+}
+
+/// The response in the answer to one call, or the error it met.
+pub(super) fn read_answer<T: DeserializeOwned>(answer: &RawValue) -> jmap_client::Result<T> {
+    match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
+        SingleMethodResponse::Ok((_, response, _)) => Ok(response),
+        SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
     }
 }
 
@@ -364,6 +375,22 @@ impl ConnectedClient {
         &self,
         request: Request<'_>,
     ) -> jmap_client::Result<T> {
+        self.send_and_read(request, |answers| {
+            let answer = answers
+                .first()
+                .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
+            read_answer(answer)
+        })
+        .await
+    }
+
+    /// Sends a request of several calls and gives `read` their answers, each
+    /// for [`read_answer`].
+    pub(super) async fn send_and_read<T>(
+        &self,
+        request: Request<'_>,
+        read: impl FnOnce(&[&RawValue]) -> jmap_client::Result<T>,
+    ) -> jmap_client::Result<T> {
         let api_url = self.client.session().api_url().to_owned();
         let response = self
             .http
@@ -381,15 +408,7 @@ impl ConnectedClient {
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
-        let answer = response
-            .unwrap_method_responses()
-            .into_iter()
-            .next()
-            .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
-        match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
-            SingleMethodResponse::Ok((_, response, _)) => Ok(response),
-            SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
-        }
+        read(&response.unwrap_method_responses())
     }
 
     /// Sends method calls, by name with their arguments, in one request that
@@ -1367,6 +1386,7 @@ fn open_account(
         base_url,
         supports_submission,
         may_create_top_level_mailbox,
+        asks_apart: AtomicBool::new(false),
         submission_delay: None,
     })
 }
