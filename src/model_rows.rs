@@ -115,7 +115,7 @@ pub(super) fn reconcile_model_rows_by<T: Clone + 'static, K: Eq + std::hash::Has
 /// The most rows that can stay where they are, by their index now. `places`
 /// has the place each of them is to have, or none for a row that goes, and
 /// these are the longest run of them that rises.
-fn longest_in_order(places: &[Option<usize>]) -> Vec<usize> {
+pub(super) fn longest_in_order(places: &[Option<usize>]) -> Vec<usize> {
     // The row that ends the best run of each length, and the row before each
     // one in its run.
     let mut ends: Vec<usize> = Vec::new();

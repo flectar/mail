@@ -74,7 +74,7 @@ impl ListedRow {
         let of_drafts = matches!(self.target, MailTarget::Drafts(_))
             || message_id.is_some() && self.rights.unsent;
         let label = if of_drafts { "DRAFT" } else { "" };
-        MailMessage {
+        MailMessage::from(MailContent {
             id: self.id,
             thread_id: Some(thread_id),
             message_id,
@@ -89,8 +89,8 @@ impl ListedRow {
             rights: self.rights,
             in_trash: self.in_trash,
             account_uses_labels: self.account_uses_labels,
-            ..MailMessage::default()
-        }
+            ..Default::default()
+        })
     }
 }
 
@@ -1090,14 +1090,14 @@ mod tests {
     use super::*;
 
     fn row(id: i32) -> MailMessage {
-        MailMessage {
+        MailMessage::from(MailContent {
             id,
             thread_id: Some(i64::from(id) * 10),
             account_id: 1,
             account: "Work".into(),
             folder: "Inbox".into(),
-            ..MailMessage::default()
-        }
+            ..Default::default()
+        })
     }
 
     fn inbox(filter: &str) -> ListKey {
@@ -1284,17 +1284,19 @@ mod tests {
     #[test]
     fn a_selection_is_archived_where_any_of_it_can_be() {
         use crate::mail::ArchiveList;
-        let sent = |id| MailMessage {
-            archive_list: ArchiveList::InboxPart,
-            ..row(id)
+        let sent = |id| {
+            MailMessage::from(MailContent {
+                archive_list: ArchiveList::InboxPart,
+                ..(*row(id)).clone()
+            })
         };
         let mut kept = row(4);
         kept.rights.archive = false;
-        let on_device = MailMessage {
+        let on_device = MailMessage::from(MailContent {
             archive_list: ArchiveList::Folder(7),
             archivable: flectar_mail_core::models::Archivable::Never,
-            ..row(5)
-        };
+            ..(*row(5)).clone()
+        });
         let rows = [sent(1), row(2), sent(3), kept, on_device];
         let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
         let by_hand = WholeList::default();
@@ -1316,9 +1318,11 @@ mod tests {
 
     #[test]
     fn a_selection_is_deleted_for_good_once_all_of_it_is_in_trash() {
-        let thrown_away = |id| MailMessage {
-            in_trash: InTrash::All,
-            ..row(id)
+        let thrown_away = |id| {
+            MailMessage::from(MailContent {
+                in_trash: InTrash::All,
+                ..(*row(id)).clone()
+            })
         };
         let rows = [thrown_away(1), row(2), thrown_away(3)];
         let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
@@ -1545,11 +1549,17 @@ mod tests {
             is_auto: false,
             list_visibility: Default::default(),
         };
-        state.labels = vec![label(4, Some(1)), label(5, Some(1)), label(6, Some(2))];
-        let mail = |id, account_id, labels: &[i64]| MailMessage {
-            account_id,
-            labels: labels.to_vec(),
-            ..row(id)
+        state.labels = Rc::new(vec![
+            label(4, Some(1)),
+            label(5, Some(1)),
+            label(6, Some(2)),
+        ]);
+        let mail = |id, account_id, labels: &[i64]| {
+            MailMessage::from(MailContent {
+                account_id,
+                labels: labels.to_vec(),
+                ..(*row(id)).clone()
+            })
         };
         let asks = |state: &InboxState, key| {
             let named = |scope| match scope {

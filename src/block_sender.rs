@@ -79,7 +79,7 @@ impl Controller {
 
     fn raw_address(&self, reader: &ReaderRef) -> String {
         crate::reader_host::shown_message(&self.state, reader.key())
-            .map(|message| message.address)
+            .map(|message| message.address.clone())
             .unwrap_or_else(|| reader.ui().get_selected_address().to_string())
     }
 

@@ -3035,10 +3035,12 @@ mod tests {
         let (app, context, _dir, _) = headless();
         let state = Rc::clone(&context.state);
         let tabs = Tabs::new(&app, context);
-        let message = |id: i32, label: &str| MailMessage {
-            id,
-            label: label.into(),
-            ..MailMessage::default()
+        let message = |id: i32, label: &str| {
+            MailMessage::from(MailContent {
+                id,
+                label: label.into(),
+                ..Default::default()
+            })
         };
         {
             let mut state = state.borrow_mut();
@@ -3079,10 +3081,10 @@ mod tests {
         app.set_active_view("mail".into());
         {
             let mut state = state.borrow_mut();
-            state.messages = vec![MailMessage {
+            state.messages = vec![MailMessage::from(MailContent {
                 id: 7,
-                ..MailMessage::default()
-            }];
+                ..Default::default()
+            })];
             state.selected_id = Some(7);
             state.preview_closed = false;
         }
@@ -3184,10 +3186,10 @@ mod tests {
         ui.set_list_offset(0.0);
         {
             let mut state = state.borrow_mut();
-            state.messages = vec![MailMessage {
+            state.messages = vec![MailMessage::from(MailContent {
                 id: 8,
-                ..MailMessage::default()
-            }];
+                ..Default::default()
+            })];
             state.selected_id = Some(8);
         }
         app.invoke_restore_view();
@@ -3198,45 +3200,46 @@ mod tests {
         // The list goes on at the row it showed, whatever comes and goes above
         // it meanwhile.
         let entries = Rc::clone(&state.borrow().mail_list_entries);
-        entries.set_vec(vec![MailListEntry::default(); 20]);
-        let change = |change: &dyn Fn()| {
+        let show = |ids: &[i32]| {
+            let rows = ids.iter().zip(0..).map(|(&id, index)| ListRow::Message {
+                message: MailMessage::from(MailContent {
+                    id,
+                    ..Default::default()
+                }),
+                group_key: Default::default(),
+                index,
+            });
+            entries.show(rows.collect(), RowLook::default());
+        };
+        let mut ids: Vec<i32> = (0..20).collect();
+        show(&ids);
+        let change = |ids: &[i32]| {
             ui.set_list_content_height(100.0 * entries.row_count() as f32);
             ui.set_list_restore(-1.0);
             ui.set_list_offset(640.0);
             app.invoke_release_view();
             tabs.mail_released();
-            change();
+            show(ids);
             app.invoke_restore_view();
             tabs.mail_shown();
             ui.get_list_restore()
         };
-        let row = MailListEntry::default;
-        assert_eq!(change(&|| drop(entries.remove(0))), 540.0);
-        assert_eq!(change(&|| entries.insert(0, row())), 740.0);
-        assert_eq!(change(&|| entries.insert(6, row())), 640.0);
-        assert_eq!(change(&|| drop(entries.remove(7))), 640.0);
+        assert_eq!(change(&ids[1..]), 540.0);
+        assert_eq!(change(&ids), 740.0);
+        ids.insert(6, 50);
+        assert_eq!(change(&ids), 640.0);
+        ids.remove(7);
+        assert_eq!(change(&ids), 640.0);
         // A reply takes a conversation from below to the top.
-        let email = |id| MailListEntry {
-            email: crate::EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        entries.set_vec((0..20).map(email).collect::<Vec<_>>());
-        let replied = || {
-            let mut rows: Vec<_> = (0..20).map(email).collect();
-            rows[..=9].rotate_right(1);
-            let key = |row: &MailListEntry| row.email.id;
-            crate::reconcile_model_rows_by(&entries, rows, key, PartialEq::eq);
-        };
-        assert_eq!(change(&replied), 740.0);
+        ids[..=9].rotate_right(1);
+        assert_eq!(change(&ids), 740.0);
         // At its top it shows what is new.
         ui.set_list_restore(-1.0);
         ui.set_list_offset(0.0);
         app.invoke_release_view();
         tabs.mail_released();
-        entries.insert(0, row());
+        ids.insert(0, 51);
+        show(&ids);
         app.invoke_restore_view();
         tabs.mail_shown();
         assert_eq!(ui.get_list_restore(), 0.0);

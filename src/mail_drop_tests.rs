@@ -294,12 +294,12 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
         elsewhere,
     ]);
     let received = state.messages[0].clone();
-    let draft = MailMessage {
+    let draft = MailMessage::from(MailContent {
         id: received.id + 1,
         thread_id: Some(78),
         rights: RowRights::ALL.for_drafts(false),
-        ..received.clone()
-    };
+        ..(*received).clone()
+    });
     state.messages.push(draft.clone());
     let targets = [
         (archive, 1, 15),

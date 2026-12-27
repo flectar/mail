@@ -369,7 +369,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
         state.messages.clear();
         state.mailboxes.clear();
         state.unified_mailboxes.clear();
-        state.labels.clear();
+        state.labels = Rc::default();
         state.set_scope(Scope::UNIFIED_INBOX);
         state.query.clear();
         state.selected_id = None;
@@ -1120,6 +1120,7 @@ fn open_shown_message_in_browser(
         .ok_or_else(|| "selected message is no longer available".to_owned())?;
     let html = message
         .html
+        .clone()
         .unwrap_or_else(|| preview_document(&message.preview));
     let page = crate::email_document::export_html(&html);
     let failed = |error| UiMessage::detail("Could not open message in browser: {}", error);

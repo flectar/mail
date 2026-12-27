@@ -210,7 +210,7 @@ pub(super) fn apply_background_mail_page(
     let end_out_of_sight = end_out_of_sight(app);
     let selection_removed = {
         let mut state = state.borrow_mut();
-        state.labels = labels;
+        state.labels = Rc::new(labels);
         let mut old_messages = std::mem::take(&mut state.messages);
         let old_order = filtered_messages(
             &old_messages,
@@ -437,7 +437,7 @@ fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i
 }
 
 /// Offer the rows before a list opened further down.
-fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCursor>) {
+fn add_earlier_row(entries: &mut Vec<ListRow>, window_start: Option<MailCursor>) {
     if window_start.is_some() {
         entries.insert(0, earlier_entry());
     }
@@ -445,7 +445,7 @@ fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCu
 
 /// Say how much older unread mail only the server has, at the list's old
 /// end.
-fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: ListOrder) {
+fn add_server_only_note(entries: &mut Vec<ListRow>, count: u32, order: ListOrder) {
     if count == 0 {
         return;
     }
@@ -515,7 +515,7 @@ pub(super) fn prepend_mail_page(
             .and(state.messages.first())
             .map(|first| mail::cursor_before_row(first, state.list_order));
         state.window_start = window_start;
-        state.labels = page.labels;
+        state.labels = Rc::new(page.labels);
     }
     // As with pagination, only the list changes.
     refresh_rows_only(app, state, runtime);
@@ -561,7 +561,7 @@ pub(super) fn append_mail_page(
             .filter(|message| known_ids.insert(message.id)),
     );
     state_mut.messages.extend(apart);
-    state_mut.labels = page.labels;
+    state_mut.labels = Rc::new(page.labels);
     state_mut.next_cursor = page.next_cursor;
     drop(state_mut);
 
@@ -817,7 +817,7 @@ pub(super) fn render_current(
             state.favicon_icons.clone(),
             state.search_filter.clone(),
             state.inbox_count,
-            state.labels.clone(),
+            Rc::clone(&state.labels),
             state.account_presentation.clone(),
         )
     };
@@ -896,11 +896,10 @@ pub(super) fn render_current(
 
     let (
         selected_email,
-        projected_rows,
         list_projection,
         previous_email_id,
         next_email_id,
-        visible_domains,
+        listed,
         mail_list_entries,
     ) = {
         let state = state.borrow();
@@ -915,17 +914,8 @@ pub(super) fn render_current(
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
-        let projected_rows = make_rows(
-            visible,
-            selected_id,
-            &checked_ids,
-            &favicon_icons,
-            &labels,
-            &account_presentation,
-        );
         let mut list_projection = project_mail_list(
             visible,
-            &projected_rows,
             &state.mail_groups,
             query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
@@ -942,23 +932,23 @@ pub(super) fn render_current(
         let (previous_email_id, next_email_id) = adjacent_message_ids(visible, selected_id);
         (
             selected_email,
-            projected_rows,
             list_projection,
             previous_email_id,
             next_email_id,
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
+            visible.iter().copied().cloned().collect::<Vec<_>>(),
             Rc::clone(&state.mail_list_entries),
         )
     };
-    app.set_email_count(i32::try_from(projected_rows.len()).unwrap_or(i32::MAX));
-    reconcile_model_rows_by(
-        &mail_list_entries,
+    app.set_email_count(i32::try_from(listed.len()).unwrap_or(i32::MAX));
+    mail_list_entries.show(
         list_projection,
-        mail_list_entry_key,
-        same_mail_list_entry,
+        RowLook {
+            selected_id,
+            checked_ids,
+            favicon_icons: Rc::clone(&favicon_icons),
+            labels,
+            account_presentation,
+        },
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, visible_ids.len());
@@ -992,7 +982,7 @@ pub(super) fn render_current(
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_favicon_fetches(app, state, runtime, &listed);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -1850,7 +1840,9 @@ fn label_color(value: &str) -> slint::Color {
 
 pub(super) fn release_unselected_bodies(messages: &mut [MailMessage], selected: Option<i32>) {
     for message in messages {
-        if Some(message.id) != selected {
+        // A message written to is no longer shared with the list.
+        let holds_body = message.html.is_some() || message.text.is_some();
+        if Some(message.id) != selected && (holds_body || !message.body_pending) {
             message.html = None;
             message.text = None;
             message.body_pending = true;
@@ -1989,51 +1981,6 @@ pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
             true
         }
     }
-}
-
-// Compare visible contents: empty Slint images are not reflexively equal,
-// and freshly projected label models have different identities.
-pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
-    a.id == b.id
-        && a.avatar_tone == b.avatar_tone
-        && a.account_id == b.account_id
-        && a.account == b.account
-        && a.account_color == b.account_color
-        && a.account_profile == b.account_profile
-        && a.show_account_marker == b.show_account_marker
-        && a.folder == b.folder
-        && a.sender == b.sender
-        && a.address == b.address
-        && a.initials == b.initials
-        && a.has_favicon == b.has_favicon
-        && a.subject == b.subject
-        && a.preview == b.preview
-        && a.time == b.time
-        && a.to_others == b.to_others
-        && a.recipient == b.recipient
-        && a.size == b.size
-        && a.mailbox == b.mailbox
-        && a.mailbox_role == b.mailbox_role
-        && a.unread == b.unread
-        && a.starred == b.starred
-        && a.has_attachments == b.has_attachments
-        && a.has_replied == b.has_replied
-        && a.reply_due == b.reply_due
-        && a.ignored == b.ignored
-        && a.high_importance == b.high_importance
-        && a.message_count == b.message_count
-        && a.counts_unsent == b.counts_unsent
-        && a.label_summary == b.label_summary
-        && a.label_categories.iter().eq(b.label_categories.iter())
-        && a.account_uses_labels == b.account_uses_labels
-        && a.verification_code == b.verification_code
-        && a.attachment == b.attachment
-        && a.attachment_total == b.attachment_total
-        && a.limits == b.limits
-        && a.selected == b.selected
-        && a.checked == b.checked
-        && (!a.has_favicon || (a.favicon == b.favicon && a.favicon_small == b.favicon_small))
-        && a.labels.iter().eq(b.labels.iter())
 }
 
 pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
@@ -2342,13 +2289,13 @@ pub(super) fn refresh_rows_only(
         selected_id,
         checked_ids,
         selected_email,
-        projected_rows,
         list_projection,
         neighbors,
-        visible_domains,
+        listed,
         mail_list_entries,
         labels,
         favicon_icons,
+        account_presentation,
     ) = {
         let state = state.borrow();
         let messages = filtered_messages(
@@ -2377,17 +2324,8 @@ pub(super) fn refresh_rows_only(
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
-        let projected_rows = make_rows(
-            visible,
-            selected_id,
-            &checked_ids,
-            &state.favicon_icons,
-            &state.labels,
-            &state.account_presentation,
-        );
         let mut list_projection = project_mail_list(
             visible,
-            &projected_rows,
             &state.mail_groups,
             state.query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
@@ -2405,16 +2343,13 @@ pub(super) fn refresh_rows_only(
             selected_id,
             checked_ids,
             selected_email,
-            projected_rows,
             list_projection,
             adjacent_message_ids(visible, selected_id),
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
+            visible.iter().copied().cloned().collect::<Vec<_>>(),
             Rc::clone(&state.mail_list_entries),
-            state.labels.clone(),
+            Rc::clone(&state.labels),
             state.favicon_icons.clone(),
+            state.account_presentation.clone(),
         )
     };
     {
@@ -2422,13 +2357,17 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
-    let shown = projected_rows.len();
+    let shown = listed.len();
     app.set_email_count(i32::try_from(shown).unwrap_or(i32::MAX));
-    reconcile_model_rows_by(
-        &mail_list_entries,
+    mail_list_entries.show(
         list_projection,
-        mail_list_entry_key,
-        same_mail_list_entry,
+        RowLook {
+            selected_id,
+            checked_ids,
+            favicon_icons: Rc::clone(&favicon_icons),
+            labels: Rc::clone(&labels),
+            account_presentation,
+        },
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, shown);
@@ -2484,7 +2423,7 @@ pub(super) fn refresh_rows_only(
             reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
         }
     }
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_favicon_fetches(app, state, runtime, &listed);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -2582,7 +2521,7 @@ pub(super) fn schedule_favicon_fetches(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    visible_domains: &[String],
+    listed: &[MailMessage],
 ) {
     let pixel_sides = (
         physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
@@ -2598,7 +2537,7 @@ pub(super) fn schedule_favicon_fetches(
         if state.favicon_pixel_sides != pixel_sides {
             state.favicon_pixel_sides = pixel_sides;
             state.favicon_generation = state.favicon_generation.wrapping_add(1);
-            state.favicon_icons.clear();
+            state.favicon_icons = Rc::default();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
         }
@@ -2627,13 +2566,13 @@ pub(super) fn schedule_favicon_fetches(
     {
         let mut state = state.borrow_mut();
         let mut domains = HashSet::new();
-        for domain in visible_domains
+        for domain in listed
             .iter()
-            .map(String::as_str)
+            .map(|message| message.domain.as_str())
             .chain(conversation_domains.iter().map(String::as_str))
             .filter(|domain| !domain.is_empty())
         {
-            if to_fetch.len() >= slots || !domains.insert(domain.to_owned()) {
+            if to_fetch.len() >= slots || !domains.insert(domain) {
                 continue;
             }
             if state.favicon_icons.contains_key(domain)
@@ -3031,24 +2970,28 @@ mod tests {
     use super::*;
     use crate::mail_scope::LabelKind;
 
+    fn shown(rows: &[ListRow]) -> Vec<MailListEntry> {
+        let model = MailListModel::default();
+        model.show(rows.to_vec(), RowLook::default());
+        model.iter().collect()
+    }
+
     #[test]
     fn the_note_on_mail_only_on_the_server_is_at_the_lists_old_end() {
-        let row = |id| MailListEntry {
-            email: EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
+        let row = |id| ListRow::Message {
+            message: message(id),
+            group_key: Default::default(),
+            index: 0,
         };
         let mut newest_first = vec![row(2), row(1)];
         add_server_only_note(&mut newest_first, 4, ListOrder::NewestFirst);
-        assert_eq!(newest_first[2].group_kind, "server-only");
-        assert_eq!(newest_first[2].group_count, 4);
+        assert_eq!(shown(&newest_first)[2].group_kind, "server-only");
+        assert_eq!(shown(&newest_first)[2].group_count, 4);
 
         let mut oldest_first = vec![row(1), row(2)];
         add_server_only_note(&mut oldest_first, 4, ListOrder::OldestFirst);
-        assert_eq!(oldest_first[0].group_kind, "server-only");
-        assert_eq!(oldest_first[1].email.id, 1);
+        assert_eq!(shown(&oldest_first)[0].group_kind, "server-only");
+        assert_eq!(shown(&oldest_first)[1].email.id, 1);
 
         let mut none = vec![row(1)];
         add_server_only_note(&mut none, 0, ListOrder::OldestFirst);
@@ -3057,12 +3000,10 @@ mod tests {
 
     #[test]
     fn a_list_opened_further_down_starts_with_its_earlier_mail() {
-        let row = |id| MailListEntry {
-            email: EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
+        let row = |id| ListRow::Message {
+            message: message(id),
+            group_key: Default::default(),
+            index: 0,
         };
         let mut window = vec![row(300)];
         let start = MailCursor::Thread(flectar_mail_core::models::ThreadCursor {
@@ -3070,8 +3011,8 @@ mod tests {
             thread_id: 299,
         });
         add_earlier_row(&mut window, Some(start));
-        assert_eq!(window[0].group_kind, "earlier");
-        assert_eq!(window[1].email.id, 300);
+        assert_eq!(shown(&window)[0].group_kind, "earlier");
+        assert_eq!(shown(&window)[1].email.id, 300);
         let mut whole = vec![row(1)];
         add_earlier_row(&mut whole, None);
         assert_eq!(whole.len(), 1);
@@ -3135,55 +3076,6 @@ mod tests {
         assert!(!ahead(2026, 12, 30, 8).contains("2026"));
         let next_year = ahead(2027, 1, 13, 8);
         assert!(next_year.contains("2027"), "{next_year}");
-    }
-
-    #[test]
-    fn unchanged_mail_rows_do_not_emit_updates() {
-        use slint::private_unstable_api::re_exports::{
-            ModelChangeListener, ModelChangeListenerContainer,
-        };
-        use std::pin::Pin;
-        #[derive(Default)]
-        struct Listener(Rc<RefCell<Vec<usize>>>);
-        impl ModelChangeListener for Listener {
-            fn row_changed(self: Pin<&Self>, row: usize) {
-                self.0.borrow_mut().push(row);
-            }
-            fn row_added(self: Pin<&Self>, _: usize, _: usize) {
-                panic!("unexpected insertion");
-            }
-            fn row_removed(self: Pin<&Self>, _: usize, _: usize) {
-                panic!("unexpected removal");
-            }
-            fn reset(self: Pin<&Self>) {
-                panic!("unexpected reset");
-            }
-        }
-        let messages = vec![message(1), message(2), message(3)];
-        let presentation = AccountPresentationSettings::default();
-        let project = |selected| {
-            make_rows(
-                &messages,
-                Some(selected),
-                &HashSet::new(),
-                &HashMap::new(),
-                &[],
-                &presentation,
-            )
-        };
-        let model = VecModel::from(project(1));
-        let changes = Rc::new(RefCell::new(Vec::new()));
-        let listener = Box::pin(ModelChangeListenerContainer::new(Listener(changes.clone())));
-        model
-            .model_tracker()
-            .attach_peer(listener.as_ref().model_peer());
-        reconcile_model_rows_by(&model, project(1), |row| row.id, same_email_row);
-        assert!(changes.borrow().is_empty());
-        reconcile_model_rows_by(&model, project(2), |row| row.id, same_email_row);
-        assert_eq!(*changes.borrow(), vec![0, 1]);
-        let mut updated = project(2);
-        updated[2].unread = !updated[2].unread;
-        assert!(!same_email_row(&model.row_data(2).unwrap(), &updated[2]));
     }
 
     #[test]
@@ -3307,7 +3199,7 @@ mod tests {
     }
 
     pub(super) fn message(id: i32) -> MailMessage {
-        MailMessage {
+        MailMessage::from(MailContent {
             id,
             thread_id: Some(i64::from(id)),
             message_id: None,
@@ -3376,7 +3268,7 @@ mod tests {
             from_trash: false,
             archivable: Default::default(),
             archive_list: Default::default(),
-        }
+        })
     }
 
     #[test]
@@ -3883,8 +3775,9 @@ mod tests {
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }
 
+    /// The row of a message without labels, as the list's model makes it.
     fn project_row(email: &MailMessage) -> EmailRow {
-        make_rows(
+        let mut row = make_rows(
             std::slice::from_ref(email),
             None,
             &HashSet::new(),
@@ -3892,31 +3785,15 @@ mod tests {
             &[],
             &AccountPresentationSettings::default(),
         )
-        .remove(0)
-    }
-
-    /// Whether a row that `mark` marks is another one than before.
-    fn marking_shows(mark: impl Fn(&mut EmailRow)) -> bool {
-        let row = project_row(&message(1));
-        let mut marked = row.clone();
-        mark(&mut marked);
-        assert!(same_email_row(&row, &row.clone()));
-        !same_email_row(&row, &marked)
+        .remove(0);
+        row.labels = ModelRc::default();
+        row.label_categories = ModelRc::default();
+        row
     }
 
     #[test]
-    fn a_row_changes_once_its_conversation_is_ignored() {
-        assert!(marking_shows(|row| row.ignored = true));
-    }
-
-    #[test]
-    fn a_row_changes_once_a_reply_is_due() {
-        assert!(marking_shows(|row| row.reply_due = true));
-    }
-
-    #[test]
-    fn a_row_changes_with_its_importance() {
-        assert!(marking_shows(|row| row.high_importance = true));
+    fn a_row_is_the_same_while_its_message_is() {
+        assert!(project_row(&message(1)) == project_row(&message(1)));
     }
 
     #[test]
@@ -3926,7 +3803,7 @@ mod tests {
         let row = project_row(&email);
         assert!(row.account_uses_labels);
         email.account_uses_labels = false;
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
     }
 
     #[test]
@@ -3939,7 +3816,7 @@ mod tests {
 
         // A newer code refreshes the row in place.
         email.verification_code = Some("551203".into());
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
         email.verification_code = None;
         let cleared = project_row(&email);
         assert_eq!(cleared.verification_code, "");
@@ -3970,7 +3847,7 @@ mod tests {
 
         // Another file refreshes the row in place.
         email.attachment_total = 4;
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
     }
 
     #[test]

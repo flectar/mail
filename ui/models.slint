@@ -320,6 +320,8 @@ export struct MailListEntry {
     group_kind: string,
     group_count: int,
     expanded: bool,
+    // The row below is a message too, and neither is the open one.
+    parted: bool,
     email_index: int,
     email: EmailRow,
 }

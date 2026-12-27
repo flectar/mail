@@ -147,7 +147,7 @@ fn searchable_accounts(state: &InboxState) -> Vec<i64> {
 
 /// Ends a list of search results with the search of the servers, when the
 /// list has rows: an empty list shows it under its own message.
-pub(super) fn add_row(entries: &mut Vec<MailListEntry>, state: &InboxState) {
+pub(super) fn add_row(entries: &mut Vec<ListRow>, state: &InboxState) {
     if !entries.is_empty() && searchable_list(state).is_some() {
         entries.push(mail_groups::server_search_entry());
     }
