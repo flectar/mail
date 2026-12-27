@@ -284,6 +284,12 @@ phase of a swipe, also the parts of a step that compositors built on smithay sen
 in pixels. The first swipe on a touchpad after the wheel had no
 start, so Slint took it for steps of the wheel and the content didn't glide on.
 
+`0020-windows-ask-once-for-the-scancodes.patch` asks Windows once for the
+scancode of each of the 256 virtual keys when it reads a keyboard layout. winit
+asked again for each of the 16 combinations of modifiers, which don't change
+it. The 16 tables of keys are made for the keys the layout has instead of for
+256 each. Their contents and the time at which a layout is read stay the same.
+
 `0021-x11-compose-with-xkbcommon-alone.patch` opens only the input method that
 `XMODIFIERS` names. Without one, winit had Xlib compose the accents, which reads
 the locale's whole Compose file at the first text input, 6 to 8 ms on the
@@ -369,8 +375,9 @@ release has winit#3960 and both additions, or once `src/window_chrome/macos.rs`
 makes them itself on the window's toolbar and delegate. Patches 0006, 0008, 0011
 and 0012 can go once such a release has winit#4453, winit#4745, winit#4887 and
 winit commit 03dad26c, patch 0017 with winit 0.31, patch 0018 once winit starts
-such a swipe itself, patch 0007 once winit announces a window's new state
-after the change, as winit#2334 asks, patch 0009
+such a swipe itself, patch 0020 once winit asks only once, patch 0007 once
+winit announces a window's new state after the change, as winit#2334 asks,
+patch 0009
 once winit ends a composition itself when an input method is no longer allowed,
 patch 0019 once winit#4755 is fixed,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
