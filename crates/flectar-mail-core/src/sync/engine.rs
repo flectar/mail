@@ -563,6 +563,20 @@ impl AccountHandle {
         }
     }
 
+    /// A handle whose commands go to `tx` and whose body requests go to
+    /// `body_tx`, with `reader` as the worker that takes those.
+    pub(crate) fn for_test_workers(
+        account_id: i64,
+        tx: mpsc::Sender<SyncCmd>,
+        body_tx: mpsc::Sender<PriorityFetchCmd>,
+        reader: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        Self {
+            tx,
+            ..Self::for_test_bodies(account_id, body_tx, reader)
+        }
+    }
+
     /// Whether `other` is a handle of this same worker.
     pub(crate) fn same_worker(&self, other: &AccountHandle) -> bool {
         self.tx.same_channel(&other.tx)

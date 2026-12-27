@@ -315,6 +315,44 @@ mod tests {
         vec![(1, None), (2, None)]
     }
 
+    /// Outlook accounts in Microsoft Graph are searched beside the others.
+    /// Exchange Server and POP3 accounts aren't, and a view of one alone
+    /// doesn't offer it.
+    #[test]
+    fn graph_accounts_in_view_are_searched_and_exchange_server_ones_are_not() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        state.connected_accounts = [
+            (1, MailProtocol::Graph),
+            (2, MailProtocol::Exchange),
+            (3, MailProtocol::Pop3),
+            (4, MailProtocol::Imap),
+        ]
+        .map(|(id, mail_protocol)| Account {
+            mail_protocol,
+            ..crate::account_removal_tests::account(id)
+        })
+        .to_vec();
+        state.query = " invoice ".to_owned();
+        state.scope = Scope::UNIFIED_INBOX;
+        assert_eq!(searchable_accounts(&state), [1, 4]);
+        assert_eq!(searchable_list(&state), Some(list()));
+
+        let inbox = |account_id| Scope::Account {
+            account_id,
+            mailbox: StandardMailbox::Inbox,
+        };
+        state.scope = inbox(1);
+        assert_eq!(searchable_accounts(&state), [1]);
+        assert!(searchable_list(&state).is_some());
+        state.scope = inbox(2);
+        assert!(searchable_accounts(&state).is_empty());
+        assert!(searchable_list(&state).is_none());
+        // Nor does a mail profile without the accounts that can be searched.
+        state.scope = Scope::UNIFIED_INBOX;
+        state.profile_accounts = Some(vec![2, 3]);
+        assert!(searchable_list(&state).is_none());
+    }
+
     #[test]
     fn another_lists_search_is_only_offered() {
         let search = started();
