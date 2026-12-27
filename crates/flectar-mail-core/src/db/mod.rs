@@ -23,6 +23,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 type Job = Box<dyn FnOnce(Result<&mut Connection>) + Send + 'static>;
@@ -92,6 +93,18 @@ const STATISTICS_FIRST_LOOK: std::time::Duration = std::time::Duration::from_sec
 /// How many rows a store's writer changes before it also looks once a burst of
 /// work is over. A mail check that finds nothing changes a few.
 const STATISTICS_LOOK_ROWS: u64 = 100;
+/// How many pages the log holds before SQLite copies it into the store's file,
+/// 4 MB. This is SQLite's own default.
+const LOG_PAGES: i64 = 1_000;
+/// The same while mail is downloaded in bulk, 32 MB. Each copy waits for the
+/// disk twice, and such a download fills 4 MB several times a second.
+const BULK_LOG_PAGES: i64 = 8_000;
+/// How long a bulk download on a slow line can take to fill the longer log
+/// before it is copied all the same. What the user did meanwhile is safe from
+/// a power cut only then.
+const BULK_LOG_COPIED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a connection waits for another one's lock.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long a rebuild waits for the store's reader to finish what it reads
 /// and close its connection.
 const READER_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -244,17 +257,112 @@ pub struct Db {
     /// Counts the writes, each once it is done, and the opening of a store
     /// that opens later.
     written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    /// How many downloads write in bulk right now.
+    bulk: std::sync::Arc<AtomicUsize>,
     /// How many jobs its threads were given.
     #[cfg(test)]
     jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A download writes to the store in bulk while this is held.
+pub(crate) struct BulkWrites(std::sync::Arc<AtomicUsize>);
+
+impl Drop for BulkWrites {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// What a connection thread's connection does for its store.
 enum Role {
     /// Reads only.
     Reader,
-    /// Writes, and keeps the planner's statistics current as it does.
-    Writer(StatisticsKeeper),
+    /// Writes, and keeps the planner's statistics current and the log short as
+    /// it does.
+    Writer(StatisticsKeeper, LogKeeper),
+}
+
+/// Lets a store's log grow longer while a download writes in bulk, and cuts it
+/// off once the store comes to rest.
+struct LogKeeper {
+    /// How many downloads write in bulk right now.
+    bulk: std::sync::Arc<AtomicUsize>,
+    /// Whether the open connection lets the log grow longer.
+    longer: bool,
+    /// Whether a bulk download left a log that wasn't cut off since.
+    left: bool,
+    /// When the log was last copied by [`BULK_LOG_COPIED_WITHIN`], or a bulk
+    /// download began.
+    copied: std::time::Instant,
+}
+
+impl LogKeeper {
+    fn new(bulk: std::sync::Arc<AtomicUsize>) -> Self {
+        Self {
+            bulk,
+            longer: false,
+            left: false,
+            copied: std::time::Instant::now(),
+        }
+    }
+
+    fn in_bulk(&self) -> bool {
+        self.bulk.load(Ordering::Relaxed) > 0
+    }
+
+    /// Called when the connection closes. The next one starts with
+    /// [`LOG_PAGES`].
+    fn closing(&mut self) {
+        self.longer = false;
+    }
+
+    fn before_job(&mut self, conn: &Connection) {
+        let longer = self.in_bulk();
+        if longer == self.longer {
+            return;
+        }
+        let pages = if longer { BULK_LOG_PAGES } else { LOG_PAGES };
+        if let Err(error) = conn.pragma_update(None, "wal_autocheckpoint", pages) {
+            tracing::debug!(%error, "could not change how long the log gets");
+            return;
+        }
+        self.longer = longer;
+        if longer {
+            self.left = true;
+            self.copied = std::time::Instant::now();
+        }
+    }
+
+    fn after_job(&mut self, conn: &Connection) {
+        if self.longer && self.copied.elapsed() >= BULK_LOG_COPIED_WITHIN {
+            self.copied = std::time::Instant::now();
+            if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                tracing::debug!(%error, "could not copy the log into the store");
+            }
+        }
+    }
+
+    /// Called once a burst of work is over. The log's file keeps the length it
+    /// once had until it is cut off.
+    fn at_rest(&mut self, conn: &Connection) {
+        if !self.left || self.in_bulk() {
+            return;
+        }
+        // While something still reads from the log, it is copied but stays,
+        // until the next rest. The writer doesn't wait for that.
+        let cut = conn.busy_timeout(std::time::Duration::ZERO).and_then(|()| {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok(row.get::<_, i64>(0)? == 0)
+            })
+        });
+        if let Err(error) = conn.busy_timeout(BUSY_TIMEOUT) {
+            tracing::warn!(%error, "could not set how long the store waits for a lock");
+        }
+        match cut {
+            Ok(cut) => self.left = !cut,
+            Err(error) => tracing::debug!(%error, "could not cut off the log"),
+        }
+    }
 }
 
 /// Keeps the planner's statistics current while a store's writer works. A
@@ -416,8 +524,9 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
                         if let Some(conn) = connection.take() {
-                            if let Role::Writer(statistics) = &mut role {
+                            if let Role::Writer(statistics, log) = &mut role {
                                 statistics.closing(&conn);
+                                log.closing();
                             }
                             close_connection(conn, &path);
                         }
@@ -429,8 +538,9 @@ fn spawn_conn_thread(
                         // cache. It never fails on an open connection, and
                         // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
-                            if let Role::Writer(statistics) = &mut role {
+                            if let Role::Writer(statistics, log) = &mut role {
                                 statistics.at_rest(conn);
+                                log.at_rest(conn);
                             }
                             conn.flush_prepared_statement_cache();
                             let _ = conn.release_memory();
@@ -452,8 +562,11 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work, as a release is.
                         // The next job opens the file that has the store's
                         // name by then.
-                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                        if let (Role::Writer(statistics, log), Some(conn)) =
+                            (&mut role, &connection)
+                        {
                             statistics.closing(conn);
+                            log.closing();
                         }
                         connection.take();
                         work();
@@ -465,9 +578,15 @@ fn spawn_conn_thread(
                             }
                             Ok(())
                         })();
+                        if let (Role::Writer(_, log), Some(conn)) = (&mut role, &connection) {
+                            log.before_job(conn);
+                        }
                         job(result.map(|()| connection.as_mut().unwrap()));
-                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                        if let (Role::Writer(statistics, log), Some(conn)) =
+                            (&mut role, &connection)
+                        {
                             statistics.after_job(conn);
+                            log.after_job(conn);
                         }
                     }
                 }
@@ -679,7 +798,7 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
         report_slow_statements(&mut conn, SLOW_STATEMENT, slow_statement)?;
     }
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     // Treat the database as data, never executable configuration. Defensive
     // mode blocks dangerous schema/file pragmas and an untrusted schema keeps
     // schema objects from invoking non-innocuous application functions.
@@ -779,7 +898,7 @@ fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
 /// a long read neither waits on the store's threads nor keeps them waiting.
 pub(crate) fn pinned_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     // A transaction's view of the store is fixed by its first read.
@@ -824,6 +943,7 @@ impl Db {
             damage: Damage::new(kind),
             path: path.into(),
             written: std::sync::Arc::default(),
+            bulk: std::sync::Arc::default(),
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         }
@@ -1023,15 +1143,15 @@ impl Db {
     ) -> Result<Self> {
         let read_tx =
             spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, Role::Reader)?;
+        let bulk = std::sync::Arc::default();
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
             "writer",
             StoreKind::Mail,
-            Role::Writer(StatisticsKeeper::new(
-                Some(read_tx.clone()),
-                look_every,
-                damage.clone(),
-            )),
+            Role::Writer(
+                StatisticsKeeper::new(Some(read_tx.clone()), look_every, damage.clone()),
+                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+            ),
         )?;
         Ok(Db {
             write_tx: Some(write_tx),
@@ -1040,6 +1160,7 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            bulk,
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
@@ -1055,15 +1176,15 @@ impl Db {
         // Calendar operations are short and low-volume. One serialized
         // connection keeps the calendar independent from mailbox/FTS writes
         // while avoiding a fourth SQLite cache and a fourth dedicated thread.
+        let bulk = std::sync::Arc::default();
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
             "calendar",
             StoreKind::Calendar,
-            Role::Writer(StatisticsKeeper::new(
-                None,
-                STATISTICS_LOOK_INTERVAL,
-                damage.clone(),
-            )),
+            Role::Writer(
+                StatisticsKeeper::new(None, STATISTICS_LOOK_INTERVAL, damage.clone()),
+                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+            ),
         )?;
         Ok(Db {
             read_tx: Some(write_tx.clone()),
@@ -1072,6 +1193,7 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            bulk,
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
@@ -1088,15 +1210,19 @@ impl Db {
             StoreKind::Files,
             Role::Reader,
         )?;
+        let bulk = std::sync::Arc::default();
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
             "files-writer",
             StoreKind::Files,
-            Role::Writer(StatisticsKeeper::new(
-                Some(read_tx.clone()),
-                STATISTICS_LOOK_INTERVAL,
-                damage.clone(),
-            )),
+            Role::Writer(
+                StatisticsKeeper::new(
+                    Some(read_tx.clone()),
+                    STATISTICS_LOOK_INTERVAL,
+                    damage.clone(),
+                ),
+                LogKeeper::new(std::sync::Arc::clone(&bulk)),
+            ),
         )?;
         Ok(Self {
             write_tx: Some(write_tx),
@@ -1105,6 +1231,7 @@ impl Db {
             damage: damage.clone(),
             path: path.into(),
             written: std::sync::Arc::default(),
+            bulk,
             #[cfg(test)]
             jobs: std::sync::Arc::default(),
         })
@@ -1270,6 +1397,13 @@ impl Db {
             result.map(|(value, _)| value)
         };
         db.call(db.write_tx.as_ref().unwrap(), write).await
+    }
+
+    /// A download starts to write to the mail store in bulk, until what this returns is dropped.
+    /// The log may get longer meanwhile.
+    pub(crate) fn bulk_writes(&self) -> BulkWrites {
+        self.bulk.fetch_add(1, Ordering::Relaxed);
+        BulkWrites(self.bulk.clone())
     }
 
     /// Follows the writes to the store from now on: their number, which
@@ -1723,6 +1857,73 @@ mod connection_profile_tests {
         }
         mail.release_cache_memory().await.unwrap();
         assert_eq!(mail.write(look_up).await.unwrap(), [0, 0]);
+    }
+
+    /// A bulk download has the log copied less often, and the log goes once
+    /// the store rests after it.
+    #[tokio::test]
+    async fn a_bulk_download_lets_the_log_grow_until_the_store_rests() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let pages = |conn: &mut rusqlite::Connection| {
+            Ok(conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get::<_, i64>(0))?)
+        };
+        // Each row takes a page of its own.
+        let fill = |conn: &mut rusqlite::Connection| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+                 INSERT INTO log_probe SELECT randomblob(4000) FROM n;",
+            )?;
+            Ok(())
+        };
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            mail.write(fill).await.unwrap();
+        }
+        assert!(log() < 3_000 * 4_096, "the log starts again each time");
+        assert_eq!(mail.write(pages).await.unwrap(), LOG_PAGES);
+
+        let texts = mail.bulk_writes();
+        let history = mail.bulk_writes();
+        for _ in 0..3 {
+            mail.write(fill).await.unwrap();
+        }
+        let long = log();
+        assert!(long > 4_500 * 4_096);
+        drop(history);
+        mail.release_cache_memory().await.unwrap();
+        assert!(log() >= long, "the texts still come");
+        mail.release_idle_connections().await.unwrap();
+        assert_eq!(
+            mail.write(pages).await.unwrap(),
+            BULK_LOG_PAGES,
+            "a connection opened meanwhile lets it grow too"
+        );
+        mail.write(fill).await.unwrap();
+        drop(texts);
+        assert_eq!(mail.write(pages).await.unwrap(), LOG_PAGES);
+
+        let reading = pinned_reader(&path).unwrap();
+        let asked = std::time::Instant::now();
+        mail.release_cache_memory().await.unwrap();
+        assert!(asked.elapsed() < BUSY_TIMEOUT, "nothing waits for a reader");
+        assert!(log() > 0);
+        drop(reading);
+        mail.release_cache_memory().await.unwrap();
+        assert_eq!(log(), 0);
+        let rows = mail
+            .read(|conn| {
+                Ok(conn.query_row("SELECT COUNT(*) FROM log_probe", [], |row| {
+                    row.get::<_, i64>(0)
+                })?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows, 7 * 1_500);
     }
 
     /// Neither a launch nor a view that gives its store back waits for the

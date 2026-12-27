@@ -4436,6 +4436,8 @@ async fn run_history_backfill(
         // breaks. One step per pass keeps folders progressing evenly.
         // Folders the server turns down wait for the next tick.
         let mut refused = HashSet::new();
+        // Held from the first step until the turn is over.
+        let mut bulk_writes = None;
         'work: loop {
             if settings_rx.has_changed().unwrap_or(true) {
                 break 'work;
@@ -4508,6 +4510,7 @@ async fn run_history_backfill(
                 let Some(s) = session.as_mut() else {
                     break 'work;
                 };
+                bulk_writes.get_or_insert_with(|| ctx.db.bulk_writes());
                 let step = async {
                     imap::select(s, &folder.path).await?;
                     // Re-read: the sync actor may have advanced this folder.
@@ -4599,6 +4602,7 @@ async fn run_history_backfill(
         if let Some(s) = session.take() {
             imap::logout(s).await;
         }
+        drop(bulk_writes);
         drop(turn);
     }
 }
@@ -6809,6 +6813,7 @@ async fn download_missing_bodies(
     let mut pass_had_chunks = false;
     // Held from the first body to download until this returns.
     let mut under_way = None;
+    let mut bulk_writes = None;
 
     // Most ticks find nothing to download, which one read tells.
     let mail_history = current_settings(ctx, account_id, settings_rx)
@@ -6937,6 +6942,7 @@ async fn download_missing_bodies(
         }
         did_work = true;
         under_way.get_or_insert_with(|| ctx.pace.start_body_download());
+        bulk_writes.get_or_insert_with(|| ctx.db.bulk_writes());
         pass_had_chunks = true;
         tracing::debug!(
             account_id,
