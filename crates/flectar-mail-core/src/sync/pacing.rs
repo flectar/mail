@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
 /// The first wait after a failure that isn't the server asking to wait.
@@ -455,6 +455,10 @@ impl Pace {
 pub(crate) struct AccountPace {
     state: Mutex<PaceState>,
     bulk: Arc<Semaphore>,
+    /// How many wait for one of them.
+    bulk_waits: AtomicUsize,
+    /// Tells when [`Self::bulk_wanted`] may have become true.
+    bulk_asked: Notify,
 }
 
 struct PaceState {
@@ -498,6 +502,8 @@ impl AccountPace {
                 sign_in_again: None,
             }),
             bulk: Arc::new(Semaphore::new(BULK_CONNECTIONS)),
+            bulk_waits: AtomicUsize::new(0),
+            bulk_asked: Notify::new(),
         }
     }
 
@@ -728,6 +734,7 @@ impl AccountPace {
         state.bulk_allowed -= 1;
         if self.bulk.forget_permits(1) == 0 {
             state.bulk_owed += 1;
+            self.bulk_asked.notify_one();
         }
         tracing::info!(
             allowed = state.bulk_allowed,
@@ -736,7 +743,6 @@ impl AccountPace {
     }
 
     /// Connections the account may open for background work right now.
-    #[cfg(test)]
     pub(crate) fn bulk_allowed(&self) -> usize {
         lock(&self.state).bulk_allowed
     }
@@ -744,16 +750,37 @@ impl AccountPace {
     /// A connection for work in the background, such as downloading message
     /// bodies. Waits while the account has as many open as it may.
     pub(crate) async fn bulk(self: &Arc<Self>) -> BulkPermit {
-        let permit = self
-            .bulk
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("connection budgets are never closed");
+        let permit = match self.bulk.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let _waits = BulkWait::new(&self.bulk_waits);
+                self.bulk_asked.notify_one();
+                self.bulk
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("connection budgets are never closed")
+            }
+        };
         BulkPermit {
             permit: Some(permit),
             _history: None,
             pace: Arc::clone(self),
+        }
+    }
+
+    /// Whether a background connection that is between two pieces of work has
+    /// to close: another one waits for its place, or the account has more open
+    /// than it may.
+    pub(crate) fn bulk_wanted(&self) -> bool {
+        self.bulk_waits.load(Ordering::Relaxed) > 0 || lock(&self.state).bulk_owed > 0
+    }
+
+    /// Waits until [`Self::bulk_wanted`]. Only the download of message bodies
+    /// may wait here, as one that waits takes the word from another.
+    pub(crate) async fn until_bulk_wanted(&self) {
+        while !self.bulk_wanted() {
+            self.bulk_asked.notified().await;
         }
     }
 
@@ -771,6 +798,23 @@ impl AccountPace {
         let mut permit = self.bulk().await;
         permit._history = Some(slot);
         permit
+    }
+}
+
+/// Counts one that waits for a background connection's place, until it has it
+/// or gives up.
+struct BulkWait<'a>(&'a AtomicUsize);
+
+impl<'a> BulkWait<'a> {
+    fn new(waits: &'a AtomicUsize) -> Self {
+        waits.fetch_add(1, Ordering::Relaxed);
+        Self(waits)
+    }
+}
+
+impl Drop for BulkWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1119,7 +1163,9 @@ mod tests {
         ];
         account.limited_with(&too_many_connections(), 0.0);
         assert_eq!(account.bulk_allowed(), 2);
+        assert!(account.bulk_wanted(), "one more is open than may be");
         drop(permits);
+        assert!(!account.bulk_wanted());
         let _first = account.bulk().await;
         let _second = account.bulk().await;
         assert!(
@@ -1127,6 +1173,16 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(!account.bulk_wanted(), "the one that waited gave up");
+        let mut waiting = Box::pin(account.bulk());
+        {
+            let mut wanted = Box::pin(account.until_bulk_wanted());
+            assert!(futures::poll!(&mut wanted).is_pending());
+            assert!(futures::poll!(&mut waiting).is_pending());
+            assert!(futures::poll!(&mut wanted).is_ready());
+        }
+        assert!(account.bulk_wanted());
+        drop(waiting);
         drop((_first, _second));
         account.limited_with(&too_many_connections(), 0.0);
         account.limited_with(&too_many_connections(), 0.0);

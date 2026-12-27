@@ -10,6 +10,8 @@ const TEXT_PLAN: &str = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7
 
 #[derive(Clone, Copy)]
 enum Behavior {
+    /// Every message has a text it sends.
+    Plain,
     Broken,
     Denied,
     Reauth,
@@ -281,7 +283,7 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     ));
                                     continue;
                                 }
-                                if uid == 2 {
+                                if uid == 2 && !matches!(behavior, Behavior::Plain) {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
                                     break;
@@ -596,13 +598,14 @@ async fn background_sets_aside_a_refused_uid_and_caches_both_siblings() {
             body_worker(
                 f.ctx.clone(),
                 f.config.clone(),
+                None,
                 queue.clone(),
                 persisted.clone(),
                 rx.clone(),
             ),
         )
     };
-    let first = drain().await.unwrap();
+    let first = drain().await.unwrap().map(drop);
     assert!(matches!(first, Err(CoreError::ImapRefused(_))), "{first:?}");
     drain().await.unwrap().unwrap();
     assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 2);
@@ -658,6 +661,7 @@ async fn background_isolates_bad_uid_and_caches_both_siblings() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
@@ -846,6 +850,135 @@ async fn texts_download_as_the_stored_settings_say() {
     .unwrap();
     let commands = f.commands.lock().unwrap();
     assert!(commands[before..].is_empty(), "{commands:?}");
+}
+
+/// Downloads the texts of two folders, which takes two rounds, and returns the
+/// commands of each connection that did. `on_text` runs once, when the first
+/// text is asked for.
+async fn two_rounds(
+    on_text: impl FnOnce(&Arc<pacing::AccountPace>, &watch::Sender<AccountSettings>) + Send + 'static,
+) -> Vec<Vec<String>> {
+    let (f, session) = fixture(Behavior::Plain).await;
+    let mut session = session.unwrap();
+    let account_id = f.config.id;
+    let second = f
+        .ctx
+        .db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Plans", Some("/"), None)?;
+            repo::folders::set_uid_state(conn, id, Some(7), Some(4), None)?;
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let headers = imap::fetch_headers(&mut session, "1:3").await.unwrap();
+    store_headers(
+        &f.ctx,
+        &f.config,
+        &second,
+        headers,
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    drop(session);
+    let mut config = f.config.clone();
+    config.settings.mail_history = MailHistory::All;
+    crate::db::testutil::store_settings(&f.ctx.db, &config).await;
+    let from = f.commands.lock().unwrap().last().unwrap().0 + 1;
+    let (settings, mut rx) = watch::channel(config.settings.clone());
+    let on_text = Mutex::new(Some(on_text));
+    let pace = f.ctx.pace.account(account_id);
+    *f.meanwhile.lock().unwrap() = Some(Box::new(move |command: &str| {
+        if (command.contains("BODY.PEEK[1]") || command.contains("BODY.PEEK[TEXT]"))
+            && let Some(on_text) = on_text.lock().unwrap().take()
+        {
+            on_text(&pace, &settings);
+        }
+    }));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        drain_missing_bodies(&f.ctx, &config, &mut rx),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let missing: i64 = f
+        .ctx
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE body_state != 'cached'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(missing, 0);
+    // Nothing the account downloads in the background is open any more.
+    let pace = f.ctx.pace.account(account_id);
+    let mut places = Vec::new();
+    for _ in 0..pace.bulk_allowed() {
+        places.push(
+            tokio::time::timeout(std::time::Duration::from_secs(5), pace.bulk())
+                .await
+                .unwrap(),
+        );
+    }
+    let mut connections: Vec<Vec<String>> = Vec::new();
+    for (connection, command) in f.commands.lock().unwrap().iter() {
+        let Some(at) = connection.checked_sub(from) else {
+            continue;
+        };
+        connections.resize(connections.len().max(at + 1), Vec::new());
+        connections[at].push(command.split_whitespace().nth(1).unwrap().to_owned());
+    }
+    for commands in &connections {
+        assert_eq!(commands.last().unwrap(), "LOGOUT", "{connections:?}");
+    }
+    connections
+}
+
+fn opened(commands: &[String]) -> usize {
+    commands.iter().filter(|name| *name == "SELECT").count()
+}
+
+/// One round after another signs in once, and signs off when no text is
+/// missing any more.
+#[tokio::test]
+async fn the_next_round_of_texts_goes_on_with_the_connection() {
+    let connections = two_rounds(|_, _| ()).await;
+    assert_eq!(connections.len(), 1, "{connections:?}");
+    assert_eq!(opened(&connections[0]), 2, "{connections:?}");
+}
+
+/// A connection for texts closes after its round when something else in the
+/// account waits for a place, such as the download of older headers.
+#[tokio::test]
+async fn a_connection_for_texts_makes_room_after_its_round() {
+    let connections = two_rounds(|pace, _| {
+        let taken = [(); 2].map(|()| futures::executor::block_on(pace.bulk()));
+        let pace = pace.clone();
+        let mut waiting = Box::pin(async move { pace.bulk().await });
+        let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        tokio::spawn(async move {
+            drop(waiting.await);
+            drop(taken);
+        });
+    })
+    .await;
+    assert_eq!(connections.len(), 2, "{connections:?}");
+}
+
+/// The settings may name other folders or less mail, or that nothing is
+/// downloaded, so the next round starts over by them.
+#[tokio::test]
+async fn a_connection_for_texts_closes_when_the_settings_change() {
+    let connections = two_rounds(|_, settings| settings.send_modify(|_| ())).await;
+    assert_eq!(connections.len(), 2, "{connections:?}");
 }
 
 #[tokio::test]
@@ -1134,6 +1267,7 @@ async fn the_background_reads_a_small_read_receipt_whole() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
@@ -1234,6 +1368,7 @@ async fn a_message_of_one_part_reads_through_the_message() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
@@ -1372,6 +1507,7 @@ async fn read_in_background(f: &Fixture, items: Vec<(i64, i64)>) -> u64 {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
