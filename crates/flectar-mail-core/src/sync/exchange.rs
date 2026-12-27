@@ -1399,13 +1399,16 @@ async fn sync_items(
         )
         .await?;
     }
+    // Some of the newest mail here may be new. It shows once a page tells how
+    // far the listing got, so that one is small.
+    let mut placeless = goes_on && folder.listing && round.passed.is_none() && !read.newest;
     let mut relisted = false;
     let mut visited = HashSet::new();
     for _ in 0..PAGES_PER_PASS {
         let next = match client {
             Mailbox::Graph(graph) => {
                 let state = folder.item_state.as_deref();
-                let large = folder.listing && !round.small;
+                let large = folder.listing && !round.small && !placeless;
                 match graph.messages(&folder.ews_id, state, large).await {
                     // Too much at once for the app, the server or a slow
                     // connection.
@@ -1444,6 +1447,7 @@ async fn sync_items(
                 relisted = true;
                 visited.clear();
                 lists = true;
+                placeless = false;
                 round.end();
                 (round.settled, round.asked) = (false, 0);
                 begin_listing(ctx, &mut folder, cutoff).await?;
@@ -1551,6 +1555,21 @@ async fn sync_items(
                 read.older = folder.listing && read.newest;
                 return Ok(read);
             }
+            if placeless && round.passed.is_some() {
+                placeless = false;
+                read.newest = read_newest(
+                    ctx,
+                    config,
+                    client,
+                    graph,
+                    places,
+                    &folder,
+                    round.passed,
+                    cutoff,
+                    live_since,
+                )
+                .await?;
+            }
         }
         if page.last {
             if folder.listing {
@@ -1583,8 +1602,9 @@ async fn sync_items(
 /// this device, or that this folder got through the changes of another one,
 /// counts as named, so on the last place of a full page it can end the reading
 /// early. The next pass or the listing's end makes up for it.) A worker that
-/// starts within a listing first knows its place after a page of it, so mail
-/// from before then comes one pass later. The rest is left to the listing.
+/// starts within a listing first knows its place after a page of it, so a pass
+/// without one reads the newest messages again then. The rest is left to the
+/// listing.
 ///
 /// Of more than [`NEWEST_PAGES`] of new mail, what is older comes only with the
 /// folder's changes after the listing, and the account isn't up to date before.
