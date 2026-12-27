@@ -553,3 +553,73 @@ fn a_custom_light_palette_replaces_white_even_when_the_surface_is_saturated() {
     let canvas = frame.as_slice().last().unwrap();
     assert_eq!((canvas.r, canvas.g, canvas.b, canvas.a), (36, 70, 91, 255));
 }
+
+/// Each element's style. Blitz gives an element another one whenever it styles
+/// it again.
+fn styles(email: &PreparedEmail) -> Vec<(NodeId, usize)> {
+    let mut styles = Vec::new();
+    email.document.visit(|id, node| {
+        if let Some(style) = node.primary_styles() {
+            styles.push((id, std::ptr::from_ref(&**style).addr()));
+        }
+    });
+    styles
+}
+
+/// The name of the rule for an element, if it has one.
+fn rule(email: &PreparedEmail, selector: &str) -> Option<String> {
+    let id = email.document.query_selector(selector).unwrap().unwrap();
+    let element = email.document.get_node(id).unwrap().element_data().unwrap();
+    let mut names = element
+        .attrs
+        .iter()
+        .map(|attr| attr.name.local.to_string())
+        .filter(|name| name.starts_with("data-flectar-appearance-"));
+    let name = names.next();
+    assert_eq!(names.next(), None, "{selector} has several");
+    name
+}
+
+fn pixels_at(email: &mut PreparedEmail, width: u32, scale: f32) -> Vec<u8> {
+    let picture = render_prepared_cpu(email, width, 400, scale)
+        .unwrap()
+        .picture();
+    picture.as_bytes().to_vec()
+}
+
+#[test]
+fn elements_that_take_the_same_colors_share_a_rule_and_a_style() {
+    let cells = "<td class=c>Text</td>".repeat(12);
+    let html = format!(
+        "<style>.c{{background:#fff;color:#111;letter-spacing:1px}}#other{{background:#eee}}</style>\
+         <body><table><tr id=r>{cells}<td id=other class=c>Other</td></tr></table></body>"
+    );
+    let email = prepared(&html, dark());
+    let row = email.document.query_selector("#r").unwrap().unwrap();
+    let row = email.document.get_node(row).unwrap();
+    let cells: std::collections::HashSet<_> = styles(&email)
+        .into_iter()
+        .filter(|(id, _)| row.children[..12].contains(id))
+        .map(|(_, style)| style)
+        .collect();
+    assert_eq!(cells.len(), 1, "twelve cells that look the same");
+    let first = rule(&email, ".c").unwrap();
+    assert_eq!(rule(&email, ".c:nth-child(12)").unwrap(), first);
+    assert_ne!(rule(&email, "#other").unwrap(), first);
+}
+
+#[test]
+fn a_rule_leaves_no_name_behind_that_means_other_colors_later() {
+    let html = "<style>#b,#c{background:#fff;color:#111}#b{background:#ffeeaa}\
+        @media (min-width:401px){#a{background:#fff;color:#111}}\
+        @media (max-width:400px){#b{background:#111;color:#fff}}\
+        </style><body style='margin:0;background:#fff'><p id=a>One</p><p id=b>Two</p><p id=c>Three</p></body>";
+    let mut email = prepared(html, dark());
+    let wide = pixels_at(&mut email, 520, 1.0);
+    assert!(rule(&email, "#a").is_some());
+    let narrow = pixels_at(&mut email, 380, 1.0);
+    assert_eq!(rule(&email, "#a"), None, "it inherits all it needs now");
+    let mut alone = prepared(html, dark());
+    assert!(narrow == pixels_at(&mut alone, 380, 1.0));
+    assert!(wide == pixels_at(&mut email, 520, 1.0));
+}
