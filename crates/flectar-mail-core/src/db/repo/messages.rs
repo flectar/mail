@@ -2512,6 +2512,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         shows_messages_inside: row.get("shows_messages_inside")?,
         text_repair,
     })
@@ -2757,6 +2758,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     }
     drop_unanswerable_receipt_requests(conn, std::slice::from_mut(&mut detail))?;
     super::returned_receipts::attach(conn, std::slice::from_mut(&mut detail))?;
+    super::refused_recipients::attach(conn, std::slice::from_mut(&mut detail))?;
     Ok(detail)
 }
 
@@ -2928,6 +2930,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
     }
     drop_unanswerable_receipt_requests(conn, &mut out)?;
     super::returned_receipts::attach(conn, &mut out)?;
+    super::refused_recipients::attach(conn, &mut out)?;
     Ok(out)
 }
 
@@ -2948,6 +2951,7 @@ pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop_unanswerable_receipt_requests(conn, &mut out)?;
     super::returned_receipts::attach(conn, &mut out)?;
+    super::refused_recipients::attach(conn, &mut out)?;
     Ok(out)
 }
 

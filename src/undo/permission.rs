@@ -98,8 +98,13 @@ impl Undo {
         } else if let Some(moved) = self.moved.borrow().first().cloned() {
             let message = moved_message(&moved);
             self.show(app, Shown::Moved(moved), message, "", None);
-        } else if self.uncertain.get() {
-            self.show_uncertain(app);
+        } else {
+            if self.uncertain.get() {
+                self.show_uncertain(app);
+            }
+            if self.refused.get() && self.shown.borrow().is_none() {
+                self.show_refused(app);
+            }
         }
     }
 
