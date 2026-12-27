@@ -2984,6 +2984,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    #[cfg(linux_desktop)]
+    window_controller::when_first_shown(&app, || {
+        next_frame::after_first_frame(renderer::prepare_message_fonts);
+    });
     // Before the links, which the page gives way to.
     #[cfg(desktop)]
     let opens_something = notification_launch;

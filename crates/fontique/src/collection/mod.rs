@@ -398,10 +398,11 @@ impl Inner {
         self.sync_shared();
         GenericFamilies {
             ours: self.data.generic_families.get(family).iter().copied(),
+            // Asked only after ours, as it can take the system a while to answer.
             system: self
                 .system
-                .as_ref()
-                .map(|sys| sys.generic_families.get(family).iter().copied()),
+                .iter()
+                .flat_map(move |sys| sys.generic_family(family).iter().copied()),
         }
     }
 
@@ -643,14 +644,15 @@ where
 }
 
 #[derive(Clone)]
-struct GenericFamilies<I> {
+struct GenericFamilies<I, S> {
     ours: I,
-    system: Option<I>,
+    system: S,
 }
 
-impl<I> Iterator for GenericFamilies<I>
+impl<I, S> Iterator for GenericFamilies<I, S>
 where
     I: Iterator<Item = FamilyId>,
+    S: Iterator<Item = FamilyId>,
 {
     type Item = FamilyId;
 
@@ -658,7 +660,7 @@ where
         if let Some(ours) = self.ours.next() {
             return Some(ours);
         }
-        self.system.as_mut()?.next()
+        self.system.next()
     }
 }
 

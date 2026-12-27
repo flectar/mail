@@ -153,6 +153,12 @@ impl HanFonts {
     /// keeps the first answer, so after a layout the Simplified Chinese
     /// family would be the system language's.
     pub(crate) fn discover(collection: &mut Collection) -> Self {
+        Self::of_system(collection).with_bundled(collection)
+    }
+
+    /// Those of the system alone, which are the same in all collections that
+    /// share its fonts.
+    pub(crate) fn of_system(collection: &mut Collection) -> Self {
         let mut fonts = Self::default();
         for language in HanLanguage::FALLBACK_ORDER {
             let Ok(tag) = Language::parse(language.tag()) else {
@@ -163,10 +169,30 @@ impl HanFonts {
                 .next();
         }
         fonts.use_traditional_heiti(collection);
-        if let Some(font) = crate::platform::bundled_chinese_font() {
-            fonts.use_bundled_chinese(collection, &font);
-        }
         fonts
+    }
+
+    /// [`discover`](Self::discover) without asking the system again. `self`
+    /// is what [`of_system`](Self::of_system) gave for another collection
+    /// with the same system fonts, and `collection` ends up as after it.
+    pub(crate) fn share_with(self, collection: &mut Collection) -> Self {
+        for language in HanLanguage::FALLBACK_ORDER {
+            if let Ok(tag) = Language::parse(language.tag())
+                && let Some(family) = self.family(language)
+            {
+                collection
+                    .set_fallbacks(FallbackKey::new(HAN, Some(&tag)), std::iter::once(family));
+            }
+        }
+        self.with_bundled(collection)
+    }
+
+    /// Add the font the app brings where the system has none.
+    fn with_bundled(mut self, collection: &mut Collection) -> Self {
+        if let Some(font) = crate::platform::bundled_chinese_font() {
+            self.use_bundled_chinese(collection, &font);
+        }
+        self
     }
 
     /// fontique can't read PingFang's outlines, so on macOS it substitutes
@@ -384,17 +410,11 @@ pub(crate) struct HanFallback {
 }
 
 impl HanFallback {
-    /// Discover and install. Call it on a collection no text was laid out
-    /// with yet.
-    pub(crate) fn install(collection: &mut Collection) -> Self {
-        let fonts = HanFonts::discover(collection);
-        Self::install_discovered(fonts, collection)
-    }
-
     /// Install the fallback in the UI's collection, before any text is laid
-    /// out. [`follow_ui_language`] takes it on the UI thread.
-    pub(crate) fn install_ui(collection: &mut Collection) -> Self {
-        let fallback = Self::install(collection);
+    /// out. `system` is what [`HanFonts::of_system`] found in it.
+    /// [`follow_ui_language`] takes the fallback on the UI thread.
+    pub(crate) fn install_ui(system: HanFonts, collection: &mut Collection) -> Self {
+        let fallback = Self::install_discovered(system.with_bundled(collection), collection);
         remember_ui_names(collection, &fallback.chain);
         fallback
     }
@@ -869,6 +889,28 @@ mod tests {
         set_ui_language("zh_Hans", || unreachable!());
         set_ui_language("en", || unreachable!());
         assert_eq!(GENERATION.load(Ordering::Acquire), generation + 2);
+    }
+
+    #[test]
+    fn fonts_found_for_another_collection_give_the_same_fallbacks() {
+        let mut ui = Collection::new(CollectionOptions::default());
+        let system = HanFonts::of_system(&mut ui);
+        let mut asked = ui.with_same_system_fonts();
+        let mut told = ui.with_same_system_fonts();
+        let discovered = HanFonts::discover(&mut asked);
+        let shared = system.share_with(&mut told);
+        let order = han_order(["ja"]);
+        // The bundled font, where there is one, is each collection's own.
+        if crate::platform::bundled_chinese_font().is_none() {
+            assert_eq!(discovered, shared);
+            assert_eq!(
+                discovered.install(&mut asked, &order),
+                shared.install(&mut told, &order)
+            );
+            for tag in [None, Some("zh-CN"), Some("zh-TW"), Some("ja"), Some("ko")] {
+                assert_eq!(fallbacks(&mut asked, tag), fallbacks(&mut told, tag));
+            }
+        }
     }
 
     #[test]
