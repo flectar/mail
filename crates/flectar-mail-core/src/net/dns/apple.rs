@@ -44,8 +44,12 @@ unsafe extern "C" {
 }
 
 const NO_ERROR: i32 = 0;
+const ERROR_NO_SUCH_NAME: i32 = -65538;
+const ERROR_NO_SUCH_RECORD: i32 = -65554;
 const FLAG_MORE_COMING: u32 = 0x1;
 const FLAG_ADD: u32 = 0x2;
+/// Also reports that there is no such name, and the aliases on the way.
+const FLAG_RETURN_INTERMEDIATES: u32 = 0x1000;
 /// Ends the query with an error when no answer comes.
 const FLAG_TIMEOUT: u32 = 0x1_0000;
 
@@ -55,6 +59,8 @@ struct Answers {
     kind: u16,
     records: RefCell<Vec<super::Record>>,
     done: Cell<bool>,
+    /// The name is known to have no such records.
+    none: Cell<bool>,
 }
 
 unsafe extern "C" fn reply(
@@ -74,10 +80,16 @@ unsafe extern "C" fn reply(
     // outlives the query.
     let answers = unsafe { &*context.cast_const().cast::<Answers>() };
     if error != NO_ERROR {
+        let none = matches!(error, ERROR_NO_SUCH_NAME | ERROR_NO_SUCH_RECORD);
+        answers.none.set(none);
         answers.done.set(true);
         return;
     }
-    if flags & FLAG_ADD != 0 && record_type == answers.kind && !data.is_null() {
+    // An alias, whose own answer is still to come.
+    if record_type != answers.kind {
+        return;
+    }
+    if flags & FLAG_ADD != 0 && !data.is_null() {
         // SAFETY: DNS-SD hands over `length` bytes of record data.
         let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), usize::from(length)) };
         answers
@@ -96,6 +108,7 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<super::Record>> {
         kind,
         records: RefCell::default(),
         done: Cell::default(),
+        none: Cell::default(),
     };
     let mut service = std::ptr::null_mut();
     // SAFETY: `name` is NUL-terminated, and `answers` outlives the query,
@@ -103,7 +116,7 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<super::Record>> {
     let started = unsafe {
         DNSServiceQueryRecord(
             &mut service,
-            FLAG_TIMEOUT,
+            FLAG_TIMEOUT | FLAG_RETURN_INTERMEDIATES,
             0,
             name.as_ptr(),
             kind,
@@ -141,5 +154,6 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<super::Record>> {
     }
     // SAFETY: the reference from DNSServiceQueryRecord, freed once.
     unsafe { DNSServiceRefDeallocate(service) };
-    Some(answers.records.into_inner())
+    let records = answers.records.into_inner();
+    (answers.none.get() || !records.is_empty()).then_some(records)
 }

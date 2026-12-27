@@ -1,6 +1,6 @@
 use super::{
     Record, Service, TYPE_MX, TYPE_SRV, TYPE_TXT, chosen, chosen_on_port, in_order, preferred,
-    read_name, record_in_data, records_in_message,
+    read_name, record_in_data, records_in_message, says_none,
 };
 
 fn name(host: &str) -> Vec<u8> {
@@ -96,15 +96,38 @@ fn a_domain_that_takes_no_mail_or_answers_with_an_error_has_no_server() {
         preferred(exchanges(records_in_message(&message, TYPE_MX).unwrap())),
         None
     );
-    // NXDOMAIN.
+    // SERVFAIL.
     assert_eq!(
-        records_in_message(&response(3, TYPE_MX, &[]), TYPE_MX),
+        records_in_message(&response(2, TYPE_MX, &[]), TYPE_MX),
         None
     );
-    assert_eq!(
-        records_in_message(&response(0, TYPE_MX, &[]), TYPE_MX),
-        Some(Vec::new())
-    );
+}
+
+/// Only an answer says that there is nothing. A resolver without a network
+/// doesn't.
+#[test]
+fn a_name_without_records_differs_from_a_lookup_that_failed() {
+    let none = Some(Vec::new());
+    // The name has no records of this kind, or doesn't exist.
+    for code in [0, 3] {
+        let message = response(code, TYPE_TXT, &[]);
+        assert!(says_none(&message));
+        assert!(says_none(&message[..12]));
+        assert_eq!(records_in_message(&message, TYPE_TXT), none);
+    }
+    // The server failed, or refused.
+    for code in [2, 5] {
+        let message = response(code, TYPE_TXT, &[]);
+        assert!(!says_none(&message));
+        assert_eq!(records_in_message(&message, TYPE_TXT), None);
+    }
+    // No answer came, or only a part of one.
+    assert!(!says_none(&[0; 512]));
+    assert!(!says_none(&[]));
+    let mut cut_off = response(0, TYPE_TXT, &[]);
+    cut_off[2] |= 0x02;
+    assert!(!says_none(&cut_off));
+    assert!(!says_none(&response(0, TYPE_MX, &[mx(10, vec![0])])));
 }
 
 #[test]
@@ -167,6 +190,13 @@ fn text_records_keep_each_string() {
     );
     // A string longer than the record is refused.
     assert_eq!(record_in_data(TYPE_TXT, b"\x05abc"), None);
+
+    // DMARC and BIMI put a record's strings together.
+    let strings = vec![b"v=BIMI1; a=htt".to_vec(), b"ps://".to_vec()];
+    assert_eq!(
+        super::text(Record::Txt(strings)).as_deref(),
+        Some("v=BIMI1; a=https://")
+    );
 }
 
 #[test]

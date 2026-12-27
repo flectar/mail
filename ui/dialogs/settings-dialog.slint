@@ -1286,6 +1286,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
+                + (root.remote-images-available ? " " + @tr("Sender logos") : "")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
@@ -2702,6 +2703,15 @@ export component SettingsDialog inherits Rectangle {
                                         if root.remote-images-available : RemoteImageSettings {
                                             compact: root.compact;
                                             allow-all: root.remote-images-enabled;
+                                        }
+                                        if root.remote-images-available : SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Sender logos");
+                                            description: @tr("In Gmail and Microsoft accounts, shows a company's logo on its verified mail if a certificate authority has checked it. When you open a message, the sender's servers can learn that someone at this connection reads their mail.");
+                                            checked <=> RemoteImages.sender-logos;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { RemoteImages.set-sender-logos(checked); }
                                         }
                                     }
                                 }

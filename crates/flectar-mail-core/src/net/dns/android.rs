@@ -94,6 +94,9 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<super::Record>> {
     // SAFETY: `answer` holds `answer.len()` bytes; the call closes `fd`.
     let length = unsafe { (api.answer)(fd, &mut code, answer.as_mut_ptr(), answer.len()) };
     let length = usize::try_from(length).ok()?;
+    if code == c_int::from(super::NAME_ERROR) {
+        return Some(Vec::new());
+    }
     if code != 0 {
         return None;
     }

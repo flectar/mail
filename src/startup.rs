@@ -207,6 +207,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             receipt: None,
             returned_receipts: Vec::new(),
             verification_code: None,
+            logo_domain: None,
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
             in_trash: message.in_trash,
@@ -1484,6 +1485,13 @@ pub(crate) fn apply_settings(
     if remote_images_changed && change != SettingsChange::Startup {
         app.invoke_set_remote_images(remote_images);
     }
+    crate::sender_logos::settings_applied(
+        app,
+        state,
+        runtime,
+        settings.sender_logos,
+        change != SettingsChange::Startup,
+    );
 
     apply_presentation(app, settings, change);
     apply_reading(app, settings, change);
@@ -2320,6 +2328,7 @@ mod warm_start_tests {
             receipt: None,
             returned_receipts: Vec::new(),
             verification_code: Some("48291375".into()),
+            logo_domain: None,
             account_uses_labels: true,
             first_attachment: Some(flectar_mail_core::models::AttachmentMeta {
                 id: 3,

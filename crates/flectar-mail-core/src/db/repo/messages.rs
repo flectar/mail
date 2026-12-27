@@ -62,6 +62,8 @@ pub struct NewMessage {
     /// email or bare DKIM domain, shown as "via" in the UI. None when the
     /// transmitting domain aligns with From:.
     pub sender_addr: Option<String>,
+    /// Whether From names one address alone, `None` while that isn't known.
+    pub one_sender: Option<bool>,
     pub sender_verification: SenderVerification,
     /// Where a read receipt was asked to go (see mime::ParsedHeaders);
     /// empty when the message asks for none.
@@ -875,8 +877,8 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
-            reply_to, id, list_post)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
+            reply_to, id, list_post, one_sender)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
     )?
     .execute(params![
         m.account_id,
@@ -917,6 +919,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         addresses_or_null(&m.reply_to)?,
         next_id,
         m.list_post,
+        m.one_sender,
     ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
@@ -2150,122 +2153,19 @@ pub fn set_sender_verification(
     Ok(())
 }
 
-fn normalized_email_domain(email: &str) -> Option<String> {
-    let domain = email.rsplit_once('@')?.1.trim().trim_end_matches('.');
-    if domain.is_empty() {
-        None
-    } else {
-        Some(domain.to_ascii_lowercase())
-    }
-}
-
-/// Persist verified BIMI logo data (`BIMI-Indicator` SVG and/or `BIMI-Location`
-/// HTTPS URL) for `from_email`'s domain. Ignored unless `verification` is
-/// `Bimi` or `Brand`.
-pub fn store_bimi_logo(
+/// Record what the headers of message `id` say of its sender: how far the
+/// account's server vouches for it, and whether From names one address alone,
+/// which a logo needs. Only the first address is stored.
+pub fn set_sender(
     conn: &Connection,
-    verification: SenderVerification,
-    from_email: Option<&str>,
-    svg: Option<&str>,
-    location: Option<&str>,
-) -> Result<()> {
-    if !verification.has_bimi() || (svg.is_none() && location.is_none()) {
-        return Ok(());
-    }
-    let Some(domain) = from_email.and_then(normalized_email_domain) else {
-        return Ok(());
-    };
-    let updated_at = chrono::Utc::now().timestamp_millis();
-    conn.execute(
-        "INSERT INTO bimi_logos (domain, svg, location, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(domain) DO UPDATE SET
-             svg = COALESCE(excluded.svg, bimi_logos.svg),
-             location = COALESCE(excluded.location, bimi_logos.location),
-             updated_at = excluded.updated_at",
-        params![domain, svg, location, updated_at],
-    )?;
-    Ok(())
-}
-
-/// Look up a verified BIMI logo for `domain` (case-insensitive).
-pub fn bimi_logo_for_domain(conn: &Connection, domain: &str) -> Result<Option<BimiLogo>> {
-    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    if domain.is_empty() {
-        return Ok(None);
-    }
-    conn.query_row(
-        "SELECT domain, svg, location FROM bimi_logos WHERE domain = ?1",
-        [domain],
-        |row| {
-            Ok(BimiLogo {
-                domain: row.get(0)?,
-                svg: row.get(1)?,
-                location: row.get(2)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(Into::into)
-}
-
-/// Returns true if a verified BIMI logo is already stored for `email`'s domain.
-pub fn has_bimi_logo_for_email(conn: &Connection, email: Option<&str>) -> Result<bool> {
-    let Some(domain) = email.and_then(normalized_email_domain) else {
-        return Ok(false);
-    };
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bimi_logos WHERE domain = ?1)",
-        [domain],
-        |row| row.get(0),
-    )?;
-    Ok(exists)
-}
-
-/// Returns true if the mailbox holds at least one received, non-draft message
-/// from `domain` whose sender authentication (`dmarc`/`dkim`, Microsoft
-/// `compauth`, or `bimi`) was vouched for by the receiving server.
-pub fn domain_has_verified_mail(conn: &Connection, domain: &str) -> Result<bool> {
-    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    if domain.is_empty() {
-        return Ok(false);
-    }
-    let pattern = format!("%@{domain}");
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM messages
-             WHERE is_outgoing = 0
-               AND is_draft = 0
-               AND sender_verification != ''
-               AND lower(from_addr) LIKE ?1
-         )",
-        [pattern],
-        |row| row.get(0),
-    )?;
-    Ok(exists)
-}
-
-/// Cache a BIMI logo HTTPS URL discovered via DNS `default._bimi.<domain>`
-/// without overwriting any inline `BIMI-Indicator` SVG already stored.
-pub fn cache_bimi_location_for_domain(
-    conn: &Connection,
-    domain: &str,
-    location: &str,
-) -> Result<()> {
-    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    if domain.is_empty() {
-        return Ok(());
-    }
-    let updated_at = chrono::Utc::now().timestamp_millis();
-    conn.execute(
-        "INSERT INTO bimi_logos (domain, svg, location, updated_at)
-         VALUES (?1, NULL, ?2, ?3)
-         ON CONFLICT(domain) DO UPDATE SET
-             location = COALESCE(excluded.location, bimi_logos.location),
-             updated_at = excluded.updated_at",
-        params![domain, location, updated_at],
-    )?;
-    Ok(())
+    id: i64,
+    headers: &crate::mime::ParsedHeaders,
+) -> Result<SenderVerification> {
+    let verification = vouched_for_message(conn, id, headers)?;
+    set_sender_verification(conn, id, verification)?;
+    conn.prepare_cached("UPDATE messages SET one_sender = ?2 WHERE id = ?1")?
+        .execute(params![id, headers.one_sender])?;
+    Ok(verification)
 }
 
 pub struct NewAttachment<'a> {
@@ -2601,6 +2501,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
         list_post: row.get("list_post")?,
         via: row.get("sender_addr")?,
+        one_sender: row.get("one_sender")?,
         sender_verification: SenderVerification::from_storage(
             &row.get::<_, String>("sender_verification")?,
         ),
@@ -2741,7 +2642,7 @@ fn detail_message_cols() -> String {
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
-    m.sender_addr AS sender_addr,
+    m.sender_addr AS sender_addr, m.one_sender AS one_sender,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
@@ -3413,64 +3314,6 @@ mod tests {
             plan.iter().any(|step| step.contains("idx_refs_lookup")),
             "{plan:?}"
         );
-    }
-
-    #[test]
-    fn store_bimi_logo_persists_only_verified_and_merges_fields() {
-        let conn = testutil::conn();
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"/>";
-        let loc = "https://brand.example/logo.svg";
-
-        // Unverified or domain-only senders must not write a BIMI logo.
-        store_bimi_logo(
-            &conn,
-            SenderVerification::None,
-            Some("alerts@brand.example"),
-            Some(svg),
-            Some(loc),
-        )
-        .unwrap();
-        store_bimi_logo(
-            &conn,
-            SenderVerification::Domain,
-            Some("alerts@brand.example"),
-            Some(svg),
-            Some(loc),
-        )
-        .unwrap();
-        assert_eq!(bimi_logo_for_domain(&conn, "brand.example").unwrap(), None);
-
-        // Verified BIMI stores the inline SVG.
-        store_bimi_logo(
-            &conn,
-            SenderVerification::Bimi,
-            Some("Alerts@Brand.Example."),
-            Some(svg),
-            None,
-        )
-        .unwrap();
-        let logo = bimi_logo_for_domain(&conn, "BRAND.EXAMPLE")
-            .unwrap()
-            .unwrap();
-        assert_eq!(logo.domain, "brand.example");
-        assert_eq!(logo.svg.as_deref(), Some(svg));
-        assert_eq!(logo.location, None);
-
-        // A later verified Brand message with only BIMI-Location keeps the SVG.
-        store_bimi_logo(
-            &conn,
-            SenderVerification::Brand,
-            Some("news@brand.example"),
-            None,
-            Some(loc),
-        )
-        .unwrap();
-        let merged = bimi_logo_for_domain(&conn, "brand.example")
-            .unwrap()
-            .unwrap();
-        assert_eq!(merged.svg.as_deref(), Some(svg));
-        assert_eq!(merged.location.as_deref(), Some(loc));
-        assert!(has_bimi_logo_for_email(&conn, Some("x@brand.example")).unwrap());
     }
 
     #[test]
@@ -4174,6 +4017,7 @@ mod tests {
             list_id: None,
             list_post: None,
             sender_addr: None,
+            one_sender: Some(true),
             sender_verification: SenderVerification::Domain,
             receipt_to: Vec::new(),
             receipt_confirm: false,

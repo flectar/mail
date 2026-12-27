@@ -57,7 +57,10 @@ pub(super) fn records(name: &str, kind: u16) -> Option<Vec<super::Record>> {
             capacity,
         )
     };
+    // An answer without records counts as an error, but is there to read.
+    let Ok(length) = usize::try_from(length) else {
+        return super::says_none(&answer).then(Vec::new);
+    };
     // A longer answer than the buffer comes back cut off.
-    let length = usize::try_from(length).ok()?;
     super::records_in_message(answer.get(..length)?, kind)
 }

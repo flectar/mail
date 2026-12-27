@@ -588,6 +588,151 @@ fn settings_saves_google_when_it_is_picked() {
     }
 }
 
+/// A picture that arrives, or runs out, changes in the conversation windows
+/// too.
+#[test]
+fn a_conversation_window_shows_its_senders_logo() {
+    let inbox = inbox();
+    let row = inbox.state.borrow().messages[0].clone();
+    let windows = inbox.app.global::<ReaderWindows>();
+    windows.invoke_open(row.id);
+    let window = window(1);
+    let shows = || window.global::<ReaderUi>().get_selected_has_favicon();
+    assert!(!shows());
+    let set = |icon: Option<FaviconImages>| {
+        let mut state = inbox.state.borrow_mut();
+        state.favicon_icons.clear();
+        state
+            .favicon_icons
+            .extend(icon.map(|icon| (row.domain.clone(), icon)));
+        drop(state);
+        reader_window::icons_changed();
+    };
+    let image = favicon::FaviconImage {
+        width: 1,
+        height: 1,
+        pixels: vec![255; 4].into(),
+    };
+    set(Some(FaviconImages {
+        small: image.clone(),
+        regular: image,
+        valid_until: None,
+    }));
+    assert!(shows());
+    set(None);
+    assert!(!shows());
+}
+
+/// Which companies' mail was opened must not stay behind.
+#[test]
+fn turning_sender_logos_off_deletes_what_was_kept_of_them() {
+    let inbox = inbox();
+    let kept = flectar_mail_core::config::Paths::for_tests(inbox._dir.path())
+        .cache_dir
+        .join("sender-logos");
+    let apply = |enabled, refresh| {
+        let runtime = inbox.runtime.handle();
+        sender_logos::settings_applied(&inbox.app, &inbox.state, runtime, enabled, refresh);
+    };
+    let keep = || {
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("0.none"), []).unwrap();
+    };
+    let wait_until_gone = || {
+        for _ in 0..400 {
+            if !kept.exists() {
+                return;
+            }
+            let wait = async { tokio::time::sleep(Duration::from_millis(5)).await };
+            inbox.runtime.block_on(wait);
+        }
+        panic!("the files are still there");
+    };
+    if cfg!(feature = "remote-content") {
+        keep();
+        apply(true, true);
+        apply(false, true);
+        wait_until_gone();
+    }
+    // The app closed before that was done, and starts with logos off.
+    keep();
+    apply(false, false);
+    wait_until_gone();
+}
+
+/// Mail stored before logos may have opened while they were off. Its row and
+/// the open message get the logo as soon as logos are on.
+#[test]
+fn turning_sender_logos_on_reads_the_shown_mail_again() {
+    use flectar_mail_core::events::CoreEvent;
+
+    if !cfg!(feature = "remote-content") {
+        return;
+    }
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    let path = inbox._dir.path().join("stored.eml");
+    let raw = "Authentication-Results: mx.google.com; dkim=pass header.d=example.test; \
+               dmarc=pass header.from=example.test\r\nFrom: Sender <sender@example.test>\r\n\
+               Subject: Quarterly plan\r\n\r\nHi";
+    std::fs::write(&path, raw).unwrap();
+    let path = path.to_str().unwrap().to_owned();
+    runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE accounts SET incoming_host='imap.gmail.com'", [])?;
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=1", [path])?;
+            let people = r#"[{"name":"Sender","email":"sender@example.test"}]"#;
+            conn.execute("UPDATE threads SET participants_json=?1", [people])?;
+            Ok(())
+        }))
+        .unwrap();
+    let row = || {
+        let state = inbox.state.borrow();
+        let row = state.messages.iter().find(|row| row.thread_id == Some(1));
+        row.unwrap().clone()
+    };
+    let read_list = || {
+        mail_work::refresh(&inbox.app, &inbox.state, runtime.handle(), false, &[]).unwrap();
+        settle(&inbox.app, runtime, &inbox.state);
+    };
+    read_list();
+    let mut events = core.subscribe_events();
+    let mut read_again = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| {
+                matches!(event, CoreEvent::MailUpdated { thread_ids } if thread_ids.is_empty())
+            })
+            .count()
+    };
+    let apply = |enabled, refresh| {
+        runtime.block_on(core.set_sender_logos(enabled)).unwrap();
+        let handle = runtime.handle();
+        sender_logos::settings_applied(&inbox.app, &inbox.state, handle, enabled, refresh);
+    };
+
+    let opened = runtime
+        .block_on(core.load_conversation(&row(), Some(1)))
+        .unwrap();
+    let logo = Some("example.test");
+    assert_eq!(opened.messages[0].logo_domain.as_deref(), logo);
+    assert_eq!(Some(row().domain.as_str()), logo);
+    assert_eq!(row().logo_domain, None);
+    assert_eq!(read_again(), 0);
+
+    apply(true, true);
+    assert_eq!(read_again(), 1);
+    // What the window does then.
+    read_list();
+    assert_eq!(row().logo_domain.as_deref(), logo);
+
+    // Other settings that apply, logos turned off and the app's start leave
+    // the mail as it is.
+    apply(true, true);
+    apply(false, true);
+    apply(true, false);
+    assert_eq!(read_again(), 0);
+}
+
 #[test]
 fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     let inbox = inbox();

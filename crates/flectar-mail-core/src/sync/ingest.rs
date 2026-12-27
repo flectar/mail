@@ -126,13 +126,6 @@ impl Importer {
             headers.authentication_stamp.as_ref(),
             headers.sender_verification,
         )?;
-        repo::messages::store_bimi_logo(
-            conn,
-            sender_verification,
-            headers.from.as_ref().map(|addr| addr.email.as_str()),
-            headers.bimi_indicator.as_deref(),
-            headers.bimi_location.as_deref(),
-        )?;
         let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
@@ -163,6 +156,7 @@ impl Importer {
             list_id: headers.list_id.clone(),
             list_post: headers.list_post.clone(),
             sender_addr: headers.via.clone(),
+            one_sender: Some(headers.one_sender),
             sender_verification,
             receipt_to: headers.receipt_to.clone(),
             receipt_confirm: headers.receipt_confirm,
@@ -380,15 +374,7 @@ pub(crate) fn store_body(
         },
     )?;
     // First, as a code in the body is offered only from a confirmed sender.
-    let verification = repo::messages::vouched_for_message(conn, message_id, &parsed.headers)?;
-    repo::messages::set_sender_verification(conn, message_id, verification)?;
-    repo::messages::store_bimi_logo(
-        conn,
-        verification,
-        parsed.headers.from.as_ref().map(|addr| addr.email.as_str()),
-        parsed.headers.bimi_indicator.as_deref(),
-        parsed.headers.bimi_location.as_deref(),
-    )?;
+    repo::messages::set_sender(conn, message_id, &parsed.headers)?;
     repo::messages::store_body(
         conn,
         message_id,

@@ -2129,6 +2129,40 @@ choose **Open image**. An image from the web opens in your browser, and only
 if images may load in that message. One that came with the message opens like
 any other attachment, and **Save image** keeps a copy.
 
+**Sender logos** in the same settings shows a company's own logo beside its
+mail, through [BIMI](https://bimigroup.org). It is off until you turn it on,
+and works without loading other images. A logo shows only when
+
+- the mail is in a [Gmail or Microsoft account](#remote-images), and its
+  server reports that the message passed DMARC with a DKIM signature from the
+  sender's own domain, for received mail outside Spam
+- the company's domain has forged mail rejected or sent to spam
+- a certificate from an authority that checks logos names that domain, is
+  still valid, is in a public log and hasn't been revoked
+- the authority compared the logo with a trademark register, or it is a
+  government's.
+
+Mail that only claims to come from the company shows no logo, even in the
+same conversation. While this device knows a company's logo, mail from any of
+the company's domains doesn't show the icon of its website either, which may
+look the same. Mail from shared domains such as `gmail.com` shows no logo, since
+the sender isn't the company behind the address, and neither does mail from
+several addresses.
+
+Flectar Mail looks for a logo only for a message you have open. It then asks for
+the records of the domain in the sender's address and of the registered domain
+it belongs to, and downloads the certificate from the address the company
+gives there. That download names Flectar Mail as the app. The company's
+servers can learn from this that someone at your connection reads its mail,
+and a sender can use an address of its own for each reader to learn who. The
+message list shows the logos this device already has and never asks for one.
+
+A company's records and certificate, or that it has no logo, count for 7 days.
+Each day you open its mail, the authority's lists of revoked certificates are
+downloaded again. A server that fails is left alone for a day. Turning the
+setting off deletes all of this from the device. Sync carries the setting to
+your other devices, while restoring a backup can only turn it off.
+
 ## Links
 
 Links in mail open and copy without the codes senders add to track your
@@ -2601,7 +2635,8 @@ mailbox you add starts with the choice of the Outlook account it opens with.
 With a proxy in use, every connection goes through it, from mail, calendars,
 contacts, files and signing in to pictures in messages, sender icons,
 translation and the update check. When the proxy can't be reached, or turns a
-connection down, Flectar Mail says so and doesn't connect without it. Proxy
+connection down, Flectar Mail says so and doesn't connect without it. No new
+sender logos are looked up then, because that takes DNS questions. Proxy
 settings belong to the network a device is on, so backups leave them out.
 
 ## Importing accounts and mail

@@ -74,11 +74,9 @@ const MAX_BODY_VALUE_BYTES: usize = 1024 * 1024;
 /// The header fields a body downloaded ahead of time reads, as the whole
 /// message would give them: whether its sender is verified, how to
 /// unsubscribe, and where the list takes mail.
-const BODY_HEADERS: [&str; 8] = [
+const BODY_HEADERS: [&str; 6] = [
     "From",
     "Authentication-Results",
-    "BIMI-Indicator",
-    "BIMI-Location",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "List-Id",
@@ -2658,6 +2656,7 @@ async fn persist_emails(
                         list_id: header_text(&email, "List-Id").and_then(crate::mime::list_id),
                         list_post: None,
                         sender_addr: None,
+                        one_sender: None,
                         sender_verification: crate::models::SenderVerification::None,
                         receipt_to,
                         receipt_confirm,
@@ -3708,16 +3707,7 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    let verification =
-                        repo::messages::vouched_for_message(&tx, message_id, headers)?;
-                    repo::messages::set_sender_verification(&tx, message_id, verification)?;
-                    repo::messages::store_bimi_logo(
-                        &tx,
-                        verification,
-                        headers.from.as_ref().map(|addr| addr.email.as_str()),
-                        headers.bimi_indicator.as_deref(),
-                        headers.bimi_location.as_deref(),
-                    )?;
+                    repo::messages::set_sender(&tx, message_id, headers)?;
                 }
                 let own_header = repo::text_readings::has_own_header(&tx, message_id)?;
                 repo::text_readings::note(

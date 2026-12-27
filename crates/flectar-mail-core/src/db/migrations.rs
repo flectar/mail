@@ -156,7 +156,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/125_read_only_here.sql")),
     Migration::Plain(include_str!("migrations/126_role_since.sql")),
     Migration::Plain(include_str!("migrations/127_list_columns.sql")),
-    Migration::Plain(include_str!("migrations/128_bimi_logos.sql")),
+    Migration::Plain(include_str!("migrations/128_one_sender.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -760,7 +760,6 @@ mod tests {
             "attachment_messages",
             "attachment_text_fts",
             "attachments",
-            "bimi_logos",
             "blocked_senders",
             "bodies_to_read_again",
             "contact_accounts",

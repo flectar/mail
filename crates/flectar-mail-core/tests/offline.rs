@@ -110,6 +110,7 @@ async fn seed(db: &Db, port: u16) -> (i64, i64) {
             list_id: None,
             list_post: None,
             sender_addr: None,
+            one_sender: None,
             sender_verification: Default::default(),
             receipt_to: Vec::new(),
             receipt_confirm: false,

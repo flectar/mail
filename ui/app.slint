@@ -992,6 +992,7 @@ export global I18n {
         if (key == "Mail history requires local mail data.") { return @tr("Mail history requires local mail data."); }
         if (key == "Updating mail history…") { return @tr("Updating mail history…"); }
         if (key == "Remote images are unavailable in this minimal build.") { return @tr("Remote images are unavailable in this minimal build."); }
+        if (key == "Could not save the sender logo setting: {}") { return @tr("Could not save the sender logo setting: {}", argument); }
         if (key == "Could not save remote-image setting: {}") { return @tr("Could not save remote-image setting: {}", argument); }
         if (key == "Remote sender icons unavailable: {}") { return @tr("Remote sender icons unavailable: {}", argument); }
         if (key == "Remote images unavailable: {}") { return @tr("Remote images unavailable: {}", argument); }
@@ -1986,6 +1987,13 @@ export component AppWindow inherits Window {
     }
     callback product-changed(string);
     out property <string> mail-compact-page: "list";
+    // The reader shows a message. In a single pane the first of a list is
+    // selected while the list still covers it.
+    out property <bool> message-on-screen: root.startup_ready && root.active_view == "mail" && root.has_selected
+        && (!(root.compact-layout || root.workspace_layout == "minimal") || root.mail-compact-page == "message");
+    changed message-on-screen => {
+        if root.message-on-screen { RemoteImages.message-shown(); }
+    }
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }

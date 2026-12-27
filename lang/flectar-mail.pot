@@ -3143,6 +3143,10 @@ msgid "Remote images are unavailable in this minimal build."
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save the sender logo setting: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save remote-image setting: {}"
 msgstr ""
 
@@ -13024,6 +13028,10 @@ msgid "allowed senders domains exceptions tracking pixels"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Sender logos"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Links"
 msgstr ""
 
@@ -13540,6 +13548,13 @@ msgstr ""
 msgid ""
 "Includes sender icons and tracking pixels. When off, images load "
 "automatically only in mail from your allowed senders."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"In Gmail and Microsoft accounts, shows a company's logo on its verified mail "
+"if a certificate authority has checked it. When you open a message, the "
+"sender's servers can learn that someone at this connection reads their mail."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.

@@ -8,6 +8,7 @@ pub mod ai;
 pub mod archive_by_date;
 mod auto_replies;
 pub mod autolabel;
+pub mod bimi;
 mod body_requests;
 pub mod caldav;
 pub mod calendar;
@@ -125,15 +126,23 @@ const MAX_INLINE_CID_BYTES_PER_THREAD: usize = 32 * 1024 * 1024;
 const MAX_INLINE_CID_IMAGES_PER_MESSAGE: usize = 32;
 
 /// Where a message's raw headers are stored, while its sender isn't shown
-/// verified, so the check can be read from them.
+/// verified or it isn't known to be the only one, to read that from them.
 fn unverified_raw_path(
     conn: &rusqlite::Connection,
     detail: &MessageDetail,
 ) -> Result<Option<String>> {
-    if detail.sender_verification.is_verified() {
+    if detail.sender_verification.is_verified() && detail.one_sender.is_some() {
         return Ok(None);
     }
     Ok(repo::messages::get_row(conn, detail.id)?.and_then(|row| row.raw_path))
+}
+
+/// Whether the logo of a message's sender could show if only it was known that
+/// it has no other sender.
+fn lacks_only_one_sender(detail: &MessageDetail) -> bool {
+    detail.one_sender.is_none()
+        && !(detail.is_draft || detail.is_outgoing || detail.in_spam)
+        && bimi::logo_domain(&detail.from.email, true, detail.sender_verification).is_some()
 }
 
 /// How much of a message's inline images go into its HTML at most, and
@@ -1754,6 +1763,9 @@ pub struct Core {
     /// it with its own matches. Only the last few searches are kept, and none
     /// past a restart.
     server_found: Arc<std::sync::Mutex<ServerFound>>,
+    /// The messages Gmail is being asked who sent them
+    /// ([`Core::ask_gmail_who_sent`]).
+    senders_asked: Arc<std::sync::Mutex<HashSet<i64>>>,
     /// Set while the calendar store may name messages of a mail store that
     /// started over ([`Core::mail_links_are_stale`]).
     stale_mail_links: Arc<std::sync::atomic::AtomicBool>,
@@ -2056,6 +2068,7 @@ impl Core {
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
             sync_baseline,
             server_found: Arc::default(),
+            senders_asked: Arc::default(),
             stale_mail_links: Arc::default(),
             open_drafts: Arc::default(),
             open_messages: Arc::default(),
@@ -7434,24 +7447,68 @@ impl Core {
             && let Ok(headers) = crate::mime::parse_header_block(&raw)
             && headers.sender_verification.is_verified()
         {
-            let verification = self
+            let one_sender = headers.one_sender;
+            let (verification, logos) = self
                 .db
                 .write(move |conn| {
-                    let verification =
-                        repo::messages::vouched_for_message(conn, message_id, &headers)?;
-                    repo::messages::set_sender_verification(conn, message_id, verification)?;
-                    repo::messages::store_bimi_logo(
-                        conn,
-                        verification,
-                        headers.from.as_ref().map(|addr| addr.email.as_str()),
-                        headers.bimi_indicator.as_deref(),
-                        headers.bimi_location.as_deref(),
-                    )?;
-                    Ok(verification)
+                    let verification = repo::messages::set_sender(conn, message_id, &headers)?;
+                    Ok((verification, repo::settings::get(conn)?.sender_logos))
                 })
                 .await?;
             detail.sender_verification = verification;
+            detail.one_sender = Some(one_sender);
+            // Its row in a list was read before, when no logo could show.
+            // Turning logos on reads all rows again.
+            if logos && bimi::logo_domain(&detail.from.email, one_sender, verification).is_some() {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: vec![detail.thread_id],
+                });
+            }
         }
+        Ok(())
+    }
+
+    /// Ask Gmail, whose API is at `base`, who sent a message stored before it
+    /// was known whether its sender is the only one, so its logo can show.
+    /// The question goes to the user's own mail server alone. One that fails
+    /// is asked again the next time the message opens.
+    async fn ask_gmail_who_sent(&self, base: &str, message_id: i64, thread_id: i64) -> Result<()> {
+        let known = self.db.read(move |conn| {
+            if !repo::settings::get(conn)?.sender_logos {
+                return Ok(None);
+            }
+            let row: Option<(i64, Option<String>)> = conn
+                .query_row(
+                    "SELECT account_id, gm_msgid FROM messages
+                     WHERE id = ?1 AND one_sender IS NULL",
+                    [message_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((account_id, Some(provider_id))) = row else {
+                return Ok(None);
+            };
+            Ok(repo::accounts::get_config(conn, account_id)?
+                .filter(|config| config.mail_protocol == MailProtocol::Gmail)
+                .map(|config| (config, provider_id)))
+        });
+        let Some((config, provider_id)) = known.await? else {
+            return Ok(());
+        };
+        let underway = || {
+            let asked = self.senders_asked.lock();
+            asked.unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if !underway().insert(message_id) {
+            return Ok(());
+        }
+        let asked =
+            sync::gmail::read_sender(self.sync_ctx(), config, base, message_id, &provider_id).await;
+        underway().remove(&message_id);
+        asked?;
+        self.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
         Ok(())
     }
 
@@ -7480,6 +7537,15 @@ impl Core {
             .await?;
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
+        if as_shown && lacks_only_one_sender(&detail) {
+            let (core, thread_id) = (self.clone(), detail.thread_id);
+            tokio::spawn(async move {
+                let asked = core.ask_gmail_who_sent(sync::gmail::GMAIL_API, message_id, thread_id);
+                if let Err(error) = asked.await {
+                    tracing::debug!(message_id, %error, "could not ask Gmail who sent a message");
+                }
+            });
+        }
         // As in `get_thread`, a download underway is waited for as asked.
         if detail.body_state == "cached" {
             self.body_failures.forget(message_id);
@@ -7551,77 +7617,38 @@ impl Core {
             .await
     }
 
-    /// Look up a verified BIMI brand logo (`BIMI-Indicator` SVG and/or
-    /// `BIMI-Location` HTTPS URL) for `domain`.
-    ///
-    /// Checks receiver-stamped records stored in SQLite first (for `domain`
-    /// and its organizational domain). When none is stored yet and
-    /// `allow_dns_discovery` is true, queries DNS `default._bimi.<domain>`
-    /// (falling back to the organizational domain) only if the mailbox holds
-    /// at least one authenticated message from `domain`.
-    pub async fn bimi_logo_for_domain(
-        &self,
-        domain: &str,
-        allow_dns_discovery: bool,
-    ) -> Result<Option<BimiLogo>> {
-        let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        if domain.is_empty() {
+    /// The certified logo of `domain` (see [`bimi::logo_domain`]), to draw
+    /// beside its mail. It may ask the network, so only when the user turned
+    /// logos on and opened a message from there.
+    pub async fn sender_logo(&self, domain: &str) -> Result<Option<bimi::SenderLogo>> {
+        // Turned off meanwhile, nothing is asked for or written any more.
+        let _writing = bimi::writing().await;
+        if !self.get_settings().await?.sender_logos {
             return Ok(None);
         }
-        let org_domain = psl::domain_str(&domain)
-            .filter(|org| *org != domain)
-            .map(str::to_owned);
+        bimi::logo(&self.sender_logos_dir(), domain).await
+    }
 
-        let domain_for_db = domain.clone();
-        let org_for_db = org_domain.clone();
-        let (stored, verified) = self
-            .db
-            .read(move |conn| {
-                if let Some(logo) = repo::messages::bimi_logo_for_domain(conn, &domain_for_db)? {
-                    return Ok((Some(logo), true));
-                }
-                if let Some(org) = &org_for_db
-                    && let Some(logo) = repo::messages::bimi_logo_for_domain(conn, org)?
-                {
-                    return Ok((Some(logo), true));
-                }
-                let verified = allow_dns_discovery
-                    && repo::messages::domain_has_verified_mail(conn, &domain_for_db)?;
-                Ok((None, verified))
-            })
-            .await?;
+    /// As [`Self::sender_logo`], if this device has it already. Nothing is
+    /// asked for.
+    pub async fn known_sender_logo(&self, domain: &str) -> Option<bimi::SenderLogo> {
+        bimi::known_logo(&self.sender_logos_dir(), domain).await
+    }
 
-        if stored.is_some() || !allow_dns_discovery || !verified {
-            return Ok(stored);
-        }
+    /// Whether a logo is known for the company `host` belongs to, so that mail
+    /// from there without one isn't taken for the company's.
+    pub async fn is_company_with_logo(&self, host: &str) -> bool {
+        bimi::is_known_company(&self.sender_logos_dir(), host).await
+    }
 
-        let discovered = if let Some(location) = crate::net::dns::bimi_location(&domain).await {
-            Some((domain.clone(), location))
-        } else if let Some(org) = &org_domain {
-            crate::net::dns::bimi_location(org)
-                .await
-                .map(|location| (org.clone(), location))
-        } else {
-            None
-        };
+    /// Deletes what is kept about senders' logos, once the user turned them
+    /// off.
+    pub async fn forget_sender_logos(&self) -> Result<()> {
+        bimi::forget(&self.sender_logos_dir()).await
+    }
 
-        let Some((answering_domain, location)) = discovered else {
-            return Ok(None);
-        };
-        let cache_domain = answering_domain.clone();
-        let cache_location = location.clone();
-        let _ = self
-            .db
-            .write(move |conn| {
-                repo::messages::cache_bimi_location_for_domain(conn, &cache_domain, &cache_location)
-            })
-            .await;
-
-        Ok(Some(BimiLogo {
-            domain: answering_domain,
-            svg: None,
-            location: Some(location),
-        }))
+    fn sender_logos_dir(&self) -> std::path::PathBuf {
+        self.paths.cache_dir.join("sender-logos")
     }
 
     /// The stored message a `mid:` link names: in `account_id`, the event's
@@ -11055,6 +11082,7 @@ impl Core {
                             list_id: None,
                             list_post: None,
                             sender_addr: None,
+                            one_sender: None,
                             sender_verification: Default::default(),
                             receipt_to,
                             receipt_confirm: false,
@@ -33228,6 +33256,61 @@ mod body_read_again_tests {
             core.get_body(signed).await.unwrap().sender_verification,
             SenderVerification::Brand
         );
+    }
+
+    /// Mail stored before it was known whether its sender is the only one
+    /// gets a logo once it is opened, unless it has several.
+    #[tokio::test]
+    async fn mail_from_before_logos_gets_one_when_it_reopens() {
+        // From the schema of 0.1.0-beta.1 and of 0.1.0-beta.2.
+        for from in [80, 115] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths::for_tests(temp.path());
+            let mut conn = rusqlite::Connection::open(paths.db_file()).unwrap();
+            db::migrations::run_to(&mut conn, from).unwrap();
+            db::testutil::seed_account(&conn);
+            conn.execute(
+                "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+            let keep = |name: &str, senders: &str| {
+                let path = temp.path().join(format!("{name}.eml"));
+                let raw = format!(
+                    "Authentication-Results: mx.google.com; dkim=pass header.i=@brand.example; \
+                     dmarc=pass header.from=brand.example\r\n{senders}\r\nSubject: {name}\r\n\r\nNews"
+                );
+                std::fs::write(&path, raw).unwrap();
+                let (thread, id) =
+                    db::testutil::seed_message(&conn, "hello@brand.example", name, false);
+                conn.execute(
+                    "UPDATE messages SET sender_verification = 'domain', body_state = 'cached',
+                         raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, path.to_string_lossy()],
+                )
+                .unwrap();
+                (thread, id)
+            };
+            let one = keep("one", "From: hello@brand.example");
+            let several = keep("several", "From: hello@brand.example, maya@example.net");
+            drop(conn);
+
+            let core = Core::start_mail_ui(paths).await.unwrap();
+            for ((thread, id), logo) in [(one, Some("brand.example")), (several, None)] {
+                let row = async || {
+                    core.db
+                        .read(move |conn| repo::threads::get_summary(conn, thread))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                };
+                assert_eq!(row().await.logo_domain, None);
+                let opened = core.get_body(id).await.unwrap();
+                assert_eq!(opened.sender_verification, SenderVerification::Domain);
+                assert_eq!(opened.one_sender, Some(logo.is_some()));
+                assert_eq!(row().await.logo_domain.as_deref(), logo, "from {from}");
+            }
+        }
     }
 
     const FORWARD: &str = "From: sender@example.com\r\n\

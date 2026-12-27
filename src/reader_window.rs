@@ -661,20 +661,8 @@ fn render(windows: &Windows, reader: &WindowReader) {
         if loaded {
             // A conversation goes by its own subject, as the list shows it.
             shown.subject = row.subject.clone();
-            reconcile_model_rows_by(
-                &reader.thread_rows,
-                crate::mail_view_model::make_thread_rows(
-                    &messages,
-                    index,
-                    &state.favicon_icons,
-                    &[],
-                ),
-                |row| row.index,
-                PartialEq::eq,
-            );
-        } else {
-            reader.thread_rows.set_vec(Vec::new());
         }
+        show_senders(&host, reader, &state, &shown);
         // A reply reminder waits on mail the user sent in the conversation.
         let sent_here = if loaded {
             messages.iter().any(|message| message.is_outgoing)
@@ -697,10 +685,6 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &reader.label_search.borrow(),
         );
         crate::mail_limits::show_selected(&host, Some(&row));
-        crate::mail_view_model::apply_selected_favicon(
-            &host,
-            state.favicon_icons.get(&shown.domain),
-        );
         if reader.images_for.get() != Some(shown.id) {
             reader.images_for.set(None);
         }
@@ -726,6 +710,31 @@ fn render(windows: &Windows, reader: &WindowReader) {
         core.repeated_ends.shown(id, end.as_ref());
     }
     crate::reader_host::shown_again(&windows.state, &host);
+    crate::sender_logos::look_up_opened(&app, &windows.state, &windows.runtime);
+}
+
+/// The window's messages by their senders, with the pictures there are now.
+fn show_senders(host: &ReaderRef, reader: &WindowReader, state: &InboxState, shown: &MailMessage) {
+    let messages = reader.messages.borrow();
+    if messages.is_empty() {
+        reader.thread_rows.set_vec(Vec::new());
+    } else {
+        reconcile_model_rows_by(
+            &reader.thread_rows,
+            crate::mail_view_model::make_thread_rows(
+                &messages,
+                reader.selected.get(),
+                &state.favicon_icons,
+                &[],
+            ),
+            |row| row.index,
+            PartialEq::eq,
+        );
+    }
+    crate::mail_view_model::apply_selected_favicon(
+        host,
+        crate::sender_logos::sender_icon(&state.favicon_icons, shown),
+    );
 }
 
 /// The window's row as the list has it now: labels and flags change there.
@@ -921,6 +930,31 @@ pub(super) fn remote_image_senders_changed() {
     for reader in all() {
         render(&windows, &reader);
     }
+}
+
+/// Senders' pictures came, went or ran out.
+pub(super) fn icons_changed() {
+    let Some(windows) = registry() else {
+        return;
+    };
+    let Some(app) = windows.app.upgrade() else {
+        return;
+    };
+    for reader in all() {
+        let state = windows.state.borrow();
+        show_senders(&reader.reader(&app), &reader, &state, &reader.shown());
+    }
+}
+
+/// The senders of the messages the conversation windows show.
+pub(super) fn shown_senders() -> Vec<crate::sender_logos::IconSender> {
+    all()
+        .iter()
+        .filter_map(|reader| {
+            let messages = reader.messages.borrow();
+            messages.get(reader.selected.get()).map(Into::into)
+        })
+        .collect()
 }
 
 /// Remote images were allowed or blocked in Settings.
