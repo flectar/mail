@@ -376,6 +376,8 @@ export struct ThreadMessageRow {
     to: string,
     unread: bool,
     outgoing: bool,
+    // Written, and not sent or about to be.
+    draft: bool,
     body_pending: bool,
     selected: bool,
     // Shown open while another message is the one the reader acts on (#435),
