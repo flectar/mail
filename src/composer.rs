@@ -1040,11 +1040,14 @@ fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
 fn template_text(document: &RichComposeDocument, signature: Option<&str>) -> String {
     let text = document.text();
     match find::signature_in(text, signature) {
-        Some(range) => [
-            document.plain_text_in(0..range.start).trim_end(),
-            &document.plain_text_in(range.end..text.len()),
-        ]
-        .concat(),
+        Some(range) => {
+            let above = document.plain_text_in(0..range.start);
+            let below = document.plain_text_in(range.end..text.len());
+            match above.trim_end() {
+                "" => below.trim_start_matches('\n').to_owned(),
+                above => [above, &below].concat(),
+            }
+        }
         None => document.plain_text_in(0..text.len()),
     }
 }
@@ -9317,6 +9320,22 @@ mod tests {
                 format!("Hi Pat{original}\n\nYes{block} R.{original}"),
                 None,
                 format!("Hi Pat{original}\n\nYes{original}"),
+            ),
+            (
+                format!("Hi Pat{block} R.\n│ One\n│ Two\nYes"),
+                None,
+                "Hi Pat\n│ One\n│ Two\nYes".into(),
+            ),
+            (
+                format!("Hi Pat{block} R.\n\n> One\n\nYes"),
+                None,
+                "Hi Pat\n\n> One\n\nYes".into(),
+            ),
+            // Nothing is above the original.
+            (
+                format!("{block}{original}"),
+                Some(block),
+                original.trim_start().into(),
             ),
             ("Hi Pat\n\nAlex".into(), None, "Hi Pat\n\nAlex".into()),
         ] {

@@ -151,7 +151,16 @@ pub(super) fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops
         return Some(start..start + block.len());
     }
     let start = own.rfind("\n-- \n")? + 1;
-    Some(start..start + insertion_point(&own[start..]))
+    let signature = &own[start..start + insertion_point(&own[start..])];
+    // Quoted lines end it too where no empty line or no name is left above them.
+    let quoted = signature
+        .match_indices('\n')
+        .map(|(at, _)| at)
+        .find(|at| signature[at + 1..].starts_with(['>', '│']));
+    let end = quoted.map_or(signature.len(), |at| {
+        signature[..at].trim_end_matches('\n').len()
+    });
+    Some(start..start + end)
 }
 
 #[cfg(all(test, desktop))]
@@ -378,21 +387,25 @@ mod tests {
         assert_replaces_above_the_signature(None);
     }
 
-    /// A forwarded message can end with a signature too, even with the same one.
     #[test]
     fn replace_all_leaves_the_signature_above_a_forwarded_message() {
-        let forwarded = "\n\n---------- Forwarded message ----------\nFrom: Pat\n\nHi";
-        for (own, managed) in [("\n\n-- \nAna A.", None), ("", Some("\n\n-- \nAna"))] {
-            let writing = Writing::new(&format!("Ana writes{own}{forwarded}\n\n-- \nAna"));
-            *writing.session.signature.borrow_mut() = managed.map(Into::into);
-            writing
-                .find()
-                .invoke_replace_all("ana".into(), "Eve".into());
-            assert_eq!(
-                writing.body(),
-                format!("Eve writes{own}{forwarded}\n\n-- \nEve")
-            );
-        }
+        assert_replaces_above_a_forward("\n\n-- \nAna A.", None);
+    }
+
+    /// A forwarded message can end with a signature too, even with the same one.
+    #[test]
+    fn replace_all_leaves_the_same_signature_in_a_forwarded_message() {
+        assert_replaces_above_a_forward("", Some("\n\n-- \nAna"));
+    }
+
+    fn assert_replaces_above_a_forward(own: &str, managed: Option<&str>) {
+        let forwarded = "---------- Forwarded message ----------\nFrom: Pat\n\nHi\n\n-- \nAna";
+        let writing = Writing::new(&format!("Ana writes{own}\n\n{forwarded}"));
+        *writing.session.signature.borrow_mut() = managed.map(Into::into);
+        writing
+            .find()
+            .invoke_replace_all("ana".into(), "Eve".into());
+        assert_eq!(writing.body(), format!("Eve writes{own}\n\n{forwarded}"));
     }
 
     fn assert_replaces_above_the_signature(managed: Option<&str>) {
