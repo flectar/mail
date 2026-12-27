@@ -15445,6 +15445,10 @@ msgid "Text fields copy, cut, paste and select all with this key."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
+msgid "This key already does something while you write a message."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
 msgid "Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
 msgstr ""
 

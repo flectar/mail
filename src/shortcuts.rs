@@ -150,6 +150,7 @@ const TAB: &str = "\t";
 const RETURN: &str = "\n";
 const ESCAPE: &str = "\u{1b}";
 const BACKTAB: &str = "\u{19}";
+const BACKSPACE: &str = "\u{8}";
 const DELETE: &str = "\u{7f}";
 const SPACE: &str = " ";
 const UP: &str = "\u{F700}";
@@ -358,6 +359,64 @@ fn sends(chord: &Chord) -> bool {
     chord.key == RETURN && (chord.control || chord.meta)
 }
 
+/// Keys the text of a message uses itself, as `key-pressed` in
+/// ui/components/email-composer.slint has them, with those Slint's text input
+/// takes after it. Send and archive looks at a key before the text does.
+fn writing_key(chord: &Chord) -> bool {
+    if !chord.has_command_modifier() {
+        return false;
+    }
+    let command = chord.control || chord.meta;
+    let shift = chord.shift || chord.any_shift;
+    match chord.key.as_str() {
+        // Formats, pasting, undo and redo, and moving a paragraph in and out.
+        "b" | "i" | "u" | "v" | "x" | "z" | "\\" | "[" | "]" => command,
+        "c" => command && !chord.shift,
+        "l" | "e" | "r" => command && shift,
+        "y" => cfg!(windows) && command,
+        // Finding, and a link.
+        "f" | "k" => chord.control && !chord.shift && !chord.alt,
+        // Headings.
+        "0" | "1" | "2" | "3" => command && chord.alt,
+        // Lists and quotes.
+        "7" | "8" | "9" => list_key(chord.control, chord.alt, shift, chord.meta),
+        F10 => shift,
+        UP | DOWN | LEFT | RIGHT | HOME | END | PAGE_UP | PAGE_DOWN | BACKSPACE | DELETE => true,
+        _ => false,
+    }
+}
+
+/// The modifiers that make a list or a quote with the keys 7, 8 and 9.
+fn list_key(control: bool, alt: bool, shift: bool, meta: bool) -> bool {
+    control && shift && !alt && !meta
+}
+
+#[cfg(desktop)]
+thread_local! {
+    /// The digit printed on the key pressed last.
+    static DIGIT: Cell<Option<char>> = const { Cell::new(None) };
+}
+
+/// Takes note of the digit printed on a key before the window hears of the
+/// character it types.
+#[cfg(desktop)]
+pub(crate) fn note_digit(digit: Option<char>) {
+    DIGIT.set(digit);
+}
+
+/// Whether the key pressed last has 7, 8 or 9 printed on it. With Shift most
+/// keyboards type something else on those.
+#[cfg(desktop)]
+fn on_list_digit() -> bool {
+    matches!(DIGIT.get(), Some('7'..='9'))
+}
+
+/// The digit in what it types is all a phone's system tells of a key.
+#[cfg(mobile)]
+fn on_list_digit() -> bool {
+    false
+}
+
 /// Why a key can't be one of an action's keys, as Settings explains it, or
 /// `None` when it can. An action's own defaults are always allowed.
 fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static str> {
@@ -394,6 +453,9 @@ fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static s
     }
     if NAVIGATION.contains(&key) && !chord.has_command_modifier() {
         return Some("navigation");
+    }
+    if action == SEND_AND_ARCHIVE && writing_key(chord) {
+        return Some("writing");
     }
     if (RUST_HANDLED.contains(&action) || action == SEND_AND_ARCHIVE)
         && !chord.has_command_modifier()
@@ -683,6 +745,12 @@ fn check(action: &str, press: &Press) -> Outcome {
         let defaults: Vec<Chord> = state.defaults[index].iter().map(Chord::of).collect();
         if let Some(reason) = refusal(action, &chord, &defaults) {
             return Outcome::Refused(reason);
+        }
+        if action == SEND_AND_ARCHIVE
+            && list_key(press.control, press.alt, press.shift, press.meta)
+            && on_list_digit()
+        {
+            return Outcome::Refused("writing");
         }
         if state.keys[index]
             .iter()
@@ -1419,6 +1487,95 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// What formats, moves or finds in the text of a message goes on doing so.
+    #[test]
+    fn send_and_archive_leaves_the_keys_of_the_text_alone() {
+        let refused = |action: &str, parts: &[&str]| refusal(action, &Chord::of(&keys(parts)), &[]);
+        for parts in [
+            &["Control", "B"][..],
+            &["Control", "I"],
+            &["Control", "U"],
+            &["Control", "Shift", "B"],
+            &["Control", "Shift", "X"],
+            &["Control", "Shift", "L"],
+            &["Control", "Shift", "E"],
+            &["Control", "Shift", "R"],
+            &["Control", "Shift?", "\\"],
+            &["Control", "Shift?", "["],
+            &["Control", "Shift?", "]"],
+            &["Control", "F"],
+            &["Control", "K"],
+            &["Control", "Shift", "V"],
+            &["Control", "Z"],
+            &["Control", "Shift", "Z"],
+            &["Control", "\u{F702}"],
+            &["Alt", "\u{F700}"],
+            &["Control", "\u{F72B}"],
+            &["Control", "\u{8}"],
+            &["Control", "\u{7f}"],
+        ] {
+            assert_eq!(
+                refused(SEND_AND_ARCHIVE, parts),
+                Some("writing"),
+                "{parts:?}"
+            );
+            assert_eq!(refused("archive", parts), None, "{parts:?}");
+        }
+        for parts in [
+            &["Control", "E"][..],
+            &["Control", "R"],
+            &["Control", "Shift", "A"],
+            &["Control", "Shift", "K"],
+            &["Control", "Return"],
+            &["Alt", "S"],
+            &["F2"],
+        ] {
+            assert_eq!(refused(SEND_AND_ARCHIVE, parts), None, "{parts:?}");
+        }
+        assert_eq!(
+            refused(SEND_AND_ARCHIVE, &["Control", "C"]),
+            Some("editing")
+        );
+        if apple() {
+            assert_eq!(
+                refused(SEND_AND_ARCHIVE, &["Control", "Alt", "Shift?", "1"]),
+                Some("writing")
+            );
+        }
+    }
+
+    /// Those for lists and quotes go by the digit printed on the key.
+    #[cfg(desktop)]
+    #[test]
+    fn send_and_archive_leaves_the_keys_of_lists_alone() {
+        STATE.set(Some(state(defaults(&[]), Saved::new())));
+        let press = Press {
+            shift: true,
+            ..control("&")
+        };
+        for (digit, refused) in [
+            (Some('6'), false),
+            (Some('7'), true),
+            (Some('8'), true),
+            (Some('9'), true),
+            (None, false),
+        ] {
+            note_digit(digit);
+            let expected = if refused {
+                Outcome::Refused("writing")
+            } else {
+                Outcome::Add(record(&press).unwrap())
+            };
+            assert_eq!(check(SEND_AND_ARCHIVE, &press), expected, "{digit:?}");
+            assert!(matches!(check("archive", &press), Outcome::Add(_)));
+        }
+        note_digit(Some('7'));
+        assert!(matches!(
+            check(SEND_AND_ARCHIVE, &control("&")),
+            Outcome::Add(_)
+        ));
     }
 
     /// Send's own key can go to Send and archive, and the question names Send.
