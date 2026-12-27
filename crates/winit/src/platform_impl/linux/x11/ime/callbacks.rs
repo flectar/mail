@@ -3,7 +3,7 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
 
-use super::{ffi, XConnection, XError};
+use super::{ffi, ImeEvent, XConnection, XError};
 
 use super::context::{ImeContext, ImeContextCreationError};
 use super::inner::{close_im, ImeInner};
@@ -91,18 +91,11 @@ enum ReplaceImError {
 unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
     let xconn = unsafe { &(*inner).xconn };
 
-    let (new_im, is_fallback) = {
-        let new_im = unsafe { (*inner).potential_input_methods.open_im(xconn, None) };
-        let is_fallback = new_im.is_fallback();
-        (
-            new_im.ok().ok_or_else(|| {
-                ReplaceImError::MethodOpenFailed(Box::new(unsafe {
-                    (*inner).potential_input_methods.clone()
-                }))
-            })?,
-            is_fallback,
-        )
-    };
+    let new_im = unsafe { (*inner).potential_input_methods.open_im(xconn) }.ok_or_else(|| {
+        ReplaceImError::MethodOpenFailed(Box::new(unsafe {
+            (*inner).potential_input_methods.clone()
+        }))
+    })?;
 
     // It's important to always set a destroy callback, since there's otherwise potential for us
     // to try to use or free a resource that's already been destroyed on the server.
@@ -116,12 +109,8 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
     .map_err(ReplaceImError::SetDestroyCallbackFailed)?;
 
     let mut new_contexts = HashMap::new();
-    for (window, old_context) in unsafe { (*inner).contexts.iter() } {
-        let spot = old_context.as_ref().map(|old_context| old_context.ic_spot);
-
-        // Check if the IME was allowed on that context.
-        let is_allowed =
-            old_context.as_ref().map(|old_context| old_context.is_allowed()).unwrap_or_default();
+    for window in unsafe { (*inner).contexts.keys() } {
+        let wish = unsafe { (*inner).wishes.get(window) }.copied().unwrap_or_default();
 
         let new_context = {
             let result = unsafe {
@@ -129,9 +118,9 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
                     xconn,
                     &new_im,
                     *window,
-                    spot,
+                    wish.spot,
                     (*inner).event_sender.clone(),
-                    is_allowed,
+                    wish.allowed,
                 )
             };
             if result.is_err() {
@@ -149,7 +138,6 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
         (*inner).im = Some(new_im);
         (*inner).contexts = new_contexts;
         (*inner).is_destroyed = false;
-        (*inner).is_fallback = is_fallback;
     }
     Ok(())
 }
@@ -166,14 +154,9 @@ pub unsafe extern "C" fn xim_instantiate_callback(
         match unsafe { replace_im(inner) } {
             Ok(()) => unsafe {
                 let _ = unset_instantiate_callback(xconn, client_data);
-                (*inner).is_fallback = false;
             },
-            Err(err) => unsafe {
-                if (*inner).is_destroyed {
-                    // We have no usable input methods!
-                    panic!("Failed to reopen input method: {err:?}");
-                }
-            },
+            // Until it can be opened, xkbcommon composes the keys.
+            Err(err) => tracing::warn!("Failed to open input method: {err:?}"),
         }
     }
 }
@@ -190,17 +173,15 @@ pub unsafe extern "C" fn xim_destroy_callback(
     let inner: *mut ImeInner = client_data as _;
     if !inner.is_null() {
         unsafe { (*inner).is_destroyed = true };
-        let xconn = unsafe { &(*inner).xconn };
-        if unsafe { !(*inner).is_fallback } {
-            let _ = unsafe { set_instantiate_callback(xconn, client_data) };
-            // Attempt to open fallback input method.
-            match unsafe { replace_im(inner) } {
-                Ok(()) => unsafe { (*inner).is_fallback = true },
-                Err(err) => {
-                    // We have no usable input methods!
-                    panic!("Failed to open fallback input method: {err:?}");
-                },
+        // Nobody else ends the word that was being composed, and the keys after it would be
+        // taken for a part of it.
+        for (window, context) in unsafe { (*inner).contexts.iter() } {
+            if context.as_ref().is_some_and(|context| context.is_allowed()) {
+                let _ = unsafe { (*inner).event_sender.send((*window, ImeEvent::End)) };
             }
         }
+        // xkbcommon composes the keys until the server is back.
+        let xconn = unsafe { &(*inner).xconn };
+        let _ = unsafe { set_instantiate_callback(xconn, client_data) };
     }
 }

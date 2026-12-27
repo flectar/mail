@@ -119,30 +119,6 @@ struct XIMStyles {
 
 pub(crate) type XIMStyle = c_ulong;
 
-#[derive(Debug)]
-pub enum InputMethodResult {
-    /// Input method used locale modifier from `XMODIFIERS` environment variable.
-    XModifiers(InputMethod),
-    /// Input method used internal fallback locale modifier.
-    Fallback(InputMethod),
-    /// Input method could not be opened using any locale modifier tried.
-    Failure,
-}
-
-impl InputMethodResult {
-    pub fn is_fallback(&self) -> bool {
-        matches!(self, InputMethodResult::Fallback(_))
-    }
-
-    pub fn ok(self) -> Option<InputMethod> {
-        use self::InputMethodResult::*;
-        match self {
-            XModifiers(im) | Fallback(im) => Some(im),
-            Failure => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 enum GetXimServersError {
     XError(#[allow(dead_code)] XError),
@@ -215,12 +191,6 @@ impl InputMethodName {
             .expect("String used to construct CString contained null byte");
         InputMethodName { c_string, string }
     }
-
-    pub fn from_str(string: &str) -> Self {
-        let c_string =
-            CString::new(string).expect("String used to construct CString contained null byte");
-        InputMethodName { c_string, string: string.to_owned() }
-    }
 }
 
 impl fmt::Debug for InputMethodName {
@@ -240,14 +210,6 @@ impl PotentialInputMethod {
         PotentialInputMethod { name: InputMethodName::from_string(string), successful: None }
     }
 
-    pub fn from_str(string: &str) -> Self {
-        PotentialInputMethod { name: InputMethodName::from_str(string), successful: None }
-    }
-
-    pub fn reset(&mut self) {
-        self.successful = None;
-    }
-
     pub fn open_im(&mut self, xconn: &Arc<XConnection>) -> Option<InputMethod> {
         let im = unsafe { open_im(xconn, &self.name.c_string) };
         self.successful = Some(im.is_some());
@@ -255,91 +217,59 @@ impl PotentialInputMethod {
     }
 }
 
-// By logging this struct, you get a sequential listing of every locale modifier tried, where it
-// came from, and if it succeeded.
+// By logging this struct, you see which input method was tried, and if it succeeded.
 #[derive(Debug, Clone)]
 pub(crate) struct PotentialInputMethods {
-    // On correctly configured systems, the XMODIFIERS environment variable tells us everything we
-    // need to know.
-    xmodifiers: Option<PotentialInputMethod>,
-    // We have some standard options at our disposal that should ostensibly always work. For users
-    // who only need compose sequences, this ensures that the program launches without a hitch
-    // For users who need more sophisticated IME features, this is more or less a silent failure.
-    // Logging features should be added in the future to allow both audiences to be effectively
-    // served.
-    fallbacks: [PotentialInputMethod; 2],
+    // The server that the XMODIFIERS environment variable names. Without one, or while it doesn't
+    // run, nothing else is opened: Xlib's own input method only composes accents, from a table of
+    // its own of the locale's whole Compose file, and xkbcommon does the same with its table.
+    xmodifiers: PotentialInputMethod,
     // For diagnostic purposes, we include the list of XIM servers that the server reports as
     // being available.
+    //
+    // The XIM_SERVERS property can have surprising values. For instance, when I exited
+    // ibus to run fcitx, it retained the value denoting ibus. Even more surprising is
+    // that the fcitx input method could only be successfully opened using "@im=ibus".
+    // Presumably due to this quirk, it's actually possible to alternate between ibus and
+    // fcitx in a running application.
     _xim_servers: Result<Vec<String>, GetXimServersError>,
 }
 
 impl PotentialInputMethods {
-    pub fn new(xconn: &Arc<XConnection>) -> Self {
-        let xmodifiers = env::var("XMODIFIERS").ok().map(PotentialInputMethod::from_string);
-        PotentialInputMethods {
-            // Since passing "" to XSetLocaleModifiers results in it defaulting to the value of
-            // XMODIFIERS, it's worth noting what happens if XMODIFIERS is also "". If simply
-            // running the program with `XMODIFIERS="" cargo run`, then assuming XMODIFIERS is
-            // defined in the profile (or parent environment) then that parent XMODIFIERS is used.
-            // If that XMODIFIERS value is also "" (i.e. if you ran `export XMODIFIERS=""`), then
-            // XSetLocaleModifiers uses the default local input method. Note that defining
-            // XMODIFIERS as "" is different from XMODIFIERS not being defined at all, since in
-            // that case, we get `None` and end up skipping ahead to the next method.
-            xmodifiers,
-            fallbacks: [
-                // This is a standard input method that supports compose sequences, which should
-                // always be available. `@im=none` appears to mean the same thing.
-                PotentialInputMethod::from_str("@im=local"),
-                // This explicitly specifies to use the implementation-dependent default, though
-                // that seems to be equivalent to just using the local input method.
-                PotentialInputMethod::from_str("@im="),
-            ],
-            // The XIM_SERVERS property can have surprising values. For instance, when I exited
-            // ibus to run fcitx, it retained the value denoting ibus. Even more surprising is
-            // that the fcitx input method could only be successfully opened using "@im=ibus".
-            // Presumably due to this quirk, it's actually possible to alternate between ibus and
-            // fcitx in a running application.
+    /// Returns `None` if the user has no input method.
+    pub fn new(xconn: &Arc<XConnection>) -> Option<Self> {
+        let xmodifiers = env::var("XMODIFIERS").ok().filter(|value| names_server(value))?;
+        Some(PotentialInputMethods {
+            xmodifiers: PotentialInputMethod::from_string(xmodifiers),
             _xim_servers: unsafe { get_xim_servers(xconn) },
-        }
+        })
     }
 
-    // This resets the `successful` field of every potential input method, ensuring we have
-    // accurate information when this struct is re-used by the destruction/instantiation callbacks.
-    fn reset(&mut self) {
-        if let Some(ref mut input_method) = self.xmodifiers {
-            input_method.reset();
-        }
-
-        for input_method in &mut self.fallbacks {
-            input_method.reset();
-        }
+    pub fn open_im(&mut self, xconn: &Arc<XConnection>) -> Option<InputMethod> {
+        self.xmodifiers.open_im(xconn)
     }
+}
 
-    pub fn open_im(
-        &mut self,
-        xconn: &Arc<XConnection>,
-        callback: Option<&dyn Fn()>,
-    ) -> InputMethodResult {
-        use self::InputMethodResult::*;
+/// Whether these locale modifiers name an input method's server, and not Xlib's own input method,
+/// which `local`, `none` and an empty name stand for.
+fn names_server(xmodifiers: &str) -> bool {
+    xmodifiers
+        .split('@')
+        .find_map(|modifier| modifier.strip_prefix("im="))
+        .is_some_and(|name| !matches!(name, "" | "local" | "none"))
+}
 
-        self.reset();
+#[cfg(test)]
+mod tests {
+    use super::names_server;
 
-        if let Some(ref mut input_method) = self.xmodifiers {
-            let im = input_method.open_im(xconn);
-            if let Some(im) = im {
-                return XModifiers(im);
-            } else if let Some(ref callback) = callback {
-                callback();
-            }
+    #[test]
+    fn only_a_server_is_opened() {
+        for none in ["", "@im=", "@im=local", "@im=none", "@other=ibus", "@im=@other=ibus"] {
+            assert!(!names_server(none), "{none:?}");
         }
-
-        for input_method in &mut self.fallbacks {
-            let im = input_method.open_im(xconn);
-            if let Some(im) = im {
-                return Fallback(im);
-            }
+        for server in ["@im=fcitx", "@im=ibus", "@other=a@im=SCIM", "@im=localized"] {
+            assert!(names_server(server), "{server:?}");
         }
-
-        Failure
     }
 }

@@ -53,7 +53,7 @@ pub use util::CustomCursor;
 use atoms::*;
 use dnd::{Dnd, DndState};
 use event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
-use ime::{Ime, ImeCreationError, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
+use ime::{Ime, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
 pub(crate) use monitor::{MonitorHandle, VideoModeHandle};
 use window::UnownedWindow;
 pub(crate) use xdisplay::{XConnection, XError, XNotSupported};
@@ -325,6 +325,7 @@ impl<T: 'static> EventLoop<T> {
             modifiers: Default::default(),
             is_composing: false,
             ime_spots: Default::default(),
+            text_windows: Default::default(),
         };
 
         // Register for device hotplug events
@@ -642,20 +643,19 @@ impl ActiveEventLoop {
 
     /// Opens the input method, the first time it is called.
     ///
-    /// That waits for the input method's server, or, without one, for libX11 to parse the
-    /// locale's whole Compose file, and keys only go through it in a window that allows IME. So
-    /// it isn't opened before a window does.
+    /// That waits for the input method's server, and keys only go through it in a window that
+    /// allows IME. So it isn't opened before a window does.
     fn open_ime(&mut self) {
         let Some(event_sender) = self.ime_event_sender.take() else {
             return;
         };
-        let ime = Ime::new(Arc::clone(&self.xconn), event_sender);
-        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
-            warn!("Failed to open input method: {state:#?}");
-        } else if let Err(err) = ime.as_ref() {
-            warn!("Failed to set input method destruction callback: {err:?}");
-        }
-        self.ime = ime.ok().map(RefCell::new);
+        self.ime = match Ime::new(Arc::clone(&self.xconn), event_sender) {
+            Ok(ime) => ime.map(RefCell::new),
+            Err(err) => {
+                warn!("Failed to set input method destruction callback: {err:?}");
+                None
+            },
+        };
     }
 
     pub fn available_monitors(&self) -> impl Iterator<Item = MonitorHandle> {

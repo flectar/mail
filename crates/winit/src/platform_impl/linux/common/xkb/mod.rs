@@ -198,6 +198,23 @@ pub struct KeyContext<'a> {
 }
 
 impl KeyContext<'_> {
+    /// Whether a dead key or the Compose key waits for the rest of its sequence.
+    #[cfg(x11_platform)]
+    pub fn is_composing(&mut self) -> bool {
+        self.compose_status() == Some(xkb_compose_status::XKB_COMPOSE_COMPOSING)
+    }
+
+    /// Whether the last key that isn't a modifier didn't fit into the sequence before it.
+    #[cfg(x11_platform)]
+    pub fn has_cancelled_sequence(&mut self) -> bool {
+        self.compose_status() == Some(xkb_compose_status::XKB_COMPOSE_CANCELLED)
+    }
+
+    #[cfg(x11_platform)]
+    fn compose_status(&mut self) -> Option<xkb_compose_status> {
+        self.compose_state1.as_mut().map(|state| state.status())
+    }
+
     pub fn process_key_event(
         &mut self,
         keycode: u32,
