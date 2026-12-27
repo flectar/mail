@@ -731,17 +731,14 @@ async fn list(
     if capabilities.announced && !capabilities.uidl {
         return Err(no_unique_ids(config));
     }
-    let ids = match session.unique_ids().await {
-        Ok(ids) => ids,
-        Err(pop3::Error::Refused { .. }) => return Err(no_unique_ids(config)),
+    let (ids, sizes) = match session.listing().await {
+        Ok(listing) => listing,
+        Err(pop3::Error::Refused {
+            command: "UIDL", ..
+        }) => return Err(no_unique_ids(config)),
         Err(error) => return Err(failure(config, error)),
     };
-    let sizes: HashMap<u32, u64> = session
-        .sizes()
-        .await
-        .map_err(|error| failure(config, error))?
-        .into_iter()
-        .collect();
+    let sizes: HashMap<u32, u64> = sizes.into_iter().collect();
     Ok(ids
         .into_iter()
         .map(|(number, uidl)| Listed {
