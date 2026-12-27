@@ -3,6 +3,7 @@
 //! translation names Google.
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -231,6 +232,62 @@ fn the_bar_s_button_names_google_wherever_it_translates() {
         bar.set_failure(failure.into());
         harness.settle();
         assert!(harness.find(label).is_some(), "{state}");
+    }
+}
+
+/// "Never translate" is only in the menu, so that stays in reach as well. The larger of the two
+/// text sizes makes the button's label as wide as the longest translation of it.
+#[test]
+fn the_bar_s_buttons_stay_in_it_with_large_text_on_a_phone() {
+    let harness = Harness::new("bar");
+    let bar = harness.ui.global::<Translation>();
+    bar.set_with_google(true);
+    bar.set_language_name("German".into());
+    bar.set_failure("offline".into());
+    for (state, text) in [
+        ("offer", "This message is in German."),
+        ("partial", "Parts of this message weren't translated."),
+        (
+            "failed",
+            "The translation service can't be reached. Check the connection and try again.",
+        ),
+    ] {
+        bar.set_state(state.into());
+        bar.set_partial(state != "offer");
+        bar.set_google_attribution(state != "offer");
+        for (width, size) in [(320, 18.0), (360, 18.0), (320, 23.0), (360, 23.0)] {
+            WindowInner::from_pub(harness.ui.window())
+                .context()
+                .set_platform_default_font_size(Some(LogicalLength::new(size)));
+            harness.resize((width, 700, true));
+            let case = format!("{state} at {width} px with text of {size}");
+            let around = harness.find(text).expect(&case);
+            assert!(
+                around.left >= 0.0 && around.right <= width as f32,
+                "{case}: {around:?}"
+            );
+            let mut parts = vec![harness.find("Translate with Google").expect(&case)];
+            // A translation that failed has no menu.
+            if state != "failed" {
+                parts.push(harness.find("Translation options").expect(&case));
+            }
+            if state != "offer" {
+                parts.push(harness.find("Show original").expect(&case));
+                parts.push(harness.badge());
+            }
+            for (index, part) in parts.iter().enumerate() {
+                assert!(
+                    part.left >= around.left
+                        && part.right <= around.right
+                        && part.top >= around.top
+                        && part.bottom <= around.bottom,
+                    "{case}: {part:?} leaves {around:?}"
+                );
+                for other in &parts[..index] {
+                    assert!(part.apart(*other) >= 7.5, "{case}: {part:?} on {other:?}");
+                }
+            }
+        }
     }
 }
 

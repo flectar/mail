@@ -120,6 +120,19 @@ export component GoogleTranslateBadge inherits Image {
     accessible-label: "Powered by Google Translate";
 }
 
+// A button of the bar, as wide as its label. One too long for the bar, as with
+// large text on a phone, wraps.
+component BarButton inherits Button {
+    // The most it can have, and how tall one line makes it.
+    in property <length> room;
+    in property <length> line-height;
+    out property <length> whole-width: max(96px, self.content-width);
+    width: min(self.whole-width, root.room);
+    height: self.whole-width > root.room ? max(root.line-height, self.label-height + 8px) : root.line-height;
+    wrap-label: true;
+    label-overflow: elide;
+}
+
 // Above the message, beside the mailing list's way out: the message's
 // language and the way to translate it, then what it was translated from
 // and the way back, as Gmail and Outlook put theirs.
@@ -142,22 +155,28 @@ export component TranslationBar {
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown" || Translation.state == "partial";
     // A partial translation has the way back beside the way on.
     private property <bool> has-original: Translation.partial && (Translation.state == "partial" || Translation.state == "failed");
-    private property <length> original-width: root.has-original ? 8px + original.width : 0px;
+    private property <length> original-width: root.has-original ? 8px + original.whole-width : 0px;
     private property <length> menu-width: root.has-menu ? 8px + more-area.width : 0px;
-    private property <length> buttons-width: action.width + root.original-width + root.menu-width;
+    private property <length> buttons-width: action.whole-width + root.original-width + root.menu-width;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
     private property <length> content-width: label-probe.preferred-width + root.badge-beside;
+    // What the buttons under the text have.
+    private property <length> room: root.width - root.text-left;
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
-    private property <bool> inline: root.content-width <= root.width - root.text-left - root.buttons-width - 8px;
+    private property <bool> inline: root.content-width <= root.room - root.buttons-width - 8px;
     // The way back goes under the way on where both don't fit.
-    private property <bool> stacked: !root.inline && root.has-original && root.buttons-width > root.width - root.text-left;
+    private property <bool> stacked: !root.inline && root.has-original && root.buttons-width > root.room;
+    // The menu goes to the end of the text where it doesn't fit beside the last button.
+    private property <bool> menu-up: !root.inline && root.has-menu && root.menu-width > root.room
+        - (root.stacked ? original.whole-width : action.whole-width + root.original-width);
+    private property <length> text-height: max(LayoutMetrics.icon-size, label.preferred-height, root.menu-up ? root.button-height : 0px);
 
     accessible-role: groupbox;
     accessible-label: root.message;
     height: root.inline
         ? (root.compact ? 44px : 32px)
-        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + root.badge-below + 8px + root.button-height + (root.stacked ? 8px + root.button-height : 0px) + 4px;
+        : 4px + root.text-height + root.badge-below + 8px + action.height + (root.stacked ? 8px + original.height : 0px) + 4px;
 
     // At a place of its own, so the bar needn't be as wide as the text.
     label-probe := Text {
@@ -169,7 +188,7 @@ export component TranslationBar {
 
     Image {
         x: 0px;
-        y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
+        y: root.inline ? (parent.height - self.height) / 2 : label.y + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
         source: Translation.state == "failed" || Translation.state == "partial" ? Icons.alert : Icons.languages;
@@ -180,10 +199,10 @@ export component TranslationBar {
 
     label := Text {
         x: root.text-left;
-        y: root.inline ? 0px : 4px;
+        y: root.inline ? 0px : root.menu-up ? 4px + (root.text-height - self.height) / 2 : 4px;
         width: root.inline
             ? parent.width - self.x - root.buttons-width - 8px - root.badge-beside
-            : parent.width - self.x;
+            : parent.width - self.x - (root.menu-up ? root.menu-width : 0px);
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
         color: root.text-color;
@@ -196,16 +215,16 @@ export component TranslationBar {
     badge := GoogleTranslateBadge {
         visible: root.has-badge;
         x: root.inline ? root.text-left + label-probe.preferred-width + self.clear-space : root.text-left;
-        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + self.clear-space;
+        y: root.inline ? (parent.height - self.height) / 2 : 4px + root.text-height + self.clear-space;
     }
 
-    action := Button {
+    action := BarButton {
         x: root.inline ? parent.width - root.buttons-width : root.text-left;
         y: root.inline
             ? (parent.height - self.height) / 2
-            : label.y + max(LayoutMetrics.icon-size, label.height) + root.badge-below + 8px;
-        width: max(96px, self.content-width);
-        height: root.button-height;
+            : 4px + root.text-height + root.badge-below + 8px;
+        room: root.room;
+        line-height: root.button-height;
         text: Translation.state == "shown" ? @tr("Show original")
             : Translation.state == "translating" ? @tr("Cancel")
             : Translation.state == "failed" && (Translation.failure == "not-set-up" || Translation.failure == "key" || Translation.failure == "address") ? @tr("Settings")
@@ -226,12 +245,12 @@ export component TranslationBar {
         }
     }
 
-    original := Button {
+    original := BarButton {
         visible: root.has-original;
         x: root.stacked ? root.text-left : action.x + action.width + 8px;
         y: root.stacked ? action.y + action.height + 8px : action.y;
-        width: max(96px, self.content-width);
-        height: root.button-height;
+        room: root.room;
+        line-height: root.button-height;
         text: @tr("Show original");
         accessible-id: "message-show-original";
         clicked => { Translation.show-original(); }
@@ -239,8 +258,9 @@ export component TranslationBar {
 
     more-area := Rectangle {
         visible: root.has-menu;
-        x: (root.has-original ? original.x + original.width : action.x + action.width) + 8px;
-        y: root.has-original ? original.y : action.y;
+        x: root.menu-up ? parent.width - self.width
+            : (root.has-original ? original.x + original.width : action.x + action.width) + 8px;
+        y: root.menu-up ? 4px + (root.text-height - self.height) / 2 : root.has-original ? original.y : action.y;
         width: root.button-height;
         height: root.button-height;
         ToolbarIconButton {
