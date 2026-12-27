@@ -9951,6 +9951,26 @@ impl Core {
             .await
     }
 
+    /// Whether the draft is as its IMAP server has it, as another app wrote it
+    /// (see [`repo::sent_drafts::is_the_servers`]).
+    pub async fn draft_is_the_servers(&self, draft_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::sent_drafts::is_the_servers(conn, draft_id))
+            .await
+    }
+
+    /// Whether the message lies in Drafts.
+    pub async fn is_in_drafts(&self, message_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| {
+                let filed = repo::messages::filed_in(conn, message_id)?;
+                Ok(filed
+                    .iter()
+                    .any(|(_, role)| role.as_deref() == Some(roles::DRAFTS)))
+            })
+            .await
+    }
+
     /// Drafts waiting to be sent at a time the user chose, soonest first.
     pub async fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
         self.db
@@ -11432,7 +11452,50 @@ impl Core {
         })
     }
 
+    /// Refuse to schedule a draft whose message went out already, as from
+    /// another device (see [`repo::draft_versions::part_if_out`]). It is a
+    /// message of its own then, and can be scheduled again.
+    async fn ask_if_out(&self, draft_id: i64) -> Result<()> {
+        let parted = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let parted = repo::draft_versions::part_if_out(&tx, draft_id)?;
+                tx.commit()?;
+                Ok(parted)
+            })
+            .await?;
+        let Some(parted) = parted else {
+            return Ok(());
+        };
+        let error = CoreError::SendUncertain(error::SENT_ALREADY.into());
+        if let Some(send) = parted.send {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id: send,
+                state: "uncertain".into(),
+                error: Some(error.to_string()),
+            });
+            if let Some(thread) = parted.thread {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: vec![thread],
+                });
+            }
+            self.device_sync_now();
+        }
+        Err(error)
+    }
+
     pub async fn queue_send(&self, args: QueueSendArgs) -> Result<QueueSendResult> {
+        self.queue_send_as_opened(args, false).await
+    }
+
+    /// [`Self::queue_send`]. `as_opened` says that the draft is as its server had
+    /// it, although it was saved here to be sent.
+    pub async fn queue_send_as_opened(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+    ) -> Result<QueueSendResult> {
         // A reminder at or before the time the message goes out would come
         // as it leaves.
         if let (Some(send_at), Some(remind_at)) = (args.send_at, args.remind_at)
@@ -11553,6 +11616,12 @@ impl Core {
             _ => None,
         };
         let uploads_drafts = matches!(protocol, MailProtocol::Gmail | MailProtocol::Jmap);
+        // A send at once asks before it goes out beside one that did. Nobody
+        // may be there when a scheduled one is due, so that is asked now. A
+        // message that the server held goes out as it was.
+        if args.send_at.is_some() && protocol == MailProtocol::Jmap && held_email.is_none() {
+            self.ask_if_out(draft_id).await?;
+        }
         let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
         let dispatch_at = args
             .send_at
@@ -11580,14 +11649,22 @@ impl Core {
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
                     repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
-                    let action =
-                        schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
+                    let action = schedule_shared_send(
+                        &tx,
+                        &row,
+                        &policy,
+                        dispatch_at,
+                        me,
+                        uploads_drafts,
+                        as_opened,
+                    )?;
                     remind(&tx)?;
                     tx.commit()?;
                     return Ok((action, row.account_id, row.thread_id, false));
                 }
                 let tx = conn.transaction()?;
                 repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
+                let left = repo::sent_drafts::leave_imap_version(&tx, draft_id, as_opened)?;
                 remind(&tx)?;
                 let conn = &tx;
                 conn.execute(
@@ -11602,6 +11679,9 @@ impl Core {
                 });
                 if let Some(email) = &held_email {
                     payload["jmapPreparedEmailId"] = serde_json::json!(email);
+                }
+                if let Some(left) = left {
+                    payload["imapVersion"] = left;
                 }
                 // Handed to the JMAP server at once, it waits there.
                 let not_before = if server_hold {
@@ -19058,9 +19138,11 @@ fn schedule_shared_send(
     send_at: i64,
     me: &str,
     uploads_drafts: bool,
+    as_opened: bool,
 ) -> Result<i64> {
     let now = now_ms();
     let draft_id = draft.id;
+    let left = repo::sent_drafts::leave_imap_version(conn, draft_id, as_opened)?;
     let (message_id, unnamed) = name_draft(conn, draft_id)?;
     let upload_waiting: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pending_actions
@@ -19074,12 +19156,15 @@ fn schedule_shared_send(
     if !upload_waiting && uploads_drafts && !repo::actions::save_again(conn, draft_id)? && unnamed {
         repo::actions::queue_save(conn, draft.account_id, draft_id, draft.thread_id, None)?;
     }
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "draftId": draft_id,
         "mailSecurity": policy,
         "scheduled": true,
         "sendAt": send_at,
     });
+    if let Some(left) = left {
+        payload["imapVersion"] = left;
+    }
     // One the mail server took is still on its way.
     let queued: Option<(i64, String, bool)> = conn
         .query_row(
@@ -22930,6 +23015,57 @@ mod move_action_validation_tests {
         );
     }
 
+    /// The IMAP server has a draft as another app wrote it, and may see that one
+    /// sent. The text written here goes out with a Message-ID of its own, and
+    /// keeps that when its time changes.
+    #[tokio::test]
+    async fn a_changed_imap_draft_goes_out_with_its_own_message_id() {
+        for send_at in [None, Some(now_ms() + 3_600_000)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+            let draft_id = core
+                .db
+                .write(|conn| {
+                    db::testutil::seed_account(conn);
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    let (_, draft) =
+                        db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                    conn.execute(
+                        "UPDATE messages
+                         SET is_draft = 1, message_id = 'plans@test.dev',
+                             to_json = '[{\"email\":\"ann@test.dev\"}]'
+                         WHERE id = ?1",
+                        [draft],
+                    )?;
+                    conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+                    Ok(draft)
+                })
+                .await
+                .unwrap();
+            let own = async |send_at, remind_at| {
+                let queued = core.queue_send(QueueSendArgs {
+                    draft_id,
+                    send_at,
+                    remind_at,
+                });
+                queued.await.unwrap();
+                core.db
+                    .read(move |conn| {
+                        Ok(repo::messages::get_row(conn, draft_id)?.unwrap().message_id)
+                    })
+                    .await
+                    .unwrap()
+            };
+            let remind_at = Some(now_ms() + 24 * 3_600_000);
+            let first = own(send_at, remind_at).await;
+            assert!(first.is_some(), "the reminder knows it by its name");
+            assert_ne!(first.as_deref(), Some("plans@test.dev"));
+            let moved = Some(now_ms() + 2 * 3_600_000);
+            assert_eq!(own(moved, remind_at).await, first);
+        }
+    }
+
     #[test]
     fn permanent_delete_queues_only_trash_messages_and_keeps_them_until_confirmed() {
         let mut conn = db::testutil::conn();
@@ -25214,6 +25350,112 @@ mod draft_action_race_tests {
             .unwrap();
     }
 
+    /// Another device sent the draft, which was changed here since. Scheduling it,
+    /// or moving its time, asks first, as sending it does later. The draft is a
+    /// message of its own then and is scheduled the next time.
+    #[tokio::test]
+    async fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
+        for waits in [false, true] {
+            let state = if waits { "pending" } else { "cancelled" };
+            let (core, _temp, draft_id, action_id) = jmap_draft_with_send(state).await;
+            core.db
+                .write(move |conn| {
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    let (_, sent) = db::testutil::seed_message(conn, "me@test.dev", "Older", false);
+                    conn.execute(
+                        "UPDATE messages SET message_id = 'plans@test.dev' WHERE id IN (?1, ?2)",
+                        [draft_id, sent],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let schedule = async || {
+                core.queue_send(QueueSendArgs {
+                    draft_id,
+                    send_at: Some(now_ms() + 3_600_000),
+                    remind_at: None,
+                })
+                .await
+            };
+            let asked = schedule().await.unwrap_err();
+            assert!(matches!(asked, CoreError::SendUncertain(_)), "{asked:?}");
+            let sends = core.scheduled_sends().await.unwrap();
+            assert!(sends.is_empty(), "waits: {waits}");
+            let (message_id, send, uncertain, saves): (String, String, bool, i64) = core
+                .db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT m.message_id, pa.state,
+                                json_extract(pa.payload, '$.uncertain') IS 1,
+                                (SELECT COUNT(*) FROM pending_actions
+                                 WHERE message_id = m.id AND kind = 'save_draft')
+                         FROM messages m JOIN pending_actions pa ON pa.id = ?2
+                         WHERE m.id = ?1 AND m.is_draft = 1",
+                        [draft_id, action_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert_ne!(message_id, "plans@test.dev");
+            let ended = if waits { "failed" } else { "cancelled" };
+            assert_eq!((send.as_str(), uncertain), (ended, waits));
+            assert_eq!(saves, 1, "it is saved with its own Message-ID");
+
+            schedule().await.unwrap();
+            assert_eq!(core.scheduled_sends().await.unwrap().len(), 1);
+        }
+    }
+
+    /// A message that waits in Scheduled hasn't gone out, so scheduling it again
+    /// after Edit, or moving its time, asks nothing.
+    #[tokio::test]
+    async fn scheduling_a_waiting_message_again_asks_nothing() {
+        for edited in [false, true] {
+            let (core, _temp, draft_id, action_id) = jmap_draft_with_send("pending").await;
+            core.db
+                .write(move |conn| {
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    conn.execute(
+                        "INSERT INTO folders (id, account_id, path, role)
+                         VALUES (90, 1, 'Scheduled', 'scheduled')",
+                        [],
+                    )?;
+                    conn.execute(
+                        "UPDATE messages SET message_id = 'plans@test.dev', folder_id = 90
+                         WHERE id = ?1",
+                        [draft_id],
+                    )?;
+                    conn.execute(
+                        "UPDATE pending_actions
+                         SET payload = json_set(payload, '$.scheduled', json('true'))
+                         WHERE id = ?1",
+                        [action_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            if edited {
+                assert_eq!(
+                    core.cancel_scheduled_send(draft_id).await.unwrap(),
+                    CancelledSend::Cancelled
+                );
+            }
+            core.queue_send(QueueSendArgs {
+                draft_id,
+                send_at: Some(now_ms() + 3_600_000),
+                remind_at: None,
+            })
+            .await
+            .unwrap();
+            assert_eq!(core.scheduled_sends().await.unwrap().len(), 1, "{edited}");
+        }
+    }
+
     #[tokio::test]
     async fn a_send_the_server_took_is_neither_taken_back_nor_sent_again() {
         // The mail server took it, and filing it waits to be tried again.
@@ -25722,7 +25964,8 @@ mod read_receipt_answer_tests {
             let draft = repo::messages::get_row(conn, draft_id)?.unwrap();
             let policy = crate::mail_security::MailSecurity::default();
             let at = now_ms() + 3_600_000;
-            let shared = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
+            let shared =
+                schedule_shared_send(conn, &draft, &policy, at, "this-device", true, false)?;
             Ok((shared, repo::draft_versions::noted_imports(conn, draft_id)?))
         });
         assert_eq!(shared.await.unwrap(), (send, noted));
