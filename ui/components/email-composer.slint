@@ -530,9 +530,9 @@ export component EmailComposer inherits Rectangle {
         root.focus-opening = root.openings;
     }
     // Gives it back, unless another message opened or a question about this
-    // one.
+    // one, such as the one a chosen time to send can bring up.
     function return-focus() -> bool {
-        if !root.open || root.focus-opening != root.openings || root.confirm-discard {
+        if !root.open || root.focus-opening != root.openings || root.confirm-discard || root.send-check-open {
             return false;
         }
         FormFocus.question-closed(root.focus-place, true);
@@ -556,6 +556,11 @@ export component EmailComposer inherits Rectangle {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
         }
+    }
+    // The question before sending gives the focus back by itself, but not after
+    // a chosen time, as the times that had it are gone.
+    function leave-question() {
+        if !FormFocus.page-has-focus() { root.leave-tool(); }
     }
     // The times lie over the whole window, which offers them for other mail too.
     private property <bool> times-open: WhenUi.open;
@@ -1769,11 +1774,14 @@ export component EmailComposer inherits Rectangle {
         cancelled => {
             if root.send-check == "subject" {
                 subject-row.focus-subject();
+            } else {
+                root.leave-question();
             }
             root.answer-send-check("cancel");
         }
         action => {
             root.send-check-open = false;
+            root.leave-question();
             root.answer-send-check("attach");
         }
     }

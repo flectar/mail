@@ -26,7 +26,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
     import { WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
-    export { WhenUi }
+    export { WhenUi, WhenChoice }
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountRow, EmailTemplateRow } from "../ui/models.slint";
@@ -467,6 +467,51 @@ fn the_cursor_is_back_as_the_times_close() {
     writing.settle();
     writing.key(Key::Escape);
     assert_ne!(writing.focused(), TEXT);
+}
+
+/// A question that a chosen time brings up has the keyboard, and typing goes on
+/// in the text once it is called off.
+#[test]
+fn a_question_after_a_chosen_time_has_the_keyboard() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let times = writing.ui.global::<WhenUi>();
+    composer.set_account_id(1);
+    writing
+        .ui
+        .global::<AccountMailPreferences>()
+        .set_composer_preferences_ready(true);
+    times.set_choices(ModelRc::new(VecModel::from(vec![WhenChoice {
+        kind: "tomorrow-morning".into(),
+        when: "Mon, 8:00".into(),
+    }])));
+    let ui = writing.ui.as_weak();
+    composer.on_schedule_send(move || ui.unwrap().global::<WhenUi>().set_open(true));
+    let ui = writing.ui.as_weak();
+    times.on_choose(move |_| {
+        let ui = ui.unwrap();
+        ui.global::<ComposerUi>().set_send_check_open(true);
+    });
+    for (asks, goes_on) in [("attachment", "body"), ("subject", "subject")] {
+        composer.set_send_check(asks.into());
+        composer.set_body("".into());
+        composer.set_subject("".into());
+        writing.settle();
+        writing.click("Schedule send");
+        writing.key(Key::Return);
+        assert!(!times.get_open(), "{asks}");
+        assert!(composer.get_send_check_open(), "{asks}");
+        writing.key("x");
+        assert_eq!(composer.get_body(), "", "{asks}: typed behind the question");
+        writing.key(Key::Escape);
+        assert!(!composer.get_send_check_open(), "{asks}");
+        writing.key("a");
+        let typed = match goes_on {
+            "body" => composer.get_body(),
+            _ => composer.get_subject(),
+        };
+        assert_eq!(typed, "a", "{asks}");
+    }
 }
 
 /// The button to edit the quoted message goes away with it, and typing goes
