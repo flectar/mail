@@ -123,6 +123,9 @@ const FOLDER_LIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 const COMPARE_ALL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 /// Short retry used only while a new account does not have an Inbox row yet.
 const IDLE_FALLBACK_SECS: u64 = 20;
+/// A change made in the app has every folder checked after it, unless one was
+/// this long ago at most. Then the next check comes once it was this long ago.
+const CHECKED_LATELY: std::time::Duration = std::time::Duration::from_secs(60);
 /// A connection that waited this long between checks is tried with NOOP
 /// before a check uses it.
 const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1751,11 +1754,15 @@ async fn run_actor(
     // [`before_waiting`].
     let mut synced_for: Option<Difference> = None;
     let mut listing = FolderListing::default();
+    // When the last check of every folder began.
+    let mut checked_at: Option<tokio::time::Instant> = None;
+    // The last wait ended only because of a change made in the app.
+    let mut nudged = false;
     let mut sync_waiters: Vec<oneshot::Sender<std::result::Result<(), String>>> = Vec::new();
     // When the next cycle is due, or `None` when the account checks only
     // when asked; only read by the waits below (any wake-up from a wait runs
     // a cycle immediately).
-    let mut cycle_due: Option<tokio::time::Instant>;
+    let mut cycle_due: Option<tokio::time::Instant> = None;
 
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, account_id, &mut rx, &mut sync_waiters).await {
@@ -1763,6 +1770,7 @@ async fn run_actor(
     }
 
     loop {
+        let mut only_changes = std::mem::take(&mut nudged);
         // 0. Keep a wait the server asked for, here or on another of the
         // account's connections.
         if ctx.pace.account(account_id).paused().is_some() {
@@ -1777,7 +1785,8 @@ async fn run_actor(
             }
         }
         // 1. Ensure a connection.
-        if session.is_none() {
+        let connects = session.is_none();
+        if connects {
             match connect_offered(&ctx, &config).await {
                 Ok((mut s, offered)) => {
                     // Read once per connection, as it signs in; on error
@@ -1864,6 +1873,7 @@ async fn run_actor(
         while let Ok(command) = rx.try_recv() {
             match command {
                 SyncCmd::SyncNow { complete } => {
+                    only_changes = false;
                     if let Some(complete) = complete {
                         sync_waiters.push(complete);
                     }
@@ -1874,7 +1884,8 @@ async fn run_actor(
                     }
                     return;
                 }
-                SyncCmd::RunActions | SyncCmd::NetworkBack => {}
+                SyncCmd::NetworkBack => only_changes = false,
+                SyncCmd::RunActions => {}
                 // AccountHandle routes these to the dedicated reader; keep the
                 // arm defensive for direct/internal senders.
                 SyncCmd::FetchBody { .. } => {}
@@ -1895,49 +1906,89 @@ async fn run_actor(
         // Before the settings are read, so a change that comes later needs
         // another sync for agents.
         let started = now_ms();
-        let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
-        listing.subscribed_only(settings.subscribed_folders_only);
-        let foreground_only = !sync_waiters.is_empty();
-        // Folders opened since the last cycle; a foreground pass leaves them
-        // to the full one right after it.
-        let checks = if foreground_only {
-            HashSet::new()
-        } else {
-            std::mem::take(
-                &mut *folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
-        };
-        let mut cycle_result = large_step(run_cycle(
-            &ctx,
-            &config,
-            &mut s,
-            &hist_tx,
-            &mut inbox_baseline,
-            &mut listing,
-            CycleMode {
-                started,
-                cycle,
-                foreground_only,
-                immediate_follow_up,
-                list_status: capabilities.is_some_and(|offered| offered.list_status),
-                inbox_pushed,
-                folders: FolderSync {
-                    unsynced: settings.unsynced_folders.clone(),
-                    checks: checks.clone(),
-                },
-            },
-            start,
-        ))
-        .await;
-        // A cycle that failed checks them in the next one.
-        if cycle_result.is_err() {
-            folder_checks
-                .lock()
+        let began = tokio::time::Instant::now();
+        // Changes go out by themselves while the last check is young.
+        let check_due = checked_at.map(|checked_at| checked_at + CHECKED_LATELY);
+        let folder_opened = || {
+            let checks = folder_checks.lock();
+            !checks
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend(checks);
-        }
+                .is_empty()
+        };
+        let lately = check_due.filter(|due| {
+            only_changes
+                && began < *due
+                && !immediate_follow_up
+                && sync_waiters.is_empty()
+                && !settings_rx.has_changed().unwrap_or(false)
+                && !folder_opened()
+        });
+        let alone = match lately {
+            Some(_) => {
+                let baseline = &mut inbox_baseline;
+                large_step(send_changes(&ctx, &config, &mut s, &mut listing, baseline)).await
+            }
+            None => Ok(None),
+        };
+        let checked = !matches!(alone, Ok(Some(_)));
+        let (settings, mut cycle_result) = match alone {
+            Ok(Some((settings, rest))) => {
+                // A new connection showed the account as syncing, which ends
+                // with this.
+                let rest = (!connects).then_some(rest);
+                (settings, Ok(CycleEnd { more: false, rest }))
+            }
+            Err(error) => {
+                let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
+                (settings, Err(error))
+            }
+            Ok(None) => {
+                let (settings, start) = begin_cycle(&ctx, account_id, &mut settings_rx).await;
+                listing.subscribed_only(settings.subscribed_folders_only);
+                let foreground_only = !sync_waiters.is_empty();
+                // Folders opened since the last cycle; a foreground pass leaves
+                // them to the full one right after it.
+                let checks = if foreground_only {
+                    HashSet::new()
+                } else {
+                    std::mem::take(
+                        &mut *folder_checks
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    )
+                };
+                let cycle_result = large_step(run_cycle(
+                    &ctx,
+                    &config,
+                    &mut s,
+                    &hist_tx,
+                    &mut inbox_baseline,
+                    &mut listing,
+                    CycleMode {
+                        started,
+                        cycle,
+                        foreground_only,
+                        immediate_follow_up,
+                        list_status: capabilities.is_some_and(|offered| offered.list_status),
+                        inbox_pushed,
+                        folders: FolderSync {
+                            unsynced: settings.unsynced_folders.clone(),
+                            checks: checks.clone(),
+                        },
+                    },
+                    start,
+                ))
+                .await;
+                // A cycle that failed checks them in the next one.
+                if cycle_result.is_err() {
+                    folder_checks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(checks);
+                }
+                (settings, cycle_result)
+            }
+        };
         tracing::debug!(
             account_id,
             cycle,
@@ -1973,11 +2024,19 @@ async fn run_actor(
             }) => {
                 retry.reset();
                 ctx.pace.account(account_id).reached();
-                cycle_due = next_check();
                 session = Some(s);
-                cycle += 1;
-                inbox_pushed = PushedChanges::default();
-                immediate_follow_up = work_remaining;
+                if checked {
+                    cycle_due = next_check();
+                    cycle += 1;
+                    inbox_pushed = PushedChanges::default();
+                    immediate_follow_up = work_remaining;
+                    if !work_remaining {
+                        checked_at = Some(began);
+                    }
+                } else {
+                    // The check that the changes went without.
+                    cycle_due = cycle_due.into_iter().chain(check_due).min();
+                }
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
                 // state (and the top-bar spinner) stuck on syncing.
@@ -2052,7 +2111,7 @@ async fn run_actor(
                     let messages = inbox_baseline.and_then(|baseline| baseline.messages);
                     let looked = before_waiting(&mut s, &inbox, messages, synced_for).await;
                     match looked {
-                        Ok((difference, unasked)) if difference.is_some() => {
+                        Ok((difference, unasked, _)) if difference.is_some() => {
                             tracing::info!(
                                 account_id,
                                 "receive: the Inbox changed since its sync, syncing again",
@@ -2061,7 +2120,7 @@ async fn run_actor(
                             inbox_pushed.add_all(&unasked);
                             session = Some(s);
                         }
-                        Ok((_, mut unasked)) => {
+                        Ok((_, mut unasked, selected)) => {
                             // Cap IDLE at the next full cycle, which looks
                             // into every folder and at what no push tells of,
                             // clamped to IDLE_MAX as an upper safety bound.
@@ -2103,6 +2162,7 @@ async fn run_actor(
                             match waited {
                                 Ok((s, outcome)) => {
                                     session = Some(s);
+                                    listing.still_open = Some((inbox.path, selected));
                                     // With the answer to DONE too.
                                     inbox_pushed.add_all(&unasked);
                                     inbox_pushed.open = (unasked.came > 0 && !unasked.removals)
@@ -2124,9 +2184,10 @@ async fn run_actor(
                                         // Backstop timeout or a sync/action
                                         // nudge: next iteration runs a cycle.
                                         imap::IdleOutcome::Timeout
-                                        | imap::IdleOutcome::Command(
-                                            SyncCmd::RunActions | SyncCmd::NetworkBack,
-                                        ) => {}
+                                        | imap::IdleOutcome::Command(SyncCmd::NetworkBack) => {}
+                                        imap::IdleOutcome::Command(SyncCmd::RunActions) => {
+                                            nudged = unasked.change().is_none();
+                                        }
                                         imap::IdleOutcome::Command(SyncCmd::SyncNow {
                                             complete,
                                         }) => {
@@ -2139,6 +2200,7 @@ async fn run_actor(
                                         }) => {
                                             // It opens the message's folder.
                                             inbox_pushed.open = None;
+                                            listing.still_open = None;
                                             if let Err(e) = fetch_one_body(
                                                 &ctx,
                                                 &config,
@@ -2248,7 +2310,7 @@ async fn run_actor(
                         }
                     }
                     Ok(Some(SyncCmd::RunActions)) => {
-                        // Commands need a full cycle (folder sync / action replay).
+                        nudged = true;
                         break;
                     }
                     Ok(Some(SyncCmd::FetchBody { message_id })) => {
@@ -2897,6 +2959,55 @@ async fn sign_in(
     }
 }
 
+/// Sends the changes made in the app, and has no folder checked for them. That
+/// takes a server that made each of them, said where the mail went, and told
+/// of nothing else. Returns `None` if a check has to follow at once.
+async fn send_changes(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    listing: &mut FolderListing,
+    inbox_baseline: &mut Option<InboxBaseline>,
+) -> Result<Option<(AccountSettings, AtRest)>> {
+    let account_id = config.id;
+    let mut moves = Vec::new();
+    if ctx
+        .db
+        .read(move |conn| queue::any_due(conn, account_id))
+        .await?
+    {
+        let open = listing.still_open.take();
+        let made = queue::execute_due_from(ctx, config, session, listing.offered, open).await?;
+        if !made.settled || made.slice.due_remaining {
+            return Ok(None);
+        }
+        moves = made.moves;
+    }
+    let (stored, rest) = ctx
+        .db
+        .read(move |conn| {
+            let config = repo::accounts::get_config(conn, account_id)?;
+            Ok((config, AtRest::read(conn, account_id)?))
+        })
+        .await?;
+    let (Some(stored), Some(inbox)) = (stored, &rest.inbox) else {
+        return Ok(None);
+    };
+    if let Some(messages) = inbox_baseline
+        .as_mut()
+        .and_then(|baseline| baseline.messages.as_mut())
+    {
+        for made in moves {
+            if made.from == inbox.id {
+                *messages = messages.saturating_sub(made.messages);
+            } else if made.to == inbox.id && made.followed {
+                *messages = messages.saturating_add(made.messages);
+            }
+        }
+    }
+    Ok(Some((stored.settings, rest)))
+}
+
 /// One sync cycle: replay queued actions, then sync every folder's headers,
 /// flags, and expunges. Bulk bodies are NOT fetched here - the backfill pool
 /// downloads them concurrently on its own connections; this only nudges it.
@@ -2921,6 +3032,7 @@ async fn run_cycle(
         folders: folder_sync,
     } = mode;
     let account_id = config.id;
+    let still_open = listing.still_open.take();
 
     // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
     let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());
@@ -2989,8 +3101,11 @@ async fn run_cycle(
     let mut action_slice = queue::ActionSliceResult::default();
     if changes_due {
         // They can be in any folder.
-        open_inbox = None;
-        action_slice = queue::execute_due(ctx, config, session, listing.offered).await?;
+        let opened_since = open_inbox.take().is_some();
+        let still_open = still_open.filter(|_| !opened_since);
+        let offered = listing.offered;
+        let made = queue::execute_due_from(ctx, config, session, offered, still_open).await?;
+        action_slice = made.slice;
         known = ctx
             .db
             .read(move |conn| repo::folders::server_statuses(conn, account_id))
@@ -3880,6 +3995,8 @@ struct FolderListing {
     offered: Option<imap::ServerCapabilities>,
     /// No cycle ran on this connection yet.
     new_connection: bool,
+    /// The Inbox, if it is open still since the wait.
+    still_open: Option<queue::Opened>,
 }
 
 impl FolderListing {
@@ -3903,6 +4020,7 @@ impl FolderListing {
     fn connected(&mut self, offered: imap::ServerCapabilities) {
         self.offered = Some(offered);
         self.new_connection = true;
+        self.still_open = None;
         self.numbered = offered.condstore && (self.numbers_came || self.numbers_lost < 2);
     }
 
@@ -4806,13 +4924,14 @@ async fn begin_with_inbox(
 /// app's own changes (RFC 7162 section 3.1.2).
 ///
 /// A sync that leaves the very difference it was made for, `synced_for`,
-/// can't settle it, and isn't made again.
+/// can't settle it, and isn't made again. The Inbox stays open, as the last
+/// part returned says.
 async fn before_waiting(
     session: &mut Session,
     inbox: &Folder,
     messages: Option<u32>,
     synced_for: Option<Difference>,
-) -> Result<(Option<Difference>, imap::Unasked)> {
+) -> Result<(Option<Difference>, imap::Unasked, imap::SelectedFolder)> {
     let selected = imap::select(session, &inbox.path).await?;
     let mut unasked = imap::Unasked::since(session, &selected);
     let renumbered = matches!(
@@ -4852,7 +4971,8 @@ async fn before_waiting(
     if settled || synced_for.is_some_and(|before| before.newest == 0) {
         unasked.synced_for = synced_for.map(|before| before.messages);
     }
-    Ok(((differs && !settled).then_some(difference), unasked))
+    let difference = (differs && !settled).then_some(difference);
+    Ok((difference, unasked, selected))
 }
 
 fn selected_highest_uid(selected: &imap::SelectedFolder) -> Option<u32> {

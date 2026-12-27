@@ -145,7 +145,8 @@ impl World {
     }
 
     async fn turn(&mut self) -> Result<ActionSliceResult> {
-        execute(&self.ctx, &self.config, &mut self.session).await
+        let made = execute(&self.ctx, &self.config, &mut self.session, None, None).await?;
+        Ok(made.slice)
     }
 
     /// Takes turns until nothing is due.
@@ -589,7 +590,7 @@ async fn undo_during_a_move_takes_the_mail_back() {
         ..
     } = &mut world;
     let moving = |command: &String| command.starts_with("UID MOVE");
-    let (turn, ()) = tokio::join!(execute(&ctx, config, session), async {
+    let (turn, ()) = tokio::join!(execute(&ctx, config, session, None, None), async {
         while !server.commands().iter().any(moving) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -816,6 +817,9 @@ async fn a_turn_that_is_over_gets_somewhere() {
             session: &mut world.session,
             server: Some(server),
             away: false,
+            open: None,
+            settled: true,
+            moves: Vec::new(),
         };
         let planned = ctx.db.read(|conn| plan(conn, 1)).await.unwrap().folders;
         for InFolder { folder, changes } in planned {
