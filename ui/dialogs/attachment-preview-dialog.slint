@@ -1,3 +1,4 @@
+import { FormFocus } from "../form-focus.slint";
 import { FormSurface } from "../components/form-surface.slint";
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { MailAttachments } from "../models.slint";
@@ -19,6 +20,9 @@ export component AttachmentPreviewDialog inherits Rectangle {
     panel := FormSurface {
         name: MailAttachments.name;
         open: MailAttachments.open;
+        // It can open by itself, over a reply being typed. A phone's keyboard
+        // doesn't come up again for a field.
+        gives-back: !FormFocus.on-screen-keyboard;
         leave => { MailAttachments.command("close", ""); }
         x: (parent.width - self.width) / 2;
         y: root.controls-inset + (parent.height - root.controls-inset - self.height) / 2;

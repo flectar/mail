@@ -1738,6 +1738,27 @@ fn the_disconnect_question_goes_back_to_its_form() {
     app.app.hide().unwrap();
 }
 
+/// A preview opened by a click, or by a download that failed, gives the
+/// keyboard back where it was. A phone's own keyboard stays away.
+#[test]
+fn a_preview_gives_the_keyboard_back() {
+    let app = App::new();
+    let attachments = app.app.global::<MailAttachments>();
+    attachments.set_name("plan.zip".into());
+    app.tab_to("Calendar");
+    let before = app.focused();
+    for phone in [false, true] {
+        app.app.global::<FormFocus>().set_on_screen_keyboard(phone);
+        attachments.set_open(true);
+        app.settle();
+        assert_eq!(app.focused_form().as_deref(), Some("plan.zip"));
+        app.key(Key::Escape);
+        assert!(!attachments.get_open());
+        assert_eq!(app.focused() == before, !phone, "on a phone: {phone}");
+    }
+    app.app.hide().unwrap();
+}
+
 #[test]
 fn keep_editing_returns_to_the_field() {
     let app = App::new();
