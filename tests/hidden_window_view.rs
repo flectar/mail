@@ -1,8 +1,8 @@
 //! A window hidden to the tray lets go of its mail view, and shows the same
 //! picture when it comes back.
 use flectar_mail::{
-    AccountRow, AppWindow, ComposerUi, EmailReader, Notice, QuickReply, ReaderUi, SidebarRow,
-    TextEncoding, Translation,
+    AccountMailPreferences, AccountRow, AppWindow, ComposerUi, EmailReader, MailAttachments,
+    Notice, QuickReply, ReaderUi, SidebarRow, TextEncoding, Translation,
 };
 use i_slint_core::{item_tree::ItemRc, window::WindowInner};
 use slint::platform::{
@@ -155,6 +155,22 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     render();
     assert!(!app.get_view_releasable());
     app.global::<ComposerUi>().set_open(false);
+    render();
+    assert!(app.get_view_releasable());
+    // An OpenPGP message that was opened lies over the view, and so does an
+    // attachment's preview, also in a narrow window.
+    let preferences = app.global::<AccountMailPreferences>();
+    preferences.set_reader_open(true);
+    assert!(!app.get_view_releasable());
+    preferences.set_reader_open(false);
+    app.window().set_size(slint::PhysicalSize::new(900, 800));
+    render();
+    assert!(app.get_view_releasable());
+    let attachments = app.global::<MailAttachments>();
+    attachments.set_open(true);
+    assert!(!app.get_view_releasable());
+    attachments.set_open(false);
+    assert!(app.get_view_releasable());
     app.set_active_view("calendar".into());
     render();
     assert!(!app.get_view_releasable());
