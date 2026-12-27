@@ -152,7 +152,7 @@ pub struct TranslationOffer {
 
 /// A message's translation, of its HTML body or, when it has none, its text
 /// body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageTranslation {
     pub html: Option<String>,
     pub text: Option<String>,

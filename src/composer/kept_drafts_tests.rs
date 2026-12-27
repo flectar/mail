@@ -97,6 +97,106 @@ fn quitting_keeps_a_message_with_half_a_recipient() {
     assert_eq!(ui.get_to(), "ben@example.test, anna");
 }
 
+/// While a message shows translated, a reply, a forward and a copy edited as new still take what
+/// its sender wrote, in both parts.
+#[test]
+fn a_translated_message_is_quoted_as_it_was_written() {
+    let (setup, core) = setup_with_core();
+    a_sent_message(&setup, &core);
+    let app = &setup.app;
+    {
+        let mut state = setup.composers.state.borrow_mut();
+        state.conversation_messages = state.messages.clone();
+        state.conversation_owner_id = Some(50);
+        state.conversation_selected_index = 0;
+    }
+    let reader = app.global::<EmailReader>();
+    reader.set_message_id(50);
+    let translation = "Lleva el plano";
+    app.global::<ReaderUi>()
+        .set_selected_plain_text(translation.into());
+    let shown = flectar_mail_core::translate::MessageTranslation {
+        html: Some(format!("<p>{translation}</p>")),
+        target: "es".into(),
+        ..Default::default()
+    };
+    crate::translation::shown(50, Ok(shown));
+
+    // A plain part that only asks for another app isn't the message, and mail
+    // without HTML has its text.
+    for (formatted, body) in [
+        (
+            true,
+            "UPDATE message_bodies SET text_body = 'Your app shows no HTML' WHERE message_id = 50",
+        ),
+        (
+            false,
+            "UPDATE message_bodies SET text_body = 'Bring the plan', html_body = NULL
+             WHERE message_id = 50",
+        ),
+    ] {
+        setup
+            ._runtime
+            .block_on(
+                core.file_core()
+                    .db
+                    .write(move |conn| Ok(conn.execute_batch(body)?)),
+            )
+            .unwrap();
+        reader.set_html_part(formatted);
+        for action in ["reply", "reply_all", "forward", "edit_as_new"] {
+            let session = setup
+                .composers
+                .open_from_message(app, ReaderKey::Main, action, None)
+                .unwrap();
+            let written = match session.quote.borrow().as_ref() {
+                Some(quote) => [
+                    quote.plain.clone(),
+                    quote.html.replace("<b>plan</b>", "plan"),
+                ],
+                None => {
+                    assert_eq!(action, "edit_as_new");
+                    let body = session.host().unwrap().ui().get_body().to_string();
+                    [body.clone(), body]
+                }
+            };
+            for part in written {
+                assert!(part.contains("Bring the plan"), "{action}: {part}");
+                assert!(!part.contains(translation), "{action}: {part}");
+            }
+            session.dispose();
+        }
+    }
+
+    // A message with words of its own for narrow windows is read as wide as
+    // the reader is.
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "UPDATE message_bodies SET html_body =
+                   '<style>.narrow { display: none }
+                    @media (max-width: 600px) {
+                      .wide { display: none } .narrow { display: block } }</style>
+                    <p class=\"wide\">For a computer</p><p class=\"narrow\">For a phone</p>'
+                 WHERE message_id = 50",
+            )?)
+        }))
+        .unwrap();
+    reader.set_html_part(true);
+    app.global::<ReaderUi>().set_email_viewport_height(900.0);
+    for (width, words) in [(1000.0, "> For a computer"), (360.0, "> For a phone")] {
+        app.global::<ReaderUi>().set_email_viewport_width(width);
+        let session = setup
+            .composers
+            .open_from_message(app, ReaderKey::Main, "reply", None)
+            .unwrap();
+        let plain = session.quote.borrow().as_ref().unwrap().plain.clone();
+        assert!(plain.ends_with(words), "{width}: {plain}");
+        session.dispose();
+    }
+}
+
 /// The composer of a draft that may have been sent says so, where it can be
 /// sent again (#1621).
 #[test]
