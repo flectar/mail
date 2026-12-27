@@ -2221,10 +2221,12 @@ link, shows its own title, place and link in its details and its reminder, and
 
 Flectar Mail translates messages in other languages through a service you
 choose in Settings → Translation. DeepL works with your own API key, Microsoft
-Translator with the key of your own Azure Translator resource, LibreTranslate
-with your own server or libretranslate.com, and a model with the AI server you
-set up in Settings → AI. None of your mail is sent anywhere until you translate
-a message, or ask for a language to be translated always.
+Translator with the key of your own Azure Translator resource,
+[Google Translate](https://translate.google.com) with your own key for the
+[Cloud Translation API](https://cloud.google.com/translate), LibreTranslate with
+your own server or libretranslate.com, and a model with the AI server you set up
+in Settings → AI. None of your mail is sent anywhere until you translate a
+message, or ask for a language to be translated always.
 
 For Microsoft Translator, create a Translator resource in the Azure portal and
 copy one of its keys. Azure has a free tier. Enter the resource's region too,
@@ -2232,6 +2234,12 @@ such as `eastus`, unless the resource is global. **Save** checks both with the
 word "hello", which Microsoft doesn't count toward your characters. Azure in
 China, Azure for the US government and resources with network rules aren't
 supported, as they need an address of their own.
+
+For Google Translate, turn on the Cloud Translation API in a Google Cloud
+project that has billing, and create an API key there. Restrict the key to the
+Cloud Translation API, but not to websites or apps, as Google would then refuse
+it. **Save** checks the key by asking Google for its languages, which sends none
+of your text.
 
 When a message is in a language you don't read, a bar above it offers to
 translate it. Flectar Mail finds the language on your device, and counts the
@@ -2261,8 +2269,22 @@ improve its services.
 
 Microsoft Translator receives the text you translate, but not the message's
 subject, at the closest Azure data center that is available. Microsoft doesn't
-store the text or use it for training. A LibreTranslate server or the AI server
-receives the text of what you translate.
+store the text or use it for training.
+
+Google Translate receives the text you translate too, but not the message's
+subject. Google [holds it in memory](https://docs.cloud.google.com/translate/data-usage)
+only while it translates, and doesn't share it or use it for training.
+
+A LibreTranslate server or the AI server receives the text of what you
+translate.
+
+With Google Translate chosen, Flectar Mail translates with
+[Google Translate](https://translate.google.com) through the
+[Cloud Translation API](https://cloud.google.com/translate). Google's badge
+stands beside each translation it made. In the composer it goes once you change
+the translated text.
+
+> THIS SERVICE MAY CONTAIN TRANSLATIONS POWERED BY GOOGLE. GOOGLE DISCLAIMS ALL WARRANTIES RELATED TO THE TRANSLATIONS, EXPRESS OR IMPLIED, INCLUDING ANY WARRANTIES OF ACCURACY, RELIABILITY, AND ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
 ## AI
 
