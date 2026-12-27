@@ -797,6 +797,7 @@ pub(super) fn attach(
             let MovePicker {
                 mode,
                 rows,
+                from,
                 local,
                 past_loaded,
                 ..
@@ -804,6 +805,7 @@ pub(super) fn attach(
             if past_loaded {
                 let intent = whole_list::Intent::DeviceFolder {
                     mode,
+                    from,
                     local,
                     folder_id,
                     name: named,
@@ -811,7 +813,7 @@ pub(super) fn attach(
                 whole_list::ask(reader.app(), &state, intent);
                 return;
             }
-            match file_in_device_folder(&state, &rows, mode, local, folder_id) {
+            match file_in_device_folder(&state, &rows, mode, from, (local, folder_id)) {
                 Ok(()) if mode == PickerMode::Move => {
                     crate::reader_host::conversation_left(reader.key());
                 }
@@ -840,17 +842,44 @@ pub(crate) fn stays_off_device(
     mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
 }
 
-/// Files the mail of `rows` in a folder just created on this device, which
-/// the sidebar may not list yet: a move goes there as a drop on it would,
-/// within local mail (`local`) or from another account, and a copy from
-/// another account.
+/// What files mail of account `account_id`, which `from` shows, in the folder
+/// `folder_id` of this device: a move goes there as a drop on it would, within
+/// local mail (`local`) or from another account, and a copy from another
+/// account.
+pub(crate) fn into_device_folder(
+    state: &InboxState,
+    account_id: i64,
+    mode: PickerMode,
+    from: Option<Scope>,
+    (local, folder_id): (Option<i64>, i64),
+) -> mail_work::Operation {
+    let other_account = Some(account_id) != local;
+    match mode {
+        PickerMode::Move if other_account => {
+            mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
+        }
+        PickerMode::Move => mail_work::Operation::Drop(MailDropDestination::Folder {
+            id: folder_id,
+            from: listed_folder(state, account_id, from),
+        }),
+        PickerMode::Copy => mail_work::Operation::Copy {
+            folder_id,
+            other_account,
+        },
+    }
+}
+
+/// Files the mail of `rows`, which `from` shows, in a folder just created on
+/// this device, which the sidebar may not list yet (see
+/// [`into_device_folder`]).
 fn file_in_device_folder(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
     mode: PickerMode,
-    local: Option<i64>,
-    folder_id: i64,
+    from: Option<Scope>,
+    there: (Option<i64>, i64),
 ) -> Result<(), String> {
+    let (local, folder_id) = there;
     let (core, operations) = {
         let state = state.borrow();
         let operations = rows
@@ -859,22 +888,8 @@ fn file_in_device_folder(
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                let other_account = Some(message.account_id) != local;
-                let operation = match mode {
-                    PickerMode::Move if other_account => {
-                        mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
-                    }
-                    PickerMode::Move => {
-                        mail_work::Operation::Drop(MailDropDestination::Folder {
-                            id: folder_id,
-                            from: None,
-                        })
-                    }
-                    PickerMode::Copy => mail_work::Operation::Copy {
-                        folder_id,
-                        other_account,
-                    },
-                };
+                let account_id = message.account_id;
+                let operation = into_device_folder(&state, account_id, mode, from, there);
                 Ok((message.id, mail, operation))
             })
             .collect::<Result<Vec<_>, String>>()?;

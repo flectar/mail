@@ -610,9 +610,11 @@ pub(super) enum Intent {
         filed: Rc<Filed>,
     },
     /// A move or a copy to a folder just made on this device, named `name`,
-    /// with `local` the account of the mail kept here.
+    /// with `local` the account of the mail kept here. A move goes from the
+    /// list's mailbox `from`, unless it is a search.
     DeviceFolder {
         mode: PickerMode,
+        from: Option<Scope>,
         local: Option<i64>,
         folder_id: i64,
         name: String,
@@ -812,6 +814,7 @@ fn operations(
         }
         Intent::DeviceFolder {
             mode,
+            from,
             local,
             folder_id,
             name,
@@ -823,22 +826,10 @@ fn operations(
                     !move_picker::stays_off_device(&message, *mode, *local, folder_id)
                 })
                 .map(|row| {
-                    let other_account = Some(row.account_id) != *local;
-                    let operation = match mode {
-                        PickerMode::Move if other_account => {
-                            mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
-                        }
-                        PickerMode::Move => {
-                            mail_work::Operation::Drop(MailDropDestination::Folder {
-                                id: folder_id,
-                                from: None,
-                            })
-                        }
-                        PickerMode::Copy => mail_work::Operation::Copy {
-                            folder_id,
-                            other_account,
-                        },
-                    };
+                    let there = (*local, folder_id);
+                    let account_id = row.account_id;
+                    let operation =
+                        move_picker::into_device_folder(state, account_id, *mode, *from, there);
                     (row, operation)
                 })
                 .collect();
@@ -1433,6 +1424,7 @@ mod tests {
         assert_eq!(asks(&state, to_other_account()), ("move", 1, 1));
         let to_new_folder = Intent::DeviceFolder {
             mode: PickerMode::Move,
+            from: None,
             local: None,
             folder_id: 40,
             name: "New".into(),
@@ -1475,6 +1467,37 @@ mod tests {
         let named = |_| "Inbox".to_owned();
         let planned = operations(&state, &intent, &named).unwrap().unwrap();
         assert_eq!((ids(&planned.operations), planned.allowed), (vec![2], 1));
+    }
+
+    /// To a folder just made on this device, mail kept there goes out of the
+    /// folder whose list is open, as to any other.
+    #[test]
+    fn a_new_folder_takes_local_mail_out_of_the_open_one() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        state.whole_list = selected(&[row(1)]);
+        let open = Scope::Folder(7);
+        for (from, local, goes) in [
+            (Some(open), Some(1), Some(Some(7))),
+            (None, Some(1), Some(None)),
+            (Some(open), None, None),
+        ] {
+            let intent = Intent::DeviceFolder {
+                mode: PickerMode::Move,
+                from,
+                local,
+                folder_id: 40,
+                name: "New".into(),
+            };
+            let named = |_| "New".to_owned();
+            let planned = operations(&state, &intent, &named).unwrap().unwrap();
+            let to = match goes {
+                Some(from) => MailDropDestination::Folder { id: 40, from },
+                None => MailDropDestination::Transfer(40),
+            };
+            let operations = planned.operations.into_iter().map(|(_, _, does)| does);
+            let operations = operations.collect::<Vec<_>>();
+            assert_eq!(operations, [mail_work::Operation::Drop(to)], "{from:?}");
+        }
     }
 
     #[test]
