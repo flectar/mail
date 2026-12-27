@@ -1845,6 +1845,39 @@ fn adapted(kind: &SendKind, error: &Value) -> Option<SendKind> {
     Some(SendKind::Create(event))
 }
 
+/// Why a change the rights of its calendar don't allow stays here.
+const READ_ONLY: &str = "the calendar is read-only";
+
+/// The members of an event that are each user's own (draft section 4,
+/// `mayUpdatePrivate`).
+const PER_USER: [&str; 5] = [
+    "keywords",
+    "color",
+    "freeBusyStatus",
+    "useDefaultAlerts",
+    "alerts",
+];
+
+/// Whether `rights` let a change of `kind` go to the server. Where the user
+/// may not write events, only a patch of what is theirs alone, or of their
+/// answer to an invitation, may.
+fn allows(rights: repo::jmap_calendars::ChangeRights, kind: &SendKind) -> bool {
+    if rights.write {
+        return true;
+    }
+    let SendKind::Update { patch, .. } = kind else {
+        return false;
+    };
+    let allowed = |path: &str| {
+        let first = path.split('/').next().unwrap_or_default();
+        let answer = first == "participants"
+            && path.split('/').count() == 3
+            && (path.ends_with("/participationStatus") || path.ends_with("/participationComment"));
+        (rights.private && PER_USER.contains(&first)) || (rights.rsvp && answer)
+    };
+    !patch.is_empty() && patch.keys().all(|path| allowed(path))
+}
+
 /// What became of a change the server refused with SetError `error`.
 fn refusal(sending: Sending, error: &Value) -> Outcome {
     match (&sending.kind, error["type"].as_str()) {
@@ -1965,9 +1998,15 @@ impl Source<'_> {
                 .map(|push| push.row.event.id)
                 .collect::<Vec<_>>();
             let connection = self.connection.clone();
+            let calendars = window
+                .iter()
+                .map(|push| push.calendar.clone())
+                .collect::<Vec<_>>();
             // The rows as they are now: an edit made meanwhile goes up as
             // well, and a pull may have linked a new event to the server's.
-            let (rows, occurrences) = self
+            // And what the user may change in each calendar, as the server
+            // listed its rights last.
+            let (rows, occurrences, rights) = self
                 .db
                 .read(move |conn| {
                     let mut rows = Vec::new();
@@ -1976,7 +2015,12 @@ impl Source<'_> {
                     }
                     let occurrences =
                         repo::actions::waiting_occurrences(conn, connection.account_id)?;
-                    Ok((rows, occurrences))
+                    let mut rights = HashMap::new();
+                    for calendar in calendars {
+                        let changes = repo::jmap_calendars::change_rights(conn, &calendar)?;
+                        rights.insert(calendar.id, changes);
+                    }
+                    Ok((rows, occurrences, rights))
                 })
                 .await?;
             let occurrences = occurrences
@@ -1999,7 +2043,18 @@ impl Source<'_> {
                     row,
                     ..(*push).clone()
                 };
+                let allowed = rights
+                    .get(&push.calendar.id)
+                    .copied()
+                    .unwrap_or(repo::jmap_calendars::ChangeRights::ALL);
                 match sending_of(push, events, &waiting, self_email) {
+                    // A change the calendar's rights don't allow, as when it
+                    // turned read-only since: the server would refuse it
+                    // every time. It waits here, and goes up once the
+                    // calendar takes it.
+                    Plan::Send(item) if !allows(allowed, &item.kind) => {
+                        outcomes.push(Outcome::Refused(item.push, READ_ONLY.into()));
+                    }
                     Plan::Send(item) => sending.push(item),
                     Plan::Record(outcome) => outcomes.push(outcome),
                 }
@@ -2722,6 +2777,41 @@ fn take_default_alerts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_calendars_take_only_what_their_rights_allow() {
+        use repo::jmap_calendars::ChangeRights;
+        let update = |paths: &[&str]| SendKind::Update {
+            remote_id: "e1".into(),
+            patch: paths
+                .iter()
+                .map(|path| ((*path).to_owned(), json!(true)))
+                .collect(),
+        };
+        let none = ChangeRights {
+            write: false,
+            private: false,
+            rsvp: false,
+        };
+        let private = ChangeRights {
+            private: true,
+            ..none
+        };
+        let rsvp = ChangeRights { rsvp: true, ..none };
+        let answer = "participants/p1/participationStatus";
+        let create = SendKind::Create(Map::new());
+        assert!(allows(ChangeRights::ALL, &update(&["title"])));
+        assert!(allows(ChangeRights::ALL, &create));
+        assert!(!allows(none, &update(&["alerts"])));
+        assert!(allows(private, &update(&["alerts", "useDefaultAlerts"])));
+        assert!(!allows(private, &update(&["alerts", "title"])));
+        assert!(!allows(private, &update(&[answer])));
+        assert!(allows(rsvp, &update(&[answer])));
+        assert!(!allows(rsvp, &update(&["participants/p1"])));
+        assert!(!allows(rsvp, &update(&["participants/p1/roles"])));
+        assert!(!allows(rsvp, &update(&[])));
+        assert!(!allows(rsvp, &create));
+    }
 
     fn alert(offset: &str) -> Value {
         json!({"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": offset}})
