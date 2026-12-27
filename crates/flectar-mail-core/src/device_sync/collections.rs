@@ -9,7 +9,7 @@
 //! sign-ins and app keys travel sealed (`sign_ins`, `app_keys`).
 
 use super::store::{
-    Incoming, RecordId, body_hash, deleted_together, mirrored_deletion, mirrored_entry,
+    Incoming, RecordId, UNREADABLE, body_hash, deleted_together, mirrored_deletion, mirrored_entry,
     set_local_hash,
 };
 use crate::accounts::mailbox_key;
@@ -461,7 +461,7 @@ pub(crate) fn take_on_new_settings(conn: &mut Connection) -> Result<usize> {
         };
         // The group's until this device can read it.
         if !readable(&mirrored) {
-            set_local_hash(&tx, &id, None)?;
+            set_local_hash(&tx, &id, Some(UNREADABLE))?;
             continue;
         }
         let mut taken = false;
@@ -817,11 +817,12 @@ enum Outcome {
     /// version cannot use. Never treated as this device's item.
     Ignored,
     /// Deleted for the group, and this device has its own: a later look
-    /// shares it again if the account it belongs to syncs again. Or written
-    /// by a newer version in a way this one can't read: every run tries it
-    /// again, and until this device has updated and takes it on, no change
-    /// here goes up over it.
+    /// shares it again if the account it belongs to syncs again.
     Kept,
+    /// Written by a newer version in a way this one can't take on: every run
+    /// tries it again, and until this device has updated, no change here goes
+    /// up over it. Deleted here, the item still goes for the group.
+    Unreadable,
 }
 
 /// The name that a record's id derives from, for a collection of named ones.
@@ -918,7 +919,7 @@ pub(crate) fn apply(
         // other device's change merge, and the next run uploads the result.
         if local_before.get(&id) != local_now.get(&id) {
             if local_now.contains_key(&id) && next.is_some_and(|next| !readable(next)) {
-                set_local_hash(conn, &id, None)?;
+                set_local_hash(conn, &id, Some(UNREADABLE))?;
             }
             if let (Some(next), Some(local)) = (next, local_now.get(&id))
                 && readable(next)
@@ -951,7 +952,7 @@ pub(crate) fn apply(
             &mut applied,
             |conn, settings, applied| {
                 Ok(match (previous, next) {
-                    (_, Some(next)) if !readable(next) => Outcome::Kept,
+                    (_, Some(next)) if !readable(next) => Outcome::Unreadable,
                     (_, Some(next)) => apply_put(conn, settings, &id, next, applied)?,
                     (Some(previous), None) if went_with_account(conn, settings, &id, previous)? => {
                         Outcome::Kept
@@ -988,13 +989,21 @@ pub(crate) fn apply(
             // Not this device's item: it never uploads or deletes it.
             Outcome::Ignored | Outcome::Kept => set_local_hash(conn, &id, None)?,
             Outcome::Waiting => {}
+            Outcome::Unreadable => {
+                let here = local_now.contains_key(&id);
+                set_local_hash(conn, &id, here.then_some(UNREADABLE))?;
+            }
         }
         // What an account that syncs again kept here differs from the record,
         // and goes up at the next look.
         let shares_own = next.is_some_and(|entry| entry.collection == ACCOUNT)
             && !applied.rejoined.is_empty()
             && rejoined(conn, &id, &applied)?;
-        if !matches!(outcome, Outcome::Waiting | Outcome::Kept) && !shares_own {
+        let left_alone = matches!(
+            outcome,
+            Outcome::Waiting | Outcome::Kept | Outcome::Unreadable
+        );
+        if !left_alone && !shares_own {
             applied.settled.push(id);
         }
     }
@@ -2404,6 +2413,60 @@ mod tests {
             super::super::store::track(&conn, &local, &clock).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn an_item_deleted_here_goes_for_the_group_though_its_record_cant_be_read() {
+        use super::super::store::{load_local_hashes, load_mirror, load_outbox};
+        use super::super::store::{taken_on, track, untracked};
+        let conn = testutil::conn();
+        let id = [0xab; 16];
+        template(&conn, "Thanks", None, &sync_id_hex(&id));
+        let clock = Clock::new([1; 16], None);
+        let local = || {
+            let mirror = load_mirror(&conn).unwrap();
+            let own = ([1; 16], json!({}));
+            let mut local = snapshot(&conn, &Names::default(), &mirror, own).unwrap();
+            local.retain(|_, entry| entry.collection == TEMPLATE);
+            (local, mirror)
+        };
+        assert_eq!(track(&conn, &local().0, &clock).unwrap(), 1);
+        conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+
+        // A newer version wrote it, also over a record that isn't here.
+        let mut newer = local().0[&id].clone();
+        newer.schema = 2;
+        let elsewhere = [0xcd; 16];
+        let mut incoming = BTreeMap::new();
+        for id in [id, elsewhere] {
+            mirror_row(&conn, &id, &newer);
+            let next = Some(newer.clone());
+            let previous = None;
+            incoming.insert(id, Incoming { previous, next });
+        }
+        let before = local().0;
+        let applied = apply(&conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        settle(&conn, &applied.settled, &before).unwrap();
+        // The next run looks at both again.
+        let hashes = load_local_hashes(&conn).unwrap();
+        assert!(!taken_on(&hashes, &id) && !taken_on(&hashes, &elsewhere));
+
+        // Until then a check finds nothing, nor after a change here.
+        for change in ["name", "'Cheers'"] {
+            let sql = format!("UPDATE snippets SET name = {change}");
+            conn.execute(&sql, []).unwrap();
+            let (here, mirror) = local();
+            assert!(!untracked(&conn, &here, &mirror).unwrap());
+            assert_eq!(track(&conn, &here, &clock).unwrap(), 0);
+        }
+
+        conn.execute("DELETE FROM snippets", []).unwrap();
+        let (here, mirror) = local();
+        assert!(untracked(&conn, &here, &mirror).unwrap());
+        assert_eq!(track(&conn, &here, &clock).unwrap(), 1);
+        let outbox = load_outbox(&conn).unwrap();
+        assert!(outbox[&id].content.is_deleted());
+        assert!(!outbox.contains_key(&elsewhere));
     }
 
     /// What this device makes of `id`, given what the server has.
@@ -3994,6 +4057,28 @@ mod tests {
         assert_eq!(shared.waiting(&Shared::THEIRS), None);
         assert_eq!(shared.waiting(&Shared::OURS), Some(None), "its own goes");
         assert_eq!(shared.waiting(&Shared::ACCOUNT), Some(None));
+    }
+
+    #[test]
+    fn a_scheduled_message_goes_with_its_account_though_its_record_cant_be_read() {
+        let shared = Shared::new();
+        let before = shared.local();
+        let mut incoming = BTreeMap::new();
+        for id in [Shared::OURS, Shared::THEIRS] {
+            let mut newer = before[&id].clone();
+            newer.schema = 2;
+            mirror_row(&shared.conn, &id, &newer);
+            let (previous, next) = (Some(before[&id].clone()), Some(newer));
+            incoming.insert(id, Incoming { previous, next });
+        }
+        let applied = apply(&shared.conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        settle(&shared.conn, &applied.settled, &before).unwrap();
+        assert_eq!(shared.track(), 0);
+
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        assert_eq!(shared.waiting(&Shared::OURS), Some(None));
+        assert_eq!(shared.waiting(&Shared::THEIRS), None, "it's theirs to end");
     }
 
     #[test]

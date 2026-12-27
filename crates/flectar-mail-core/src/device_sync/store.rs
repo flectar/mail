@@ -311,6 +311,17 @@ pub(crate) fn body_hash(entry: &Entry) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// In place of the hash of an item that is here, but whose record this version
+/// can't take on: the hash of no body. A change here doesn't go up over the
+/// record, and the device tries it again at every run, but once the item is
+/// deleted here it goes for the group too (see [`track`]).
+pub(crate) const UNREADABLE: [u8; 32] = [0; 32];
+
+/// Whether this device has taken the record on, or made it.
+pub(crate) fn taken_on(hashes: &BTreeMap<RecordId, [u8; 32]>, id: &RecordId) -> bool {
+    hashes.get(id).is_some_and(|hash| *hash != UNREADABLE)
+}
+
 pub(crate) fn load_local_hashes(conn: &Connection) -> Result<BTreeMap<RecordId, [u8; 32]>> {
     let mut statement = conn.prepare("SELECT record_id, hash FROM device_sync_local")?;
     let rows = statement.query_map([], |row| {
@@ -466,7 +477,7 @@ fn awaits_group_copy(
     hashes: &BTreeMap<RecordId, [u8; 32]>,
     mirror: &BTreeMap<RecordId, Mirrored>,
 ) -> bool {
-    !hashes.contains_key(id)
+    !taken_on(hashes, id)
         && mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
@@ -564,7 +575,11 @@ fn queue_changed(
         if hashes.get(id) == Some(&hash) {
             continue;
         }
-        if !outbox.contains_key(id) && awaits_group_copy(id, entry, hashes, mirror) {
+        // A change that waits to go up over a record this version can't take on
+        // was written with what the group had, and stays as it is.
+        let unreadable = hashes.get(id) == Some(&UNREADABLE);
+        if (unreadable || !outbox.contains_key(id)) && awaits_group_copy(id, entry, hashes, mirror)
+        {
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
