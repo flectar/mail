@@ -1000,6 +1000,27 @@ fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
     0..end
 }
 
+/// `text` without its signature: the `signature` block the composer put in, or one it doesn't
+/// know, such as an edited one, from its `-- ` line. An original in the text stays, with the
+/// signature that a forwarded message has.
+fn without_signature(text: &str, signature: Option<&str>) -> String {
+    let known = signature.and_then(|block| {
+        let start = account_mail_preferences::managed_signature(text, block)?;
+        Some(start..start + block.len())
+    });
+    let range = known.or_else(|| {
+        let original = flectar_mail_core::signatures::insertion_point(text);
+        let forwards = text[original..].trim_start().starts_with("---------- ");
+        let own = if forwards { original } else { text.len() };
+        let start = text[..own].rfind("\n-- \n")?;
+        Some(start..if start < original { original } else { own })
+    });
+    match range {
+        Some(range) => [text[..range.start].trim_end(), &text[range.end..]].concat(),
+        None => text.to_owned(),
+    }
+}
+
 /// Translation's or the AI server's settings changed: composers offer to
 /// translate the message once a service is set up (#240), and to improve it,
 /// with the user's prompts, once an AI server is (#241).
@@ -3218,6 +3239,13 @@ impl ComposeSession {
             if let Some(app) = composers.and_then(|composers| composers.app.upgrade()) {
                 mailto_links::open_pending_soon(&app);
             }
+        });
+        let weak = self.reference();
+        ui.on_template_body(move |body| match weak.upgrade() {
+            Some(session) => {
+                without_signature(&body, session.signature.borrow().as_deref()).into()
+            }
+            None => body,
         });
         ui.on_splice_text(|text, start, end, insert| {
             placeholders::splice(&text, start, end, &insert).into()
@@ -8926,6 +8954,52 @@ mod tests {
     }
 
     #[test]
+    fn a_template_leaves_out_only_the_signature() {
+        let block = "\n\n-- \nAlex";
+        let original = "\n\nMaya wrote:\n│ First line\n│ -- \n│ Maya";
+        let forwarded = "\n\n---------- Forwarded message ----------\nFirst line\n-- \nMaya";
+        for (text, signature, expected) in [
+            // The block the composer put in, with its `-- ` line or without one.
+            (format!("Hi Pat{block}"), Some(block), "Hi Pat".to_owned()),
+            ("Hi Pat\n\nAlex".into(), Some("\n\nAlex"), "Hi Pat".into()),
+            (block.into(), Some(block), String::new()),
+            // Text below it stays, as an original does.
+            (
+                format!("Hi Pat{block}\nP.S. Bring it."),
+                Some(block),
+                "Hi Pat\nP.S. Bring it.".into(),
+            ),
+            (
+                format!("Hi Pat\n\nAlex{original}"),
+                Some("\n\nAlex"),
+                format!("Hi Pat{original}"),
+            ),
+            // One that was edited, or that a draft came with, by its `-- ` line.
+            (format!("Hi Pat{block} R."), Some(block), "Hi Pat".into()),
+            (format!("Hi Pat{block}"), None, "Hi Pat".into()),
+            (
+                format!("Hi Pat{block}{original}"),
+                None,
+                format!("Hi Pat{original}"),
+            ),
+            (
+                format!("Hi Pat{original}\n\nYes{block}"),
+                None,
+                format!("Hi Pat{original}\n\nYes"),
+            ),
+            // The signature of a forwarded message is part of it.
+            (
+                format!("Hi Pat{forwarded}"),
+                None,
+                format!("Hi Pat{forwarded}"),
+            ),
+            ("Hi Pat\n\nAlex".into(), None, "Hi Pat\n\nAlex".into()),
+        ] {
+            assert_eq!(without_signature(&text, signature), expected, "{text:?}");
+        }
+    }
+
+    #[test]
     fn saving_open_messages_on_quit_checks_all_fields_and_baseline() {
         let blank = OpenedDraft {
             body: "\n\n-- \nAlex".into(),
@@ -9235,6 +9309,17 @@ mod tests {
         assert!(!app.window().is_visible());
     }
 
+    /// Opens the template list of the composer in the main window.
+    fn open_templates(app: &AppWindow) {
+        // The toolbar has a button for them where there is room.
+        if labelled(app.window(), "Email templates").is_some() {
+            press(app.window(), "Email templates");
+        } else {
+            press(app.window(), "Insert");
+            press(app.window(), "Email template…");
+        }
+    }
+
     #[test]
     fn the_app_asks_about_a_template_before_it_ends() {
         let Setup {
@@ -9246,13 +9331,7 @@ mod tests {
         on_screen(&app);
         app.invoke_open_compose("friend@example.com".into());
         settle(app.window());
-        // The toolbar has a button for them where there is room.
-        if labelled(app.window(), "Email templates").is_some() {
-            press(app.window(), "Email templates");
-        } else {
-            press(app.window(), "Insert");
-            press(app.window(), "Email template…");
-        }
+        open_templates(&app);
         press(app.window(), "New template");
         let template = app.global::<TemplateForm>();
         assert!(template.get_editing() && !template.invoke_unsaved());
@@ -9263,6 +9342,33 @@ mod tests {
             "Discard changes to this template?",
             || template.get_editing(),
         );
+    }
+
+    /// A message that the template goes into has a signature of its own (#1852).
+    #[test]
+    fn a_new_template_starts_without_the_signature_of_the_message() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_screen(&app);
+        app.invoke_open_compose("friend@example.com".into());
+        let session = composers.in_app().unwrap();
+        *session.signatures.borrow_mut() = vec![signature("<div>Alex</div>")];
+        session.load_text("Hi Pat\n\nThe plan works.");
+        session.choose_signature(1);
+        let text = || session.document.borrow().text().to_owned();
+        assert_eq!(text(), "Hi Pat\n\nThe plan works.\n\n-- \nAlex");
+        settle(app.window());
+        open_templates(&app);
+        press(app.window(), "New template");
+        let template = app.global::<TemplateForm>();
+        assert!(template.get_editing() && !template.invoke_unsaved());
+        assert_eq!(template.get_body(), "Hi Pat\n\nThe plan works.");
+        // The message keeps it.
+        assert_eq!(text(), "Hi Pat\n\nThe plan works.\n\n-- \nAlex");
     }
 
     #[test]
