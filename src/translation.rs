@@ -20,6 +20,13 @@ pub(crate) mod names;
 /// The services in Settings' order, after None.
 const SERVICES: [&str; 5] = [DEEPL, MICROSOFT, GOOGLE, LIBRETRANSLATE, MODEL];
 
+/// The services Settings lists after None, those this build has.
+fn services() -> impl Iterator<Item = &'static str> {
+    SERVICES
+        .into_iter()
+        .filter(|service| flectar_mail_core::translate::offered(service))
+}
+
 /// What the bar knows of the open message.
 #[derive(Default)]
 struct Open {
@@ -547,9 +554,8 @@ fn choose(reader: &ReaderRef, choice: &str) {
 /// model needs the AI server set up too.
 pub(super) fn ready() -> bool {
     SETTINGS.with_borrow(|settings| match settings.service.as_str() {
-        "" => false,
-        flectar_mail_core::translate::MODEL => crate::ai_features::ready(),
-        _ => true,
+        MODEL => crate::ai_features::ready(),
+        service => flectar_mail_core::translate::offered(service),
     })
 }
 
@@ -557,6 +563,7 @@ pub(super) fn ready() -> bool {
 /// says.
 pub(super) fn with_google() -> bool {
     SETTINGS.with_borrow(|settings| settings.service == GOOGLE)
+        && flectar_mail_core::translate::offered(GOOGLE)
 }
 
 /// `service` is chosen in Settings, as the windows hear of it.
@@ -644,11 +651,8 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 fn project_settings(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     let ui = app.global::<Translation>();
-    // The model comes last, so leaving it out moves no other.
-    let index = SERVICES
-        .iter()
-        .filter(|service| **service != MODEL || flectar_mail_core::ai::offered())
-        .position(|service| *service == settings.service)
+    let index = services()
+        .position(|service| service == settings.service)
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));
     ui.set_libretranslate_url(settings.libretranslate_url.as_str().into());
@@ -919,13 +923,14 @@ pub(super) fn install(
     }));
     attach(&ReaderRef::main(app));
     let ui = app.global::<Translation>();
+    ui.set_google_offered(flectar_mail_core::translate::offered(GOOGLE));
     ui.on_refresh(refresh);
     let weak = app.as_weak();
     ui.on_choose_service(move |index| {
         let service = usize::try_from(index - 1)
             .ok()
-            .and_then(|index| SERVICES.get(index))
-            .map_or("", |service| service);
+            .and_then(|index| services().nth(index))
+            .unwrap_or_default();
         if let Some(app) = weak.upgrade() {
             app.global::<Translation>().set_settings_state("".into());
         }
