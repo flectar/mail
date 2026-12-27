@@ -67,6 +67,7 @@ async fn paced_fixture(replies: Vec<(Response, Pace)>) -> Fixture<MockGraph> {
             .unwrap(),
         folders: None,
         rounds: HashMap::new(),
+        alone: false,
         waited: None,
     };
     let events = ctx.bus.subscribe();
@@ -515,7 +516,7 @@ async fn localized_inbox_resumes_a_page_and_a_move_preserves_cached_mime() {
     assert!(!requests[9].path.contains("filter"));
     assert_eq!(requests[14].path, "/v1.0/me/messages/stable/$value");
     assert_eq!(
-        requests[16].path,
+        requests[15].path,
         INBOX.strip_prefix("https://graph.microsoft.com").unwrap()
     );
     assert!(
@@ -536,6 +537,8 @@ async fn expired_mail_and_folder_cursors_relist_without_losing_queued_changes() 
         tree(),
         delta(INBOX, vec![message("inbox")]),
         count(1),
+        // The Inbox comes before the folders, and once more after them.
+        gone(),
         gone(),
         tree(),
         gone(),

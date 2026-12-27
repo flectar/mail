@@ -25,7 +25,7 @@ mod changes;
 mod delta;
 mod upload;
 
-pub(crate) use batch::BATCH_MOST;
+pub(crate) use batch::{Answer, BATCH_MOST};
 pub(crate) use changes::Marked;
 pub(crate) use upload::{Upload, prepare};
 

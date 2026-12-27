@@ -495,6 +495,7 @@ impl Fixture {
             &places,
             folder,
             &mut round,
+            Start::Ask,
             None,
             since,
             Turn::Sure,
