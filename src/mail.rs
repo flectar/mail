@@ -4487,8 +4487,8 @@ impl CoreMailSource {
         };
         let started = self.core.transfer_mail(target, folder_id, is_move).await;
         Acted::from_core(started.map(|started| ActionResult {
-            action_ids: Vec::new(),
             refused: started.refused,
+            ..Default::default()
         }))
     }
 

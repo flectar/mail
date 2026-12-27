@@ -9058,13 +9058,11 @@ impl Core {
                 Ok(ActionResult {
                     action_ids,
                     refused,
+                    ..Default::default()
                 })
             }
             mark_all_read::Outcome::Part(message_ids) if message_ids.is_empty() => {
-                Ok(ActionResult {
-                    action_ids: Vec::new(),
-                    refused: Vec::new(),
-                })
+                Ok(ActionResult::default())
             }
             mark_all_read::Outcome::Part(message_ids) => {
                 self.perform_action(PerformActionArgs {
@@ -9144,6 +9142,7 @@ impl Core {
                         if let Ok(result) = result {
                             result.action_ids.extend(applied.action_ids);
                             result.refused.extend(applied.refused);
+                            result.gone |= applied.gone;
                         }
                     }
                     // The first reason stands for the target.
@@ -9241,6 +9240,7 @@ impl Core {
                         ActionResult {
                             action_ids: change.actions.into_iter().map(|(id, _)| id).collect(),
                             refused: change.refused,
+                            gone: change.gone,
                         }
                     }));
                 }
@@ -9537,7 +9537,7 @@ impl Core {
         }
         Ok(ActionResult {
             action_ids: queued.into_iter().map(|(id, _)| id).collect(),
-            refused: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -20388,6 +20388,8 @@ struct Applied {
     /// The messages it left as they were, because a folder they are in, or
     /// were to go to, doesn't allow it.
     refused: Vec<i64>,
+    /// The folder a move was made from has none of the conversation any more.
+    gone: bool,
 }
 
 impl Applied {
@@ -20449,10 +20451,10 @@ fn drafts_alone(
 }
 
 /// The mail that says where a conversation is filed, each message with its
-/// folders. A move into the Inbox brings the same mail there. The user's
-/// replies in Sent and what is in Trash or Spam (`thrown_away`) stay where they
-/// are, unless the conversation has no other mail. Drafts count only when they
-/// are all it has.
+/// folders. A move of the conversation out of a list of no folder takes the
+/// same mail. The user's replies in Sent and what is in Trash or Spam
+/// (`thrown_away`) stay where they are, unless the conversation has no other
+/// mail. Drafts count only when they are all it has.
 fn filed_mail(
     conn: &rusqlite::Connection,
     thread_id: i64,
@@ -20480,6 +20482,58 @@ fn filed_mail(
         kept.push((id, filed));
     }
     Ok(if mail.is_empty() { others } else { mail })
+}
+
+/// The folders whose mail the list of folder `opened` shows. Archive lists
+/// what is in its folders for years and months too.
+fn listed_folders(conn: &rusqlite::Connection, opened: i64) -> Result<HashSet<i64>> {
+    match repo::folders::get(conn, opened)? {
+        Some(folder) if folder.role.as_deref() == Some(roles::ARCHIVE) => {
+            repo::folders::archived(conn, folder.account_id)
+        }
+        _ => Ok(HashSet::from([opened])),
+    }
+}
+
+/// The messages of the conversation that are in one of `folders`.
+fn mail_in(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    folders: &HashSet<i64>,
+) -> Result<HashSet<i64>> {
+    let messages = conn
+        .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
+        .query_map([thread_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut found = HashSet::new();
+    for id in messages {
+        if folder_ids(conn, id)?.iter().any(|id| folders.contains(id)) {
+            found.insert(id);
+        }
+    }
+    Ok(found)
+}
+
+/// The mail that a move of the whole conversation takes: what the folders
+/// `listed` of the open list have of it, or without any what [`filed_mail`]
+/// counts. The Inbox also lists a conversation for a reply that is overdue,
+/// wherever its mail is, so out of there (`from_inbox`) it takes that mail
+/// too when nothing is in the Inbox.
+fn mail_to_move(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    listed: Option<&HashSet<i64>>,
+    from_inbox: bool,
+) -> Result<HashSet<i64>> {
+    if let Some(listed) = listed {
+        let mail = mail_in(conn, thread_id, listed)?;
+        if !mail.is_empty() || !from_inbox {
+            return Ok(mail);
+        }
+    }
+    let thrown_away = repo::folders::trash_and_spam(conn)?;
+    let mail = filed_mail(conn, thread_id, &thrown_away)?;
+    Ok(mail.into_iter().map(|(id, _)| id).collect())
 }
 
 /// The folders that all of the conversation is in, as far as [`filed_mail`]
@@ -21073,23 +21127,33 @@ pub(crate) fn apply_thread_action_in(
                 ));
             }
             let opened = params.and_then(|p| p.source_folder_id);
-            // Out of a search or another list of no folder, only the mail that
-            // says where the conversation is comes to the Inbox.
-            let into_inbox = target_folder.role.as_deref() == Some(roles::INBOX);
-            let comes = if into_inbox && opened.is_none() && !message_only {
-                let thrown_away = repo::folders::trash_and_spam(tx)?;
-                let mail = filed_mail(tx, thread_id, &thrown_away)?;
-                Some(mail.into_iter().map(|(id, _)| id).collect::<Vec<_>>())
-            } else {
-                None
+            let listed = opened
+                .map(|opened| listed_folders(tx, opened))
+                .transpose()?;
+            let from_inbox = match opened {
+                Some(opened) => repo::folders::get(tx, opened)?
+                    .is_some_and(|folder| folder.role.as_deref() == Some(roles::INBOX)),
+                None => false,
             };
+            let taken = if message_only {
+                None
+            } else {
+                Some(mail_to_move(tx, thread_id, listed.as_ref(), from_inbox)?)
+            };
+            let goes = |id: i64| taken.as_ref().is_none_or(|taken| taken.contains(&id));
+            if !msgs.iter().any(|(id, ..)| goes(*id)) {
+                applied.gone = true;
+                return Ok(applied);
+            }
             for (id, f, u, _r, _s, role) in &msgs {
-                if comes.as_ref().is_some_and(|comes| !comes.contains(id)) {
+                if !goes(*id) {
                     continue;
                 }
                 let filed = filed_in(*id, *f, role)?;
-                let source = opened
-                    .filter(|opened| filed.iter().any(|(folder, _)| folder == opened))
+                let source = listed
+                    .as_ref()
+                    .and_then(|listed| filed.iter().find(|(folder, _)| listed.contains(folder)))
+                    .map(|(folder, _)| *folder)
                     .or(*f);
                 if source.is_none() || source == Some(target) {
                     continue;
@@ -21123,7 +21187,10 @@ pub(crate) fn apply_thread_action_in(
             if !applied.actions.is_empty() {
                 repo::folders::mark_moved_to(tx, target, now_ms())?;
             }
-            let whole = !message_only && applied.refused.is_empty();
+            // Out of another folder than the Inbox, the Inbox can still have
+            // some of the conversation.
+            let whole =
+                !message_only && applied.refused.is_empty() && (opened.is_none() || from_inbox);
             if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::reply_reminders::clear_thread(tx, thread_id, true)?;
             }

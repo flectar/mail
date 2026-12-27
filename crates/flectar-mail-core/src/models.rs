@@ -3382,8 +3382,9 @@ impl ActionKind {
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
-    /// The folder whose list a move was made from, which a JMAP message in
-    /// several leaves. Without one, it leaves the folder it is at home in.
+    /// The folder whose list a move was made from. Of a conversation the move
+    /// takes what that folder has. A JMAP message in several leaves this one.
+    /// Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
     /// What an archive takes of each conversation.
     #[serde(default)]
@@ -3433,6 +3434,9 @@ pub struct ActionResult {
     /// The messages it left as they were, because a folder they are in, or
     /// were to go to, doesn't allow it.
     pub refused: Vec<i64>,
+    /// The folder a move was made from has none of the conversation any more,
+    /// so nothing moved.
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1729,6 +1729,230 @@ async fn a_conversation_comes_to_the_inbox_without_replies_and_deleted_mail() {
     assert_eq!(places(ids).await, [INBOX, INBOX]);
 }
 
+/// Conversations with their messages in `places`, the folders of each, its
+/// home first. Beside the folders of [`draft_account`] there are Sent (6),
+/// Archive (7) with one for a year (8) and the user's own division of it (9),
+/// and Receipts (10). Returns each conversation with its messages.
+async fn seed_places(
+    core: &Core,
+    places: &'static [&'static [&'static [i64]]],
+) -> Vec<(i64, Vec<i64>)> {
+    core.db
+        .write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role, parent_id)
+                   VALUES (6, 1, 'Sent', 'sent', NULL), (7, 1, 'Archive', 'archive', NULL),
+                          (8, 1, 'Archive/2026', NULL, 7), (9, 1, 'Archive/Old', NULL, 7),
+                          (10, 1, 'Receipts', NULL, NULL);",
+            )?;
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.archived_by_date = true;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            let mut seeded = Vec::new();
+            for messages in places {
+                let mut thread = None;
+                let mut ids = Vec::new();
+                for folders in *messages {
+                    let (own, id) =
+                        testutil::seed_message(conn, "alice@mail.example", "Plans", false);
+                    let thread = *thread.get_or_insert(own);
+                    conn.execute(
+                        "UPDATE messages SET thread_id = ?2, folder_id = ?3 WHERE id = ?1",
+                        [id, thread, folders[0]],
+                    )?;
+                    if folders.len() > 1 {
+                        repo::gmail::set_message_folders(conn, id, folders)?;
+                    }
+                    ids.push(id);
+                }
+                seeded.push((thread.unwrap(), ids));
+            }
+            Ok(seeded)
+        })
+        .await
+        .unwrap()
+}
+
+/// Moves the conversation `thread` out of the list of folder `from` into
+/// `to`.
+async fn move_out(
+    core: &Core,
+    thread: i64,
+    from: Option<i64>,
+    to: i64,
+) -> crate::models::ActionResult {
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Threads(vec![thread]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(to),
+            source_folder_id: from,
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap()
+}
+
+async fn homes_of(core: &Core, ids: &[i64]) -> Vec<i64> {
+    let mut homes = Vec::new();
+    for id in ids {
+        homes.push(folder_of(core, *id).await.unwrap());
+    }
+    homes
+}
+
+/// A conversation leaves the folder whose list is open with what that folder
+/// has of it. Its other mail stays, and Undo brings back what went.
+#[tokio::test]
+async fn a_conversation_leaves_a_folder_with_the_mail_that_is_there() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[1], &[5], &[6], &[3]]]).await;
+    let (thread, ids) = &seeded[0];
+    for (from, after) in [
+        (1, [10, 5, 6, 3]),
+        (5, [1, 10, 6, 3]),
+        (6, [1, 5, 10, 3]),
+        (3, [1, 5, 6, 10]),
+    ] {
+        let moved = move_out(&core, *thread, Some(from), 10).await;
+        assert!(!moved.gone, "out of {from}");
+        assert_eq!(homes_of(&core, ids).await, after, "out of {from}");
+        assert!(core.undo_actions(moved.action_ids).await.unwrap());
+        assert_eq!(homes_of(&core, ids).await, [1, 5, 6, 3], "out of {from}");
+    }
+}
+
+/// Out of a search or another list of no folder, sent replies and deleted
+/// mail stay, whatever folder the rest goes to.
+#[tokio::test]
+async fn a_conversation_found_by_a_search_moves_without_replies_and_deleted_mail() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[1], &[5], &[6], &[3]], &[&[1], &[6]]]).await;
+    let (thread, ids) = &seeded[0];
+    move_out(&core, *thread, None, 10).await;
+    assert_eq!(homes_of(&core, ids).await, [10, 10, 6, 3]);
+    let (thread, ids) = &seeded[1];
+    move_out(&core, *thread, None, 7).await;
+    assert_eq!(homes_of(&core, ids).await, [7, 6]);
+}
+
+/// The Archive also lists the mail in its folders for years. One of those
+/// opened by itself lists only its own.
+#[tokio::test]
+async fn a_conversation_leaves_the_archive_with_the_mail_of_its_years() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let places: &[&[&[i64]]] = &[&[&[7], &[8], &[9], &[6]], &[&[7], &[8], &[9], &[6]]];
+    let seeded = seed_places(&core, places).await;
+    let (thread, ids) = &seeded[0];
+    move_out(&core, *thread, Some(7), 10).await;
+    assert_eq!(homes_of(&core, ids).await, [10, 10, 9, 6]);
+    let (thread, ids) = &seeded[1];
+    move_out(&core, *thread, Some(8), 10).await;
+    assert_eq!(homes_of(&core, ids).await, [7, 10, 9, 6]);
+}
+
+/// The Inbox also lists a conversation for an overdue reply, wherever its
+/// mail is. That moves as out of a search. Another folder that has nothing of
+/// a conversation any more moves nothing, and says so.
+#[tokio::test]
+async fn a_conversation_with_nothing_in_the_folder_moves_only_out_of_the_inbox() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[7], &[6], &[3]]]).await;
+    let (thread, ids) = &seeded[0];
+    let stayed = move_out(&core, *thread, Some(5), 10).await;
+    assert!(stayed.gone && stayed.action_ids.is_empty() && stayed.refused.is_empty());
+    assert_eq!(homes_of(&core, ids).await, [7, 6, 3]);
+
+    let moved = move_out(&core, *thread, Some(1), 10).await;
+    assert!(!moved.gone);
+    assert_eq!(homes_of(&core, ids).await, [10, 6, 3]);
+
+    // It is there already, which isn't the same as gone.
+    let there = move_out(&core, *thread, Some(1), 10).await;
+    assert!(!there.gone && there.action_ids.is_empty());
+}
+
+/// A JMAP message in several mailboxes leaves the one whose list is open, and
+/// a message that isn't in that one stays.
+#[tokio::test]
+async fn a_conversation_in_several_mailboxes_leaves_the_open_one() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[1, 5], &[1], &[5, 8]]]).await;
+    let (thread, ids) = &seeded[0];
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
+                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let filed = async || {
+        let ids = ids.clone();
+        core.db
+            .read(move |conn| {
+                let mut filed = Vec::new();
+                for id in ids {
+                    let mut folders = crate::folder_ids(conn, id)?;
+                    folders.sort_unstable();
+                    filed.push(folders);
+                }
+                Ok(filed)
+            })
+            .await
+            .unwrap()
+    };
+    let before = filed().await;
+    let moved = move_out(&core, *thread, Some(5), 10).await;
+    assert_eq!(filed().await, [vec![1, 10], vec![1], vec![8, 10]]);
+    assert!(core.undo_actions(moved.action_ids).await.unwrap());
+    assert_eq!(filed().await, before);
+    // Out of the Archive it leaves the folder for the year, not its home.
+    move_out(&core, *thread, Some(7), 10).await;
+    assert_eq!(filed().await, [vec![1, 5], vec![1], vec![5, 10]]);
+}
+
+/// An overdue reply is done with once its conversation leaves the Inbox. A
+/// move out of another folder leaves the Inbox as it is.
+#[tokio::test]
+async fn a_move_out_of_another_folder_keeps_an_overdue_reply() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[1], &[5], &[6]]]).await;
+    let (thread, ids) = &seeded[0];
+    let sent = ids[2];
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET is_outgoing = 1, message_id = 'sent@test.dev' WHERE id = ?1",
+                [sent],
+            )?;
+            repo::reply_reminders::set(conn, 1, "sent@test.dev", 1)?;
+            conn.execute("UPDATE reply_reminders SET due_at = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let reminders = async || {
+        let count = "SELECT COUNT(*) FROM reply_reminders";
+        core.db
+            .read(move |conn| Ok(conn.query_row(count, [], |row| row.get::<_, i64>(0))?))
+            .await
+            .unwrap()
+    };
+    // Nothing is in Trash, and nothing in Projects goes for the Inbox's.
+    move_out(&core, *thread, Some(3), 10).await;
+    assert_eq!(reminders().await, 1);
+    move_out(&core, *thread, Some(5), 10).await;
+    assert_eq!(reminders().await, 1);
+    move_out(&core, *thread, Some(1), 10).await;
+    assert_eq!(homes_of(&core, ids).await, [10, 10, 6]);
+    assert_eq!(reminders().await, 0);
+}
+
 /// A move that ends after its draft was sent leaves the message in Sent.
 #[tokio::test]
 async fn a_move_that_ends_late_leaves_a_sent_draft_where_it_is() {
