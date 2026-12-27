@@ -21,14 +21,17 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 mod bulk;
+mod compress;
 pub use bulk::{
     CommandLimits, Moved, Named, store_flag_of_many, uid_copy_many, uid_expunge_many,
     uid_fetch_kept, uid_fetch_message_ids, uid_fetch_newest_message_ids, uid_fetch_sizes,
     uid_move_many, uid_search_among,
 };
 
+use compress::ImapStream;
+
 // async-imap with runtime-tokio speaks tokio's AsyncRead/AsyncWrite natively.
-pub type Session = async_imap::Session<MailStream>;
+pub type Session = async_imap::Session<ImapStream>;
 
 /// Metadata and mutation commands must never be able to wedge a sync actor.
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -544,7 +547,7 @@ impl SignInCapabilities {
 /// reconnect.
 static PLAIN_UNUSABLE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-fn plain_unusable_key(target: SignInTarget<'_>) -> String {
+fn server_key(target: SignInTarget<'_>) -> String {
     format!("{}:{}", target.host.to_ascii_lowercase(), target.port)
 }
 
@@ -564,7 +567,7 @@ where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
     use crate::models::LoginMethod;
-    let key = plain_unusable_key(target);
+    let key = server_key(target);
     let plain_unusable = PLAIN_UNUSABLE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -681,42 +684,80 @@ pub async fn connect_as(
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
 ) -> Result<Session> {
-    let (session, _) = connect_offered(owner, host, port, creds, settings).await?;
+    let (session, _) = connect_offered(Traffic::Little, owner, host, port, creds, settings).await?;
     Ok(session)
 }
 
-/// [`connect_as`], with what the server offers once signed in, unless it
-/// didn't say.
+/// How much a connection is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Traffic {
+    /// Watching a mailbox, single messages, changes.
+    Little,
+    /// Half a megabyte and more to download. That is worth one more round
+    /// trip and about 50 KB of memory for having it compressed, if the
+    /// server offers that.
+    Bulk,
+}
+
+/// [`connect_as`] for `traffic`, with what the server offers once signed in,
+/// unless it didn't say.
 pub async fn connect_offered(
+    traffic: Traffic,
     owner: net::proxy::Owner,
     host: &str,
     port: u16,
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
 ) -> Result<(Session, Option<ServerCapabilities>)> {
+    if traffic == Traffic::Bulk {
+        let connected =
+            connect_in_time(traffic, owner, host, port, creds.clone(), settings).await?;
+        if let Some(connected) = connected {
+            return Ok(connected);
+        }
+    }
+    connect_in_time(Traffic::Little, owner, host, port, creds, settings)
+        .await?
+        .ok_or_else(|| CoreError::Imap(format!("connect {host}:{port}: no connection")))
+}
+
+/// Returns no session if compression broke the connection. Only a connection
+/// for [`Traffic::Bulk`] asks for it.
+async fn connect_in_time(
+    traffic: Traffic,
+    owner: net::proxy::Owner,
+    host: &str,
+    port: u16,
+    creds: ImapCredentials,
+    settings: &crate::models::MailConnectionSettings,
+) -> Result<Option<(Session, Option<ServerCapabilities>)>> {
     // Bound the whole handshake so a silent stall (server never sends the
     // greeting, or an AUTHENTICATE that never gets a tagged response) surfaces
     // as an error instead of hanging the sync actor forever.
     const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     let timeout = net::timeouts::stretch(CONNECT_TIMEOUT, settings.server_timeout());
-    tokio::time::timeout(timeout, connect_inner(owner, host, port, creds, settings))
-        .await
-        .map_err(|_| {
-            tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
-            CoreError::Imap(format!(
-                "connect {host}:{port}: timed out after {}s",
-                timeout.as_secs()
-            ))
-        })?
+    tokio::time::timeout(
+        timeout,
+        connect_inner(traffic, owner, host, port, creds, settings),
+    )
+    .await
+    .map_err(|_| {
+        tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
+        CoreError::Imap(format!(
+            "connect {host}:{port}: timed out after {}s",
+            timeout.as_secs()
+        ))
+    })?
 }
 
 async fn connect_inner(
+    traffic: Traffic,
     owner: net::proxy::Owner,
     host: &str,
     port: u16,
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
-) -> Result<(Session, Option<ServerCapabilities>)> {
+) -> Result<Option<(Session, Option<ServerCapabilities>)>> {
     use crate::models::ConnectionSecurity;
     let security = settings.incoming_security;
     if !security.is_encrypted() && matches!(creds, ImapCredentials::XOAuth2 { .. }) {
@@ -748,7 +789,7 @@ async fn connect_inner(
         }
         ConnectionSecurity::None => MailStream::Plain(tcp),
     };
-    let mut client = async_imap::Client::new(stream);
+    let mut client = async_imap::Client::new(ImapStream::new(stream));
     // STARTTLS has already consumed the greeting; no second greeting follows,
     // and what the server announced before TLS can't be trusted (RFC 9051
     // 6.2.1).
@@ -790,9 +831,9 @@ async fn connect_inner(
                 .map_err(|(error, _)| xoauth2_error(target, &user, error))?
         }
     };
-    let offered = identify_client(&mut session).await;
+    let (offered, usable) = introduce(&mut session, traffic, target).await;
     tracing::debug!(%host, "imap connect: authenticated");
-    Ok((session, offered))
+    Ok(usable.then_some((session, offered)))
 }
 
 async fn tls_handshake(
@@ -969,11 +1010,14 @@ where
     }
 }
 
-/// Identify Flectar Mail to servers that implement RFC 2971. Some services
-/// accept authentication but reject mailbox access until the client sends this
-/// command. Keep the payload limited to public application metadata. Returns
-/// what the server offers, which this asks for first.
-async fn identify_client(session: &mut Session) -> Option<ServerCapabilities> {
+/// What follows a sign-in: naming the app to servers that ask for it, and
+/// having mail compressed on a connection for a lot of it. Returns what the
+/// server offers, which this asks for first, and whether the session can go on.
+async fn introduce(
+    session: &mut Session,
+    traffic: Traffic,
+    target: SignInTarget<'_>,
+) -> (Option<ServerCapabilities>, bool) {
     // The surrounding connection deadline bounds these best-effort commands.
     // A standards-compliant server should answer CAPABILITY, but failure to
     // identify must not make an otherwise usable account incompatible.
@@ -981,26 +1025,49 @@ async fn identify_client(session: &mut Session) -> Option<ServerCapabilities> {
         Ok(capabilities) => capabilities,
         Err(error) => {
             tracing::warn!(%error, "imap connect: could not query ID capability");
-            return None;
+            return (None, true);
         }
     };
     let offered = Some(ServerCapabilities::of(&capabilities));
-    if !capabilities.has_str("ID") {
-        return offered;
+    let takes_id = capabilities.has_str("ID");
+    let server = server_key(target);
+    if traffic == Traffic::Bulk
+        && capabilities.has_str("COMPRESS=DEFLATE")
+        && !compress::unusable(&server)
+    {
+        let usable = compress::start(session, &server, takes_id).await;
+        return (offered, usable);
     }
+    if takes_id {
+        let _ = identify_client(session).await;
+    }
+    (offered, true)
+}
 
-    match session
+/// Identify Flectar Mail to servers that implement RFC 2971. Some services
+/// accept authentication but reject mailbox access until the client sends this
+/// command. Keep the payload limited to public application metadata.
+async fn identify_client<T>(session: &mut async_imap::Session<T>) -> async_imap::error::Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let answer = session
         .id([
             ("name", Some("Flectar Mail")),
             ("version", Some(env!("CARGO_PKG_VERSION"))),
             ("vendor", Some("Flectar")),
         ])
-        .await
-    {
-        Ok(_) => tracing::debug!("imap connect: client identity accepted"),
-        Err(error) => tracing::warn!(%error, "imap connect: server rejected client identity"),
+        .await;
+    match answer {
+        Ok(_) => {
+            tracing::debug!("imap connect: client identity accepted");
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!(%error, "imap connect: server rejected client identity");
+            Err(error)
+        }
     }
-    offered
 }
 
 #[derive(Debug, Clone)]
@@ -3562,7 +3629,7 @@ pub fn uid_set(uids: &[u32]) -> String {
 
 #[cfg(test)]
 mod idle_tests {
-    use super::{IdleOutcome, Session, idle_wait};
+    use super::{IdleOutcome, ImapStream, Session, idle_wait};
     use crate::net::MailStream;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -3606,7 +3673,8 @@ mod idle_tests {
                 }
             }
         });
-        let stream = MailStream::Plain(TcpStream::connect(address).await.unwrap());
+        let tcp = TcpStream::connect(address).await.unwrap();
+        let stream = ImapStream::new(MailStream::Plain(tcp));
         let login = async_imap::Client::new(stream).login("user", "pass").await;
         let Ok(session) = login else {
             panic!("no login");
@@ -3776,7 +3844,7 @@ mod tests {
     use super::{
         MIME_PLAN_QUERY, PLAIN_UNUSABLE, PartLocation, PartRequest, ServerReply,
         SignInCapabilities, SignInFailure, SignInTarget, command_error, normalized_uid_set,
-        plain_unusable_key, section_fetch_query, suggested_backoff,
+        section_fetch_query, server_key, suggested_backoff,
     };
     use crate::error::{CoreError, LimitKind};
     use base64::Engine as _;
@@ -4513,7 +4581,7 @@ mod tests {
             !PLAIN_UNUSABLE
                 .lock()
                 .unwrap()
-                .contains(&plain_unusable_key(target("unexplained.example")))
+                .contains(&server_key(target("unexplained.example")))
         );
     }
 

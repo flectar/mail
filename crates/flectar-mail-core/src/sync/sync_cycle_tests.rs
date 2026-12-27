@@ -5702,7 +5702,7 @@ async fn a_refused_sign_in_holds_work_in_the_background_back() {
 
     // Work in the background doesn't ask the server in the meantime.
     for _ in 0..3 {
-        let waiting = connect_in_background(&ctx, &config)
+        let waiting = connect_in_background(&ctx, &config, Traffic::Little)
             .await
             .map(|_| ())
             .unwrap_err();
@@ -5712,7 +5712,7 @@ async fn a_refused_sign_in_holds_work_in_the_background_back() {
 
     // New credentials let it sign in again at once.
     pace.signed_in();
-    let _ = connect_in_background(&ctx, &config).await;
+    let _ = connect_in_background(&ctx, &config, Traffic::Little).await;
     assert_eq!(tries(), 2);
     assert!(pace.waits_to_sign_in());
 }
