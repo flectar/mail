@@ -63,7 +63,11 @@ import { FormFocus } from "form-focus.slint";
 export { FormFocus }
 import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
-export { TemplateForm } from "template-form.slint";
+import { TemplateForm } from "template-form.slint";
+export { TemplateForm }
+import { MessageTemplate } from "message-template.slint";
+export { MessageTemplate }
+import { EmailTemplates } from "components/email-templates.slint";
 export { ContactImport } from "contact-import.slint";
 export { CalendarFiles } from "calendar-files.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
@@ -1200,6 +1204,8 @@ export global I18n {
         if (key == "Could not load email templates: {}") { return @tr("Could not load email templates: {}", argument); }
         if (key == "Enter a template name.") { return @tr("Enter a template name."); }
         if (key == "Add a subject or message to the template.") { return @tr("Add a subject or message to the template."); }
+        if (key == "Save or close the template you're editing first.") { return @tr("Save or close the template you're editing first."); }
+        if (key == "An encrypted message can't be saved as a template, as templates are stored unencrypted.") { return @tr("An encrypted message can't be saved as a template, as templates are stored unencrypted."); }
         if (key == "Email template saved.") { return @tr("Email template saved."); }
         if (key == "Could not save email template: {}") { return @tr("Could not save email template: {}", argument); }
         if (key == "Email template deleted.") { return @tr("Email template deleted."); }
@@ -1905,7 +1911,7 @@ export component AppWindow inherits Window {
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
     // These open from Settings and from elsewhere, and the focus goes back to
     // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0;
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -2338,7 +2344,9 @@ export component AppWindow inherits Window {
         || UnsavedChanges.asking
         || root.contact-delete-open
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
-    private property <bool> form-open: Unsubscribe.stage != ""
+    // All of them but the editor of a template made from a message, over which
+    // the others lie.
+    private property <bool> other-form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || CalendarFiles.stage != ""
@@ -2349,7 +2357,11 @@ export component AppWindow inherits Window {
         || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
+    private property <bool> form-open: root.other-form-open || TemplateForm.from-message;
     private property <bool> question-open: root.asking || root.form-open;
+    // On a phone the editor of a template made from a message is a full page
+    // too, which its question dims.
+    private property <bool> template-page: root.compact-layout && TemplateForm.from-message && !TemplateForm.asking;
     private property <bool> contact-delete-open;
     private property <int> contact-to-delete;
     // The app opens the damaged database dialog by itself, so it waits for
@@ -2367,7 +2379,7 @@ export component AppWindow inherits Window {
     // the tabs and the rail included. The dialogs placed here cover the
     // content area; on phones the composer, the event editor, the attachment
     // preview and the import are full pages instead.
-    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && AccountImport.open))
+    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && (AccountImport.open || root.template-page)))
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     private property <bool> window-dialog-open: root.window-form-open
         || root.asking
@@ -2417,6 +2429,7 @@ export component AppWindow inherits Window {
     private property <color> page-head: !root.compact-layout ? (root.top-bar ? root.tab-strip-bg : root.page-bg)
         : AccountMailPreferences.reader-open ? root.surface
         : AccountImport.open || MailAttachments.open ? DialogMetrics.page-ground
+        : TemplateForm.from-message ? root.surface-raised
         : root.view-dialog.ground.alpha > 0 ? root.view-dialog.ground
         : ComposerUi.open ? root.surface-raised
         : root.calendar-editor-shown ? DialogMetrics.page-ground
@@ -2429,7 +2442,7 @@ export component AppWindow inherits Window {
     // The pages that lie over a view end above the system's bar at the end of
     // the screen, and this is the ground they go on with there: a text's, a
     // form's or that of the composer's foot.
-    private property <bool> form-page: AccountImport.open || MailAttachments.open || root.view-dialog.ground.alpha > 0
+    private property <bool> form-page: AccountImport.open || MailAttachments.open || TemplateForm.from-message || root.view-dialog.ground.alpha > 0
         || (root.calendar-editor-shown && !ComposerUi.open);
     private property <bool> page-over: AccountMailPreferences.reader-open || (root.compact-layout && (root.form-page || ComposerUi.open));
     private property <color> page-foot: AccountMailPreferences.reader-open ? root.surface
@@ -2650,7 +2663,8 @@ export component AppWindow inherits Window {
         if root.welcome-join-shown { return "welcome-join"; }
         // A question or a picker over the content closes as Escape closes
         // it, and keeps back from what lies beneath it.
-        if root.question-open { return "question"; }
+        if root.asking || root.other-form-open { return "question"; }
+        if TemplateForm.from-message { return "template"; }
         // So does one over Settings, which the page closes itself.
         if root.settings-overlay { return "settings-overlay"; }
         if root.view-overlay { return "view-dialog"; }
@@ -2708,6 +2722,8 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "welcome-join" {
             root.close-welcome-join();
+        } else if step == "template" {
+            MessageTemplate.back-presses += 1;
         } else if step == "question" {
             DialogBack.presses += 1;
         } else if step == "settings-overlay" {
@@ -4242,6 +4258,32 @@ export component AppWindow inherits Window {
             root.open-settings();
         }
         show-mail => { root.active_view = "mail"; }
+    }
+
+    if TemplateForm.from-message : EmailTemplates {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        private property <int> back-presses: MessageTemplate.back-presses;
+        changed back-presses => { self.step-back(); }
+        compact: root.compact-layout;
+        open <=> TemplateForm.from-message;
+        from-message: true;
+        left-out: MessageTemplate.leaves-out
+            ? @tr("A template keeps only text. The message's formatting, pictures and files aren't included.") : "";
+        notice: I18n.ui-message(MessageTemplate.error.key, MessageTemplate.error.argument, MessageTemplate.error.second_argument, MessageTemplate.error.third_argument);
+        notice-is-error: true;
+        raised-color: root.surface-raised;
+        ui-border-color: root.border;
+        hover-color: root.muted-control-bg;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        accent-color: root.accent;
+        save-template(id, name, shortcut, subject, body) => MessageTemplate.save(name, shortcut, subject, body);
+        splice-text(text, start, end, insert) => MessageTemplate.splice-text(text, start, end, insert);
     }
 
     if MovePickerUi.open : MoveDialog {
