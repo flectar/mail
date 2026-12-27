@@ -58,6 +58,7 @@
 0059-decorations-without-a-windows-ascent.patch
 0060-text-without-spare-room.patch
 0063-ask-before-styling-again.patch
+0064-shared-style-attributes.patch
 0066-cell-padding-in-percent.patch
 0067-boxes-on-device-pixels.patch
 0070-borders-that-touch-and-collapse.patch

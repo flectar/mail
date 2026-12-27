@@ -1,7 +1,8 @@
 use blitz_traits::node_id::NodeId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::Ordering;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler, StylesheetHandler};
@@ -14,7 +15,11 @@ use crate::{
 use blitz_traits::shell::Viewport;
 use style::Atom;
 use style::invalidation::element::restyle_hints::RestyleHint;
+use style::properties::PropertyDeclarationBlock;
+use style::servo_arc::Arc as ServoArc;
+use style::shared_lock::Locked;
 use style::stylesheets::OriginSet;
+use style::stylesheets::UrlExtraData;
 use thin_vec::ThinVec;
 
 macro_rules! tag_and_attr {
@@ -55,6 +60,11 @@ pub struct DocumentMutator<'doc> {
     style_nodes: HashSet<NodeId>,
     form_nodes: HashSet<NodeId>,
 
+    /// The parsed style attributes of the elements created, by their text, and
+    /// the URL that they were resolved against.
+    style_attributes: HashMap<Box<str>, ServoArc<Locked<PropertyDeclarationBlock>>>,
+    style_attributes_url: Option<UrlExtraData>,
+
     /// Whether an element/attribute that affect animation status has been seen
     recompute_is_animating: bool,
 
@@ -83,6 +93,8 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::new(),
             form_nodes: HashSet::new(),
+            style_attributes: HashMap::new(),
+            style_attributes_url: None,
             recompute_is_animating: false,
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]
@@ -143,7 +155,7 @@ impl DocumentMutator<'_> {
 
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
         let mut data = ElementData::new(name, attrs);
-        data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
+        data.style_attribute = self.shared_style_attribute(&data);
 
         let id = self.doc.create_node(NodeData::Element(Box::new(data)));
         let node = self.doc.get_node_mut(id).unwrap();
@@ -155,6 +167,31 @@ impl DocumentMutator<'_> {
         };
 
         id
+    }
+
+    /// The parsed style attribute of `element`, shared with the elements created
+    /// before it whose attribute has the same text. Mail repeats a few of them
+    /// hundreds of times. Stylo tells blocks apart by their address, so these
+    /// elements can share their styles too. A change of one copies the block
+    /// first (`ElementData::mutable_style_attribute`), as it's immutable.
+    fn shared_style_attribute(
+        &mut self,
+        element: &ElementData,
+    ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        let css = element.attr(local_name!("style"))?;
+        let url = self.doc.url.url_extra_data();
+        if self.style_attributes_url.as_ref() != Some(&url) {
+            self.style_attributes.clear();
+        }
+        if let Some(block) = self.style_attributes.get(css) {
+            return Some(block.clone());
+        }
+        let block = crate::node::parse_style(css, &url);
+        block.immutable.store(true, Ordering::Relaxed);
+        let block = ServoArc::new(self.doc.guard().wrap(block));
+        self.style_attributes.insert(css.into(), block.clone());
+        self.style_attributes_url = Some(url);
+        Some(block)
     }
 
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
@@ -1874,5 +1911,82 @@ mod test {
             assert_eq!(in_rule_tree.read_with(&guard).declarations().len(), 2);
             assert_eq!(after_remove.read_with(&guard).declarations().len(), 1);
         }
+    }
+
+    #[test]
+    fn elements_with_the_same_style_attribute_share_a_block() {
+        use style::properties::PropertyDeclaration;
+        use style::values::specified::Image;
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            base_url: Some("https://example.com/mail/".into()),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let with_style = |css: &str| {
+            let value = css.to_string();
+            let name = qual_name!("style");
+            vec![Attribute { name, value }]
+        };
+        let css = "width:100px;height:50px;background-image:url(a.png)";
+        let ids: Vec<_> = {
+            let mut mutator = document.mutate();
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let ids: Vec<_> = [css, css, css, css, "width:100px"]
+                .map(|css| mutator.create_element(qual_name!("div", html), with_style(css)))
+                .into();
+            mutator.append_children(html, &ids);
+            mutator.append_children(root_id, &[html]);
+            ids
+        };
+        let block = |document: &BaseDocument, index: usize| {
+            let element = document.get_node(ids[index]).unwrap().element_data();
+            element.unwrap().style_attribute.clone().unwrap()
+        };
+        let shared = block(&document, 0);
+        for index in 1..4 {
+            assert!(ServoArc::ptr_eq(&shared, &block(&document, index)));
+        }
+        assert!(!ServoArc::ptr_eq(&shared, &block(&document, 4)));
+        let guard = document.guard.read();
+        let mut declarations = shared.read_with(&guard).declarations().iter();
+        let address = declarations.find_map(|declaration| match declaration {
+            PropertyDeclaration::BackgroundImage(images) => match images.0.first() {
+                Some(Image::Url(url)) => Some(url.as_str().to_owned()),
+                _ => None,
+            },
+            _ => None,
+        });
+        drop(guard);
+        assert_eq!(address.as_deref(), Some("https://example.com/mail/a.png"));
+
+        // A change of one leaves the others, before the styles are worked out
+        // and after.
+        let set = |document: &mut BaseDocument, index: usize, css: &str| {
+            let mut mutator = document.mutate();
+            mutator.set_attribute(ids[index], qual_name!("style"), css);
+        };
+        document
+            .mutate()
+            .set_style_property(ids[1], "width", "200px");
+        document.resolve(0.0);
+        let widths = |document: &BaseDocument| {
+            let node = |&id| document.get_node(id).unwrap();
+            let widths = ids[..4].iter().map(node);
+            widths
+                .map(|node| node.final_layout().size.width)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(widths(&document), [100.0, 200.0, 100.0, 100.0]);
+        document
+            .mutate()
+            .set_style_property(ids[2], "width", "300px");
+        set(&mut document, 3, "width:400px");
+        document.resolve(0.0);
+        assert_eq!(widths(&document), [100.0, 200.0, 300.0, 400.0]);
+        assert!(ServoArc::ptr_eq(&shared, &block(&document, 0)));
+        document.mutate().remove_style_property(ids[0], "width");
+        let guard = document.guard.read();
+        assert_eq!(shared.read_with(&guard).declarations().len(), 3);
     }
 }

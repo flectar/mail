@@ -98,7 +98,7 @@ index d0491b20cc..0715752747 100644
  
      #[inline]
 diff --git a/crates/blitz-dom/src/node/element.rs b/crates/blitz-dom/src/node/element.rs
-index 24bc2c0038..ed9c487e93 100644
+index 27f66456c8..3c66db7857 100644
 --- a/crates/blitz-dom/src/node/element.rs
 +++ b/crates/blitz-dom/src/node/element.rs
 @@ -133,6 +133,9 @@ pub struct LayoutData {
