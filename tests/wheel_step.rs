@@ -8,9 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use i_slint_core::api::LogicalPosition;
-#[cfg(linux_desktop)]
-use i_slint_core::input::SwipeGlide;
-use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+use i_slint_core::input::{BackendMouseEvent, SwipeGlide, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 #[cfg(linux_desktop)]
 use i_slint_core::window::WindowInner;
@@ -56,6 +54,15 @@ fn a_touchpad_goes_as_far_as_in_other_apps() {
     // Qt, by the number of lines set in KDE
     assert_eq!(WheelStep::default().touchpad_scale(true), 6.0);
     assert_eq!(WheelStep::Lines(5).touchpad_scale(true), 10.0);
+}
+
+#[test]
+fn a_touchpad_glides_on_as_in_other_apps() {
+    assert_eq!(WheelStep::Lines(5).touchpad_glide(false), SwipeGlide::Gtk);
+    assert_eq!(
+        WheelStep::Lines(5).touchpad_glide(true),
+        SwipeGlide::Kirigami { scale: 10.0 }
+    );
 }
 
 slint::slint! {
@@ -300,7 +307,6 @@ fn a_swipe_on_a_touchpad_glides_as_in_kirigami_on_kde() {
         .swipe(4, 1000.0 * step.touchpad_scale(true) / 100.0)
         .1;
     assert_near(glided, 312.0, 1.0);
-    assert_eq!(step.touchpad_glide(false), SwipeGlide::Gtk);
 }
 
 #[cfg(linux_desktop)]
