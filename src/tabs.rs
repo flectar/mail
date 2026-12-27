@@ -267,7 +267,8 @@ impl SavedTab {
         };
         let settings = self
             .settings
-            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()));
+            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()))
+            .filter(|page| page != "AI" || flectar_mail_core::ai::offered());
         (
             Place {
                 location: self.location,
@@ -984,7 +985,7 @@ impl Tabs {
                 self.strip.borrow_mut().open(place, title, Some(rows));
             }
         }
-        self.context.state.borrow_mut().checked_ids.clear();
+        self.context.state.borrow_mut().clear_checks();
         refresh_rows_only(&app, &self.context.state, &self.context.runtime);
         self.changed();
         if ids.len() > room {
@@ -1185,10 +1186,7 @@ impl Tabs {
         place.thread_message = conversation.and_then(|id| {
             // A conversation still loading may be another tab's.
             if state.conversation_owner_id == Some(id) && state.rendered_id == Some(id) {
-                state
-                    .conversation_messages
-                    .get(state.conversation_selected_index)
-                    .map(|message| message.id)
+                mail_view_model::message_to_reopen(&state, id)
             } else {
                 state
                     .restore_thread_message
@@ -1201,9 +1199,12 @@ impl Tabs {
             .get()
             .filter(|restore| Some(restore.conversation) == conversation);
         place.scroll = Scroll {
-            // Positions still being restored count as where the tab is.
+            // Positions still being restored count as where the tab is. A
+            // list that is loading starts at its top, whatever still shows.
             list: if ui.get_list_restore() >= 0.0 {
                 ui.get_list_restore()
+            } else if mail_work::replacing(&state) {
+                0.0
             } else {
                 ui.get_list_offset().max(0.0)
             },
@@ -1361,6 +1362,7 @@ impl Tabs {
             .set(context.mail_pagination_generation.get().wrapping_add(1));
         context.mail_pagination_in_progress.set(false);
         app.set_mail_loading_more(false);
+        app.set_mail_page_loading(false);
         let (using_core, shown, view, conversation, thread_message, scroll) = {
             let mut state = context.state.borrow_mut();
             // A mailbox that is gone reopens at the top of the inbox, without
@@ -1404,9 +1406,16 @@ impl Tabs {
             // Rows in the order the list had before it was turned around
             // load again.
             let rows = rows.filter(|rows| rows.order == state.list_order_for_view());
+            // So do those read before a column of the list showed more.
+            let lacks_details = |rows: &CachedRows| {
+                let shows = |core: &CoreMailSource| core.columns(state.scope).show_details();
+                state.core.as_ref().is_some_and(shows)
+                    && rows.messages.iter().any(|row| row.details.is_none())
+            };
+            let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
             state.page = 1;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = conversation.is_none();
             // The conversation loads again with this tab's open message, even
             // when another tab showed it last.
@@ -1416,6 +1425,7 @@ impl Tabs {
             match rows {
                 Some(rows) => {
                     state.messages = rows.messages;
+                    state.new_list = true;
                     state.next_cursor = rows.next_cursor;
                     state.list_order = rows.order;
                     state.window_start = rows.window_start;
@@ -1612,7 +1622,6 @@ impl Tabs {
         let y = restore.offset.min(bottom);
         if restore.applied != Some(y) {
             app.global::<ReaderUi>().set_email_scroll_y(-y);
-            app.global::<ReaderUi>().invoke_email_scroll(y, viewport);
             restore.applied = Some(y);
             self.reader_restore.set(Some(restore));
         }
@@ -1786,14 +1795,14 @@ impl Tabs {
             match tabs {
                 Some(tabs) => {
                     if let Err(error) = write_file(&path, &tabs) {
-                        eprintln!("could not save tabs: {error}");
+                        tracing::warn!(%error, "could not save tabs");
                     }
                 }
                 None => {
                     if let Err(error) = std::fs::remove_file(&path)
                         && error.kind() != std::io::ErrorKind::NotFound
                     {
-                        eprintln!("could not delete saved tabs: {error}");
+                        tracing::warn!(%error, "could not delete saved tabs");
                     }
                 }
             }
@@ -2913,6 +2922,44 @@ mod tests {
         assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), -100.0);
     }
 
+    /// A tab on a draft that Drafts opened by itself doesn't name it, as it can
+    /// be sent before the tab shows again. Other mail opened there it does.
+    #[test]
+    fn a_tab_in_drafts_reopens_on_the_draft_there_is_then() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let message = |id: i32, label: &str| MailMessage {
+            id,
+            label: label.into(),
+            ..MailMessage::default()
+        };
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![message(7, "DRAFT")];
+            state.selected_id = Some(7);
+            state.rendered_id = Some(7);
+            state.preview_closed = false;
+            state.conversation_owner_id = Some(7);
+            state.conversation_messages = vec![
+                message(69, "MAIL"),
+                message(70, "DRAFT"),
+                message(71, "DRAFT"),
+                message(72, "MAIL"),
+            ];
+        }
+        let saved = |shown| {
+            state.borrow_mut().conversation_selected_index = shown;
+            tabs.live_mail(&app, false).0.thread_message
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(saved),
+            [Some(69), Some(70), None, Some(72)]
+        );
+        state.borrow_mut().messages[0].label = "MAIL".into();
+        assert_eq!(saved(2), Some(71));
+    }
+
     /// Another screen, such as Settings, replaces mail in the same tab, and
     /// product changes report mail hidden and shown again. Mail returns to
     /// where its list and reader were, unless it was sent somewhere else
@@ -3221,7 +3268,9 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -3262,6 +3311,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -3327,6 +3378,43 @@ mod tests {
         tabs.activate(1);
         assert_eq!(tabs.context.state.borrow().scope, Scope::UNIFIED_INBOX);
         assert_eq!(app.global::<TabsUi>().get_list_restore(), 0.0);
+    }
+
+    /// The list a tab was still loading is dropped as another tab shows, thus
+    /// that one's rows take clicks.
+    #[test]
+    fn a_tab_that_shows_does_not_wait_for_the_list_of_the_one_before() {
+        let (app, context, _dir, _) = headless();
+        let tabs = Tabs::new(&app, context);
+        let title = MailTitle::Text("Archive".into());
+        let place = mail(Scope::Folder(7));
+        tabs.strip.borrow_mut().open(place, title, None);
+        app.set_mail_page_loading(true);
+        tabs.activate(1);
+        assert!(!app.get_mail_page_loading());
+    }
+
+    /// A tab shows with its list and its message at once. The message of the
+    /// tab before doesn't stay until the next frame.
+    #[test]
+    fn a_tab_shows_with_its_message() {
+        let (app, context, _dir, _) = headless();
+        crate::next_frame::report_redraws();
+        // As in a wide window, where the message is beside the list.
+        app.global::<TabsUi>().set_compact(false);
+        let messages = mail::fixture_messages();
+        let (first, second) = (messages[0].id, messages[1].id);
+        context.state.borrow_mut().messages = messages;
+        let (weak, state) = (app.as_weak(), Rc::clone(&context.state));
+        let runtime = context.runtime.clone();
+        app.on_select_email(move |id| {
+            select_message(&weak.unwrap(), &state, &runtime, id).unwrap();
+        });
+        let tabs = Tabs::new(&app, context);
+        for id in [first, second] {
+            tabs.open_conversation(id, true);
+            assert_eq!(app.global::<EmailReader>().get_message_id(), id);
+        }
     }
 
     /// A window with one account, its tabs registered and shown, and a way

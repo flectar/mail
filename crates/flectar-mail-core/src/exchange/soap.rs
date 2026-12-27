@@ -16,6 +16,14 @@ const SERVER_VERSION: &str = "Exchange2013_SP1";
 /// should, which no EWS response code names.
 pub(crate) const MALFORMED: &str = "Malformed";
 
+/// The code of a [`Problem`] with an item larger than this app reads, which
+/// no EWS response code names either.
+pub(crate) const TOO_LARGE: &str = "TooLarge";
+
+/// The code of a [`Problem`] with an item for which the request fails as a
+/// whole, which no EWS response code names either.
+pub(crate) const FAILED: &str = "Failed";
+
 /// A GetFolder request for the inbox's id: the lightest request that needs
 /// a signed-in user with a mailbox.
 pub(super) const GET_INBOX: &str = concat!(
@@ -84,6 +92,24 @@ impl Problem {
         }
     }
 
+    /// An item larger than this app reads.
+    pub(super) fn too_large() -> Self {
+        Self {
+            code: Some(TOO_LARGE.to_owned()),
+            text: Some("the item is too large".to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// An item for which the request fails, with the `error` it fails with.
+    pub(super) fn failed(error: String) -> Self {
+        Self {
+            code: Some(FAILED.to_owned()),
+            text: Some(error),
+            ..Self::default()
+        }
+    }
+
     /// The EWS response code, such as `ErrorItemNotFound`: the one behind
     /// an internal server error, when it names one.
     pub(crate) fn code(&self) -> &str {
@@ -107,6 +133,8 @@ impl Problem {
             _ => None,
         };
         let detail = match (text, code) {
+            // This one names the server already.
+            (Some(error), Some(code)) if code == FAILED => return CoreError::Exchange(error),
             (Some(text), Some(code)) => format!("{text} ({code})"),
             (Some(text), None) => text,
             (None, Some(code)) => code,
@@ -121,6 +149,31 @@ impl Problem {
             },
             None => CoreError::Exchange(format!("{server}: {detail}")),
         }
+    }
+}
+
+/// The server's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer of a
+/// server. EWS's codes all start with Error, unlike those for what the app
+/// itself says.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    if reason.contains(super::UNAVAILABLE) {
+        return Some(None);
+    }
+    let is_code = |code: &str| {
+        code.starts_with("Error") && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    let (_, detail) = reason.split_once(": ")?;
+    let coded = detail
+        .strip_suffix(')')
+        .and_then(|detail| detail.rsplit_once(" ("));
+    match coded {
+        Some((words, code)) if is_code(code) => {
+            let words = words.trim();
+            // Some servers give the code in place of words.
+            Some((!words.is_empty() && words != code).then_some(words))
+        }
+        _ => is_code(detail).then_some(None),
     }
 }
 

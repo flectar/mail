@@ -58,6 +58,29 @@ pub struct TransferReport {
     pub error: Option<String>,
 }
 
+/// The mail accounts a JMAP account's Session lists besides its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedAccountsListed {
+    pub account_id: i64,
+    pub accounts: Vec<crate::jmap::client::SessionMailAccount>,
+}
+
+/// Why a change to mail won't be made on the server, as the user is told.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ChangeFailure {
+    /// The server turned it down with these words of its own.
+    Said(String),
+    /// It wasn't made, and the server said nothing about it.
+    #[default]
+    Unsaid,
+    /// The server didn't answer.
+    Unanswered,
+    /// An Undo whose mail isn't where the change had put it any more.
+    MovedOn,
+    /// An Empty Trash that ended, as mail went to Trash while it waited.
+    TrashGrew,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
@@ -73,6 +96,16 @@ pub enum CoreEvent {
         state: String,
         error: Option<String>,
     },
+    /// A change to mail that the user made here, such as a move, a mark or a
+    /// deletion, won't be made on the server: it was refused, or failed too
+    /// often. One that the app made by itself fails quietly (see
+    /// `repo::actions::note_automatic`).
+    ChangeFailed {
+        action_id: i64,
+        why: ChangeFailure,
+    },
+    /// Reload the durable list, including any requests missed during startup.
+    SendPermissionsChanged,
     /// Mail transfers to other accounts ended, done or failed.
     TransfersFinished(TransferReport),
     /// A sync found another number of an account's older unread messages
@@ -91,6 +124,9 @@ pub enum CoreEvent {
     NetworkState {
         online: bool,
     },
+    /// The device's network came back, or changed so that what couldn't be
+    /// reached may be now (see [`crate::connectivity`]).
+    NetworkBack,
     AccountState {
         account_id: i64,
         sync_state: String,
@@ -100,7 +136,8 @@ pub enum CoreEvent {
         sync_retry_at: Option<i64>,
     },
     /// What the app knows of an account's automatic replies changed, read
-    /// from its server or saved to it.
+    /// from its server or saved to it, or the account's address did, or the
+    /// account is gone.
     AutoReplyChanged {
         account_id: i64,
     },
@@ -173,6 +210,13 @@ pub enum CoreEvent {
     /// Accounts were added or changed outside the account screens, such as
     /// by another device through Flectar Mail Sync. Sync never removes one.
     AccountsChanged,
+    /// A JMAP account's Session was read again, listing the mail accounts
+    /// besides its own that the server shares with it.
+    SharedAccountsListed(Box<SharedAccountsListed>),
+    /// Shared mailboxes were added or removed by themselves, as their server
+    /// started or stopped sharing them, or one lets the user do something else
+    /// than before.
+    SharedMailboxesChanged,
     /// Another device blocked a sender, or stopped blocking one, through
     /// Flectar Mail Sync.
     BlockedSendersChanged,
@@ -195,7 +239,9 @@ pub enum CoreEvent {
 
 /// Events the bus keeps for subscribers that fall behind. The channel
 /// allocates a slot for each of them up front, so large payloads go in a `Box`.
-const EVENT_BUS_CAPACITY: usize = 1024;
+/// Who falls further behind is told and reads the state again. The window then
+/// loses only the notices about a refused change and a finished transfer.
+pub(crate) const EVENT_BUS_CAPACITY: usize = 256;
 const _: () = assert!(
     std::mem::size_of::<CoreEvent>() <= 80,
     "box the large CoreEvent payload"

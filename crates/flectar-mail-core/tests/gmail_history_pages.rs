@@ -21,18 +21,20 @@ fn a_gmail_check_reads_every_page_of_what_changed() {
         sync(&core).await;
         assert!(subjects(&core, View::Drafts).await.is_empty());
 
-        // Four drafts written in another app. Gmail's history tells of two
-        // on a page, and its last page is empty.
+        // Four drafts written in another app, which saved the first one many
+        // times. Gmail's history tells of two changes on a page, so that the
+        // others come after more pages than a pass reads, and its last page
+        // is empty.
         let written = ["bills", "garden", "letter", "recipe"];
         {
             let mut gmail = gmail.lock().unwrap();
             gmail.history_page = Some(2);
-            for id in written {
+            for id in std::iter::repeat_n(written[0], 40).chain(written) {
                 let mime = format!("Subject: {id}\r\nFrom: me@gmail.example\r\n\r\nHello");
                 gmail.write(id, &mime);
             }
         }
-        // The check is answered with the first page. The rest follows at
+        // The check is answered with the first pass. The rest follows at
         // once, where the account's next check is minutes away.
         sync(&core).await;
         for _ in 0..200 {

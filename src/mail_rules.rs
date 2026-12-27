@@ -3,6 +3,8 @@
 //! (`flectar_mail_core::rules`), and puts them on servers that can run them.
 
 use super::*;
+#[cfg(desktop)]
+use crate::agents::{RuleReview, RuleReviewAnswer};
 use flectar_mail_core::Core;
 use flectar_mail_core::events::CoreEvent;
 use flectar_mail_core::models::{
@@ -15,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod choices;
 use choices::*;
+pub(crate) use choices::{FIELDS, ops};
 
 /// The rule being edited.
 #[derive(Default)]
@@ -26,6 +29,22 @@ struct Editor {
     labels: Vec<i64>,
     /// The categories the editor shows, by key.
     tabs: Vec<String>,
+    /// The form as it opened.
+    opened: Option<RuleForm>,
+    /// The rule as an AI agent wrote it, while the user checks it here.
+    #[cfg(desktop)]
+    reviewing: Option<MailRule>,
+}
+
+/// What the editor's fields hold.
+#[derive(PartialEq)]
+struct RuleForm {
+    name: SharedString,
+    account: i32,
+    matches: i32,
+    stop: bool,
+    conditions: Vec<RuleConditionRow>,
+    actions: Vec<RuleActionRow>,
 }
 
 struct Controller {
@@ -86,6 +105,11 @@ pub(super) fn install(
     ui.on_create(|| with_controller(|controller| controller.open(None)));
     ui.on_edit(|id| with_controller(|controller| controller.open(Some(i64::from(id)))));
     ui.on_close(|| with_controller(|controller| controller.close()));
+    ui.on_unsaved(|| {
+        let mut unsaved = false;
+        with_controller(|controller| unsaved = controller.unsaved());
+        unsaved
+    });
     ui.on_save(|| with_controller(|controller| controller.save()));
     ui.on_delete(|| with_controller(|controller| controller.delete()));
     ui.on_toggle(|id, enabled| {
@@ -118,6 +142,17 @@ pub(super) fn attach(reader: &ReaderRef) {
         });
 }
 
+/// Open the editor on a new rule, without a core to read accounts from.
+#[cfg(all(test, desktop))]
+pub(super) fn show_new_rule(app: &AppWindow) {
+    let choices = Choices {
+        accounts: Vec::new(),
+        folders: Vec::new(),
+        labels: Vec::new(),
+    };
+    with_controller(|controller| controller.show(app, choices, None));
+}
+
 /// Show the rules in Settings, once the core is there.
 pub(super) fn refresh() {
     with_controller(|controller| controller.refresh());
@@ -147,8 +182,16 @@ pub(super) fn apply_cleanup(app: &AppWindow, trash_days: u32, junk_days: u32) {
     ui.set_junk_days(cleanup_choice(junk_days));
 }
 
-/// Shows where the rules run again whenever that changes.
+/// Shows where the rules run again whenever that changes, and opens the
+/// rules that AI agents write for the user to check.
 pub(super) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>) {
+    #[cfg(desktop)]
+    crate::agents::on_rule_review(|review| {
+        // If this drops the review, the agent gets an answer.
+        let _ = slint::invoke_from_event_loop(move || {
+            with_controller(|controller| controller.review(review));
+        });
+    });
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
         loop {
@@ -273,9 +316,17 @@ impl Controller {
     /// The message menu: Settings opens on a new rule for mail like the
     /// open message, for its mailing list or its sender.
     fn create_from_message(&self, reader: ReaderKey) {
-        let target = crate::reader_host::row(&self.state, reader)
-            .as_ref()
-            .and_then(crate::mail::MailTarget::of);
+        // Asked from a conversation's window while the main one has a rule
+        // open in Settings, whose changes come first.
+        if self.unsaved()
+            && let Some(app) = self.app.upgrade()
+        {
+            app.invoke_open_settings();
+            crate::window_controller::activate(&app, None);
+            app.global::<MailRules>().invoke_leave();
+            return;
+        }
+        let target = crate::reader_host::shown_target(&self.state, reader);
         let core = self.state.borrow().core.clone();
         let (Some(core), Some(target)) = (core, target) else {
             return;
@@ -300,6 +351,79 @@ impl Controller {
                 ),
             },
         );
+    }
+
+    /// Opens the rule an AI agent wrote, for the user to save or not.
+    #[cfg(desktop)]
+    fn review(&self, review: RuleReview) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        self.spawn(
+            async move { core.rule_choices().await },
+            move |app, result| {
+                let Ok((accounts, folders, labels)) = result else {
+                    return;
+                };
+                let choices = choices_of(accounts, folders, labels);
+                with_controller(|controller| controller.show_review(&app, choices, review));
+            },
+        );
+    }
+
+    /// Shows the rule an AI agent wrote, at any moment, so it takes nothing
+    /// from the user: it waits while another rule is open, anything lies over
+    /// the view, a contact has changes that aren't saved or the user is at a
+    /// message in a window of its own. An open Settings keeps its page, since
+    /// these drop what was typed there when they close. The rule the editor
+    /// already shows comes forward as it is.
+    #[cfg(desktop)]
+    fn show_review(&self, app: &AppWindow, choices: Choices, review: RuleReview) {
+        let RuleReview {
+            rule,
+            agent,
+            answer,
+        } = review;
+        // The agent was told it did not open.
+        if answer.is_closed() {
+            return;
+        }
+        let ui = app.global::<MailRules>();
+        let in_settings = app.get_active_view() == "settings";
+        let shown = ui.get_editing() && self.editor.borrow().reviewing.as_ref() == Some(&rule);
+        // In Settings, the view's open dialog is the editor itself.
+        let editor_in_front = shown && in_settings;
+        let busy = app.get_view_covered()
+            || (ui.get_editing() && !shown)
+            || (app.get_dialog_open() && !editor_in_front)
+            || app.global::<crate::ContactEditor>().invoke_unsaved()
+            || crate::composer::own_window_has_focus();
+        if busy {
+            let _ = answer.send(RuleReviewAnswer::Busy);
+            return;
+        }
+        if !shown {
+            let note = if rule.id == 0 {
+                UiMessage::detail(
+                    "{} wrote this rule. Check it, and save it only if it's right.",
+                    agent,
+                )
+            } else {
+                UiMessage::detail(
+                    "{} wrote changes to this rule. Check it, and save it only if it's right.",
+                    agent,
+                )
+            };
+            self.show(app, choices, Some(rule.clone()));
+            self.editor.borrow_mut().reviewing = Some(rule);
+            ui.set_review_note(translated(app, &note));
+        }
+        if !in_settings {
+            app.set_settings_tab("Rules".into());
+            app.invoke_open_settings();
+        }
+        crate::window_controller::activate(app, None);
+        let _ = answer.send(RuleReviewAnswer::Opened);
     }
 
     /// Run on Inbox: how much the rule as written matches there now, to ask
@@ -368,15 +492,19 @@ impl Controller {
         let Some(core) = self.core() else {
             return;
         };
-        let count = ui.get_run_count();
         ui.set_busy(true);
         self.spawn(
             async move { core.run_mail_rule(rule).await },
             move |app, result| {
                 let ui = app.global::<MailRules>();
                 ui.set_busy(false);
+                // Nothing could be done to any of the mail.
+                let result = result.and_then(|run| match &run.failure {
+                    Some(error) if run.changed == 0 && run.refused == 0 => Err(error.to_string()),
+                    _ => Ok(run),
+                });
                 match result {
-                    Ok(action_ids) => crate::undo::ruled(&app, count, action_ids),
+                    Ok(run) => crate::undo::ruled(&app, run),
                     Err(error) => ui.set_error(translated(
                         &app,
                         &UiMessage::detail("Could not run the rule: {}", error),
@@ -387,6 +515,10 @@ impl Controller {
     }
 
     fn show(&self, app: &AppWindow, choices: Choices, rule: Option<MailRule>) {
+        // One that opened while this one's choices were read stays.
+        if self.unsaved() {
+            return;
+        }
         let ui = app.global::<MailRules>();
         let mut names = vec![translated(app, &UiMessage::plain("All accounts"))];
         names.extend(
@@ -411,7 +543,12 @@ impl Controller {
             let mut editor = self.editor.borrow_mut();
             editor.id = rule.as_ref().map_or(0, |rule| rule.id);
             editor.choices = choices;
+            #[cfg(desktop)]
+            {
+                editor.reviewing = None;
+            }
         }
+        ui.set_review_note(SharedString::new());
         ui.set_accounts(ModelRc::new(VecModel::from(names)));
         ui.set_account(account);
         self.offer(app, account);
@@ -474,7 +611,50 @@ impl Controller {
                 })
                 .collect::<Vec<_>>(),
         );
+        drop(editor);
+        self.editor.borrow_mut().opened = Some(self.form(app));
         ui.set_editing(true);
+    }
+
+    fn form(&self, app: &AppWindow) -> RuleForm {
+        let ui = app.global::<MailRules>();
+        RuleForm {
+            name: ui.get_name(),
+            account: ui.get_account(),
+            matches: ui.get_match(),
+            stop: ui.get_stop(),
+            conditions: self.conditions.iter().collect(),
+            actions: self.actions.iter().collect(),
+        }
+    }
+
+    /// Whether the open editor holds something that closing it would lose. An
+    /// AI agent's rule is stored nowhere else, so it counts as it opened too.
+    fn unsaved(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| {
+            if !app.global::<MailRules>().get_editing() {
+                return false;
+            }
+            let editor = self.editor.borrow();
+            #[cfg(desktop)]
+            if editor.reviewing.is_some() {
+                return true;
+            }
+            editor.opened.as_ref() != Some(&self.form(&app))
+        })
+    }
+
+    /// Closes the editor, whose rule was saved, deleted or discarded.
+    fn finish(&self, app: &AppWindow) {
+        let ui = app.global::<MailRules>();
+        ui.set_editing(false);
+        ui.set_review_note(SharedString::new());
+        let mut editor = self.editor.borrow_mut();
+        editor.opened = None;
+        #[cfg(desktop)]
+        {
+            editor.reviewing = None;
+        }
     }
 
     /// Offer what account choice `index` can use: its folders, the labels
@@ -693,11 +873,10 @@ impl Controller {
     }
 
     fn close(&self) {
-        if let Some(app) = self.app.upgrade() {
-            let ui = app.global::<MailRules>();
-            if !ui.get_busy() {
-                ui.set_editing(false);
-            }
+        if let Some(app) = self.app.upgrade()
+            && !app.global::<MailRules>().get_busy()
+        {
+            self.finish(&app);
         }
     }
 
@@ -876,8 +1055,10 @@ impl Controller {
                 ui.set_busy(false);
                 match result {
                     Ok(_) => {
-                        ui.set_editing(false);
-                        with_controller(|controller| controller.refresh());
+                        with_controller(|controller| {
+                            controller.finish(&app);
+                            controller.refresh();
+                        });
                     }
                     Err(error) => ui.set_error(translated(
                         &app,
@@ -908,8 +1089,10 @@ impl Controller {
                 ui.set_busy(false);
                 match result {
                     Ok(()) => {
-                        ui.set_editing(false);
-                        with_controller(|controller| controller.refresh());
+                        with_controller(|controller| {
+                            controller.finish(&app);
+                            controller.refresh();
+                        });
                     }
                     Err(error) => ui.set_error(translated(
                         &app,
@@ -994,3 +1177,6 @@ impl Controller {
         }
     }
 }
+
+#[cfg(all(test, desktop))]
+mod review_tests;

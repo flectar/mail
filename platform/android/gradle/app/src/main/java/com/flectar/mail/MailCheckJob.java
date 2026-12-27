@@ -11,7 +11,7 @@ import android.content.Context;
  */
 public final class MailCheckJob extends JobService {
     static {
-        System.loadLibrary("flectar_mail_android");
+        FlectarApplication.loadIfNone();
     }
 
     /** Returns once every account was checked, or the check was stopped. */

@@ -6,15 +6,27 @@
 use crate::Core;
 use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::models::{
     ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
-    MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
+    MailProtocol, MailRule, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
+use crate::rules::{self, InboxMatches};
 use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How long a count for an agent may take.
+const RULE_COUNT_LIMIT: Duration = Duration::from_secs(10);
+
+/// Counts for agents take turns, so they never keep more than one of the
+/// computer's processors busy.
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub mod sync;
 
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
@@ -73,6 +85,34 @@ impl Core {
             .await
     }
 
+    /// The Inbox mail `rule` matches now, saved or not, that an agent may
+    /// read when it may read the folders `readable`. See
+    /// [`Self::agent_folder_ids`].
+    pub async fn agent_rule_matches(
+        &self,
+        rule: MailRule,
+        readable: Vec<i64>,
+    ) -> Result<InboxMatches> {
+        // From now, so counts that queue up end together.
+        let deadline = Instant::now() + RULE_COUNT_LIMIT;
+        let turn = tokio::time::timeout_at(deadline, COUNTING.lock())
+            .await
+            .map_err(|_| {
+                CoreError::Other("another count is still running; ask again in a moment".into())
+            })?;
+        let store = self.paths.db_file();
+        // On a connection of its own, as the app's reads would wait for it.
+        tokio::task::spawn_blocking(move || {
+            // The count goes on when nobody waits for it any more.
+            let _turn = turn;
+            let conn = crate::db::pinned_reader(&store)?;
+            rules::check(&conn, &rule)?;
+            rules::inbox_matches_within(&conn, &rule, Some(&readable), Some(deadline.into_std()))
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))?
+    }
+
     /// A message as sync stored it, without the pictures `get_body` puts in
     /// its HTML. A body that isn't downloaded yet starts downloading.
     ///
@@ -85,7 +125,9 @@ impl Core {
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
-            self.request_body(message.account_id, message_id).await;
+            let _ = self
+                .request_body(message.account_id, message_id, false)
+                .await;
         }
         self.show_staged_attachments(std::slice::from_mut(&mut message))
             .await?;
@@ -265,7 +307,8 @@ impl Core {
         undone
     }
 
-    /// Takes back queued actions, and puts labels back as they were.
+    /// Takes back queued actions, and puts labels back as they were, where
+    /// the mail's folders still allow it.
     async fn take_back(&self, undo: Undo) -> Result<bool> {
         let mut undone = !undo.action_ids.is_empty() && self.undo_actions(undo.action_ids).await?;
         let mut labels = BTreeMap::<(i64, bool), Vec<i64>>::new();
@@ -276,21 +319,25 @@ impl Core {
                 .push(change.message_id);
         }
         for ((label_id, added), message_ids) in labels {
-            self.perform_action(PerformActionArgs {
-                kind: if added {
-                    ActionKind::RemoveLabel
-                } else {
-                    ActionKind::AddLabel
-                },
-                target: ActionTarget::Messages(message_ids),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
-                    label_id: Some(label_id),
-                }),
-            })
-            .await?;
-            undone = true;
+            let relabeled = self
+                .perform_action(PerformActionArgs {
+                    kind: if added {
+                        ActionKind::RemoveLabel
+                    } else {
+                        ActionKind::AddLabel
+                    },
+                    target: ActionTarget::Messages(message_ids),
+                    params: Some(ActionParams {
+                        label_id: Some(label_id),
+                        ..Default::default()
+                    }),
+                })
+                .await;
+            match relabeled {
+                Ok(_) => undone = true,
+                Err(CoreError::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(undone)
     }
@@ -463,8 +510,7 @@ fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::error::CoreError;
-    use crate::models::AttachmentMeta;
+    use crate::models::{AttachmentMeta, MailRights};
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
@@ -493,6 +539,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: MailRights::ALL,
         }
     }
 
@@ -655,6 +702,70 @@ mod tests {
             .filter(|folder| folder.selectable && access.shows_folder(folder))
             .map(|folder| folder.id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_count_for_an_agent_holds_up_no_read_and_waits_its_turn() {
+        use crate::models::{RuleAction, RuleCondition, RuleField, RuleOp};
+        use tokio::time::timeout;
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let message_id = core
+            .db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(testutil::seed_message(conn, "news@example.com", "Digest", false).1)
+            })
+            .await
+            .unwrap();
+        let rule = MailRule {
+            id: 0,
+            account_id: Some(1),
+            name: "News".into(),
+            enabled: true,
+            match_all: true,
+            conditions: vec![RuleCondition {
+                field: RuleField::From,
+                header: String::new(),
+                op: RuleOp::Contains,
+                value: "news".into(),
+                negate: false,
+            }],
+            actions: vec![RuleAction::MarkRead],
+            stop: false,
+        };
+        let count = || core.agent_rule_matches(rule.clone(), vec![1]);
+        let soon = Duration::from_secs(5);
+
+        // It counts while the app reads, so neither waits for the other.
+        let (started, starts) = tokio::sync::oneshot::channel();
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let db = core.db.clone();
+        let reading = tokio::spawn(async move {
+            db.read(move |_| {
+                let _ = started.send(());
+                let _ = ends.recv();
+                Ok(())
+            })
+            .await
+        });
+        starts.await.unwrap();
+        let found = timeout(soon, count()).await.expect("a read held it up");
+        assert_eq!(found.unwrap().message_ids, [message_id]);
+        drop(end);
+        reading.await.unwrap().unwrap();
+
+        // Another agent's count goes first, and one that waits too long says so.
+        let turn = COUNTING.lock().await;
+        tokio::time::pause();
+        let late = count().await;
+        tokio::time::resume();
+        assert!(late.unwrap_err().to_string().contains("still running"));
+        drop(turn);
+        assert!(timeout(soon, count()).await.unwrap().is_ok());
     }
 
     #[tokio::test]
@@ -1103,9 +1214,8 @@ mod tests {
             kind: ActionKind::AddLabel,
             target: ActionTarget::Messages(vec![message_id]),
             params: Some(ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(7),
+                ..Default::default()
             }),
         })
         .await

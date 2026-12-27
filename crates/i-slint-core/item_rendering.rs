@@ -136,9 +136,19 @@ impl<T> ItemCache<T> {
         }
     }
 
-    /// free the whole cache
+    /// Removes every entry, and marks dirty whatever read one,
+    /// so that it reads the cache again.
     pub fn clear_all(&self) {
-        self.map.borrow_mut().clear();
+        let map = core::mem::take(&mut *self.map.borrow_mut());
+        map.values()
+            .flat_map(|per_component| per_component.values())
+            .for_each(Self::mark_readers_dirty);
+    }
+
+    fn mark_readers_dirty(entry: &crate::graphics::CachedGraphicsData<T>) {
+        if let Some(tracker) = &entry.dependency_tracker {
+            tracker.mark_dependents_dirty();
+        }
     }
 
     /// Function that must be called when a component is destroyed.
@@ -310,6 +320,23 @@ pub fn render_component_items(
     render_item_children(renderer, component, -1, window_adapter);
 
     renderer.restore_state();
+}
+
+/// The bounding rect to render an item with. Rendering the item tracks what the rect depends on.
+/// An item of which nothing shows isn't rendered, so for one that is tracked here.
+pub(crate) fn rendered_bounding_rect(
+    item_rc: &ItemRc,
+    geometry: &LogicalRect,
+    window_adapter: &WindowAdapterRc,
+) -> LogicalRect {
+    let bounding_rect = crate::properties::evaluate_no_tracking(|| {
+        item_rc.bounding_rect(geometry, window_adapter)
+    });
+    if bounding_rect.is_empty() && !geometry.is_empty() {
+        item_rc.bounding_rect(geometry, window_adapter)
+    } else {
+        bounding_rect
+    }
 }
 
 /// Compute the bounding rect of all children. This does /not/ include item's own bounding rect. Remember to run this
@@ -853,11 +880,7 @@ pub trait ItemRenderer {
         window_adapter: &WindowAdapterRc,
     ) -> (bool, LogicalPoint, Option<LogicalSize>) {
         let item_geometry = item.geometry();
-        // Query bounding rect untracked, as properties that affect the bounding rect are already tracked
-        // when rendering the item.
-        let bounding_rect = crate::properties::evaluate_no_tracking(|| {
-            item.bounding_rect(&item_geometry, window_adapter)
-        });
+        let bounding_rect = rendered_bounding_rect(item, &item_geometry, window_adapter);
         (
             self.get_current_clip().intersects(&bounding_rect),
             item_geometry.origin,

@@ -22,7 +22,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 store_dir="$repo_dir/resources/store"
 images_dir="$repo_dir/fastlane/metadata/android/en-US/images"
 ui="$repo_dir/ui/app.slint"
-google_sans="$repo_dir/resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+google_sans="$repo_dir/resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
 temporary_dir="$(mktemp -d)"
 temporary_ui=""
 trap 'rm -rf "$temporary_dir"; test -z "$temporary_ui" || rm -f "$temporary_ui"' EXIT
@@ -134,10 +134,14 @@ shot() {
   sed \
     -e "s/preferred-width: 1320px/preferred-width: 400px/" \
     -e "s/preferred-height: 800px/preferred-height: 820px/" \
-    -e "s/private property <string> mail-compact-page: \"list\";/private property <string> mail-compact-page: \"${page}\";/" \
+    -e "s/out property <string> mail-compact-page: \"list\";/out property <string> mail-compact-page: \"${page}\";/" \
     -e "s/in-out property <string> theme_mode: \"system\";/in-out property <string> theme_mode: \"${theme}\";/" \
     -e 's/    changed theme-mode => {/    init => {\n        Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark\n            : root.theme-mode == "light" ? ColorScheme.light\n            : ColorScheme.unknown;\n    }\n\n    changed theme-mode => {/' \
     "$ui" > "$temporary_ui"
+  grep -qF "mail-compact-page: \"${page}\";" "$temporary_ui" || {
+    echo "ui/app.slint no longer opens on the page mail-compact-page names" >&2
+    exit 1
+  }
 
   echo "Rendering $name"
   SLINT_SCALE_FACTOR=2 slint-viewer \

@@ -1,14 +1,17 @@
 // The editor of a rule that sorts new mail (#238): its name and account,
 // the conditions mail must meet, and what to do with it (src/rules.rs).
-import { ScrollView } from "std-widgets.slint";
+import { FormSurface } from "form-surface.slint";
+import { UnsavedChanges } from "../unsaved-changes.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { Select } from "select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailRules } from "../rules.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch } from "controls.slint";
 import { FormField } from "settings-components.slint";
-import { Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // The parts of a message a condition tests, in MailRules' order.
 export global RuleChoices {
@@ -113,6 +116,26 @@ component RuleValue inherits HorizontalLayout {
     }
 }
 
+// The text of a field that is too narrow for it, whole. An AI agent wrote it,
+// and a field shows only its start.
+component WholeText inherits Rectangle {
+    in property <string> text;
+    background: AppTheme.muted-control-bg;
+    border-radius: LayoutMetrics.small-radius;
+    VerticalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            color: AppTheme.heading;
+            font-size: TypeScale.secondary;
+            // It breaks a word that is longer than the line, too.
+            wrap: word-wrap;
+        }
+    }
+}
+
 component RemoveButton inherits IconButton {
     width: LayoutMetrics.desktop-icon-button-size;
     height: LayoutMetrics.desktop-icon-button-size;
@@ -145,6 +168,15 @@ component RuleCondition inherits Rectangle {
     private property <bool> pattern: root.presence ? root.op >= 8
         : root.body ? root.op >= 2
         : !root.size && !root.attachments && root.op >= 6;
+    // The widths of the lines below, less what a field keeps free around its
+    // text in the look that keeps the most.
+    private property <length> header-room: root.compact ? (root.width - 52px) / 2 - 32px : root.width - 224px;
+    private property <length> value-room: !root.compact ? root.width - (root.size ? 432px : 402px)
+        : root.named-header ? (root.width - 8px) / 2 - 32px : root.width - (root.size ? 62px : 32px);
+
+    // Hidden, and outside the layout, where they would take room.
+    header-measure := Text { visible: false; accessible-role: none; text: root.header; font-size: TypeScale.body; }
+    value-measure := Text { visible: false; accessible-role: none; text: root.value; font-size: TypeScale.body; }
 
     height: layout.preferred-height;
     accessible-role: groupbox;
@@ -195,6 +227,10 @@ component RuleCondition inherits Rectangle {
                 clicked => { MailRules.remove-condition(root.index); }
             }
         }
+        if MailRules.review-note != "" && root.named-header
+            && header-measure.preferred-width > root.header-room : WholeText {
+            text: root.header;
+        }
         if root.named-header : HorizontalLayout {
             spacing: 8px;
             // Under the header's name, in the columns of the other
@@ -221,6 +257,10 @@ component RuleCondition inherits Rectangle {
             size: root.size;
             pattern: root.pattern;
             value <=> root.value;
+        }
+        if MailRules.review-note != "" && root.needs-value
+            && value-measure.preferred-width > root.value-room : WholeText {
+            text: root.value;
         }
     }
 }
@@ -292,7 +332,7 @@ component RuleAction inherits Rectangle {
     }
 }
 
-export component RuleEditor inherits Rectangle {
+export component RuleEditor inherits FormSurface {
     in property <bool> compact;
     callback close;
     // A phone, or a window too narrow for a condition on one line.
@@ -304,272 +344,288 @@ export component RuleEditor inherits Rectangle {
     private property <string> meets: @tr("When new mail meets");
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
-    background: AppTheme.surface;
-    border-radius: LayoutMetrics.corner-base * 1.2;
-    border-width: 1px;
-    border-color: AppTheme.border-subtle;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: #00000055;
+    name: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
+    // An AI agent's rule opens while the user may be typing somewhere else, so
+    // no key goes into it before they choose a field.
+    enter => { if MailRules.review-note == "" { name-field.focus(); } }
+    leave => { root.close(); }
+    // It scrolls with the buttons.
+    foot: root.stack-buttons ? 0px : max(0px, DialogMetrics.form-foot + root.height - content.height - scroll.content-y);
+    edge: AppTheme.border-subtle;
     clip: true;
     out property <length> content-height: content.preferred-height;
 
-    FocusScope {
-        forward-focus: name-field;
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
+    scroll := ScrollView {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.visible-width;
+        mouse-drag-pan-enabled: root.compact;
+        content := VerticalLayout {
+            width: root.width;
+            padding: 20px;
+            padding-bottom: 18px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                FormTitle {
+                    horizontal-stretch: 1;
+                    text: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
+                    color: AppTheme.heading;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                IconButton {
+                    width: LayoutMetrics.desktop-icon-button-size;
+                    height: LayoutMetrics.desktop-icon-button-size;
+                    icon: Icons.x;
+                    icon-color: AppTheme.secondary;
+                    ghost: true;
+                    tooltip-text: @tr("Close");
+                    clicked => { root.close(); }
+                }
             }
-            reject
-        }
-        ScrollView {
-            width: parent.width;
-            height: parent.height;
-            content-width: self.visible-width;
-            mouse-drag-pan-enabled: root.compact;
-            content := VerticalLayout {
-                width: root.width;
-                padding: 20px;
-                padding-bottom: 18px;
-                spacing: 14px;
-                HorizontalLayout {
-                    spacing: 12px;
+            if MailRules.review-note != "" : Rectangle {
+                background: AppTheme.accent-soft;
+                border-radius: LayoutMetrics.small-radius;
+                height: review-row.preferred-height;
+                accessible-role: text;
+                accessible-label: MailRules.review-note;
+                accessible-live-region: polite;
+                review-row := HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        source: Icons.bot-filled;
+                        colorize: AppTheme.accent;
+                    }
                     Text {
                         horizontal-stretch: 1;
-                        text: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
+                        text: MailRules.review-note;
                         color: AppTheme.heading;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
+                        font-size: TypeScale.secondary;
                         vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    IconButton {
-                        width: LayoutMetrics.desktop-icon-button-size;
-                        height: LayoutMetrics.desktop-icon-button-size;
-                        icon: Icons.x;
-                        icon-color: AppTheme.secondary;
-                        ghost: true;
-                        tooltip-text: @tr("Close");
-                        clicked => { root.close(); }
+                        wrap: word-wrap;
                     }
                 }
-                name-field := FormField {
-                    label: @tr("Name");
-                    value <=> MailRules.name;
-                    placeholder: @tr("Newsletters or Receipts");
-                    label-color: AppTheme.secondary;
+            }
+            name-field := FormField {
+                label: @tr("Name");
+                value <=> MailRules.name;
+                placeholder: @tr("Newsletters or Receipts");
+                label-color: AppTheme.secondary;
+            }
+            VerticalLayout {
+                spacing: 5px;
+                Text { text: @tr("Account"); color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 600; }
+                RuleSelect {
+                    model: MailRules.accounts;
+                    current-index <=> MailRules.account;
+                    accessible-label: @tr("Account");
+                    selected => { MailRules.choose-account(self.current-index); }
                 }
-                VerticalLayout {
-                    spacing: 5px;
-                    Text { text: @tr("Account"); color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 600; }
-                    RuleSelect {
-                        model: MailRules.accounts;
-                        current-index <=> MailRules.account;
-                        accessible-label: @tr("Account");
-                        selected => { MailRules.choose-account(self.current-index); }
-                    }
-                }
-                VerticalLayout {
-                    // Stacked conditions need more room between them.
-                    spacing: root.narrow ? 14px : 8px;
-                    if !root.narrow : HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: root.meets;
-                            color: AppTheme.heading;
-                            font-size: TypeScale.body;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        RuleSelect {
-                            width: 220px;
-                            model: root.match-choices;
-                            current-index <=> MailRules.match;
-                            accessible-label: root.meets;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    if root.narrow : Text {
+            }
+            VerticalLayout {
+                // Stacked conditions need more room between them.
+                spacing: root.narrow ? 14px : 8px;
+                if !root.narrow : HorizontalLayout {
+                    spacing: 8px;
+                    Text {
                         text: root.meets;
+                        color: AppTheme.heading;
+                        font-size: TypeScale.body;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    RuleSelect {
+                        width: 220px;
+                        model: root.match-choices;
+                        current-index <=> MailRules.match;
+                        accessible-label: root.meets;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.narrow : Text {
+                    text: root.meets;
+                    color: AppTheme.heading;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if root.narrow : RuleSelect {
+                    model: root.match-choices;
+                    current-index <=> MailRules.match;
+                    accessible-label: root.meets;
+                }
+                for row[index] in MailRules.conditions : RuleCondition {
+                    index: index;
+                    field <=> row.field;
+                    header <=> row.header;
+                    op <=> row.op;
+                    value <=> row.value;
+                    compact: root.narrow;
+                    removable: MailRules.conditions.length > 1;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        width: self.content-width;
+                        text: @tr("Add condition");
+                        icon: Icons.plus;
+                        has-icon: true;
+                        clicked => { MailRules.add-condition(); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Do this");
+                    color: AppTheme.heading;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                }
+                for row[index] in MailRules.actions : RuleAction {
+                    index: index;
+                    kind <=> row.kind;
+                    target <=> row.target;
+                    compact: root.narrow;
+                    removable: MailRules.actions.length > 1;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        width: self.content-width;
+                        text: @tr("Add action");
+                        icon: Icons.plus;
+                        has-icon: true;
+                        clicked => { MailRules.add-action(); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: @tr("Stop here");
                         color: AppTheme.heading;
                         font-size: TypeScale.body;
                         font-weight: 600;
                         wrap: word-wrap;
                     }
-                    if root.narrow : RuleSelect {
-                        model: root.match-choices;
-                        current-index <=> MailRules.match;
-                        accessible-label: root.meets;
-                    }
-                    for row[index] in MailRules.conditions : RuleCondition {
-                        index: index;
-                        field <=> row.field;
-                        header <=> row.header;
-                        op <=> row.op;
-                        value <=> row.value;
-                        compact: root.narrow;
-                        removable: MailRules.conditions.length > 1;
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        Button {
-                            width: self.content-width;
-                            text: @tr("Add condition");
-                            icon: Icons.plus;
-                            has-icon: true;
-                            clicked => { MailRules.add-condition(); }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    spacing: 8px;
                     Text {
-                        text: @tr("Do this");
-                        color: AppTheme.heading;
-                        font-size: TypeScale.body;
-                        font-weight: 600;
-                    }
-                    for row[index] in MailRules.actions : RuleAction {
-                        index: index;
-                        kind <=> row.kind;
-                        target <=> row.target;
-                        compact: root.narrow;
-                        removable: MailRules.actions.length > 1;
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        Button {
-                            width: self.content-width;
-                            text: @tr("Add action");
-                            icon: Icons.plus;
-                            has-icon: true;
-                            clicked => { MailRules.add-action(); }
-                        }
+                        text: @tr("Later rules leave mail this rule matched alone. Moving mail out of the Inbox always stops them.");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
                     }
                 }
-                HorizontalLayout {
-                    spacing: 16px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 2px;
-                        Text {
-                            text: @tr("Stop here");
-                            color: AppTheme.heading;
-                            font-size: TypeScale.body;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: @tr("Later rules leave mail this rule matched alone. Moving mail out of the Inbox always stops them.");
-                            color: AppTheme.secondary;
-                            font-size: TypeScale.caption;
-                            wrap: word-wrap;
-                        }
-                    }
-                    Switch {
-                        checked <=> MailRules.stop;
-                        control-label: @tr("Stop here");
-                    }
+                Switch {
+                    checked <=> MailRules.stop;
+                    control-label: @tr("Stop here");
                 }
-                // Where the rule runs, as saved.
-                if MailRules.place != "" : Text {
-                    text: MailRules.place == "server" ? @tr("Runs on the server, so it works while Flectar Mail is closed.")
-                        : MailRules.place == "some" ? @tr("Runs on the server for some of its accounts, and while Flectar Mail is open for the others.")
-                        : MailRules.place-why == "pattern" ? @tr("Runs while Flectar Mail is open, as the server can't look for patterns the way Flectar Mail does.")
-                        : MailRules.place-why == "attachments" ? @tr("Runs while Flectar Mail is open, as the server can't tell attachments the way Flectar Mail does.")
-                        : MailRules.place-why == "case" ? @tr("Runs while Flectar Mail is open, as the server can't ignore the case of this text.")
-                        : MailRules.place-why == "name" ? @tr("Runs while Flectar Mail is open, as the server can't compare names. To compare addresses there, include the @, as in @example.com.")
-                        : MailRules.place-why == "folder" ? @tr("Runs while Flectar Mail is open, as the server can't file mail into one of its folders.")
-                        : MailRules.place-why == "label" ? @tr("Runs while Flectar Mail is open, as the server can't keep one of its labels.")
-                        : MailRules.place-why == "unsupported" ? @tr("Runs while Flectar Mail is open, as the server can't do all it asks.")
-                        : MailRules.place-why == "after" ? @tr("Runs while Flectar Mail is open, as a rule above it does, and the server runs its rules first.")
-                        : MailRules.place-why == "text" ? @tr("Runs while Flectar Mail is open, as the server doesn't compare text the way Flectar Mail does.")
-                        : MailRules.place-why == "address" ? @tr("Runs while Flectar Mail is open, as the server only compares whole addresses in From, or in To or Cc.")
-                        : MailRules.place-why == "combined" ? @tr("Runs while Flectar Mail is open, as the server can't combine its conditions the way Flectar Mail does.")
-                        : MailRules.place-why == "size" ? @tr("Runs while Flectar Mail is open, as the server measures message size another way.")
-                        : MailRules.place-why == "order" ? @tr("Runs while Flectar Mail is open, as the server would run it even after a rule above it files mail away or stops the rules.")
-                        : @tr("Runs while Flectar Mail is open.");
-                    color: AppTheme.secondary;
-                    font-size: TypeScale.caption;
-                    wrap: word-wrap;
+            }
+            // Where the rule runs, as saved.
+            if MailRules.place != "" : Text {
+                text: MailRules.place == "server" ? @tr("Runs on the server, so it works while Flectar Mail is closed.")
+                    : MailRules.place == "some" ? @tr("Runs on the server for some of its accounts, and while Flectar Mail is open for the others.")
+                    : MailRules.place-why == "pattern" ? @tr("Runs while Flectar Mail is open, as the server can't look for patterns the way Flectar Mail does.")
+                    : MailRules.place-why == "attachments" ? @tr("Runs while Flectar Mail is open, as the server can't tell attachments the way Flectar Mail does.")
+                    : MailRules.place-why == "case" ? @tr("Runs while Flectar Mail is open, as the server can't ignore the case of this text.")
+                    : MailRules.place-why == "name" ? @tr("Runs while Flectar Mail is open, as the server can't compare names. To compare addresses there, include the @, as in @example.com.")
+                    : MailRules.place-why == "folder" ? @tr("Runs while Flectar Mail is open, as the server can't file mail into one of its folders.")
+                    : MailRules.place-why == "label" ? @tr("Runs while Flectar Mail is open, as the server can't keep one of its labels.")
+                    : MailRules.place-why == "unsupported" ? @tr("Runs while Flectar Mail is open, as the server can't do all it asks.")
+                    : MailRules.place-why == "after" ? @tr("Runs while Flectar Mail is open, as a rule above it does, and the server runs its rules first.")
+                    : MailRules.place-why == "text" ? @tr("Runs while Flectar Mail is open, as the server doesn't compare text the way Flectar Mail does.")
+                    : MailRules.place-why == "address" ? @tr("Runs while Flectar Mail is open, as the server only compares whole addresses in From, or in To or Cc.")
+                    : MailRules.place-why == "combined" ? @tr("Runs while Flectar Mail is open, as the server can't combine its conditions the way Flectar Mail does.")
+                    : MailRules.place-why == "size" ? @tr("Runs while Flectar Mail is open, as the server measures message size another way.")
+                    : MailRules.place-why == "order" ? @tr("Runs while Flectar Mail is open, as the server would run it even after a rule above it files mail away or stops the rules.")
+                    : @tr("Runs while Flectar Mail is open.");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if MailRules.error != "" : Text {
+                text: MailRules.error;
+                color: AppTheme.destructive-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            // Where the buttons don't fit side by side, on a phone, in a
+            // narrow editor or with a long translation, they stack as
+            // full-width buttons whose labels wrap. Save rule goes first
+            // and Cancel last, with Delete rule just above Cancel, away
+            // from Save rule.
+            if !root.stack-buttons : FormAnswers {
+                above: 14px;
+                lead: 2px;
+                below: 18px;
+                has-others: true;
+                cancel-label: @tr("Cancel");
+                cancel-room: 0px;
+                confirm-label: @tr("Save rule");
+                confirm-room: 0px;
+                can-confirm: !MailRules.busy && name-field.has-text;
+                cancelled => { root.close(); }
+                confirmed => { MailRules.save(); }
+
+                Button {
+                    dialog-answer: true;
+                    height: LayoutMetrics.medium-control-height;
+                    width: self.content-width;
+                    text: @tr("Run on Inbox…");
+                    enabled: !MailRules.busy;
+                    clicked => { MailRules.run(); }
                 }
-                if MailRules.error != "" : Text {
-                    text: MailRules.error;
-                    color: AppTheme.destructive;
-                    font-size: TypeScale.caption;
-                    wrap: word-wrap;
+                if MailRules.editing-id != 0 : Button {
+                    dialog-answer: true;
+                    height: LayoutMetrics.medium-control-height;
+                    width: self.content-width;
+                    text: @tr("Delete rule");
+                    destructive: true;
+                    enabled: !MailRules.busy;
+                    clicked => { MailRules.delete(); }
                 }
-                // Where the buttons don't fit side by side, on a phone, in a
-                // narrow editor or with a long translation, they stack as
-                // full-width buttons whose labels wrap, the one that saves
-                // first.
-                if !root.stack-buttons : HorizontalLayout {
-                    spacing: 8px;
-                    padding-top: 2px;
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Run on Inbox…");
-                        enabled: !MailRules.busy;
-                        clicked => { MailRules.run(); }
-                    }
-                    if MailRules.editing-id != 0 : Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Delete rule");
-                        destructive: true;
-                        enabled: !MailRules.busy;
-                        clicked => { MailRules.delete(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Save rule");
-                        primary: true;
-                        enabled: !MailRules.busy && MailRules.name != "";
-                        clicked => { MailRules.save(); }
-                    }
+            }
+            if root.stack-buttons : VerticalLayout {
+                spacing: 8px;
+                padding-top: 2px;
+                Button {
+                    height: max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    text: @tr("Save rule");
+                    primary: true;
+                    enabled: !MailRules.busy && name-field.has-text;
+                    clicked => { MailRules.save(); }
                 }
-                if root.stack-buttons : VerticalLayout {
-                    spacing: 8px;
-                    padding-top: 2px;
-                    Button {
-                        height: max(root.button-height, self.label-height);
-                        wrap-label: true;
-                        text: @tr("Save rule");
-                        primary: true;
-                        enabled: !MailRules.busy && MailRules.name != "";
-                        clicked => { MailRules.save(); }
-                    }
-                    Button {
-                        height: max(root.button-height, self.label-height);
-                        wrap-label: true;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: max(root.button-height, self.label-height);
-                        wrap-label: true;
-                        text: @tr("Run on Inbox…");
-                        enabled: !MailRules.busy;
-                        clicked => { MailRules.run(); }
-                    }
-                    if MailRules.editing-id != 0 : Button {
-                        height: max(root.button-height, self.label-height);
-                        wrap-label: true;
-                        text: @tr("Delete rule");
-                        destructive: true;
-                        enabled: !MailRules.busy;
-                        clicked => { MailRules.delete(); }
-                    }
+                Button {
+                    height: max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    text: @tr("Run on Inbox…");
+                    enabled: !MailRules.busy;
+                    clicked => { MailRules.run(); }
+                }
+                if MailRules.editing-id != 0 : Button {
+                    height: max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    text: @tr("Delete rule");
+                    destructive: true;
+                    enabled: !MailRules.busy;
+                    clicked => { MailRules.delete(); }
+                }
+                Button {
+                    height: max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    text: @tr("Cancel");
+                    clicked => { root.close(); }
                 }
             }
         }

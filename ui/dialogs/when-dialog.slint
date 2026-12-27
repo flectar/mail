@@ -1,12 +1,16 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { Icons } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { PickerRowArea } from "../components/picker-card.slint";
+import { FormFocus } from "../form-focus.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -37,6 +41,8 @@ export global WhenUi {
     in-out property <string> error;
     callback choose(/* index */ int);
     callback choose-custom(/* date */ string, /* minutes */ int);
+    // Closed without a time.
+    callback dismissed();
 
     public pure function label(kind: string) -> string {
         if kind == "later-today" { return @tr("Later today"); }
@@ -249,8 +255,11 @@ export component WhenDialog inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: keys;
-    accessible-role: groupbox;
-    accessible-label: root.title;
+
+    function dismiss() {
+        WhenUi.open = false;
+        WhenUi.dismissed();
+    }
 
     function choose-highlighted() {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
@@ -259,31 +268,31 @@ export component WhenDialog inherits Rectangle {
     }
 
     init => {
-        root.highlighted = 0;
-        keys.focus();
+        // Fingers need no mark.
+        root.highlighted = FormFocus.on-screen-keyboard ? -1 : 0;
     }
 
     // Android's back and a mouse's back button close it as Escape does.
     private property <int> back-presses: DialogBack.presses;
-    changed back-presses => { WhenUi.open = false; }
+    changed back-presses => { root.dismiss(); }
 
     // A click outside the card closes the picker.
-    TouchArea {
-        clicked => { WhenUi.open = false; }
+    InputShield {
+        clicked => { root.dismiss(); }
     }
 
-    card := Rectangle {
+    card := FormCard {
+        name: root.title;
+        // It starts on its list.
+        typing: true;
+        enter => { keys.focus(); }
+        leave => { root.dismiss(); }
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
+        height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
+        form-height: layout.preferred-height;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface-raised;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: #0000002e;
+        picker: true;
         clip: true;
 
         // Swallows clicks so only the backdrop closes the picker.
@@ -303,10 +312,6 @@ export component WhenDialog inherits Rectangle {
                     root.choose-highlighted();
                     return accept;
                 }
-                if event.text == Key.Escape {
-                    WhenUi.open = false;
-                    return accept;
-                }
                 reject
             }
 
@@ -317,11 +322,9 @@ export component WhenDialog inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    FormTitle {
                         text: root.title;
                         color: AppTheme.title;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -332,17 +335,23 @@ export component WhenDialog inherits Rectangle {
                         icon-color: AppTheme.secondary;
                         hover-background: AppTheme.muted-control-bg;
                         tooltip-text: @tr("Close");
-                        clicked => { WhenUi.open = false; }
+                        clicked => { root.dismiss(); }
                     }
                 }
 
                 VerticalLayout {
                     accessible-role: list;
                     accessible-label: root.title;
-                    for choice[index] in WhenUi.choices : Rectangle {
+                    for choice[index] in WhenUi.choices : row := PressSurface {
+                        property <bool> lit: index == root.highlighted || hit.pressed;
+                        property <bool> inverse: ControlMetrics.contrast && self.lit;
+
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
                         height: root.row-height;
                         border-radius: LayoutMetrics.small-radius;
-                        background: index == root.highlighted ? AppTheme.control-bg : transparent;
+                        background: self.lit ? card.row-fill : transparent;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -350,13 +359,13 @@ export component WhenDialog inherits Rectangle {
                             Image {
                                 width: LayoutMetrics.icon-size;
                                 source: choice.kind == "none" ? Icons.x : root.row-icon;
-                                colorize: AppTheme.secondary;
+                                colorize: row.inverse ? ControlMetrics.contrast-ink : AppTheme.secondary;
                                 image-fit: contain;
                                 accessible-role: none;
                             }
                             Text {
                                 text: WhenUi.label(choice.kind);
-                                color: AppTheme.heading;
+                                color: row.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
                                 font-size: TypeScale.body;
                                 font-weight: 500;
                                 vertical-alignment: center;
@@ -366,13 +375,13 @@ export component WhenDialog inherits Rectangle {
                             }
                             Text {
                                 text: choice.when;
-                                color: AppTheme.muted;
+                                color: row.inverse ? ControlMetrics.contrast-ink : row.lit ? card.row-muted : AppTheme.muted;
                                 font-size: TypeScale.secondary;
                                 vertical-alignment: center;
                                 accessible-role: none;
                             }
                         }
-                        TouchArea {
+                        hit := PickerRowArea {
                             accessible-role: button;
                             accessible-label: WhenUi.label(choice.kind) + ", " + choice.when;
                             accessible-item-index: index;
@@ -380,14 +389,11 @@ export component WhenDialog inherits Rectangle {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            changed has-hover => {
-                                if self.has-hover { root.highlighted = index; }
-                            }
+                            pointed-at => { root.highlighted = index; }
                             clicked => {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            mouse-cursor: pointer;
                         }
                     }
                 }

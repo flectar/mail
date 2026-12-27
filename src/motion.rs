@@ -2,7 +2,8 @@
 //! motion setting is System, `MotionSettings.system-reduced` follows Windows'
 //! animation effects, macOS' Reduce motion, the desktop portal's reduced
 //! motion or GNOME's animations switch on Linux, Android's Remove animations,
-//! iOS' Reduce Motion, and HarmonyOS' animation reduction.
+//! iOS' Reduce Motion, and HarmonyOS' animation reduction. The text cursor
+//! the composer draws itself blinks as the system has it, too.
 
 use crate::{AppWindow, MotionSettings};
 use i_slint_core::{MotionPreference, window::WindowInner};
@@ -25,6 +26,7 @@ pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
         }
     });
     follow_animations(app, app.global::<MotionSettings>().get_enabled());
+    blink_as_the_system_does(app);
     #[cfg(any(target_os = "windows", mobile))]
     {
         APP.with_borrow_mut(|weak| *weak = Some(app.as_weak()));
@@ -51,6 +53,27 @@ fn follow_animations(app: &AppWindow, enabled: bool) {
     WindowInner::from_pub(app.window())
         .context()
         .set_motion_preference_override((!enabled).then_some(MotionPreference::Reduced));
+}
+
+/// Answer how long the text cursor of `window`'s composer shows and hides.
+/// Slint knows the system's setting for the cursors it draws itself.
+pub(crate) fn blink_as_the_system_does<T>(window: &T)
+where
+    T: ComponentHandle + 'static,
+    for<'a> MotionSettings<'a>: slint::Global<'a, T>,
+{
+    let weak = window.as_weak();
+    window
+        .global::<MotionSettings>()
+        .on_cursor_blink_time(move || {
+            weak.upgrade().map_or(0, |window| {
+                let cycle = WindowInner::from_pub(window.window())
+                    .context()
+                    .platform()
+                    .cursor_flash_cycle();
+                i64::try_from(cycle.as_millis() / 2).unwrap_or_default()
+            })
+        });
 }
 
 fn publish(app: &AppWindow, reduced: bool) {
@@ -239,23 +262,50 @@ mod linux {
 mod tests {
     use super::*;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use std::rc::Rc;
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
-    struct Headless(Rc<MinimalSoftwareWindow>);
+    struct Headless {
+        window: Rc<MinimalSoftwareWindow>,
+        cursor_cycle: Rc<Cell<Duration>>,
+    }
 
     impl slint::platform::Platform for Headless {
         fn create_window_adapter(
             &self,
         ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            Ok(self.0.clone())
+            Ok(self.window.clone())
         }
+
+        fn cursor_flash_cycle(&self) -> Duration {
+            self.cursor_cycle.get()
+        }
+    }
+
+    /// The app on a system where the text cursor takes the returned time to
+    /// show and hide.
+    fn app() -> (AppWindow, Rc<Cell<Duration>>) {
+        let cursor_cycle = Rc::new(Cell::new(Duration::from_millis(1200)));
+        slint::platform::set_platform(Box::new(Headless {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            cursor_cycle: cursor_cycle.clone(),
+        }))
+        .unwrap();
+        (AppWindow::new().unwrap(), cursor_cycle)
+    }
+
+    #[test]
+    fn the_composers_text_cursor_blinks_as_the_system_has_it() {
+        let (app, cycle) = app();
+        blink_as_the_system_does(&app);
+        let motion = app.global::<MotionSettings>();
+        assert_eq!(motion.invoke_cursor_blink_time(), 600);
+        cycle.set(Duration::ZERO);
+        assert_eq!(motion.invoke_cursor_blink_time(), 0);
     }
 
     #[test]
     fn no_animations_holds_over_the_systems_reports() {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
-        let app = AppWindow::new().unwrap();
+        let (app, _) = app();
         let context = WindowInner::from_pub(app.window()).context();
         follow_animations(&app, false);
         assert_eq!(context.motion_preference(), MotionPreference::Reduced);

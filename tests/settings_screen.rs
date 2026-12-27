@@ -3,18 +3,20 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
+    AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
+    CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
+    ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
+    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -106,6 +108,25 @@ fn select_showing(app: &AppWindow, value: &str) -> Option<ItemRc> {
     })
 }
 
+/// The shown switch labelled `label`.
+fn switch(app: &AppWindow, label: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Switch
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no switch {label:?}"))
+}
+
 fn checked(item: &ItemRc) -> bool {
     item.accessible_string_property(AccessibleStringProperty::Checked)
         .as_deref()
@@ -181,6 +202,7 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&app);
     app.global::<MotionSettings>().set_enabled(false);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
@@ -302,6 +324,298 @@ fn the_event_editor_stays_with_the_calendar() {
     draw();
     assert!(app.get_calendar_editor_shown());
     assert!(find(&app, "New calendar event").is_some());
+    app.hide().unwrap();
+}
+
+/// What has the keyboard, and the labels of what it is in.
+fn focused(app: &AppWindow) -> Option<(ItemRc, Vec<String>)> {
+    let item = WindowInner::from_pub(app.window())
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    let mut labels = Vec::new();
+    let mut within = Some(item.clone());
+    while let Some(at) = within {
+        labels.extend(
+            at.accessible_string_property(AccessibleStringProperty::Label)
+                .map(String::from),
+        );
+        within = at.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    Some((item, labels))
+}
+
+/// Presses Tab `count` times, or Shift+Tab, which must come to the control
+/// labelled `label` more than once. Every control on the way is in the dialog
+/// labelled `dialog`, or has no size, as the dialog's own markers.
+fn tab_within(
+    app: &AppWindow,
+    draw: &impl Fn(),
+    (count, back): (usize, bool),
+    (dialog, label): (&str, &str),
+) {
+    let path = (0..count)
+        .map(|_| {
+            key(app, if back { Key::Backtab } else { Key::Tab });
+            draw();
+            let (item, labels) = focused(app).expect("Tab lost the keyboard");
+            let marker = item.geometry().width() == 0.0;
+            assert!(
+                marker || labels.iter().any(|within| within == dialog),
+                "Tab left {dialog} for {labels:?}"
+            );
+            labels.into_iter().next().unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    let visits = path.iter().filter(|name| *name == label).count();
+    assert!(visits > 1, "{visits} visits to {label} in {path:?}");
+}
+
+/// The event editor takes the keyboard as it opens, keeps it while it is
+/// open, closes with Escape and gives the keyboard back to the calendar.
+fn use_the_event_editor_from_the_keyboard(width: u32, height: u32) {
+    let (app, window) = window(width, height);
+    let form = app.global::<CalendarEditorForm>();
+    let weak = app.as_weak();
+    form.on_unchanged(move || weak.unwrap().get_calendar_event_title().is_empty());
+    let calendars = app.global::<CalendarEditorCalendars>();
+    calendars.set_labels(ModelRc::new(VecModel::from(vec![
+        "Home".into(),
+        "Work".into(),
+    ])));
+    calendars.set_targets(ModelRc::new(VecModel::from(vec![
+        CalendarEditorTarget::default(),
+        CalendarEditorTarget::default(),
+    ])));
+    let weak = app.as_weak();
+    app.on_calendar_open_editor(move || {
+        let app = weak.unwrap();
+        app.set_calendar_event_title("".into());
+        app.set_calendar_editor_open(true);
+    });
+    app.set_active_view("calendar".into());
+    let draw = show(&window, &app);
+    let press = |text: slint::SharedString| {
+        key(&app, text);
+        draw();
+        draw();
+    };
+    let open = || {
+        click(&app, centre(&rail(&app, "New event")));
+        draw();
+        draw();
+        assert!(app.get_calendar_editor_shown());
+    };
+    let popup_open = || {
+        !WindowInner::from_pub(app.window())
+            .active_popups()
+            .is_empty()
+    };
+    let question = "Discard event changes?";
+    let editor = "New calendar event";
+
+    // Escape closes an editor nothing was typed in, and the calendar has the
+    // keyboard again.
+    for mode in ["week", "agenda"] {
+        app.set_calendar_view_mode(mode.into());
+        draw();
+        open();
+        press(Key::Escape.into());
+        assert!(!app.get_calendar_editor_open(), "{mode}");
+        let (item, _) = focused(&app).expect("the calendar has no keyboard");
+        assert!(item.is_visible(), "{mode}");
+    }
+
+    // The title takes what is typed, without a click. Escape asks before it
+    // drops that, and closes the question first.
+    open();
+    press("Lunch".into());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Escape.into());
+    assert!(!shown(&app, question));
+    assert!(app.get_calendar_editor_open());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+
+    // Tab and Shift+Tab go around the editor.
+    tab_within(&app, &draw, (90, false), (editor, "Event title"));
+    tab_within(&app, &draw, (90, true), (editor, "Event title"));
+
+    // Escape closes an open list, and not the editor.
+    while !focused(&app)
+        .unwrap()
+        .1
+        .iter()
+        .any(|label| label == "Calendar")
+    {
+        press(Key::Tab.into());
+    }
+    press(Key::Return.into());
+    assert!(popup_open());
+    press(Key::Escape.into());
+    assert!(!popup_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The link editor keeps the keyboard too, and closes alone.
+    let description = app.global::<CalendarDescription>();
+    description.set_link_editor_open(true);
+    draw();
+    draw();
+    for back in [false, true] {
+        let mut visits = 0;
+        for _ in 0..12 {
+            press(if back { Key::Backtab } else { Key::Tab }.into());
+            let (_, labels) = focused(&app).expect("Tab lost the keyboard");
+            assert!(
+                !labels.iter().any(|label| label == editor),
+                "Tab left the link editor for {labels:?}"
+            );
+            visits += usize::from(labels.iter().any(|label| label == "Link address"));
+        }
+        assert!(visits > 1, "Tab came to the link address {visits} times");
+    }
+    press(Key::Escape.into());
+    assert!(!description.get_link_editor_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The question's own buttons work from the keyboard.
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Tab.into());
+    press(Key::Return.into());
+    assert!(!app.get_calendar_editor_open());
+    assert!(focused(&app).is_some_and(|(item, _)| item.is_visible()));
+
+    // An event being edited starts in its title too.
+    app.set_calendar_event_editing(true);
+    app.set_calendar_event_title("Dinner".into());
+    app.set_calendar_editor_open(true);
+    draw();
+    draw();
+    press("!".into());
+    assert!(app.get_calendar_event_title().contains('!'));
+    app.hide().unwrap();
+}
+
+/// A reminder that goes away leaves the keyboard where it is, unless its own
+/// button removed it. Then the keyboard stays in the editor.
+#[test]
+fn the_event_editor_keeps_the_keyboard_as_reminders_go_away() {
+    let (app, window) = window(1320, 800);
+    let form = app.global::<CalendarEditorForm>();
+    form.on_unchanged(|| true);
+    let one_reminder = || ModelRc::new(VecModel::from(vec![0]));
+    form.set_reminder_choices(ModelRc::new(VecModel::from(vec!["15 minutes".into()])));
+    form.set_reminders(one_reminder());
+    let weak = app.as_weak();
+    form.on_remove_reminder(move |_| {
+        weak.unwrap()
+            .global::<CalendarEditorForm>()
+            .set_reminders(ModelRc::default());
+    });
+    app.set_active_view("calendar".into());
+    app.set_calendar_editor_open(true);
+    let draw = show(&window, &app);
+    let has_keyboard =
+        |name: &str| focused(&app).is_some_and(|(_, labels)| labels.iter().any(|at| at == name));
+    let tab_to = |name: &str| {
+        for _ in 0..60 {
+            if has_keyboard(name) {
+                return;
+            }
+            key(&app, Key::Tab);
+            draw();
+        }
+        panic!("Tab never came to {name}");
+    };
+
+    tab_to("All day");
+    form.set_reminders(ModelRc::default());
+    draw();
+    draw();
+    assert!(has_keyboard("All day"));
+
+    form.set_reminders(one_reminder());
+    draw();
+    draw();
+    tab_to("Remove reminder");
+    key(&app, Key::Return);
+    draw();
+    draw();
+    assert_eq!(form.get_reminders().row_count(), 0);
+    key(&app, Key::Tab);
+    draw();
+    assert!(has_keyboard("Event title"));
+    key(&app, Key::Escape);
+    draw();
+    assert!(!app.get_calendar_editor_open());
+    app.hide().unwrap();
+}
+
+#[test]
+fn the_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(1320, 800);
+}
+
+#[test]
+fn a_phones_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(390, 844);
+}
+
+/// The names of the text fields shown.
+fn text_fields(app: &AppWindow) -> Vec<String> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut names = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible() && item.accessible_role() == AccessibleRole::TextInput {
+            names.push(label(item));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    names
+}
+
+/// Screen readers name the search fields and the composer's fields as the
+/// window shows them.
+#[test]
+fn the_search_and_the_composer_name_their_text_fields() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    for (view, name) in [
+        ("contacts", "Search contacts"),
+        ("files", "Search files"),
+        ("mail", "Search mail"),
+    ] {
+        app.set_active_view(view.into());
+        draw();
+        let fields = text_fields(&app);
+        assert!(fields.iter().any(|field| field == name), "{fields:?}");
+        assert!(!fields.contains(&String::new()), "{view}: {fields:?}");
+    }
+
+    let composer = app.global::<ComposerUi>();
+    composer.set_cc("sam@example.com".into());
+    composer.set_bcc("alex@example.com".into());
+    composer.set_open(true);
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    for name in ["To", "Cc", "Bcc", "Subject", "Write your message…"] {
+        assert!(
+            fields.iter().any(|field| field == name),
+            "{name}: {fields:?}"
+        );
+    }
+    assert!(!fields.contains(&String::new()), "{fields:?}");
+
+    // The subject field holds a signature's name.
+    composer.set_mode("signature".into());
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    assert!(fields.iter().any(|field| field == "Name"), "{fields:?}");
+    assert!(!fields.iter().any(|field| field == "Subject"), "{fields:?}");
     app.hide().unwrap();
 }
 
@@ -494,23 +808,92 @@ fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
     app.hide().unwrap();
 }
 
+/// Swipes work in the phone layout's list, so Settings has them there, and
+/// a search finds them there too.
+#[test]
+fn phones_choose_what_each_swipe_does() {
+    let (app, window) = window(390, 844);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left("snooze".into());
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    swipes.on_choose(move |left, right| {
+        log.borrow_mut().push((left.to_string(), right.to_string()));
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(1);
+    draw();
+
+    // One further down the list than each side's own.
+    for value in ["Snooze", "Mark as read or unread"] {
+        let select = select_showing(&app, value).unwrap_or_else(|| panic!("no {value:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, Key::DownArrow);
+        key(&app, Key::Return);
+        draw();
+    }
+    let chosen = chosen.borrow();
+    let expected = [("spam", "toggle_read"), ("snooze", "toggle_star")];
+    assert_eq!(
+        *chosen,
+        expected.map(|(left, right)| (left.to_owned(), right.to_owned()))
+    );
+
+    search_settings(&app, "gesture");
+    draw();
+    assert!(shown(&app, "Swipe left"));
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
+/// The text fields labelled exactly `label`, the hidden ones too: a form that
+/// is closed may only be hidden. The hint in a field may have the same label,
+/// but no value.
+fn fields(app: &AppWindow, label: &str) -> Vec<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut fields = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let labelled = item.accessible_string_property(AccessibleStringProperty::Label);
+        let is_field = item
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .is_some();
+        if is_field && labelled.as_deref() == Some(label) {
+            fields.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    fields
+}
+
+/// What the text field labelled `label` holds, if one shows.
+fn typed(app: &AppWindow, label: &str) -> Option<slint::SharedString> {
+    let field = fields(app, label).into_iter().find(ItemRc::is_visible)?;
+    field.accessible_string_property(AccessibleStringProperty::Value)
+}
+
+/// Types `text` into the first field labelled `label`, in place of what it
+/// held.
+fn type_into(app: &AppWindow, label: &str, text: &str) {
+    fields(app, label)
+        .first()
+        .unwrap_or_else(|| panic!("no field labelled {label:?}"))
+        .accessible_action(&AccessibilityAction::SetValue(text.into()));
+}
+
 /// Types `query` into Settings' search, in place of what it held.
 fn search_settings(app: &AppWindow, query: &str) {
-    let inner = WindowInner::from_pub(app.window());
-    ItemRc::new_root(inner.component())
-        .visit_descendants(|item| {
-            let label = item.accessible_string_property(AccessibleStringProperty::Label);
-            let is_input = item
-                .accessible_string_property(AccessibleStringProperty::Value)
-                .is_some();
-            if is_input && label.as_deref() == Some("Search settings") {
-                ControlFlow::Break(item.clone())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .expect("no settings search field")
-        .accessible_action(&AccessibilityAction::SetValue(query.into()));
+    type_into(app, "Search settings", query);
 }
 
 /// Whether the tab named `label` is the one showing, or `None` without
@@ -573,6 +956,158 @@ fn with_role(app: &AppWindow, role: AccessibleRole, label: &str) -> bool {
         .is_some()
 }
 
+/// Settings opens the dialog that subscribes to an address or to the holidays
+/// of a country, and lists what this device follows.
+#[test]
+fn settings_subscribe_to_calendars() {
+    let (app, window) = window(1320, 1400);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let ui = app.global::<CalendarSubscriptions>();
+    let weak = app.as_weak();
+    ui.on_ask(move || {
+        let app = weak.unwrap();
+        app.global::<CalendarSubscriptions>().set_open(true);
+    });
+    let subscribed = Rc::new(Cell::new(0));
+    let count = subscribed.clone();
+    ui.on_subscribe(move || count.set(count.get() + 1));
+    let weak = app.as_weak();
+    ui.on_choose_region(move |index| {
+        let address = slint::format!("https://calendar.example.com/{index}.ics");
+        let app = weak.unwrap();
+        app.global::<CalendarSubscriptions>().set_address(address);
+    });
+    let reminders = Rc::new(RefCell::new(Vec::new()));
+    let log = reminders.clone();
+    ui.on_set_reminders(move |id, on| log.borrow_mut().push((id, on)));
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    search_settings(&app, "webcal");
+    draw();
+    assert!(!shown(&app, "Check now"));
+
+    let press =
+        |label: &str| labelled(&app, label).accessible_action(&AccessibilityAction::Default);
+    press("Subscribe to a calendar…");
+    draw();
+    // Without the holidays there is nothing to choose, and nothing to
+    // subscribe to yet.
+    assert!(!shown(&app, "Public holidays in…"));
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(subscribed.get(), 0);
+
+    // A country fills in the address of its holidays.
+    let regions = ["Austria", "Germany"].map(slint::SharedString::from);
+    ui.set_regions(ModelRc::new(VecModel::from(regions.to_vec())));
+    draw();
+    press("Public holidays in…");
+    draw();
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(ui.get_holidays_in(), 0);
+    assert_eq!(ui.get_address(), "https://calendar.example.com/0.ics");
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(subscribed.get(), 1);
+
+    // Another address is not that country's any more.
+    let address = "Address, such as webcal://… or https://…";
+    type_into(&app, address, "webcal://calendar.example.com/games.ics");
+    draw();
+    assert_eq!(ui.get_address(), "webcal://calendar.example.com/games.ics");
+    assert_eq!(ui.get_holidays_in(), -1);
+
+    // While the file comes, the form waits.
+    ui.set_busy(true);
+    draw();
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(subscribed.get(), 1);
+    ui.set_busy(false);
+
+    // The server asks who reads it, and what is typed goes to the first of
+    // the two fields.
+    assert_eq!(typed(&app, "Username"), None);
+    ui.set_asks_login(true);
+    ui.set_form_error("asks_login".into());
+    draw();
+    assert!(typed(&app, "Username").is_some() && typed(&app, "Password").is_some());
+    assert!(shown(&app, "Sign-in required"));
+    key(&app, "a");
+    draw();
+    assert_eq!(ui.get_username(), "a");
+    ui.set_open(false);
+    draw();
+
+    ui.set_subscriptions(ModelRc::new(VecModel::from(vec![
+        CalendarSubscriptionRow {
+            id: 7,
+            name: "Home games".into(),
+            ..Default::default()
+        },
+    ])));
+    draw();
+    assert!(shown(&app, "Check now"));
+    let switch = switch(&app, "Show the reminders in this calendar");
+    assert!(!checked(&switch));
+    switch.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*reminders.borrow(), [(7, true)]);
+
+    // One whose server refuses the password asks for another, and for
+    // nothing else.
+    assert!(!shown(&app, "Sign in again"));
+    let weak = app.as_weak();
+    ui.on_sign_in(move |id, name| {
+        assert_eq!(id, 7);
+        let app = weak.unwrap();
+        let ui = app.global::<CalendarSubscriptions>();
+        ui.set_address(name);
+        ui.set_username("".into());
+        ui.set_form_error("".into());
+        ui.set_signs_in(true);
+        ui.set_open(true);
+    });
+    ui.set_subscriptions(ModelRc::new(VecModel::from(vec![
+        CalendarSubscriptionRow {
+            id: 7,
+            name: "Home games".into(),
+            error: "needs_reauth".into(),
+            ..Default::default()
+        },
+    ])));
+    draw();
+    press("Sign in again");
+    draw();
+    assert!(typed(&app, "Username").is_some() && typed(&app, "Password").is_some());
+    assert!(!shown(&app, "Name (optional)") && !shown(&app, "Public holidays in…"));
+    assert_eq!(typed(&app, address), None);
+    let name = typed(&app, "Calendar");
+    assert_eq!(name.as_deref(), Some("Home games"));
+    key(&app, "b");
+    draw();
+    assert_eq!(ui.get_username(), "b");
+    rail(&app, "Sign in").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(subscribed.get(), 2);
+    ui.set_open(false);
+    ui.set_signs_in(false);
+    draw();
+
+    // Removing one asks first.
+    let removed = Rc::new(Cell::new(0));
+    let id = removed.clone();
+    app.on_remove_calendar_connection(move |connection| id.set(connection));
+    labelled(&app, "Remove Home games").accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert_eq!(removed.get(), 0);
+    rail(&app, "Remove calendar").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(removed.get(), 7);
+    app.hide().unwrap();
+}
+
 /// Settings opens on the tab of the General page last seen.
 #[test]
 fn settings_reopens_on_the_general_tab_last_seen() {
@@ -602,6 +1137,34 @@ fn settings_reopens_on_the_general_tab_last_seen() {
     draw();
     assert_eq!(tab_chosen(&app, "Composing"), Some(true));
     assert!(shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// Slint tells a screen reader whether something is on only where it is also
+/// said to be checkable.
+#[test]
+fn switches_and_choices_tell_their_state() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let inner = WindowInner::from_pub(app.window());
+    let mut roles = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let role = item.accessible_role();
+        if matches!(
+            role,
+            AccessibleRole::Switch | AccessibleRole::Checkbox | AccessibleRole::RadioButton
+        ) {
+            let checkable = item.accessible_string_property(AccessibleStringProperty::Checkable);
+            assert_eq!(checkable.as_deref(), Some("true"), "{}", label(item));
+            roles.push(role);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert!(roles.contains(&AccessibleRole::Switch));
+    assert!(roles.contains(&AccessibleRole::RadioButton));
     app.hide().unwrap();
 }
 
@@ -792,6 +1355,38 @@ fn account_tabs_name_their_list_and_the_panel_they_show() {
     app.hide().unwrap();
 }
 
+/// The Translation page is built as it opens, and asks for what it lists: the
+/// languages and whether a key is saved.
+#[test]
+fn the_translation_page_asks_for_its_lists_each_time_it_opens() {
+    let (app, window) = window(1320, 800);
+    let translation = app.global::<flectar_mail::Translation>();
+    let weak = app.as_weak();
+    translation.on_refresh(move || {
+        let app = weak.unwrap();
+        let translation = app.global::<flectar_mail::Translation>();
+        let choices: Vec<slint::SharedString> = vec!["Automatic (English)".into(), "German".into()];
+        translation.set_target_choices(ModelRc::new(VecModel::from(choices)));
+        translation.set_target_index(1);
+        translation.set_key_saved(true);
+    });
+    translation.set_service_index(1);
+    app.set_settings_tab("Translation".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    draw();
+    assert!(select_showing(&app, "German").is_some());
+    assert!(shown(&app, "Remove key"));
+
+    app.set_settings_tab("General".into());
+    draw();
+    translation.set_target_choices(ModelRc::default());
+    app.set_settings_tab("Translation".into());
+    draw();
+    assert!(select_showing(&app, "German").is_some());
+    app.hide().unwrap();
+}
+
 /// With sync off, the Sync page offers Flectar Mail Sync alone: no other
 /// server runs it yet, so there is no address to enter, on a computer or a
 /// phone (#1049).
@@ -808,5 +1403,103 @@ fn the_sync_page_has_no_server_field() {
         assert!(shown(&app, "Turn on sync"), "at {width}x{height}");
         assert!(!shown(&app, "Sync server"), "at {width}x{height}");
     }
+    app.hide().unwrap();
+}
+
+/// About names an address to write to, and choosing it starts a message.
+#[test]
+fn about_writes_to_the_contact_address() {
+    let (app, window) = window(1320, 800);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let links = opened.clone();
+    app.on_open_email_link(move |url| links.borrow_mut().push(url.to_string()));
+    app.set_settings_tab("About".into());
+    app.invoke_open_settings();
+    show(&window, &app)();
+    let contact = labelled(&app, "Contact us");
+    assert_eq!(
+        contact
+            .accessible_string_property(AccessibleStringProperty::Description)
+            .as_deref(),
+        Some("hello@flectar.com")
+    );
+    contact.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*opened.borrow(), ["mailto:hello@flectar.com"]);
+    app.hide().unwrap();
+}
+
+/// A build without AI features has no pages for them.
+#[test]
+fn a_build_without_ai_has_no_pages_for_it() {
+    let (app, window) = window(1320, 800);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    for offered in [true, false] {
+        app.global::<Ai>().set_offered(offered);
+        app.global::<AgentAccess>().set_available(offered);
+        draw();
+        assert_eq!(shown(&app, "AI"), offered);
+        assert_eq!(shown(&app, "AI agents"), offered);
+        assert!(shown(&app, "Translation"));
+    }
+    app.hide().unwrap();
+}
+
+/// Why a sign-in failed stays where the person looks for the account: below
+/// the buttons that add one, or in the card of the one that signs in again.
+#[test]
+fn a_failed_sign_in_shows_by_the_buttons_or_in_its_account() {
+    let (app, window) = window(1320, 1600);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![
+        AccountRow {
+            id: 1,
+            name: "First".into(),
+            email: "first@example.com".into(),
+            sync_error: "server said no".into(),
+            ..Default::default()
+        },
+        AccountRow {
+            id: 2,
+            name: "Second".into(),
+            email: "second@example.com".into(),
+            ..Default::default()
+        },
+    ])));
+    let draw = show(&window, &app);
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let fail = |account_id: i32, key: &str| {
+        app.set_sign_in_failure_account(account_id);
+        app.set_sign_in_failure(LocalizedMessage {
+            key: key.into(),
+            argument: "no answer".into(),
+            ..Default::default()
+        });
+        draw();
+    };
+    let top = |label: &str| {
+        let item = labelled(&app, label);
+        item.map_to_window(item.geometry().origin).y
+    };
+    let own = "Mail synchronization error: server said no";
+    draw();
+    assert!(shown(&app, own));
+
+    fail(-1, "OAuth failed: {}");
+    assert!(top("Add mail account") < top("OAuth failed: no answer"));
+    assert!(top("OAuth failed: no answer") < top(own));
+
+    fail(1, "Reconnection failed: {}");
+    assert!(shown(&app, "Reconnection failed: no answer"));
+    assert!(top("Reconnection failed: no answer") < top("second@example.com"));
+    assert!(!shown(&app, own));
+
+    fail(2, "Reconnection failed: {}");
+    assert!(top("Reconnection failed: no answer") > top(own));
+
+    fail(-1, "");
+    assert!(shown(&app, own));
+    assert!(find(&app, "Reconnection failed").is_none());
     app.hide().unwrap();
 }

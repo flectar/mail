@@ -1,6 +1,9 @@
 // Rules that sort new mail as it arrives in an Inbox (#238): the list in
 // Settings and the editor (src/mail_rules.rs).
 
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+import { FormFocus } from "form-focus.slint";
+
 // A rule in the list, in the order rules are tried.
 export struct RuleRow {
     id: int,
@@ -68,6 +71,9 @@ export global MailRules {
 
     // The editor, open for the rule `editing-id`, or 0 for a new one.
     in-out property <bool> editing;
+    // Who wrote the rule in the editor, when an AI agent did (#1020), as the
+    // note over it says. It is stored only when the user saves it.
+    in property <string> review-note;
     in property <int> editing-id;
     in-out property <string> name;
     // "All accounts" first, then each account that receives mail.
@@ -99,6 +105,19 @@ export global MailRules {
     callback create();
     callback edit(int);
     callback close();
+    // Whether the rule in the editor differs from how it opened there.
+    pure callback unsaved() -> bool;
+    // Closes the editor, once changes may go.
+    public function leave() {
+        if root.busy { return; }
+        // A click beside it or Back can come in the middle of a word.
+        FormFocus.finish-word();
+        if root.unsaved() {
+            UnsavedChanges.ask(UnsavedForm.rule);
+        } else {
+            root.close();
+        }
+    }
     callback save();
     callback delete();
     callback toggle(int, bool);

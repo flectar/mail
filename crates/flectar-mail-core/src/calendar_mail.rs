@@ -13,7 +13,8 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{Address, CalendarEvent, CreateEventArgs, now_ms};
-use crate::{Answering, Core};
+use crate::waiting::large_step;
+use crate::{Answering, Core, calendar_in};
 use rusqlite::Connection;
 
 /// The kind of an owed mail in the calendar store's queue, apart from the
@@ -65,7 +66,8 @@ pub(crate) struct Cancelled {
 }
 
 impl Cancelled {
-    /// The meeting `event`, whose UID is `uid` and SEQUENCE `sequence`.
+    /// The meeting `event`, whose UID is `uid` and SEQUENCE `sequence`, with
+    /// all its guests, its organizer not among them.
     pub(crate) fn of(event: &CalendarEvent, uid: &str, sequence: i64) -> Self {
         Self {
             uid: uid.to_owned(),
@@ -77,6 +79,10 @@ impl Cancelled {
             attendees: event
                 .attendees
                 .iter()
+                .filter(|attendee| {
+                    let organizer = event.organizer.as_deref().unwrap_or_default().trim();
+                    !attendee.email.trim().eq_ignore_ascii_case(organizer)
+                })
                 .map(|attendee| Address {
                     name: attendee.name.clone(),
                     email: attendee.email.clone(),
@@ -108,7 +114,7 @@ impl Core {
         loop {
             match events.recv().await {
                 Ok(CoreEvent::CalendarMailOwed) | Err(RecvError::Lagged(_)) => {
-                    self.send_owed_mail().await;
+                    large_step(self.send_owed_mail()).await;
                 }
                 Ok(_) => {}
                 Err(RecvError::Closed) => return,
@@ -159,7 +165,7 @@ impl Core {
                     Err(error) => Err(error.into()),
                 };
                 let failure = sent.err().map(|error| {
-                    tracing::warn!(%error, "calendar mail owed {id} could not be sent");
+                    tracing::warn!(id, %error, "calendar mail owed could not be sent");
                     error.to_string()
                 });
                 let attempts = action.attempts;
@@ -233,7 +239,17 @@ impl Core {
                     })
                     .await?;
                 let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
-                let answering = Answering::of(&account, &identities, &row.event.attendees);
+                let calendar_id = row.event.calendar_id;
+                let (_, scheduling) = self
+                    .calendar_db
+                    .read(move |conn| calendar_in(conn, calendar_id))
+                    .await?;
+                let answering = Answering::of(
+                    &account,
+                    &identities,
+                    &row.event.attendees,
+                    scheduling.as_ref(),
+                );
                 self.mail_answer(
                     &row,
                     &answering,
@@ -279,7 +295,7 @@ fn about(row: &repo::calendar::SyncRow, occurrence: Option<i64>) -> CreateEventA
     if let Some(shown) = occurrence
         .zip(row.ical_raw.as_deref())
         .and_then(|(original, raw)| {
-            crate::calendar::edit::occurrence_read(raw, &row.ical_uid, original)
+            crate::calendar::edit::occurrence_read_on(raw, &row.ical_uid, original, row.on_google)
         })
     {
         about.summary = shown.summary.unwrap_or_default();

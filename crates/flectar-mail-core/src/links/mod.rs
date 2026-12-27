@@ -4,7 +4,7 @@
 
 mod drive;
 mod nextcloud;
-mod onedrive;
+pub(crate) mod onedrive;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +15,7 @@ use crate::error::{CoreError, Result};
 use crate::models::{Account, CalendarConnectionKind, CardDavKind, Provider, Settings};
 use crate::net::proxy::Owner;
 use crate::oauth;
+use crate::removal_notes;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -52,7 +53,7 @@ pub enum LinkServiceKind {
 }
 
 impl LinkServiceKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Nextcloud => "nextcloud",
             Self::GoogleDrive => "google_drive",
@@ -234,6 +235,9 @@ impl Core {
             .or_else(|| base.host_str().map(str::to_owned))
             .unwrap_or_else(|| base.to_string());
         let server_url = base.to_string();
+        // The service may get the number of one that is gone, whose password
+        // may be on its way out just now.
+        let _cleanup = self.removal_cleanup_lock.lock().await;
         let service = self
             .db
             .write({
@@ -375,11 +379,15 @@ impl Core {
         credentials::check_available_async(self.credentials.clone()).await?;
         let mut scopes = self.google_scopes_in_use(account.id).await?;
         scopes.push(oauth::providers::GOOGLE_DRIVE_FILE_SCOPE);
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             outcome = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => outcome?,
@@ -450,27 +458,21 @@ impl Core {
 
     /// Forgets the service, and a server's app password. Links already sent keep working.
     pub async fn remove_link_service(&self, id: i64) -> Result<()> {
-        let kind = self
+        self.credentials.ask_again();
+        let password = self
             .db
             .write(move |conn| {
-                let kind = conn
-                    .query_row(
-                        "SELECT kind FROM link_services WHERE id = ?1",
-                        params![id],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()?;
-                conn.execute("DELETE FROM link_services WHERE id = ?1", params![id])?;
-                Ok(kind)
+                let tx = conn.transaction()?;
+                let password = removal_notes::note_link_services(&tx, Some(id))?;
+                tx.execute("DELETE FROM link_services WHERE id = ?1", params![id])?;
+                tx.commit()?;
+                Ok(password)
             })
             .await?;
-        // An account's storage signs in with the account, and has no password of its own.
-        if kind
-            .is_some_and(|kind| LinkServiceKind::from_column(&kind) != LinkServiceKind::Nextcloud)
-        {
-            return Ok(());
+        match password {
+            true => self.finish_removal(removal_notes::APP).await,
+            false => Ok(()),
         }
-        credentials::delete_async(self.credentials.clone(), 0, Slot::LinkServicePassword(id)).await
     }
 
     async fn link_client(&self, service: &LinkService) -> Result<nextcloud::Client> {
@@ -493,6 +495,7 @@ impl Core {
         path: &Path,
         name: &str,
     ) -> Result<SharedLink> {
+        self.credentials.ask_again();
         let name = name.trim();
         crate::files::validate_name(name)?;
         let size = tokio::fs::metadata(path).await?.len();
@@ -631,6 +634,7 @@ impl Core {
 
     /// Takes back a link and the file it shares, as a message drops it before it's sent.
     pub async fn unshare_link(&self, link: &SharedLink) -> Result<()> {
+        self.credentials.ask_again();
         let service = self.link_service(link.service_id).await?;
         match service.kind {
             LinkServiceKind::Nextcloud => {

@@ -509,6 +509,15 @@ impl crate::Core {
                 return Ok(Outcome::Present);
             }
         }
+        // Before the server has the copy, which the account's sync may
+        // fetch at once.
+        let account_id = config.id;
+        let stamp = message.parsed.headers.authentication_stamp.clone();
+        self.db
+            .write(move |conn| {
+                repo::messages::note_copied_authentication_results(conn, account_id, stamp.as_ref())
+            })
+            .await?;
         let seen = message.recorded.read.unwrap_or(true);
         let flagged = message.recorded.starred;
         let date_ms = message.parsed.headers.date_ms.or(message.stored_at);
@@ -654,6 +663,9 @@ impl crate::Core {
         }
         let session = self.imap_session(config, session).await?;
         if *selected != Some(target.folder_id) {
+            // Whatever was open closes, also when this folder is refused
+            // (RFC 9051 6.3.2).
+            *selected = None;
             let folder = imap::select(session, &target.path).await?;
             *selected = Some(target.folder_id);
             if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -675,7 +687,11 @@ impl crate::Core {
         let present = match queue::uid_by_message_id(session, message_id).await {
             Ok(uid) => uid.is_some(),
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(folder = %target.path, "import duplicate check refused: {reply}");
+                tracing::warn!(
+                    folder = %target.path,
+                    %reply,
+                    "import duplicate check refused"
+                );
                 false
             }
             Err(error) => return Err(error),
@@ -747,17 +763,27 @@ impl crate::Core {
         client.timeout = usual;
         let blob_id = match uploaded {
             Ok(mut uploaded) => uploaded.take_blob_id(),
-            // The server's own failures fail the import; it refused only
-            // what it answers for with a client error.
-            Err(jmap_client::Error::Problem(problem))
-                if problem.status().is_none_or(|status| status < 500) =>
-            {
-                return Ok(Outcome::Refused(problem.to_string()));
+            Err(error) => {
+                // The server's own failures fail the import; it refused only
+                // what it answers for with a client error.
+                let refused = match &error {
+                    jmap_client::Error::Problem(problem)
+                        if problem.status().is_none_or(|status| status < 500) =>
+                    {
+                        Some(jmap::client::shown(problem))
+                    }
+                    jmap_client::Error::Server(status) if status.starts_with("413") => {
+                        Some(status.clone())
+                    }
+                    _ => None,
+                };
+                return match (jmap::client::map_error(error), refused) {
+                    // That is about the account, and not about this message.
+                    (error @ (CoreError::Auth(_) | CoreError::RateLimited { .. }), _)
+                    | (error, None) => Err(error),
+                    (_, Some(reason)) => Ok(Outcome::Refused(reason)),
+                };
             }
-            Err(jmap_client::Error::Server(status)) if status.starts_with("413") => {
-                return Ok(Outcome::Refused(status));
-            }
-            Err(error) => return Err(jmap::client::map_error(error)),
         };
         let mut keywords = Vec::new();
         if seen {
@@ -854,13 +880,9 @@ impl crate::Core {
         client: &'a mut Option<Box<jmap::client::ConnectedClient>>,
     ) -> Result<&'a mut jmap::client::ConnectedClient> {
         if client.is_none() {
-            let secret = crate::accounts::credentials::load_async(
-                self.credentials.clone(),
-                config.id,
-                crate::accounts::credentials::Slot::Password,
-            )
-            .await?;
-            *client = Some(Box::new(jmap::client::connect(config, &secret).await?));
+            *client = Some(Box::new(
+                jmap::client::connect_signed_in(&self.db, &self.credentials, config).await?,
+            ));
         }
         client
             .as_deref_mut()
@@ -945,7 +967,10 @@ async fn gmail_upload(
 /// asked to slow down.
 fn retryable(error: &CoreError) -> bool {
     match error {
-        CoreError::Network(_) | CoreError::Offline | CoreError::RateLimited { .. } => true,
+        CoreError::Network(_)
+        | CoreError::NotConnected(_)
+        | CoreError::Offline
+        | CoreError::RateLimited { .. } => true,
         CoreError::Imap(reason) | CoreError::Jmap(reason) => queue::is_connection_failure(reason),
         _ => false,
     }

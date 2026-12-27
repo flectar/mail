@@ -165,11 +165,11 @@ async fn mail_moves_between_imap_accounts_with_its_state() {
     })
     .await;
 
-    let started = core
+    let transferring = core
         .transfer_mail(ActionTarget::Threads(vec![thread]), probe_inbox, true)
         .await
         .unwrap();
-    assert_eq!(started, 1);
+    assert_eq!(transferring.started, 1);
 
     // The copy is on probeuser's server, read and starred, and the original
     // is gone from testuser's.

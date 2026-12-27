@@ -1,6 +1,9 @@
 use crate::error::{CoreError, Result};
 use crate::models::{MailProtocol, Provider};
 
+/// Reading, changing and sending a Google account's mail.
+pub(crate) const GMAIL_SCOPE: &str = "https://mail.google.com/";
+
 /// Incremental-consent scope for Google Calendar (CalDAV access). Not in
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
@@ -21,6 +24,10 @@ pub const MS_ONLINE_MEETINGS_SCOPE: &str = "https://graph.microsoft.com/OnlineMe
 /// user's Outlook / Microsoft 365 calendar, so events created in the app show
 /// up in Outlook and Teams. Same single-resource caveat as the meetings scope.
 pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
+/// Delegated personal contacts. Only requested when connecting Outlook contacts.
+pub const MS_CONTACTS_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
+/// Read-only directory lookup, independent of mail and personal contacts.
+pub const MS_DIRECTORY_SCOPE: &str = "https://graph.microsoft.com/User.ReadBasic.All";
 /// Reading and changing a Microsoft mailbox's settings, such as its automatic
 /// replies (#239). It needs no admin consent and works for personal accounts.
 pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
@@ -60,7 +67,7 @@ pub const GOOGLE: OAuthProviderConfig = OAuthProviderConfig {
     token_url: "https://oauth2.googleapis.com/token",
     // Gmail's permanent-delete endpoint requires the full mail scope. Existing
     // gmail.modify grants must be reauthorized before deletion can succeed.
-    scopes: &["https://mail.google.com/", "openid", "email", "profile"],
+    scopes: &[GMAIL_SCOPE, "openid", "email", "profile"],
     client_id_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_ID",
     client_secret_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET",
 };
@@ -81,13 +88,16 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     client_secret_env: "",
 };
 
+pub(crate) const MS_MAIL_SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
+pub(crate) const MS_MAIL_WRITE_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadWrite";
+
 /// A separate mail audience for Graph. Never request Exchange protocol
 /// scopes when adding or renewing a Graph mailbox, including when asking
 /// for additional permissions (calendar, rules, OneDrive).
 pub(crate) const GRAPH_MAIL: OAuthProviderConfig = OAuthProviderConfig {
     scopes: &[
-        "https://graph.microsoft.com/Mail.ReadWrite",
-        "https://graph.microsoft.com/Mail.Send",
+        MS_MAIL_WRITE_SCOPE,
+        MS_MAIL_SEND_SCOPE,
         "offline_access",
         "openid",
         "profile",
@@ -184,6 +194,15 @@ fn checked_credentials(
         .map(str::trim)
         .filter(|secret| !secret.is_empty())
         .map(str::to_owned);
+    // OpenHarmony uses Google's desktop client, and its token endpoint needs
+    // the paired secret. Android's installed-app client has none.
+    #[cfg(open_harmony)]
+    if provider == Provider::Gmail && secret.is_none() {
+        return Err(CoreError::Auth(
+            "Google sign-in on OpenHarmony needs the desktop client secret; add it in Sign-in settings."
+                .into(),
+        ));
+    }
     Ok((client_id.trim().to_owned(), secret))
 }
 
@@ -221,7 +240,12 @@ fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
     // build.rs fills these from the mobile platform's own registrations.
     #[cfg(mobile)]
     let (client_id, client_secret) = match provider {
-        Provider::Gmail => (option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"), None),
+        // OpenHarmony signs in through Google's desktop client, whose token
+        // endpoint needs its secret; Android's installed-app client has none.
+        Provider::Gmail => (
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"),
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_SECRET"),
+        ),
         Provider::Microsoft => (option_env!("FLECTAR_MOBILE_MICROSOFT_CLIENT_ID"), None),
         Provider::Generic => return None,
     };
@@ -264,11 +288,52 @@ pub fn has_bundled_credentials(provider: Provider) -> bool {
     bundled_credentials(provider).is_some()
 }
 
+/// Whether the registration in use is the one the build bundled, rather than
+/// one entered in Settings or the environment. A platform may need a
+/// different redirect for its own registration, such as OpenHarmony's
+/// custom-scheme Outlook callback.
+pub fn uses_bundled_credentials(provider: Provider) -> bool {
+    let Some((bundled, _)) = bundled_credentials(provider) else {
+        return false;
+    };
+    resolve_credentials(provider).is_ok_and(|(client_id, _)| client_id == bundled)
+}
+
+/// An app registration at Microsoft for the test on this thread, until it is
+/// dropped. The configured ones count for the whole process, and every core that
+/// starts sets them.
+#[cfg(test)]
+pub(crate) struct TestRegistration;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REGISTRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+impl TestRegistration {
+    pub(crate) fn new() -> Self {
+        TEST_REGISTRATION.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRegistration {
+    fn drop(&mut self) {
+        TEST_REGISTRATION.set(false);
+    }
+}
+
 /// Resolve the OAuth registration used for a new authorization or token
 /// refresh. User-entered settings win, followed by credentials compiled into
 /// the application, followed by the documented Flectar Mail runtime variables.
 pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>)> {
     for_provider(provider).ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    #[cfg(test)]
+    if provider == Provider::Microsoft && TEST_REGISTRATION.get() {
+        return Ok(("22222222-3333-4444-8555-666666666666".into(), None));
+    }
     if let Some(entry) = configured()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -417,8 +482,36 @@ mod tests {
         );
     }
 
+    #[cfg(open_harmony)]
+    #[test]
+    fn ohos_google_needs_the_desktop_client_secret() {
+        assert!(checked_credentials(Provider::Gmail, "google-id", None).is_err());
+        assert!(checked_credentials(Provider::Gmail, "google-id", Some("secret")).is_ok());
+    }
+
     #[test]
     fn resolve_uses_configured_values_and_clears() {
+        const CHILD: &str = "FLECTAR_TEST_CONFIGURED_CREDENTIALS";
+        if std::env::var_os(CHILD).is_none() {
+            // The registration is process-wide, and every core that another
+            // test starts sets it. So this runs in a process of its own.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "oauth::providers::tests::resolve_uses_configured_values_and_clears",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(

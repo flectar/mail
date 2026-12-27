@@ -10,15 +10,15 @@ use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
 use flectar_mail_core::translate::{
-    DEEPL, LIBRETRANSLATE, LanguageChoice, MODEL, MessageTranslation, ReaderLanguages,
-    TranslationError,
+    DEEPL, GOOGLE, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation,
+    ReaderLanguages, TranslationError,
 };
 use slint::SharedString;
 
 pub(crate) mod names;
 
 /// The services in Settings' order, after None.
-const SERVICES: [&str; 3] = [DEEPL, LIBRETRANSLATE, MODEL];
+const SERVICES: [&str; 5] = [DEEPL, MICROSOFT, GOOGLE, LIBRETRANSLATE, MODEL];
 
 /// What the bar knows of the open message.
 #[derive(Default)]
@@ -37,6 +37,9 @@ struct Shown {
     html: String,
     source: Option<String>,
     target: String,
+    /// The service left out parts, which are in the original.
+    partial: bool,
+    google: bool,
 }
 
 struct Env {
@@ -49,6 +52,10 @@ thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
     /// What each reader's bar knows of the message it shows.
     static OPEN: PerReader<Open> = const { PerReader::new() };
+    /// The translations under way, by message. They go on while their message
+    /// isn't open.
+    static RUNNING: RefCell<HashMap<i64, tokio::task::AbortHandle>> =
+        RefCell::new(HashMap::new());
     /// Messages shown translated in this session.
     static SHOWN: RefCell<HashMap<i64, Shown>> = RefCell::new(HashMap::new());
     /// The app's language, as `apply_language` chose it, and whether the user
@@ -59,6 +66,9 @@ thread_local! {
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
     static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
+    /// Counts the times the settings were asked for or changed. An answer to
+    /// an earlier time comes too late and changes nothing.
+    static ASKED: Cell<u64> = const { Cell::new(0) };
     /// The composer's Translate dialog's languages, as language tags.
     static DRAFT_TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -72,7 +82,7 @@ fn core(state: &Rc<RefCell<InboxState>>) -> Option<Arc<Core>> {
 /// it, else into the system's first language.
 fn reader_languages() -> ReaderLanguages {
     let (app_language, chosen) = APP_LANGUAGE.with_borrow(Clone::clone);
-    let system: Vec<String> = sys_locale::get_locales().collect();
+    let system = crate::platform::system_languages();
     let fallback_target = if chosen {
         app_language.clone()
     } else {
@@ -106,6 +116,7 @@ pub(super) fn failure(error: &CoreError) -> (&'static str, String) {
             TranslationError::BadAddress => ("address", String::new()),
             TranslationError::TooLong => ("long", String::new()),
             TranslationError::SameLanguage => ("same", String::new()),
+            TranslationError::Partial => ("partial", String::new()),
             TranslationError::Service(message) => ("service", message.clone()),
         },
         CoreError::Offline => ("offline", String::new()),
@@ -148,6 +159,20 @@ pub(super) fn shown_html(message_id: i64) -> Option<String> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
+/// Whether the message shows a translation that Google Translate made.
+pub(super) fn by_google(message_id: i64) -> bool {
+    SHOWN.with_borrow(|shown| shown.get(&message_id).is_some_and(|shown| shown.google))
+}
+
+/// Every message was deleted, and new ones get their numbers. A translation
+/// under way stops and changes nothing any more.
+pub(super) fn forget_messages() {
+    for task in RUNNING.take().into_values() {
+        task.abort();
+    }
+    SHOWN.take();
+}
+
 /// The message a reader's bar is about.
 fn open_message(key: ReaderKey) -> Option<i64> {
     OPEN.with(|open| open.with(key, |open| open.and_then(|open| open.message_id)))
@@ -183,13 +208,22 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     let ui = reader.global::<Translation>();
     ui.set_language_name("".into());
     ui.set_always(false);
-    match SHOWN.with_borrow(|shown| shown.get(&id).map(|shown| shown.target.clone())) {
-        Some(target) => {
-            ui.set_target_name(names::name(&app_language(), &target, "").into());
-            ui.set_state("shown".into());
-        }
-        None => ui.set_state("".into()),
+    let shown = SHOWN.with_borrow(|shown| {
+        let shown = shown.get(&id)?;
+        Some((shown.target.clone(), shown.partial, shown.google))
+    });
+    if let Some((target, ..)) = &shown {
+        ui.set_target_name(names::name(&app_language(), target, "").into());
     }
+    ui.set_partial(shown.as_ref().is_some_and(|(_, partial, _)| *partial));
+    ui.set_google_attribution(shown.as_ref().is_some_and(|(.., google)| *google));
+    let state = match shown {
+        _ if RUNNING.with_borrow(|running| running.contains_key(&id)) => "translating",
+        Some((_, true, _)) => "partial",
+        Some(_) => "shown",
+        None => "",
+    };
+    ui.set_state(state.into());
     if message.body_pending {
         return;
     }
@@ -199,7 +233,10 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
 /// No message is open.
 pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
-    reader.global::<Translation>().set_state("".into());
+    let ui = reader.global::<Translation>();
+    ui.set_partial(false);
+    ui.set_google_attribution(false);
+    ui.set_state("".into());
 }
 
 /// A reader's window closed.
@@ -215,6 +252,15 @@ fn reader_of(key: ReaderKey) -> Option<ReaderRef> {
             .and_then(|env| key.host(&env.app))
             .and_then(|host| host.upgrade())
     })
+}
+
+/// The readers that have the message open.
+fn readers_of(message_id: i64) -> Vec<ReaderRef> {
+    OPEN.with(PerReader::keys)
+        .into_iter()
+        .filter(|key| open_message(*key) == Some(message_id))
+        .filter_map(reader_of)
+        .collect()
 }
 
 fn ask_offer(key: ReaderKey, message_id: i64) {
@@ -261,7 +307,7 @@ fn ask_offer(key: ReaderKey, message_id: i64) {
                     return;
                 }
                 if offer.automatic {
-                    translate(&reader, message_id);
+                    translate(message_id, false);
                 } else if offer.offer {
                     ui.set_state("offer".into());
                 }
@@ -278,28 +324,104 @@ fn render_again(reader: &ReaderRef) {
     });
 }
 
-fn translate(reader: &ReaderRef, message_id: i64) {
-    let ui = reader.global::<Translation>();
-    if ui.get_state() == "translating" {
+/// Translates the message, as the user `asked` or by itself. Every reader
+/// that has it open shows that.
+fn translate(message_id: i64, asked: bool) {
+    if RUNNING.with_borrow(|running| running.contains_key(&message_id)) {
         return;
     }
-    ui.set_state("translating".into());
-    let key = reader.key();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
+        if asked {
+            core.ask_for_credentials_again();
+        }
         let weak = env.app.clone();
         let languages = reader_languages();
-        env.runtime.spawn(async move {
+        let task = env.runtime.spawn(async move {
             let result = core.translate_message(message_id, languages).await;
-            let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
+            let task = tokio::task::id();
+            let _ = weak.upgrade_in_event_loop(move |_| ended(message_id, task, result));
         });
+        RUNNING.with_borrow_mut(|running| running.insert(message_id, task.abort_handle()));
+        for reader in readers_of(message_id) {
+            reader
+                .global::<Translation>()
+                .set_state("translating".into());
+        }
     });
 }
 
-fn shown(key: ReaderKey, message_id: i64, result: Result<MessageTranslation, CoreError>) {
-    let open = open_message(key) == Some(message_id);
-    let reader = reader_of(key);
+/// What translates the message.
+#[cfg(test)]
+pub(super) fn under_way(message_id: i64) -> Option<tokio::task::AbortHandle> {
+    RUNNING.with_borrow(|running| running.get(&message_id).cloned())
+}
+
+/// `task` translates the message.
+#[cfg(test)]
+pub(super) fn runs(message_id: i64, task: tokio::task::AbortHandle) {
+    RUNNING.with_borrow_mut(|running| running.insert(message_id, task));
+}
+
+/// Stops translating the message. What is translated so far is kept for the
+/// next try.
+fn cancel(message_id: i64) {
+    let Some(task) = RUNNING.with_borrow_mut(|running| running.remove(&message_id)) else {
+        return;
+    };
+    task.abort();
+    for reader in readers_of(message_id) {
+        let known = OPEN.with(|open| {
+            open.with(reader.key(), |open| {
+                open.is_some_and(|open| open.language.is_some())
+            })
+        });
+        let ui = reader.global::<Translation>();
+        // What was translated before stays shown. Otherwise the way to
+        // translate it stays where its language is known, and the message's
+        // menu has it anyway.
+        let state = match (ui.get_partial(), known) {
+            (true, _) => "partial",
+            (false, true) => "offer",
+            (false, false) => "",
+        };
+        ui.set_state(state.into());
+    }
+}
+
+/// `task` came to its end. One that was cancelled may have done so already
+/// and changes nothing any more.
+pub(super) fn ended(
+    message_id: i64,
+    task: tokio::task::Id,
+    result: Result<MessageTranslation, CoreError>,
+) {
+    let ours = RUNNING.with_borrow_mut(|running| {
+        let ours = running
+            .get(&message_id)
+            .is_some_and(|other| other.id() == task);
+        if ours {
+            running.remove(&message_id);
+        }
+        ours
+    });
+    if ours {
+        shown(message_id, result);
+    }
+}
+
+/// Every reader that has the message open shows what became of it.
+pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreError>) {
+    let readers = readers_of(message_id);
+    let failed = |kind: &str, detail: &str| {
+        for reader in &readers {
+            let ui = reader.global::<Translation>();
+            ui.set_failure(kind.into());
+            ui.set_detail(detail.into());
+            ui.set_state("failed".into());
+        }
+    };
     match result {
         Ok(translation) => {
             let html = match (translation.html, translation.text) {
@@ -307,20 +429,12 @@ fn shown(key: ReaderKey, message_id: i64, result: Result<MessageTranslation, Cor
                 (None, Some(text)) => {
                     crate::mail::text_to_html_in(&text, translation.right_to_left)
                 }
-                (None, None) => return,
+                (None, None) => {
+                    failed("service", "");
+                    return;
+                }
             };
-            if let Some(source) = &translation.source {
-                OPEN.with(|open| {
-                    open.with(key, |open| {
-                        if let Some(open) = open
-                            && open.message_id == Some(message_id)
-                            && open.language.is_none()
-                        {
-                            open.language = Some(source.clone());
-                        }
-                    });
-                });
-            }
+            let google = translation.service == GOOGLE;
             SHOWN.with_borrow_mut(|shown| {
                 shown.insert(
                     message_id,
@@ -328,51 +442,62 @@ fn shown(key: ReaderKey, message_id: i64, result: Result<MessageTranslation, Cor
                         html,
                         source: translation.source.clone(),
                         target: translation.target.clone(),
+                        partial: translation.partial,
+                        google,
                     },
                 )
             });
-            let (true, Some(reader)) = (open, reader) else {
-                return;
-            };
-            let ui = reader.global::<Translation>();
             let language = app_language();
-            if let Some(source) = translation.source {
-                ui.set_language_name(names::name(&language, &source, "").into());
+            for reader in &readers {
+                let ui = reader.global::<Translation>();
+                if let Some(source) = &translation.source {
+                    OPEN.with(|open| {
+                        open.with(reader.key(), |open| {
+                            if let Some(open) = open {
+                                open.language.get_or_insert_with(|| source.clone());
+                            }
+                        });
+                    });
+                    ui.set_language_name(names::name(&language, source, "").into());
+                }
+                ui.set_target_name(names::name(&language, &translation.target, "").into());
+                ui.set_partial(translation.partial);
+                ui.set_google_attribution(google);
+                let state = if translation.partial {
+                    "partial"
+                } else {
+                    "shown"
+                };
+                ui.set_state(state.into());
+                render_again(reader);
             }
-            ui.set_target_name(names::name(&language, &translation.target, "").into());
-            ui.set_state("shown".into());
-            render_again(&reader);
         }
         Err(error) => {
-            let (true, Some(reader)) = (open, reader) else {
-                return;
-            };
-            let ui = reader.global::<Translation>();
             let (kind, detail) = failure(&error);
-            ui.set_failure(kind.into());
-            ui.set_detail(detail.into());
-            ui.set_state("failed".into());
+            failed(kind, &detail);
         }
     }
 }
 
 fn show_original(reader: &ReaderRef) {
-    let key = reader.key();
-    let Some(message_id) = open_message(key) else {
+    let Some(message_id) = open_message(reader.key()) else {
         return;
     };
+    // The missing parts may be on their way.
+    cancel(message_id);
     let source = SHOWN.with_borrow_mut(|shown| shown.remove(&message_id));
-    let offer = OPEN.with(|open| open.with(key, |open| open.is_some_and(|open| open.offer)));
-    let ui = reader.global::<Translation>();
-    // The way to translate it again stays where the translation was.
-    ui.set_state(
-        if offer || source.is_some_and(|shown| shown.source.is_some()) {
-            "offer".into()
-        } else {
-            "".into()
-        },
-    );
-    render_again(reader);
+    let known = source.is_some_and(|shown| shown.source.is_some());
+    for reader in readers_of(message_id) {
+        let offer =
+            OPEN.with(|open| open.with(reader.key(), |open| open.is_some_and(|open| open.offer)));
+        // The way to translate it again stays where the translation was.
+        let state = if offer || known { "offer" } else { "" };
+        let ui = reader.global::<Translation>();
+        ui.set_partial(false);
+        ui.set_google_attribution(false);
+        ui.set_state(state.into());
+        render_again(&reader);
+    }
 }
 
 fn choose(reader: &ReaderRef, choice: &str) {
@@ -393,7 +518,7 @@ fn choose(reader: &ReaderRef, choice: &str) {
     ui.set_always(choice == LanguageChoice::Always);
     match choice {
         // Firefox translates the page as its language goes on the list.
-        LanguageChoice::Always if ui.get_state() == "offer" => translate(reader, message_id),
+        LanguageChoice::Always if ui.get_state() == "offer" => translate(message_id, true),
         LanguageChoice::Never if ui.get_state() == "offer" => ui.set_state("".into()),
         _ => {}
     }
@@ -428,6 +553,20 @@ pub(super) fn ready() -> bool {
     })
 }
 
+/// Google Translate is the service set up, which what starts a translation
+/// says.
+pub(super) fn with_google() -> bool {
+    SETTINGS.with_borrow(|settings| settings.service == GOOGLE)
+}
+
+/// `service` is chosen in Settings, as the windows hear of it.
+#[cfg(test)]
+pub(super) fn chosen_for_test(app: &AppWindow, service: &str) {
+    SETTINGS.with_borrow_mut(|settings| settings.service = service.to_owned());
+    project_settings(app);
+    crate::composer::services_changed();
+}
+
 /// The composer's Translate dialog's choices: the service's languages by name,
 /// with the one a message was last translated into chosen, else the language
 /// of the message a reply answers.
@@ -437,14 +576,7 @@ pub(super) fn draft_choices(
     answered: Option<&str>,
 ) -> (Vec<SharedString>, i32) {
     let language = app_language();
-    let mut named: Vec<(String, String)> = targets
-        .into_iter()
-        .map(|(code, name)| {
-            let shown = names::menu_name(&language, &code, &name);
-            (code, shown)
-        })
-        .collect();
-    named.sort_by(|a, b| a.1.cmp(&b.1));
+    let named = names::menu_names(&language, targets);
     let position = |wanted: &str| {
         named
             .iter()
@@ -477,6 +609,12 @@ pub(super) fn draft_target(index: i32) -> Option<String> {
     DRAFT_TARGETS.with_borrow(|targets| targets.get(index).cloned())
 }
 
+/// The language the last message was translated into, as the composer's dialog names it.
+pub(super) fn draft_target_name() -> String {
+    let target = SETTINGS.with_borrow(|settings| settings.compose_target.clone());
+    names::menu_name(&app_language(), &target, &target)
+}
+
 /// Remembers the language a message was translated into, for the next one.
 pub(super) fn remember_draft_target(target: &str) {
     if SETTINGS.with_borrow(|settings| settings.compose_target == target) {
@@ -506,15 +644,52 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 fn project_settings(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     let ui = app.global::<Translation>();
+    // The model comes last, so leaving it out moves no other.
     let index = SERVICES
         .iter()
+        .filter(|service| **service != MODEL || flectar_mail_core::ai::offered())
         .position(|service| *service == settings.service)
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));
     ui.set_libretranslate_url(settings.libretranslate_url.as_str().into());
+    ui.set_microsoft_region(settings.microsoft_region.as_str().into());
+    ui.set_with_google(with_google());
+    for key in OPEN.with(PerReader::keys) {
+        if let Some(reader) = key.host(&app.as_weak()).and_then(|host| host.upgrade()) {
+            reader
+                .global::<Translation>()
+                .set_with_google(with_google());
+        }
+    }
     ui.set_offer(settings.offer);
     ui.set_always_languages(languages(&settings.always));
     ui.set_never_languages(languages(&settings.never));
+}
+
+/// The service's languages by name, and which of the choices is `chosen`, 0
+/// being the app's language. A chosen one the service doesn't list, or whose
+/// list isn't here, has a row as well: messages are translated into it.
+fn target_rows(
+    language: &str,
+    targets: Vec<(String, String)>,
+    chosen: &str,
+) -> (Vec<(String, String)>, usize) {
+    let mut named = names::menu_names(language, targets);
+    if chosen.is_empty() {
+        return (named, 0);
+    }
+    let name = names::menu_name(language, chosen, chosen);
+    // Services write the same language in different ways.
+    let index = named
+        .iter()
+        .position(|(code, _)| code.eq_ignore_ascii_case(chosen))
+        .or_else(|| named.iter().position(|(_, other)| *other == name))
+        .unwrap_or_else(|| {
+            let index = named.partition_point(|(_, other)| *other < name);
+            named.insert(index, (chosen.to_owned(), name));
+            index
+        });
+    (named, index + 1)
 }
 
 /// Settings' Translate into choices: the app's language first, then the
@@ -522,14 +697,8 @@ fn project_settings(app: &AppWindow) {
 fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     let language = app_language();
     let fallback = reader_languages().fallback_target;
-    let mut named: Vec<(String, String)> = targets
-        .into_iter()
-        .map(|(code, name)| {
-            let shown = names::menu_name(&language, &code, &name);
-            (code, shown)
-        })
-        .collect();
-    named.sort_by(|a, b| a.1.cmp(&b.1));
+    let chosen = SETTINGS.with_borrow(|settings| settings.target.clone());
+    let (named, index) = target_rows(&language, targets, &chosen);
     let first = translated(
         app,
         &UiMessage::detail(
@@ -537,11 +706,6 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
             names::menu_name(&language, &fallback, &fallback),
         ),
     );
-    let chosen = SETTINGS.with_borrow(|settings| settings.target.clone());
-    let index = named
-        .iter()
-        .position(|(code, _)| code.eq_ignore_ascii_case(&chosen))
-        .map_or(0, |index| index + 1);
     let mut choices: Vec<SharedString> = vec![first];
     choices.extend(
         named
@@ -558,7 +722,14 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
 }
 
-fn refresh() {
+/// A new time the settings are asked for or changed.
+fn ask() -> u64 {
+    ASKED.set(ASKED.get() + 1);
+    ASKED.get()
+}
+
+pub(super) fn refresh() {
+    let asked = ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -574,7 +745,18 @@ fn refresh() {
                     .await
                     .unwrap_or(false)
             };
-            let targets = if settings.service.is_empty() {
+            let service = settings.service.clone();
+            // The service may take a while to answer, or not do so at all.
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if ASKED.get() != asked {
+                    return;
+                }
+                SETTINGS.set(settings);
+                project_settings(&app);
+                app.global::<Translation>().set_key_saved(key_saved);
+                crate::composer::services_changed();
+            });
+            let targets = if service.is_empty() {
                 Vec::new()
             } else {
                 core.translation_targets()
@@ -588,11 +770,9 @@ fn refresh() {
                     .unwrap_or_default()
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                SETTINGS.set(settings);
-                project_settings(&app);
-                app.global::<Translation>().set_key_saved(key_saved);
-                project_targets(&app, targets);
-                crate::composer::services_changed();
+                if ASKED.get() == asked {
+                    project_targets(&app, targets);
+                }
             });
         });
     });
@@ -616,6 +796,7 @@ fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
 
 /// The core is ready: the settings come in, without asking any service.
 pub(super) fn core_ready(core: Arc<Core>) {
+    ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let weak = env.app.clone();
@@ -626,6 +807,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
             let _ = weak.upgrade_in_event_loop(move |app| {
                 SETTINGS.set(settings);
                 project_settings(&app);
+                project_targets(&app, Vec::new());
             });
         });
     });
@@ -633,6 +815,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
 
 /// Saves the settings as `change` leaves them, then shows them.
 fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
+    ask();
     let mut settings = SETTINGS.with_borrow(Clone::clone);
     change(&mut settings);
     SETTINGS.set(settings.clone());
@@ -658,10 +841,13 @@ fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
 /// Saves the service's address and a newly typed key, then asks the
 /// service for its languages, which tells whether it works.
 fn save_service(app: &AppWindow, key: String) {
+    ask();
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
+    let region = ui.get_microsoft_region().trim().to_owned();
     let mut settings = SETTINGS.with_borrow(Clone::clone);
     settings.libretranslate_url = url;
+    settings.microsoft_region = region;
     SETTINGS.set(settings.clone());
     ui.set_settings_state("saving".into());
     ENV.with_borrow(|env| {
@@ -675,7 +861,7 @@ fn save_service(app: &AppWindow, key: String) {
                 result = core.set_translation_key(service, key).await;
             }
             let checked = match result {
-                Ok(()) => core.translation_targets().await.map(|_| ()),
+                Ok(()) => core.check_translation_service().await,
                 Err(error) => Err(error),
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
@@ -774,11 +960,19 @@ pub(super) fn install(
 /// Translate from the bar and menu of a reader.
 pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<Translation>();
+    ui.set_with_google(with_google());
     let host = reader.host();
     ui.on_translate(move || {
         let Some(reader) = host.upgrade() else { return };
         if let Some(message_id) = open_message(reader.key()) {
-            translate(&reader, message_id);
+            translate(message_id, true);
+        }
+    });
+    let host = reader.host();
+    ui.on_cancel(move || {
+        let Some(reader) = host.upgrade() else { return };
+        if let Some(message_id) = open_message(reader.key()) {
+            cancel(message_id);
         }
     });
     let host = reader.host();
@@ -802,4 +996,25 @@ pub(super) fn attach(reader: &ReaderRef) {
             reader.raise_main();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_language_has_a_row_whatever_the_service_lists() {
+        let rows = |codes: &[&str], chosen: &str| {
+            let targets = codes.iter().map(|code| (code.to_string(), String::new()));
+            let (rows, index) = target_rows("en", targets.collect(), chosen);
+            let names = rows.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+            (names.join(", "), index)
+        };
+        let is = |names: &str, index| (names.to_owned(), index);
+        assert_eq!(rows(&["fr", "de"], ""), is("French, German", 0));
+        assert_eq!(rows(&["FR", "DE"], "de"), is("French, German", 2));
+        assert_eq!(rows(&["fr", "nb"], "no"), is("French, Norwegian Bokmål", 2));
+        assert_eq!(rows(&["fr", "es"], "de"), is("French, German, Spanish", 2));
+        assert_eq!(rows(&[], "de"), is("German", 1));
+    }
 }

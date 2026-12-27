@@ -63,7 +63,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .ok_or("pass the directory containing flectar-mail.db")?;
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("flectar-mail.db");
-    std::fs::copy(Path::new(&source).join("flectar-mail.db"), &path)?;
+    let source = Path::new(&source);
+    std::fs::copy(source.join("flectar-mail.db"), &path)?;
+    // The last changes can still be in the store's log.
+    let log = source.join("flectar-mail.db-wal");
+    if log.exists() {
+        std::fs::copy(log, temp.path().join("flectar-mail.db-wal"))?;
+    }
     let db = Db::open(&path)?;
     let (original_count, newest_date) = db
         .read(|conn| {

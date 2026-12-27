@@ -9,7 +9,7 @@
 //! earlier opening never replaces the current one.
 
 use super::*;
-use crate::data_controller::{format_storage_size, restore_account_backup};
+use crate::data_controller::restore_account_backup;
 use flectar_mail_core::mail_import::{
     self, ChosenFile, Destination, FolderKind, MailImportProgress, MailImportRequest, MailSource,
     SourceFolder,
@@ -307,6 +307,17 @@ fn source_error(error: SourceError) -> (&'static str, String) {
     }
 }
 
+/// Say why an import could not start, in the log as well.
+fn could_not_start(app: &AppWindow, code: &'static str, detail: String) {
+    log_not_started(code, &detail);
+    show_error(app, code, detail);
+}
+
+pub(crate) fn log_not_started(code: &'static str, detail: &str) {
+    let error = (!detail.is_empty()).then_some(detail);
+    tracing::warn!(kind = code, error, "an import could not start");
+}
+
 fn show_error(app: &AppWindow, code: &str, detail: String) {
     let ui = app.global::<AccountImport>();
     ui.set_error_code(code.into());
@@ -520,7 +531,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
             is_store: true,
             name: choice.store.label.as_str().into(),
             depth: 0,
-            size: format_storage_size(choice.store.mail.size()).into(),
+            size: crate::number_format::bytes(choice.store.mail.size()).into(),
             selected,
             partial,
             destination: choice.destination as i32,
@@ -561,7 +572,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
                 size: if !folder.has_messages() {
                     slint::SharedString::default()
                 } else {
-                    format_storage_size(folder.size).into()
+                    crate::number_format::bytes(folder.size).into()
                 },
                 selected,
                 partial,
@@ -575,7 +586,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
     let ui = app.global::<AccountImport>();
     ui.set_mail_rows(ModelRc::new(VecModel::from(models)));
     ui.set_mail_selected_count(chosen);
-    ui.set_mail_selected_size(format_storage_size(chosen_bytes).into());
+    ui.set_mail_selected_size(crate::number_format::bytes(chosen_bytes).into());
 }
 
 /// The chosen mail, store by store.
@@ -764,8 +775,8 @@ fn show_progress(app: &AppWindow, progress: Progress) {
         (progress.done_bytes as f64 / progress.total_bytes as f64) as f32
     });
     ui.set_mail_progress_count(i32::try_from(progress.imported).unwrap_or(i32::MAX));
-    ui.set_mail_progress_done(format_storage_size(progress.done_bytes).into());
-    ui.set_mail_progress_total(format_storage_size(progress.total_bytes).into());
+    ui.set_mail_progress_done(crate::number_format::bytes(progress.done_bytes).into());
+    ui.set_mail_progress_total(crate::number_format::bytes(progress.total_bytes).into());
     ui.set_mail_progress_folder(progress.folder.into());
 }
 
@@ -960,8 +971,8 @@ pub(super) fn register_import_callbacks(
                     }
                     let inspected = match result {
                         Ok(Ok(inspected)) => inspected,
-                        Ok(Err((code, detail))) => return show_error(&app, code, detail),
-                        Err(error) => return show_error(&app, "failed", error),
+                        Ok(Err((code, detail))) => return could_not_start(&app, code, detail),
+                        Err(error) => return could_not_start(&app, "failed", error),
                     };
                     let ui = app.global::<AccountImport>();
                     match inspected {
@@ -988,6 +999,7 @@ pub(super) fn register_import_callbacks(
                                     // A failure part way may still have added
                                     // accounts; show whatever exists now.
                                     refresh_accounts(&app, &core, &state, &runtime_for_restore);
+                                    tracing::warn!(%error, "a backup could not be restored");
                                     show_error(&app, "restore-failed", error);
                                 }
                             }
@@ -1162,7 +1174,10 @@ pub(super) fn register_import_callbacks(
                         };
                         inspect(read, label, documents);
                     }
-                    Err(error) => show_error(&app, "unreadable", error),
+                    Err(error) if error.starts_with(documents::TOO_MANY_FILES) => {
+                        show_error(&app, "too-many-files", MAX_CHOSEN_FILES.to_string());
+                    }
+                    Err(error) => could_not_start(&app, "unreadable", error),
                 }
             },
         );
@@ -1212,7 +1227,7 @@ pub(super) fn register_import_callbacks(
                         );
                     }
                     Ok(None) => {}
-                    Err(error) => show_error(&app, "unreadable", error),
+                    Err(error) => could_not_start(&app, "unreadable", error),
                 }
             });
         });
@@ -1386,9 +1401,9 @@ pub(super) fn register_import_callbacks(
         ui.set_mail_progress(if has_accounts { -1.0 } else { 0.0 });
         ui.set_mail_progress_count(0);
         ui.set_mail_progress_folder(slint::SharedString::default());
-        ui.set_mail_progress_done(format_storage_size(0).into());
+        ui.set_mail_progress_done(crate::number_format::bytes(0).into());
         ui.set_mail_progress_total(
-            format_storage_size(jobs.iter().map(|job| job.bytes).sum()).into(),
+            crate::number_format::bytes(jobs.iter().map(|job| job.bytes).sum()).into(),
         );
         ui.set_stage("importing".into());
 
@@ -1452,6 +1467,31 @@ pub(super) fn register_import_callbacks(
         let state = Rc::clone(&confirm_state);
         let runtime = confirm_runtime.clone();
         documents::run_request(&confirm_runtime, request, move |result| {
+            match &result {
+                Ok(outcome) => {
+                    for account in outcome.accounts.iter().flat_map(|report| &report.failed) {
+                        let error = &account.error;
+                        tracing::warn!(%error, "an account could not be brought over");
+                    }
+                    if let Some(mail) = &outcome.mail {
+                        for (_, error) in &mail.unreadable {
+                            tracing::warn!(%error, "some mail could not be read");
+                        }
+                        if mail.refused > 0 {
+                            let reply = mail.refusal.as_deref();
+                            tracing::warn!(
+                                refused = mail.refused,
+                                reply,
+                                "a server refused some mail"
+                            );
+                        }
+                        if let Some(error) = &mail.error {
+                            tracing::warn!(%error, "bringing over mail stopped");
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "an import failed"),
+            }
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
@@ -1601,6 +1641,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -1753,5 +1795,62 @@ mod tests {
             ""
         );
         assert_eq!(source_label(&[]), "");
+    }
+
+    #[test]
+    fn mail_sizes_are_written_in_the_ui_language() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(std::rc::Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        // An Inbox of 1.5 KiB, a size with a decimal.
+        let directory = tempfile::tempdir().unwrap();
+        let mut inbox = MESSAGE.to_owned();
+        inbox.push_str(&"x".repeat(1535 - inbox.len()));
+        inbox.push('\n');
+        std::fs::write(directory.path().join("Inbox"), inbox).unwrap();
+        let store = MailStore {
+            account: None,
+            label: "Local Folders".into(),
+            mail: mail_import::scan_folder(directory.path()).unwrap(),
+        };
+        let mut session = ImportSession {
+            mail: vec![MailChoice::new(store)],
+            ..ImportSession::default()
+        };
+
+        crate::number_format::set_language("fr");
+        show_mail_rows(&app, &mut session);
+        let ui = app.global::<AccountImport>();
+        // The store, then its Inbox.
+        let sizes = ui
+            .get_mail_rows()
+            .iter()
+            .map(|row| row.size.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(sizes, ["1,5\u{a0}ko", "1,5\u{a0}ko"]);
+        assert_eq!(ui.get_mail_selected_size(), "1,5\u{a0}ko");
+        ui.set_stage("importing".into());
+        show_progress(
+            &app,
+            Progress {
+                mail: true,
+                done_bytes: 1536,
+                total_bytes: 2_576_980_378,
+                ..Progress::default()
+            },
+        );
+        assert_eq!(ui.get_mail_progress_done(), "1,5\u{a0}ko");
+        assert_eq!(ui.get_mail_progress_total(), "2,4\u{a0}Go");
+        crate::number_format::set_language("en");
     }
 }

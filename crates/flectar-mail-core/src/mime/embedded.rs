@@ -103,8 +103,7 @@ pub fn message_file_stem(subject: &str) -> String {
 }
 
 /// The file a message inside another is, as mail apps name one sent without
-/// a name: its subject with `.eml`, as Thunderbird names it. None when it has
-/// no subject to name it by.
+/// a name: its subject with `.eml`. None when it has no subject to name it by.
 pub fn message_file_name(subject: &str) -> Option<String> {
     let stem = message_file_stem(subject);
     (!stem.is_empty()).then(|| format!("{stem}.eml"))
@@ -567,7 +566,7 @@ mod tests {
         assert!(parsed.snippet.starts_with("Outer body."));
         let written = parsed.written.as_ref().unwrap();
         assert_eq!(written.text.as_deref(), Some("Outer body."));
-        assert!(!written.html.as_deref().unwrap().contains("Forwarded body."));
+        assert_eq!(written.html, None);
 
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
@@ -605,7 +604,7 @@ mod tests {
         // What a reply quotes, and what a forward and a draft take.
         let written = parsed.written.unwrap();
         assert_eq!(written.text.as_deref(), Some("See below."));
-        assert!(!written.html.unwrap().contains("Forwarded body."));
+        assert_eq!(written.html, None);
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
         };

@@ -65,6 +65,9 @@ export global TabsUi {
     in-out property <length> list-restore: -1px;
     in-out property <string> list-restore-view;
     in-out property <int> list-restore-request;
+    // Counts the mail lists that took the place of another one, which each
+    // start at their top.
+    in-out property <int> list-replaced;
     // Re-apply the active tab once local mail storage is ready.
     callback restore-active();
     // Forget every tab and its saved state, leaving one Inbox tab.

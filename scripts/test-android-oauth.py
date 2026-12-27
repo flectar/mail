@@ -73,7 +73,8 @@ class AndroidOAuthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            for name in (script, "verify-android-oauth.py", "verify-android-keystore.sh", "android-version-code.py",
+            for name in (script, "build-android-libraries.sh", "verify-android-oauth.py",
+                         "verify-android-keystore.sh", "android-version-code.py",
                          "android-certificate-identities.py"):
                 shutil.copyfile(SCRIPTS / name, root / "scripts" / name)
             # Exercise the real CI signing guard with a fake public certificate,

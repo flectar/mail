@@ -4,12 +4,17 @@
 //! where its card is in view.
 
 use super::*;
+use crate::email_document::ScannedHtml;
+use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
-use crate::renderer::PaintBackend;
-use std::hash::{Hash, Hasher};
+use crate::renderer::{PaintBackend, PaintExtent};
+use flectar_mail_core::repeated_text::RepeatedEnd;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
 const BODY_PADDING: f32 = 12.0;
+/// The room for Google's badge and the space under it.
+const BADGE: f32 = 16.0 + 12.0;
 
 struct KeptMessage {
     id: i32,
@@ -19,12 +24,14 @@ struct KeptMessage {
     region: (f32, f32),
     /// The height it was shown at when it was last painted.
     shown_height: f32,
+    /// Its body is a translation by Google Translate.
+    by_google: bool,
 }
 
 impl KeptMessage {
     /// Paint the part in view, or give the pixels back out of view. Returns
     /// whether its tiles or its height changed.
-    fn paint(&mut self, width: u32, height: u32, scale: f32) -> bool {
+    fn paint(&mut self, width: f32, height: f32, scale: f32) -> bool {
         let (start, shown) = self.region;
         let changed = if shown <= 0.0 {
             self.renderer.set_offscreen();
@@ -33,20 +40,18 @@ impl KeptMessage {
             had_tiles
         } else {
             self.renderer.set_visible_region(start, shown);
-            match self.renderer.render_cpu_if_needed(width, height, scale) {
+            match self
+                .renderer
+                .render_cpu(width, height, scale, PaintExtent::Everything)
+            {
                 Ok(Some(frame)) => {
                     let tiles = frame.tiles.into_iter().map(slint_email_tile).collect();
-                    crate::reconcile_model_rows_by(
-                        &*self.tiles,
-                        tiles,
-                        |tile| tile.y.to_bits(),
-                        PartialEq::eq,
-                    );
+                    crate::tile_rows::show_tiles(&self.tiles, tiles, |tile| (tile.y, tile.height));
                     true
                 }
                 Ok(None) => false,
                 Err(error) => {
-                    eprintln!("a message kept open could not be painted: {error}");
+                    tracing::warn!(%error, "a message kept open could not be painted");
                     self.tiles.set_vec(Vec::new());
                     true
                 }
@@ -106,7 +111,7 @@ impl KeptMessages {
         if let Some(runtime) = self.runtime.as_ref()
             && let Err(error) = renderer.configure_resources(runtime.clone(), allow_remote)
         {
-            eprintln!("images of a message kept open are unavailable: {error}");
+            tracing::warn!(%error, "images of a message kept open are unavailable");
         }
         renderer
     }
@@ -121,9 +126,13 @@ impl KeptMessages {
         self.get(id).map_or((0.0, 0.0), |message| {
             (
                 message.renderer.displayed_height() / viewport_width.max(1.0),
-                BODY_PADDING,
+                BODY_PADDING + if message.by_google { BADGE } else { 0.0 },
             )
         })
+    }
+
+    fn by_google(&self, id: i32) -> bool {
+        self.get(id).is_some_and(|message| message.by_google)
     }
 
     fn width_ratio(&self, id: i32, viewport_width: f32) -> f32 {
@@ -185,6 +194,35 @@ fn shown_html(message: &MailMessage) -> String {
         .unwrap_or_else(|| preview_document(&message.preview))
 }
 
+/// Tells the body that a message holds from another one.
+pub(super) fn body_number(html: Option<&str>, text: Option<&str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (html, text).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Of the ends of the message that repeat an earlier one, that of the version
+/// that [`shown_html`] shows. A translation has other words.
+/// It was compared in one look and for one body, and in another look or with
+/// another body the message shows whole.
+pub(super) fn shown_end(
+    message: &MailMessage,
+    end: &RepeatedEnd,
+    look: EmailAppearance,
+) -> Option<Arc<str>> {
+    if end.look != look.number()
+        || end.messages.is_empty()
+        || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
+        || crate::translation::shown_html(i64::from(message.id)).is_some()
+    {
+        None
+    } else if crate::plain_text_view::shows_plain(message) {
+        end.text.clone()
+    } else {
+        end.html.clone()
+    }
+}
+
 /// Bring the open messages in line with the conversation and its active
 /// message, and give each kept message a document of its message as it is
 /// now, such as a body that arrived since or remote images allowed.
@@ -210,15 +248,14 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
 
     let backend = state.email_renderer.borrow().backend();
-    let appearance = crate::message_appearance::EmailAppearance::from_app(app);
+    let appearance = EmailAppearance::from_app(app);
     let (width, height) = email_viewport_size(&ReaderRef::main(app));
     let scale = app.window().scale_factor();
     for message in &state.conversation_messages {
         if !open.is_kept_open(message.id) {
             continue;
         }
-        let allow_remote =
-            state.remote_images_enabled || state.remote_images_override_id == Some(message.id);
+        let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);
@@ -240,24 +277,29 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
                     tiles: Rc::new(VecModel::default()),
                     region: (0.0, 0.0),
                     shown_height: 0.0,
+                    by_google: false,
                 });
                 state.kept.kept.len() - 1
             }
         };
         let kept = &mut state.kept.kept[position];
         kept.renderer.set_appearance(appearance);
+        kept.by_google = crate::translation::by_google(i64::from(message.id));
         if kept.renderer.loaded_key == Some(key) {
             continue;
         }
-        kept.renderer.preparation_viewport = (
-            (width as f32 * scale).ceil() as u32,
-            (height as f32 * scale).ceil() as u32,
-            scale,
-        );
-        match kept.renderer.prepare_email_html(&html, allow_remote) {
+        kept.renderer.prepare_for(width, height, scale);
+        match kept.renderer.prepare_scanned_html(
+            &ScannedHtml::new(&html),
+            allow_remote,
+            &renderer::Repeated {
+                end: shown_end(message, &message.repeated_end, appearance),
+                open: renderer::quote_is_opened(message.id),
+            },
+        ) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
-                eprintln!("a message kept open could not be laid out: {error}");
+                tracing::warn!(%error, "a message kept open could not be laid out");
                 kept.renderer.clear();
             }
         }
@@ -271,6 +313,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
 pub(crate) struct KeptRow {
     pub(crate) layout: KeptOpenRow,
     pub(crate) width_ratio: f32,
+    pub(crate) by_google: bool,
     pub(crate) tiles: ModelRc<EmailTile>,
 }
 
@@ -287,6 +330,7 @@ pub(super) fn rows(state: &InboxState, viewport_width: f32) -> Vec<KeptRow> {
         .zip(&thread)
         .map(|(layout, &id)| KeptRow {
             width_ratio: kept.width_ratio(id, viewport_width),
+            by_google: layout.open && kept.by_google(id),
             tiles: if layout.open {
                 kept.tiles(id)
             } else {
@@ -325,7 +369,8 @@ pub(super) fn paint(app: &AppWindow, state: &mut InboxState) -> bool {
 }
 
 /// A conversation that loads again brings only its selected message's body,
-/// so messages still open keep the bodies they had.
+/// so messages still open keep the bodies and the reply addresses they had.
+/// None of them folds while it shows, whatever is known of it by now.
 pub(super) fn keep_bodies(
     kept: &KeptMessages,
     previous: &[MailMessage],
@@ -333,15 +378,23 @@ pub(super) fn keep_bodies(
 ) {
     for message in loaded
         .iter_mut()
-        .filter(|message| message.html.is_none() && kept.open.is_open(message.id))
+        .filter(|message| kept.open.is_open(message.id))
     {
         if let Some(before) = previous
             .iter()
             .find(|before| before.id == message.id && before.html.is_some())
         {
-            message.html = before.html.clone();
-            message.text = before.text.clone();
-            message.body_pending = false;
+            if !before.body_pending {
+                message.repeated_end.clone_from(&before.repeated_end);
+            }
+            if message.html.is_none() {
+                message.html = before.html.clone();
+                message.html_part = before.html_part;
+                message.text = before.text.clone();
+                message.reply_to_line = before.reply_to_line.clone();
+                message.reply_list = before.reply_list.clone();
+                message.body_pending = false;
+            }
         }
     }
 }

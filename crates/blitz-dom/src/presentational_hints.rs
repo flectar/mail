@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex};
 
+use icu_properties::{CodePointMapData, props::BidiClass};
 use markup5ever::{local_name, ns};
 use selectors::sink::Push;
 use style::applicable_declarations::ApplicableDeclarationBlock;
@@ -116,7 +117,7 @@ where
     }
     // Cells also inherit hints from their table's attributes.
     let is_cell = elem.name.local == local_name!("td") || elem.name.local == local_name!("th");
-    if elem.attrs().is_empty() && !is_cell {
+    if elem.attrs().is_empty() && !is_cell && elem.name.local != local_name!("bdi") {
         return;
     }
 
@@ -174,6 +175,51 @@ fn attr<'a>(elem: &'a ElementData, name: &str) -> Option<&'a str> {
         .map(|attr| attr.value.as_str())
 }
 
+/// The three defined states of the HTML `dir` attribute. An invalid value
+/// neither sets a direction nor excludes a subtree from an ancestor's scan.
+fn defined_dir(elem: &ElementData) -> Option<&str> {
+    attr(elem, "dir").filter(|dir| {
+        dir.eq_ignore_ascii_case("auto")
+            || dir.eq_ignore_ascii_case("ltr")
+            || dir.eq_ignore_ascii_case("rtl")
+    })
+}
+
+/// HTML "contained text auto directionality". Walk the original DOM in
+/// tree order, with one iterator per open element. A nested direction
+/// boundary owns its text, including any unmarked descendants.
+fn auto_direction(node: &Node) -> &'static str {
+    let classes = CodePointMapData::<BidiClass>::new();
+    let mut stack = vec![node.children.iter()];
+    while let Some(children) = stack.last_mut() {
+        let Some(&id) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        let child = node.with(id);
+        match &child.data {
+            NodeData::Text(text) => {
+                for c in text.content.chars() {
+                    match classes.get(c) {
+                        BidiClass::LeftToRight => return "ltr",
+                        BidiClass::RightToLeft | BidiClass::ArabicLetter => return "rtl",
+                        _ => {}
+                    }
+                }
+            }
+            NodeData::Element(elem) => {
+                if !matches!(&*elem.name.local, "bdi" | "script" | "style" | "textarea")
+                    && defined_dir(elem).is_none()
+                {
+                    stack.push(child.children.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    "ltr"
+}
+
 /// The `<table>` that owns a cell or row, following the table model's
 /// parent links (`td` → `tr` → optional row group → `table`).
 fn owning_table(node: &Node) -> Option<&Node> {
@@ -198,6 +244,16 @@ fn owning_table(node: &Node) -> Option<&Node> {
 fn collect(node: &Node, elem: &ElementData, css: &mut String) {
     let tag = &elem.name.local;
     let is_cell = *tag == local_name!("td") || *tag == local_name!("th");
+
+    // Keep the original attribute for selectors. Descendants inherit the
+    // result and an author's direction declaration can still override it.
+    if elem.name.ns == ns!(html)
+        && defined_dir(elem).map_or(*tag == local_name!("bdi"), |dir| {
+            dir.eq_ignore_ascii_case("auto")
+        })
+    {
+        let _ = write!(css, "direction:{};", auto_direction(node));
+    }
 
     // `<input type=image>` is the only input type that is replaced content,
     // and the only one that takes the embedded-content attributes.

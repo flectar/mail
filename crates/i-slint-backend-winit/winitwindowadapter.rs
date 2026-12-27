@@ -686,6 +686,12 @@ pub struct WinitWindowAdapter {
     transparent: Cell<bool>,
     #[cfg(target_os = "macos")]
     input_method: crate::macos_ime::InputMethod,
+    /// The text input that the input method is enabled for.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    ime_client: RefCell<Option<corelib::item_tree::ItemWeak>>,
+    /// Whether the input method has a composition in progress.
+    ime_composing: Cell<bool>,
+    surrounding_deletion: crate::surrounding_deletion::SurroundingDeletion,
 
     pub(crate) renderer: Box<dyn WinitCompatibleRenderer>,
     /// We cache the size because winit_window.inner_size() can return different value between calls (eg, on X11)
@@ -759,7 +765,10 @@ pub struct WinitWindowAdapter {
     /// Whether a *mouse* button is currently pressed. Touch input is handled
     /// separately via `process_touch_input` and does not affect this flag.
     pressed: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    control_click: crate::macos_click::ControlClick,
     current_resize_direction: Cell<Option<ResizeDirection>>,
+    swipe_clock: crate::swipe_clock::SwipeClock,
     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
 }
@@ -788,6 +797,10 @@ impl WinitWindowAdapter {
             transparent: Cell::default(),
             #[cfg(target_os = "macos")]
             input_method: Default::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+            ime_client: Default::default(),
+            ime_composing: Default::default(),
+            surrounding_deletion: Default::default(),
             winit_window_or_none: RefCell::new(WinitWindowOrNone::None(window_attributes.into())),
             window_existence_wakers: RefCell::new(Vec::default()),
             size: Cell::default(),
@@ -819,7 +832,10 @@ impl WinitWindowAdapter {
             custom_cursor_source: Cell::new(None),
             cursor_pos: Default::default(),
             pressed: Default::default(),
+            #[cfg(target_os = "macos")]
+            control_click: Default::default(),
             current_resize_direction: Default::default(),
+            swipe_clock: Default::default(),
             touch_finger_ids: Default::default(),
         });
 
@@ -832,23 +848,16 @@ impl WinitWindowAdapter {
         self.renderer.as_ref()
     }
 
-    /// The byte range, from the focused text input's cursor, that winit's
-    /// `Ime::DeleteSurrounding` removes around the selection, together with the selection.
-    fn delete_surrounding_range(
-        &self,
-        before_bytes: usize,
-        after_bytes: usize,
-    ) -> Option<core::ops::Range<i32>> {
-        let focus_item = WindowInner::from_pub(self.window()).focus_item.borrow().upgrade()?;
-        let text_input = focus_item.downcast::<corelib::items::TextInput>()?;
-        let text_input = text_input.as_pin_ref();
-        let text = text_input.text();
-        let cursor = text_input.cursor_position(&text) as i32;
-        let (start, end) = text_input.selection_anchor_and_cursor();
-        let start = start.saturating_sub(before_bytes);
-        let end = end.saturating_add(after_bytes).min(text.len());
-        (text.is_char_boundary(start) && text.is_char_boundary(end))
-            .then(|| start as i32 - cursor..end as i32 - cursor)
+    pub(crate) fn keeps_surrounding_deletion(&self) -> bool {
+        self.surrounding_deletion.is_kept()
+    }
+
+    /// Deletes what an `Ime::DeleteSurrounding` named that no commit followed.
+    pub(crate) fn finish_surrounding_deletion(&self) {
+        if let Some(event) = self.surrounding_deletion.delete(WindowInner::from_pub(self.window()))
+        {
+            self.dispatch_internal_event(event);
+        }
     }
 
     /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
@@ -899,8 +908,37 @@ impl WinitWindowAdapter {
     /// what's behind the window, and a frameless one needs it so the rounded corners aren't
     /// filled in.
     #[cfg(target_os = "macos")]
-    fn wants_transparent(window_item: core::pin::Pin<&corelib::items::WindowItem>) -> bool {
+    pub(crate) fn wants_transparent(
+        window_item: core::pin::Pin<&corelib::items::WindowItem>,
+    ) -> bool {
         !window_item.background().is_opaque() || window_item.no_frame()
+    }
+
+    /// With `renderer-software-transparency` a framed window stays the opaque one AppKit makes
+    /// while its frames are translucent. What shows through them is the window's own ground and
+    /// the views the application puts on it, as under the sidebar of AppKit's own windows.
+    #[cfg(target_os = "macos")]
+    fn stays_opaque(window_item: core::pin::Pin<&corelib::items::WindowItem>) -> bool {
+        cfg!(feature = "renderer-software-transparency") && !window_item.no_frame()
+    }
+
+    /// Follow a background brush that changes while the window is up. The renderer has to
+    /// come along: its surface keeps or discards the scene's alpha to match the window.
+    #[cfg(target_os = "macos")]
+    fn follow_background(
+        &self,
+        window_item: core::pin::Pin<&corelib::items::WindowItem>,
+        window: &winit::window::Window,
+    ) {
+        let transparent = Self::wants_transparent(window_item);
+        if self.transparent.replace(transparent) != transparent {
+            if !Self::stays_opaque(window_item) {
+                window.set_transparent(transparent);
+            }
+            if let Err(err) = self.renderer.set_transparent(transparent) {
+                i_slint_core::debug_log!("Error adjusting the surface transparency: {err}");
+            }
+        }
     }
 
     pub fn ensure_window(
@@ -929,12 +967,15 @@ impl WinitWindowAdapter {
             }
         }
 
+        // A window shown before the event loop runs has its icon in the attributes already, from
+        // update_window_properties(). Drawing an SVG icon takes milliseconds.
         if self.shows_window_icon()
             && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
-            && let Some(icon) = icon_to_winit(
-                window_item.as_pin_ref().icon(),
-                window_icon_size(self.window().scale_factor()),
-            )
+            && let icon_image = window_item.as_pin_ref().icon()
+            && (window_attributes.window_icon.is_none()
+                || !is_same_icon(&self.window_icon.borrow(), &icon_image))
+            && let Some(icon) =
+                icon_to_winit(icon_image, window_icon_size(self.window().scale_factor()))
         {
             window_attributes.window_icon = Some(icon);
         }
@@ -992,6 +1033,15 @@ impl WinitWindowAdapter {
         let winit_window =
             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
         self.has_presentable_frame.set(false);
+
+        // The renderer took the transparency of its frames from the window's attributes.
+        #[cfg(target_os = "macos")]
+        if self.transparent.get()
+            && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+            && Self::stays_opaque(window_item.as_pin_ref())
+        {
+            winit_window.set_transparent(false);
+        }
 
         #[cfg(target_os = "windows")]
         subclass_window_for_transparent_erase(&winit_window, self.self_weak.clone());
@@ -1244,6 +1294,13 @@ impl WinitWindowAdapter {
             // event and a resize event, so all is good.
             if self.pending_resize_event_after_show.take() {
                 self.resize_event(winit_window.surface_size())?;
+            }
+
+            // The window's properties are updated from a timer, so the frame that a background
+            // turns clear with would come before them, and lose its alpha.
+            #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+            if let Some(window_item) = WindowInner::from_pub(self.window()).window_item() {
+                self.follow_background(window_item.as_pin_ref(), &winit_window);
             }
         }
 
@@ -1673,11 +1730,17 @@ impl WinitWindowAdapter {
             if let WinitWindowOrNone::HasWindow { muda_adapter, .. } =
                 &*self.winit_window_or_none.borrow()
             {
+                if muda_adapter.borrow().is_none()
+                    && self.muda_enable_default_menu_bar
+                    && self.menubar().is_none()
+                    && !crate::muda::app_has_main_menu()
+                {
+                    *muda_adapter.borrow_mut() =
+                        Some(crate::muda::MudaAdapter::setup_default_menu_bar()?);
+                }
+
                 if let Some(muda_adapter) = muda_adapter.borrow().as_ref() {
                     muda_adapter.window_activation_changed(is_active);
-                } else if is_active && self.muda_enable_default_menu_bar && self.menubar().is_none()
-                {
-                    self.shared_backend_data.default_menu_bar.activate()?;
                 }
             }
         }
@@ -1689,6 +1752,25 @@ impl WinitWindowAdapter {
         self.window().dispatch_event(WindowEvent::internal(event));
     }
 
+    /// How far steps of the mouse wheel scroll, in logical pixels.
+    fn wheel_distance(&self, x: f32, y: f32) -> (f32, f32) {
+        core::cfg_select! {
+            any(target_os = "windows", xdg_desktop_settings) => {
+                #[cfg(target_os = "windows")]
+                let (across, down) = crate::windows_settings::wheel_steps();
+                #[cfg(xdg_desktop_settings)]
+                let (across, down) = {
+                    let step = self.shared_backend_data.desktop_settings.wheel_step.get();
+                    (step, step)
+                };
+                let window = self.size.get().to_logical(self.window().scale_factor());
+                (across.distance(x, window.width), down.distance(y, window.height))
+            }
+            // A Mac sends more lines the faster the wheel turns.
+            _ => (x * 60., y * 60.),
+        }
+    }
+
     /// Handles a winit window event for this window: applies the window event filter, feeds
     /// accesskit, updates the cursor and dispatches the corresponding Slint event.
     /// The event loop is needed to create the custom cursor.
@@ -1698,6 +1780,10 @@ impl WinitWindowAdapter {
         winit_window: &winit::window::Window,
         event: &WinitWindowEvent,
     ) -> Result<(), PlatformError> {
+        if !matches!(event, WinitWindowEvent::Ime(winit::event::Ime::Commit(_))) {
+            self.finish_surrounding_deletion();
+        }
+
         if let Some(mut window_event_filter) = self.window_event_filter.take() {
             let event_result = window_event_filter(self.window(), event);
             self.window_event_filter.set(Some(window_event_filter));
@@ -1825,6 +1911,13 @@ impl WinitWindowAdapter {
                 }
                 #[allow(unused_mut)]
                 let mut text = to_slint_key(event, &key_code);
+                if key_code == Key::Named(winit::keyboard::NamedKey::Space) {
+                    text = crate::composed_space::text_of_space(
+                        event.text.as_deref(),
+                        event.state.is_pressed(),
+                    )
+                    .into();
+                }
 
                 #[cfg(target_os = "windows")]
                 let text_without_modifiers = {
@@ -1887,6 +1980,8 @@ impl WinitWindowAdapter {
                 self.dispatch_internal_event(event);
             }
             WinitWindowEvent::ModifiersChanged(modifiers) => {
+                #[cfg(target_os = "macos")]
+                self.control_click.set_control(modifiers.state().control_key());
                 // A modifier's release can arrive as a key that doesn't map to the modifier,
                 // such as Shift's `Caps_Lock` level with xkb's `shift:both_capslock_cancel` (#14429).
                 let state = modifiers.state();
@@ -1904,6 +1999,7 @@ impl WinitWindowAdapter {
             #[cfg(target_os = "macos")]
             WinitWindowEvent::Ime(_) if !self.input_method.allowed() => {}
             WinitWindowEvent::Ime(winit::event::Ime::Preedit(string, preedit_selection)) => {
+                self.ime_composing.set(!string.is_empty());
                 let event = InternalKeyEvent {
                     event_type: KeyEventType::UpdateComposition,
                     preedit_text: string.into(),
@@ -1913,29 +2009,19 @@ impl WinitWindowAdapter {
                 self.dispatch_internal_event(event);
             }
             WinitWindowEvent::Ime(winit::event::Ime::Commit(string)) => {
-                let mut key_event = KeyEvent::default();
-                key_event.text = string.into();
-                let event = InternalKeyEvent {
-                    event_type: KeyEventType::CommitComposition,
-                    key_event,
-                    ..Default::default()
-                };
-                self.dispatch_internal_event(event);
+                self.ime_composing.set(false);
+                let commit = self.surrounding_deletion.commit(runtime_window, string.into());
+                if let Some(event) = commit {
+                    self.dispatch_internal_event(event);
+                }
             }
             WinitWindowEvent::Ime(winit::event::Ime::DeleteSurrounding {
                 before_bytes,
                 after_bytes,
             }) => {
-                // An empty commit with a replacement range deletes the range. It takes the
-                // selection too, which the preedit or commit that follows replaces anyway.
-                if let Some(range) = self.delete_surrounding_range(*before_bytes, *after_bytes) {
-                    let event = InternalKeyEvent {
-                        event_type: KeyEventType::CommitComposition,
-                        replacement_range: Some(range),
-                        ..Default::default()
-                    };
-                    self.dispatch_internal_event(event);
-                }
+                // It takes the selection too, which the preedit or commit that follows replaces
+                // anyway. Any other event, or the end of the events at hand, deletes it alone.
+                self.surrounding_deletion.keep(runtime_window, *before_bytes, *after_bytes);
             }
             WinitWindowEvent::CursorMoved { position, .. } => {
                 self.current_resize_direction.set(handle_cursor_move_for_resize(
@@ -1959,24 +2045,49 @@ impl WinitWindowAdapter {
                     self.dispatch_internal_event(BackendMouseEvent::Exit);
                 }
             }
-            WinitWindowEvent::MouseWheel { delta, phase, .. } => {
+            WinitWindowEvent::MouseWheel { delta, phase, time, .. } => {
                 let (delta_x, delta_y) = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => (lx * 60., ly * 60.),
+                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
+                        self.wheel_distance(*lx, *ly)
+                    }
                     winit::event::MouseScrollDelta::PixelDelta(d) => {
-                        let d = d.to_logical(runtime_window.scale_factor() as f64);
-                        (d.x, d.y)
+                        let d: winit::dpi::LogicalPosition<f32> =
+                            d.to_logical(runtime_window.scale_factor() as f64);
+                        // A touchpad under Wayland, whose events come with their time. Those of a
+                        // wheel that reports parts of a step don't. On X11 both arrive as lines.
+                        #[cfg(xdg_desktop_settings)]
+                        let scale = if time.is_some() {
+                            let settings = &self.shared_backend_data.desktop_settings;
+                            runtime_window.set_swipe_glide(settings.touchpad_glide());
+                            settings.touchpad_scale()
+                        } else {
+                            1.
+                        };
+                        #[cfg(not(xdg_desktop_settings))]
+                        let scale = 1.;
+                        (d.x * scale, d.y * scale)
                     }
                 };
                 let phase = winit_touch_phase(*phase);
+                runtime_window.set_scroll_time(time.map(|time| {
+                    let starts = phase == corelib::input::TouchPhase::Started;
+                    self.swipe_clock.at(time, starts, corelib::animations::current_tick())
+                }));
                 self.dispatch_internal_event(BackendMouseEvent::Wheel {
                     position: self.cursor_pos.get(),
                     delta_x,
                     delta_y,
                     phase,
                 });
+                runtime_window.set_scroll_time(None);
             }
             WinitWindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
+                    #[cfg(target_os = "macos")]
+                    winit::event::MouseButton::Left => {
+                        self.control_click.left_button(state.is_pressed())
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     winit::event::MouseButton::Left => PointerEventButton::Left,
                     winit::event::MouseButton::Right => PointerEventButton::Right,
                     winit::event::MouseButton::Middle => PointerEventButton::Middle,
@@ -2462,17 +2573,9 @@ impl WindowAdapter for WinitWindowAdapter {
         winit_window_or_none.set_title(&properties.title());
         winit_window_or_none.set_decorations(!window_item.no_frame());
 
-        // Follow a background brush that changes while the window is up. The renderer has to
-        // come along: its surface keeps or discards the scene's alpha to match the window.
         #[cfg(target_os = "macos")]
         if let WinitWindowOrNone::HasWindow { window, .. } = &*winit_window_or_none {
-            let transparent = Self::wants_transparent(window_item);
-            if self.transparent.replace(transparent) != transparent {
-                window.set_transparent(transparent);
-                if let Err(err) = self.renderer.set_transparent(transparent) {
-                    i_slint_core::debug_log!("Error adjusting the surface transparency: {err}");
-                }
-            }
+            self.follow_background(window_item, window);
         }
 
         let new_window_level = if window_item.always_on_top() {
@@ -2697,10 +2800,25 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             let request = self.input_method.filter(request);
             let props = match &request {
                 corelib::window::InputMethodRequest::Enable(props) => {
+                    // Ends what the input method had going on, in the last text input or in this
+                    // one, which has put its composition into the text already. On iOS this would
+                    // put the keyboard away and bring it back.
+                    #[cfg(not(target_os = "ios"))]
+                    {
+                        let client =
+                            WindowInner::from_pub(self.window()).focus_item.borrow().clone();
+                        let last = self.ime_client.replace(Some(client.clone()));
+                        if self.ime_composing.take() || last.is_some_and(|last| last != client) {
+                            winit_window.set_ime_allowed(false);
+                        }
+                    }
                     winit_window.set_ime_allowed(true);
                     props
                 }
                 corelib::window::InputMethodRequest::Disable => {
+                    #[cfg(not(target_os = "ios"))]
+                    self.ime_client.take();
+                    self.ime_composing.set(false);
                     return winit_window.set_ime_allowed(false);
                 }
                 corelib::window::InputMethodRequest::Update(props) => props,
@@ -2721,12 +2839,11 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             #[cfg(target_os = "macos")]
             {
                 use winit::platform::macos::WindowExtMacOS;
-                let (text, cursor, anchor) = surrounding_text_excerpt(
-                    &props.text,
+                winit_window.set_ime_surrounding_text(
+                    props.text.to_string(),
                     props.cursor_position,
                     props.anchor_position.unwrap_or(props.cursor_position),
                 );
-                winit_window.set_ime_surrounding_text(text, cursor, anchor);
             }
         }
 
@@ -3012,22 +3129,4 @@ fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
 
     computed_style.get_property_value("width").ok().as_deref() != Some("auto")
         || computed_style.get_property_value("height").ok().as_deref() != Some("auto")
-}
-
-/// An excerpt of at most 4000 bytes of `text` around the cursor, as winit 0.31 takes, with the
-/// cursor and anchor offsets in it. An anchor outside the excerpt moves to its edge.
-#[cfg(target_os = "macos")]
-fn surrounding_text_excerpt(text: &str, cursor: usize, anchor: usize) -> (String, usize, usize) {
-    const MAX_BYTES: usize = 4000;
-    let floor = |mut offset: usize| {
-        while !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        offset
-    };
-    let cursor = floor(cursor.min(text.len()));
-    let start = floor(cursor.saturating_sub(MAX_BYTES / 2).min(text.len().saturating_sub(MAX_BYTES)));
-    let end = floor((start + MAX_BYTES).min(text.len()));
-    let anchor = floor(anchor.clamp(start, end));
-    (text[start..end].to_owned(), cursor - start, anchor - start)
 }

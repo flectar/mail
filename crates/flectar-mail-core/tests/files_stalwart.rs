@@ -1,5 +1,10 @@
 //! Opt-in interoperability against a disposable Stalwart account. Only creates
 //! and removes resources under a unique test folder. Never point at production.
+
+#[path = "support/closed_port.rs"]
+mod closed_port;
+
+use closed_port::closed_loopback_port;
 use flectar_mail_core::files::{dav::DavClient, jmap::FileClient};
 use serde_json::json;
 
@@ -341,6 +346,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: base.clone(),
             webdav: false,
+            onedrive: false,
         },
     )
     .await
@@ -377,17 +383,17 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ..Default::default()
     };
     service
-        .execute(&core, "load", "", "", -1, None, None)
+        .execute(&core, "load", "", "", None, None, None)
         .await
         .unwrap();
     service
-        .execute(&core, "account", "1", "", -1, None, None)
+        .execute(&core, "account", "1", "", None, None, None)
         .await
         .unwrap();
     // The primary Connect storage action is available from attachment scope.
     assert!(service.attachments);
     service
-        .execute(&core, "connect", &base, "jmap", -1, None, None)
+        .execute(&core, "connect", &base, "jmap", None, None, None)
         .await
         .unwrap();
     assert!(!service.attachments);
@@ -395,18 +401,18 @@ async fn stalwart_durable_sync_and_offline_queue() {
         .entries
         .iter()
         .position(|n| matches!(n,Entry::Remote(n) if n.id==folder))
-        .unwrap() as i32;
+        .unwrap();
+    let folder_row = service.selection(index);
     service
-        .execute(&core, "enter", "", "", index, None, None)
+        .execute(&core, "enter", "", "", folder_row.as_ref(), None, None)
         .await
         .unwrap();
     // Simulate discovery being unavailable without changing the saved endpoint.
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    service.settings.endpoint = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let (closed, _port_in_use) = closed_loopback_port();
+    service.settings.endpoint = format!("http://127.0.0.1:{closed}");
     service.client = None;
     service
-        .execute(&core, "refresh", "", "", -1, None, None)
+        .execute(&core, "refresh", "", "", None, None, None)
         .await
         .unwrap();
     assert!(service.offline);
@@ -418,7 +424,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
     );
     service.settings.endpoint = base.clone();
     service
-        .execute(&core, "upload", "", "", -1, Some(source), None)
+        .execute(&core, "upload", "", "", None, Some(source), None)
         .await
         .unwrap();
     let jobs = files::store::operations(&core.files_db, 1).await.unwrap();
@@ -430,7 +436,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
             "retry-operation",
             &job.id.to_string(),
             "",
-            -1,
+            None,
             None,
             None,
         )
@@ -481,6 +487,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: dav,
             webdav: true,
+            onedrive: false,
         },
     )
     .await

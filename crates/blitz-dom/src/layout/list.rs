@@ -116,6 +116,11 @@ fn list_item_layout(
                 true,
                 &parley_style,
             );
+            // The point after a number is on the side the item goes on.
+            builder.set_base_direction(stylo_to_parley::base_direction(
+                styles.clone_direction(),
+                styles.clone_unicode_bidi(),
+            ));
 
             match &marker {
                 Marker::Char(char) => {
@@ -129,7 +134,8 @@ fn list_item_layout(
             let width = layout.calculate_content_widths().max;
             layout.break_all_lines(Some(width));
 
-            ListItemLayoutPosition::Outside(Box::new(layout))
+            // The marker stays as it is, so it keeps no room to grow.
+            ListItemLayoutPosition::Outside(Box::new(layout.clone()))
         }
     };
 

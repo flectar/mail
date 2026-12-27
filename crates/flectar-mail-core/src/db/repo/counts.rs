@@ -1,19 +1,21 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::threads::{SCHEDULED_SEND, in_drafts, not_in_trash_or_spam};
+use super::folders::{id_list, with_ids};
+use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
-/// (`CROSS JOIN` keeps the conversations the outer loop), with the Gmail
-/// label folders each message is in. Its folders decide which mailboxes and
-/// folders list the conversation, as in `threads::list`. Only the index on
-/// a conversation's messages and folders is read, never the messages. Which
-/// of them Starred lists comes from [`starred_conversations_sql`].
+/// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
+/// Gmail label or JMAP mailbox folders each message is in. Its folders decide
+/// which mailboxes and folders list the conversation, as in `threads::list`.
+/// Only the index on a conversation's messages and folders is read, never the
+/// messages. Which of them Starred lists comes from
+/// [`starred_conversations_sql`].
 const CONVERSATION_ROWS_SQL: &str = "
     SELECT t.id, t.account_id, t.routed_tab, s.thread_id IS NOT NULL,
            m.folder_id, mf.folder_id
@@ -22,7 +24,9 @@ const CONVERSATION_ROWS_SQL: &str = "
     CROSS JOIN messages m ON m.thread_id = t.id
     LEFT JOIN message_folders mf
            ON mf.message_id = m.id
-          AND t.account_id IN (SELECT id FROM accounts WHERE provider = 'gmail')
+          AND t.account_id IN (
+                SELECT id FROM accounts WHERE provider = 'gmail' OR mail_protocol = 'jmap'
+          )
     WHERE t.unread_count > 0";
 
 /// The unread conversations Starred lists, as in `threads::list`: those with
@@ -38,9 +42,9 @@ fn starred_conversations_sql() -> String {
     )
 }
 
-/// Every unread message, one after another, with its Gmail label folders.
-/// Snoozes and inbox tabs belong to the conversation, as in
-/// `threads::list_messages`.
+/// Every unread message, one after another, with its extra Gmail label or
+/// JMAP mailbox folders. Snoozes and inbox tabs belong to the conversation,
+/// as in `threads::list_messages`.
 const MESSAGE_ROWS_SQL: &str = "
     SELECT m.id, m.account_id, t.routed_tab, s.thread_id IS NOT NULL, m.is_starred,
            m.folder_id, mf.folder_id, m.thread_id
@@ -49,28 +53,45 @@ const MESSAGE_ROWS_SQL: &str = "
     LEFT JOIN snoozes s ON s.thread_id = m.thread_id
     LEFT JOIN message_folders mf
            ON mf.message_id = m.id
-          AND m.account_id IN (SELECT id FROM accounts WHERE provider = 'gmail')
+          AND m.account_id IN (
+                SELECT id FROM accounts WHERE provider = 'gmail' OR mail_protocol = 'jmap'
+          )
     WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL";
 
-/// Unread conversations per manual label, which lists conversations with a
-/// message that has the label. Categories are inbox tabs and are counted
-/// with the inbox.
-const CONVERSATION_LABELS_SQL: &str = "
-    SELECT t.account_id, ml.label_id, COUNT(DISTINCT t.id)
-    FROM threads t
-    CROSS JOIN messages m ON m.thread_id = t.id
-    JOIN message_labels ml ON ml.message_id = m.id
-    JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
-    WHERE t.unread_count > 0
-    GROUP BY t.account_id, ml.label_id";
-
-const MESSAGE_LABELS_SQL: &str = "
-    SELECT m.account_id, ml.label_id, COUNT(*)
-    FROM messages m
-    JOIN message_labels ml ON ml.message_id = m.id
-    JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
-    WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL
-    GROUP BY m.account_id, ml.label_id";
+/// Unread conversations or messages per manual label. A conversation is
+/// listed when a message outside Trash and Spam has the label. Categories
+/// are inbox tabs and are counted with the inbox. The condition names the
+/// label so that only the folders of mail that has one are looked up. The
+/// order is fixed for conversations: with the statistics of a store that was
+/// empty at the launch, SQLite read all labelled mail for each unread one. For
+/// messages it may start from the labels, which is faster when few have one.
+fn labels_sql(messages: bool) -> String {
+    let (unread, counted) = if messages {
+        (
+            "messages m
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL",
+            "m.id",
+        )
+    } else {
+        (
+            "threads t
+             CROSS JOIN messages m ON m.thread_id = t.id
+             CROSS JOIN message_labels ml ON ml.message_id = m.id
+             CROSS JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             WHERE t.unread_count > 0",
+            "DISTINCT t.id",
+        )
+    };
+    let account = if messages { "m" } else { "t" };
+    format!(
+        "SELECT {account}.account_id, ml.label_id, COUNT({counted})
+         FROM {unread} AND CASE WHEN ml.label_id THEN {} END
+         GROUP BY {account}.account_id, ml.label_id",
+        not_in_trash_or_spam()
+    )
+}
 
 /// Whether each conversation's newest incoming message is automated, which
 /// puts a conversation without a route in Other rather than Important, as in
@@ -93,6 +114,28 @@ pub fn badge_query_plan(conn: &Connection, grouping: MailGrouping) -> Result<Vec
     Ok(stmt
         .query_map([], |row| row.get(3))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Whether conversation `?1` has unread mail outside the folders `away`. This
+/// and [`in_sent_sql`] run once for each conversation that needs them, so they
+/// have the ids written in rather than the query for them.
+fn unread_outside_sql(away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
+        outside(&id_list(away))
+    )
+}
+
+/// Whether conversation `?1` has a message in the folders `sent` that isn't in
+/// those in `away` as well.
+fn in_sent_sql(sent: &[i64], away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND {} AND {})",
+        in_any(&id_list(sent)),
+        outside(&id_list(away))
+    )
 }
 
 /// The standard mailboxes a folder's role lists its mail in. Drafts counts
@@ -165,7 +208,7 @@ impl Item {
 }
 
 /// The badges of every account, filled in one item at a time.
-struct Tally {
+struct Tally<'db> {
     /// Items are messages rather than conversations.
     messages: bool,
     counts: Vec<MailboxBadgeCounts>,
@@ -173,6 +216,18 @@ struct Tally {
     /// The account of the previous item, since items come account by account.
     last_account: Option<(i64, usize)>,
     roles: HashMap<i64, Mailbox>,
+    /// Those of them with a role of their own, unlike an Archive's folders by
+    /// date, which also count by themselves.
+    standard: HashSet<i64>,
+    /// The folders inside Spam and Trash, which count as those where an
+    /// account leaves them out.
+    inside_away: HashSet<i64>,
+    /// Only conversations spanning Spam or Trash and another folder need
+    /// their individual read flags checked. Keep the main pass index-only.
+    unread_outside: rusqlite::CachedStatement<'db>,
+    /// The same for conversations spanning Spam or Trash and Sent, which
+    /// lists those with a message of its own that isn't there as well.
+    in_sent: rusqlite::CachedStatement<'db>,
     /// Per account: each folder's count and the mailbox its role lists it in.
     folders: Vec<HashMap<i64, (i64, Option<Mailbox>)>>,
     labels: Vec<HashMap<i64, i64>>,
@@ -181,8 +236,8 @@ struct Tally {
     unrouted: Vec<(i64, usize)>,
 }
 
-impl Tally {
-    fn new(conn: &Connection, messages: bool) -> Result<Self> {
+impl<'db> Tally<'db> {
+    fn new(conn: &'db Connection, messages: bool) -> Result<Self> {
         let counts = conn
             .prepare("SELECT id FROM accounts ORDER BY sort_order, id")?
             .query_map([], |row| {
@@ -197,11 +252,16 @@ impl Tally {
             .enumerate()
             .map(|(index, counts)| (counts.account_id, index))
             .collect();
+        let mut standard = HashSet::new();
         let roles = conn
-            .prepare(
-                "SELECT id, role FROM folders
-                 WHERE role IN ('inbox', 'sent', 'archive', 'spam', 'trash')",
-            )?
+            .prepare(&with_ids(
+                conn,
+                format!(
+                    "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                     WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                    super::folders::ARCHIVED
+                ),
+            )?)?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -210,9 +270,26 @@ impl Tally {
                     roles::SPAM => Mailbox::Spam,
                     _ => Mailbox::Trash,
                 };
-                Ok((row.get(0)?, mailbox))
+                let id = row.get(0)?;
+                if row.get(2)? {
+                    standard.insert(id);
+                }
+                Ok((id, mailbox))
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+        let mut sent = roles
+            .iter()
+            .filter(|(_, mailbox)| matches!(mailbox, Mailbox::Sent))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        sent.sort_unstable();
+        let unread_outside = conn.prepare_cached(&unread_outside_sql(&away))?;
+        let in_sent = conn.prepare_cached(&in_sent_sql(&sent, &away))?;
+        let inside_away = away
+            .into_iter()
+            .filter(|id| !roles.contains_key(id))
+            .collect();
         Ok(Self {
             messages,
             folders: vec![HashMap::new(); counts.len()],
@@ -221,17 +298,21 @@ impl Tally {
             positions,
             last_account: None,
             roles,
+            standard,
+            inside_away,
+            unread_outside,
+            in_sent,
             unrouted: Vec::new(),
         })
     }
 
     /// Counts the item in each view that lists it.
-    fn add(&mut self, item: &mut Item) {
+    fn add(&mut self, item: &mut Item) -> Result<()> {
         let index = match self.last_account {
             Some((account_id, index)) if account_id == item.account_id => index,
             _ => {
                 let Some(&index) = self.positions.get(&item.account_id) else {
-                    return;
+                    return Ok(());
                 };
                 self.last_account = Some((item.account_id, index));
                 index
@@ -241,6 +322,7 @@ impl Tally {
         item.folders.dedup();
         let (mut inbox, mut sent, mut archive, mut spam, mut trash) =
             (false, false, false, false, false);
+        let (mut inside_away, mut other_folder) = (false, false);
         let roles = &self.roles;
         for folder in &item.folders {
             let (count, mailbox) = self.folders[index]
@@ -253,20 +335,66 @@ impl Tally {
                 Some(Mailbox::Archive) => archive = true,
                 Some(Mailbox::Spam) => spam = true,
                 Some(Mailbox::Trash) => trash = true,
-                None => {}
+                None if self.inside_away.contains(folder) => inside_away = true,
+                None => other_folder = true,
             }
+        }
+        let away = spam || trash || inside_away;
+        // Sent leaves out mail in Trash and Spam too.
+        if sent && away {
+            sent = !self.messages
+                && self
+                    .in_sent
+                    .query_row([item.thread_id], |row| row.get::<_, bool>(0))?;
         }
         let counts = &mut self.counts[index];
         // Starred leaves out mail in Trash and Spam. A starred conversation
         // was checked message by message, a message is by its own folders.
-        counts.starred += i64::from(item.starred && !(self.messages && (spam || trash)));
-        counts.sent += i64::from(sent);
+        counts.starred += i64::from(item.starred && !(self.messages && away));
         // Archive leaves out what is also in the inbox.
-        counts.archive += i64::from(archive && !inbox);
+        let archive = archive && !inbox;
+        let inbox = inbox && !item.snoozed;
+        counts.sent += i64::from(sent);
+        counts.archive += i64::from(archive);
         counts.spam += i64::from(spam);
         counts.trash += i64::from(trash);
-        if !inbox || item.snoozed {
-            return;
+
+        // The rows of folders inside Spam and Trash go with those.
+        if inside_away {
+            for folder in &item.folders {
+                if self.inside_away.contains(folder) {
+                    *counts
+                        .spam_trash_overlap
+                        .folders
+                        .entry(*folder)
+                        .or_default() += 1;
+                }
+            }
+        }
+
+        // A read reply in the Inbox can share a conversation with an
+        // unread message in Trash. Leave that conversation out of the
+        // filtered account total unless it has unread mail elsewhere too.
+        // A single message can itself have both labels on Gmail.
+        if away
+            && (inbox || sent || archive || other_folder)
+            && (self.messages
+                || !self
+                    .unread_outside
+                    .query_row([item.thread_id], |row| row.get::<_, bool>(0))?)
+        {
+            let overlap = &mut counts.spam_trash_overlap;
+            overlap.inbox += i64::from(inbox);
+            overlap.sent += i64::from(sent);
+            overlap.archive += i64::from(archive);
+            for folder in &item.folders {
+                if !self.standard.contains(folder) && !self.inside_away.contains(folder) {
+                    *overlap.folders.entry(*folder).or_default() += 1;
+                }
+            }
+        }
+        if !inbox {
+            return Ok(());
         }
         counts.inbox += 1;
         match item.tab {
@@ -276,6 +404,7 @@ impl Tally {
             Tab::Category(label) => *self.labels[index].entry(label).or_default() += 1,
             Tab::Elsewhere => {}
         }
+        Ok(())
     }
 
     /// Splits the unrouted inbox mail into Important and Other.
@@ -347,9 +476,9 @@ impl Tally {
     }
 }
 
-fn tally_conversations(conn: &Connection, tally: &mut Tally) -> Result<()> {
+fn tally_conversations(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
     let starred = conn
-        .prepare(&starred_conversations_sql())?
+        .prepare(&with_ids(conn, starred_conversations_sql())?)?
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     let mut stmt = conn.prepare(CONVERSATION_ROWS_SQL)?;
@@ -360,7 +489,7 @@ fn tally_conversations(conn: &Connection, tally: &mut Tally) -> Result<()> {
         let id = row.get::<_, i64>(0)?;
         if !started || id != item.id {
             if started {
-                tally.add(&mut item);
+                tally.add(&mut item)?;
             }
             item.start(id, row.get(1)?, Tab::routed(row.get_ref(2)?));
             item.snoozed = row.get(3)?;
@@ -372,12 +501,12 @@ fn tally_conversations(conn: &Connection, tally: &mut Tally) -> Result<()> {
         item.folders.extend(row.get::<_, Option<i64>>(5)?);
     }
     if started {
-        tally.add(&mut item);
+        tally.add(&mut item)?;
     }
     Ok(())
 }
 
-fn tally_messages(conn: &Connection, tally: &mut Tally) -> Result<()> {
+fn tally_messages(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
     let mut stmt = conn.prepare(MESSAGE_ROWS_SQL)?;
     let mut rows = stmt.query([])?;
     let mut item = Item::default();
@@ -386,7 +515,7 @@ fn tally_messages(conn: &Connection, tally: &mut Tally) -> Result<()> {
         let id = row.get::<_, i64>(0)?;
         if !started || id != item.id {
             if started {
-                tally.add(&mut item);
+                tally.add(&mut item)?;
             }
             item.start(id, row.get(1)?, Tab::routed(row.get_ref(2)?));
             item.snoozed = row.get(3)?;
@@ -398,7 +527,7 @@ fn tally_messages(conn: &Connection, tally: &mut Tally) -> Result<()> {
         item.folders.extend(row.get::<_, Option<i64>>(6)?);
     }
     if started {
-        tally.add(&mut item);
+        tally.add(&mut item)?;
     }
     Ok(())
 }
@@ -423,14 +552,19 @@ fn drafts_sql(messages: bool) -> String {
 /// `threads::list` lists them in either grouping (#665). Each answer stops
 /// at the first mail an index finds: a starred conversation's starred
 /// message outside Trash and Spam, a message in a Spam, Trash or Scheduled
-/// folder, or one of the few snoozes and scheduled sends.
+/// folder, or one of the few snoozes and scheduled sends. The index that finds
+/// the mail of a folder is named: with most mail in one folder, the planner
+/// goes through all of it in an index of the conversations, for each folder
+/// that is empty.
 fn non_empty_sql() -> String {
     let in_folders = |role: &str| {
         format!(
-            "EXISTS (SELECT 1 FROM folders f CROSS JOIN messages m ON m.folder_id = f.id
+            "EXISTS (SELECT 1 FROM folders f
+                     CROSS JOIN messages m INDEXED BY idx_messages_folder_uid
+                             ON m.folder_id = f.id
                      WHERE f.account_id = a.id AND f.role = '{role}'
                        AND m.thread_id IS NOT NULL)
-             OR (a.provider = 'gmail' AND EXISTS (
+             OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                      SELECT 1 FROM folders f
                      CROSS JOIN message_folders mf ON mf.folder_id = f.id
                      CROSS JOIN messages m ON m.id = mf.message_id
@@ -474,6 +608,9 @@ pub fn mailbox_badge_counts(
     grouping: MailGrouping,
 ) -> Result<Vec<MailboxBadgeCounts>> {
     let messages = grouping == MailGrouping::Messages;
+    // All badges are of the same moment, also while mail is stored or a folder
+    // moves: the statements have the ids of the folders written in.
+    let conn = &conn.unchecked_transaction()?;
     let mut tally = Tally::new(conn, messages)?;
     if messages {
         tally_messages(conn, &mut tally)?;
@@ -481,14 +618,7 @@ pub fn mailbox_badge_counts(
         tally_conversations(conn, &mut tally)?;
     }
     tally.add_unrouted(conn)?;
-    tally.add_labels(
-        conn,
-        if messages {
-            MESSAGE_LABELS_SQL
-        } else {
-            CONVERSATION_LABELS_SQL
-        },
-    )?;
+    tally.add_labels(conn, &with_ids(conn, labels_sql(messages))?)?;
 
     let mut drafts = conn.prepare(&drafts_sql(messages))?;
     for row in drafts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
@@ -498,7 +628,7 @@ pub fn mailbox_badge_counts(
         }
     }
 
-    let mut non_empty = conn.prepare(&non_empty_sql())?;
+    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql())?)?;
     let rows = non_empty.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -560,9 +690,26 @@ fn tab_unread(counts: &MailboxBadgeCounts, tab: &str) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use rusqlite::params;
+
+    #[test]
+    fn labels_are_counted_from_the_unread_conversations_after_a_first_sync() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        let sql = with_ids(&conn, labels_sql(false)).unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let look_up =
+            "SEARCH ml USING COVERING INDEX sqlite_autoindex_message_labels_1 (message_id=?)";
+        assert!(plan.iter().any(|step| step == look_up), "{plan:?}");
+    }
 
     #[test]
     fn the_app_icon_counts_what_notifications_cover() {
@@ -808,6 +955,105 @@ mod tests {
     }
 
     #[test]
+    fn account_counts_can_leave_out_conversations_unread_only_in_spam_or_trash() {
+        let conn = test_db();
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2,1,'Junk','spam'), (3,1,'Deleted','trash'), (4,1,'Projects',NULL);
+             INSERT INTO threads (id, account_id, unread_count) VALUES (1,1,1), (2,1,2);
+             INSERT INTO messages (thread_id, account_id, folder_id, date, is_read) VALUES
+             (1,1,1,1,1), (1,1,4,2,1), (1,1,3,3,0),
+             (2,1,1,4,0), (2,1,2,5,0);",
+        )
+        .unwrap();
+        let badges = |grouping| mailbox_badge_counts(&conn, grouping).unwrap().remove(0);
+        let threads = badges(MailGrouping::Conversations);
+        // Both list rows are unread. Only the second conversation has any
+        // unread mail left when the account leaves out Spam and Trash.
+        assert_eq!((threads.inbox, threads.spam, threads.trash), (2, 1, 1));
+        assert_eq!(threads.spam_trash_overlap.inbox, 1);
+        assert_eq!(threads.spam_trash_overlap.folders, HashMap::from([(4, 1)]));
+        let messages = badges(MailGrouping::Messages);
+        assert_eq!((messages.inbox, messages.spam, messages.trash), (1, 1, 1));
+        assert_eq!(messages.spam_trash_overlap, Default::default());
+
+        // Gmail can put the same message in both the Inbox and Spam.
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail' WHERE id = 1;
+             INSERT INTO message_folders (message_id, folder_id)
+             SELECT id, 2 FROM messages WHERE thread_id = 2 AND folder_id = 1;",
+        )
+        .unwrap();
+        assert_eq!(
+            badges(MailGrouping::Conversations).spam_trash_overlap.inbox,
+            2
+        );
+        assert_eq!(badges(MailGrouping::Messages).spam_trash_overlap.inbox, 1);
+    }
+
+    /// An account's count without Spam and Trash also leaves out the folders
+    /// inside them (#1622), each of which keeps its own count.
+    #[test]
+    fn folders_inside_trash_and_spam_are_left_out_with_them() {
+        let conn = test_db();
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        // Conversations unread in: a folder inside Trash, the same and the
+        // Inbox, and Projects. One is read in Projects and unread in Trash's.
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, unread_count, starred_count) VALUES
+             (1,1,1,1), (2,1,2,1), (3,1,1,1), (4,1,1,1);
+             INSERT INTO messages (thread_id, account_id, folder_id, date, is_read, is_starred)
+             VALUES (1,1,4,1,0,1), (2,1,3,2,0,1), (2,1,1,3,0,0), (3,1,9,4,0,1),
+                    (4,1,6,5,0,1), (4,1,9,6,1,0);",
+        )
+        .unwrap();
+        for (grouping, projects, overlap) in [
+            (
+                MailGrouping::Conversations,
+                2,
+                vec![(3, 1), (4, 1), (6, 1), (9, 1)],
+            ),
+            (MailGrouping::Messages, 1, vec![(3, 1), (4, 1), (6, 1)]),
+        ] {
+            let badges = mailbox_badge_counts(&conn, grouping).unwrap().remove(0);
+            assert_eq!(badges.starred, 1, "{grouping:?}");
+            assert_eq!((badges.inbox, badges.trash, badges.spam), (1, 0, 0));
+            assert_eq!(
+                badges.folders,
+                [(1, 1), (3, 1), (4, 1), (6, 1), (9, projects)]
+            );
+            assert_eq!(badges.spam_trash_overlap.inbox, 0, "{grouping:?}");
+            assert_eq!(
+                badges.spam_trash_overlap.folders,
+                HashMap::from_iter(overlap),
+                "{grouping:?}"
+            );
+        }
+    }
+
+    /// These run once for each conversation, so they don't look for the
+    /// folders inside Trash and Spam each time.
+    #[test]
+    fn a_look_at_one_conversation_does_not_look_for_folders() {
+        let conn = test_db();
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        let tally = Tally::new(&conn, false).unwrap();
+        for statement in [&tally.unread_outside, &tally.in_sent] {
+            let sql = statement.expanded_sql().unwrap();
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(plan.iter().any(|step| step.contains("idx_messages_thread")));
+            let looks = |step: &String| step.contains(" f ") || step.contains("tree");
+            assert!(!plan.iter().any(looks), "{plan:#?}");
+        }
+    }
+
+    #[test]
     fn message_badges_count_unread_messages() {
         let conn = crate::db::testutil::conn();
         crate::db::testutil::seed_account(&conn);
@@ -899,7 +1145,7 @@ mod tests {
     /// An IMAP and a Gmail account with every case the badges mirror: Gmail
     /// label links, two Trash folders, nested folders, snoozes, every route,
     /// drafts, sent mail, stars and manual labels.
-    fn varied_mailbox() -> Connection {
+    pub(in crate::db::repo) fn varied_mailbox() -> Connection {
         let conn = crate::db::testutil::conn();
         conn.execute_batch(&format!(
             "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
@@ -972,6 +1218,9 @@ mod tests {
                         } else {
                             (16, vec![11, 16])
                         }
+                    } else if outgoing && date % 4 == 0 {
+                        // Gmail keeps the Sent label of mail in Trash.
+                        (15, vec![13, 15])
                     } else if outgoing {
                         (11, vec![13])
                     } else {
@@ -1303,16 +1552,50 @@ mod tests {
             .join("\n");
         // Starred reads only the starred conversations, and Spam and Trash
         // a folder's first message. Only the small tables are read through:
-        // the accounts, their folders, and the few snoozes and actions.
+        // the accounts, their folders, and the few snoozes and actions. The
+        // tree is the folders inside Spam and Trash, looked for once and not
+        // for each conversation.
         assert!(plan.contains("idx_threads_starred"), "{plan}");
+        assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
         for line in plan.lines() {
             let scanned = line
                 .strip_prefix("SCAN ")
                 .and_then(|scan| scan.split_whitespace().next());
             assert!(
-                scanned.is_none_or(|table| ["a", "f", "s", "pa"].contains(&table)),
+                scanned.is_none_or(|table| ["a", "f", "tree", "s", "pa"].contains(&table)),
                 "{line} in\n{plan}"
             );
+        }
+    }
+
+    /// An empty Trash, Spam or Scheduled is found out in a few steps, not by
+    /// going through all the mail there is.
+    #[test]
+    fn an_empty_mailbox_does_not_read_the_other_mail() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (11, 1, 'Trash', 'trash'), (12, 1, 'Junk', 'spam'), (13, 1, 'Later', 'scheduled');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO threads (id, account_id, subject_norm) SELECT i, 1, 'plans' FROM n;
+             INSERT INTO messages (id, thread_id, account_id, folder_id, subject, from_addr, date)
+             SELECT id, id, 1, 1, 'Plans', 'a@b.c', id FROM threads;",
+        )
+        .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let mut statement = conn.prepare(&non_empty_sql()).unwrap();
+            let held = statement
+                .query_row([], |row| {
+                    Ok([2, 3, 4, 5].map(|at| row.get::<_, bool>(at).unwrap()))
+                })
+                .unwrap();
+            assert_eq!(held, [false; 4]);
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 1_000, "{steps} steps, analyzed: {analyzed}");
         }
     }
 
@@ -1355,6 +1638,8 @@ mod tests {
             );
             // Which conversations Starred lists comes from the starred
             // conversations' own index, and a lookup into each one's mail.
+            // The folders are few, and read once, as is the tree of those
+            // inside Spam and Trash.
             let plan = conn
                 .prepare(&format!(
                     "EXPLAIN QUERY PLAN {}",
@@ -1367,12 +1652,13 @@ mod tests {
                 .unwrap()
                 .join("\n");
             assert!(plan.contains("idx_threads_starred"), "{plan}");
+            assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
             for line in plan.lines() {
                 let scanned = line
                     .strip_prefix("SCAN ")
                     .and_then(|scan| scan.split_whitespace().next());
                 assert!(
-                    scanned.is_none_or(|table| table == "t"),
+                    scanned.is_none_or(|table| ["t", "f", "tree"].contains(&table)),
                     "{line} in\n{plan}"
                 );
             }
@@ -1393,6 +1679,37 @@ mod tests {
                 .join("\n");
             assert!(plan.contains("SCAN f"), "{plan}");
             assert!(!plan.contains("SCAN m"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn jmap_unread_and_non_empty_counts_follow_folder_memberships_once() {
+        let conn = test_db();
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Spam', 'spam'),
+                 (3, 1, 'Project', NULL);",
+        )
+        .unwrap();
+        seed_thread(&conn, 1, 1, false);
+        conn.execute_batch(
+            "UPDATE messages SET folder_id = 3, is_starred = 1 WHERE thread_id = 1;
+             UPDATE threads SET starred_count = 1 WHERE id = 1;
+             INSERT INTO message_folders (message_id, folder_id) VALUES
+                 (1, 2),
+                 (1, 3);",
+        )
+        .unwrap();
+
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let badges = &mailbox_badge_counts(&conn, grouping).unwrap()[0];
+            assert_eq!(badges.spam, 1);
+            assert_eq!(badges.starred, 0);
+            assert_eq!(folders_of(badges, 2), 1);
+            assert_eq!(folders_of(badges, 3), 1);
+            assert!(badges.non_empty.spam);
+            assert!(!badges.non_empty.starred);
         }
     }
 }

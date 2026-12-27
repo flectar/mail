@@ -42,8 +42,9 @@ pub fn trust_server() {
 
 pub struct Draft {
     /// The id of its message, which each save replaces with a new one.
-    message: String,
-    /// The id of its thread.
+    pub message: String,
+    /// The id of its thread: its own id, or the thread of the message that a
+    /// reply answers.
     thread: String,
     pub mime: String,
     pub labels: BTreeSet<String>,
@@ -55,16 +56,19 @@ impl Draft {
     }
 }
 
-/// The drafts on Gmail, and the messages sent from them, by id, which is also
-/// the id of their thread, with the replies that came in; the drafts that
-/// changed, in order; the changes the account asked for; each request, as its
-/// method and target; a draft that another app discards right after the
-/// account next reads it; and how many changes a page of the history holds,
-/// when not all of them.
+/// The drafts on Gmail, the messages sent from them and the mail delivered to
+/// the Inbox, by id, which is also the id of their thread unless a reply put
+/// them in another one; the threads that changed, in order; the changes the
+/// account asked for; each request, as its method and target; a draft that
+/// another app discards right after the account next reads it; and how many
+/// changes a page of the history holds, when not all of them.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
     history: Vec<String>,
+    /// The records that say what changed, labels or a deletion, by their
+    /// places in the history.
+    records: BTreeMap<usize, Value>,
     pub calls: Vec<String>,
     pub requests: Vec<String>,
     pub discarding: Option<String>,
@@ -72,14 +76,42 @@ pub struct Gmail {
     /// Gmail says that the account sent too many requests, and names no
     /// time to wait: the account chooses its wait.
     pub limited: bool,
+    /// Gmail changes no labels, and answers each request to with this status:
+    /// 400 as for a change it refuses, or that of a server error.
+    pub refusing: Option<u16>,
+    /// Gmail takes no draft, and answers each with 400.
+    pub refusing_drafts: bool,
+    /// The search doesn't know the messages by their Message-ID yet.
+    pub search_behind: bool,
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
+    /// The next request whose path ends like this meets a server error.
+    pub failing: Option<&'static str>,
+    /// The labels the user made, by id, which is also their name.
+    pub user_labels: Vec<&'static str>,
     /// Signal when the next draft upload arrives and wait for permission to finish it.
     pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// A thread whose next read in the full format gets its answer as the
+    /// thread is at that time, but only after the test releases it: a slow
+    /// answer of Gmail.
+    pub held: Option<Held>,
+    /// The next change whose path ends like this is made at once, but its
+    /// answer comes late: signal that it is made and wait for permission. A
+    /// permission that is dropped ends the connection without an answer.
+    pub late_answer: Option<(&'static str, oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Requests whose path has this part find nothing.
+    pub gone: Option<&'static str>,
     /// Signal when the next read of the history arrives and wait for
     /// permission to answer it.
     pub hold_history: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+/// See [`Gmail::held`]. Only some tests hold a read.
+#[allow(dead_code)]
+pub struct Held {
+    pub thread: String,
+    pub release: Arc<tokio::sync::Notify>,
 }
 
 impl Gmail {
@@ -87,15 +119,22 @@ impl Gmail {
     /// a new one. Google doesn't say whether the new message stays in Trash,
     /// so here it does.
     pub fn write(&mut self, id: &str, mime: &str) {
+        let old = self.drafts.get(id);
+        let thread = old.map_or(id, |draft| &draft.thread).to_owned();
+        self.write_in(id, &thread, mime);
+    }
+
+    /// Write draft `id` in thread `thread`.
+    fn write_in(&mut self, id: &str, thread: &str, mime: &str) {
         let mut labels = BTreeSet::from(["DRAFT".to_owned()]);
         let old = self.drafts.get(id);
         if old.is_some_and(|draft| draft.labels.contains("TRASH")) {
             labels.insert("TRASH".to_owned());
         }
-        self.history.push(id.to_owned());
+        self.history.push(thread.to_owned());
         let draft = Draft {
             message: format!("{id}-{}", self.history.len()),
-            thread: id.to_owned(),
+            thread: thread.to_owned(),
             mime: mime.to_owned(),
             labels,
         };
@@ -105,7 +144,7 @@ impl Gmail {
     /// Reply `id` comes into the Inbox, in the thread of draft `thread`.
     #[allow(dead_code)] // Not every test that uses this module gets one.
     pub fn receive(&mut self, id: &str, thread: &str, mime: &str) {
-        self.history.push(id.to_owned());
+        self.history.push(thread.to_owned());
         let reply = Draft {
             message: format!("{id}-received"),
             thread: thread.to_owned(),
@@ -113,6 +152,22 @@ impl Gmail {
             labels: BTreeSet::from(["INBOX".to_owned(), "UNREAD".to_owned()]),
         };
         self.drafts.insert(id.to_owned(), reply);
+    }
+
+    /// Mail `id` comes into the Inbox and starts a conversation, which has the
+    /// id of its first message on Gmail.
+    #[allow(dead_code)] // Not every test that uses this module gets one.
+    pub fn start(&mut self, id: &str, mime: &str) {
+        self.receive(id, id, mime);
+        self.drafts.get_mut(id).unwrap().message = id.to_owned();
+    }
+
+    /// Draft `id` is a reply in `thread`. Gives the id of its message.
+    #[allow(dead_code)] // Not every test that uses this module has one.
+    pub fn reply_in(&mut self, id: &str, thread: &str) -> String {
+        let draft = self.drafts.get_mut(id).unwrap();
+        draft.thread = thread.to_owned();
+        draft.message.clone()
     }
 
     /// The id for a new draft: its subject, numbered when a draft has that.
@@ -182,6 +237,23 @@ impl Gmail {
         })
     }
 
+    /// If a message is in thread `thread`.
+    fn has_thread(&self, thread: &str) -> bool {
+        self.drafts.values().any(|draft| draft.thread == thread)
+    }
+
+    /// The release of the read of `target`, when the test holds it, as
+    /// [`Gmail::held`] says.
+    fn hold(&mut self, method: &str, target: &str) -> Option<Arc<tokio::sync::Notify>> {
+        let (path, query) = target.split_once('?')?;
+        let thread = path.strip_prefix("/gmail/v1/users/me/threads/")?;
+        if method != "GET" || query.contains("format=metadata") {
+            return None;
+        }
+        let held = self.held.take_if(|held| held.thread == thread)?;
+        Some(held.release)
+    }
+
     fn history_id(&self) -> String {
         (FIRST_HISTORY_ID + self.history.len()).to_string()
     }
@@ -203,12 +275,28 @@ impl Gmail {
             let message = "Request had invalid authentication credentials.";
             return (401, json!({"error": {"code": 401, "message": message}}));
         }
+        if let Some(status) = self.refusing
+            && ["/modify", "/batchModify", "/trash", "/untrash"]
+                .iter()
+                .any(|change| path.ends_with(change))
+        {
+            return (
+                status,
+                json!({"error": {"code": status, "message": "Invalid label"}}),
+            );
+        }
         if self.limited {
             let message = "User-rate limit exceeded.";
             let reason = json!([{"reason": "userRateLimitExceeded"}]);
             return (
                 429,
                 json!({"error": {"message": message, "errors": reason}}),
+            );
+        }
+        if self.failing.take_if(|end| path.ends_with(*end)).is_some() {
+            return (
+                500,
+                json!({"error": {"code": 500, "message": "Backend Error"}}),
             );
         }
         let upload = path.strip_prefix("/upload/gmail/v1/users/me/");
@@ -221,12 +309,22 @@ impl Gmail {
             (method, parts.as_slice()),
             ("POST", ["drafts"]) | ("PUT", ["drafts", _])
         );
+        if self.gone.is_some_and(|part| path.contains(part)) {
+            return missing;
+        }
         if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
             return missing;
+        }
+        if draft_write && self.refusing_drafts {
+            return (
+                400,
+                json!({"error": {"code": 400, "message": "Invalid draft"}}),
+            );
         }
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");
         let draft = match parts.as_slice() {
+            ["messages", "batchDelete" | "batchModify"] => String::new(),
             ["messages", message, ..] => match self.draft_of(message) {
                 Some(id) => id,
                 None => return missing,
@@ -234,16 +332,19 @@ impl Gmail {
             ["drafts", "send"] => String::new(),
             // A draft that went out is a draft no more.
             ["drafts", id] if !self.drafts.get(*id).is_some_and(Draft::unsent) => return missing,
-            ["threads", id] if !self.drafts.contains_key(*id) => return missing,
+            ["threads", id] if !self.has_thread(id) => return missing,
             ["threads" | "drafts", id] => (*id).to_owned(),
             _ => String::new(),
         };
         let answer = match (method, parts.as_slice()) {
             ("GET", ["profile"]) => json!({"historyId": self.history_id()}),
-            ("GET", ["labels"]) => json!({
-                "labels": (["INBOX", "SENT", "DRAFT", "TRASH", "SPAM"]
-                    .map(|id| json!({"id": id, "name": id, "type": "system"})))
-            }),
+            ("GET", ["labels"]) => {
+                let system = ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM"]
+                    .map(|id| json!({"id": id, "name": id, "type": "system"}));
+                let user = self.user_labels.iter();
+                let user = user.map(|id| json!({"id": id, "name": id, "type": "user"}));
+                json!({"labels": system.into_iter().chain(user).collect::<Vec<_>>()})
+            }
             ("GET", ["labels", _]) => json!({"messagesUnread": 0}),
             ("GET", ["settings", "sendAs"]) => json!({
                 "sendAs": [
@@ -255,6 +356,13 @@ impl Gmail {
             }),
             ("GET", ["settings", "vacation"]) => json!({}),
             // As on Gmail, a query for a Message-ID gives only its messages.
+            // The messages in Trash alone, as emptying it asks for them.
+            ("GET", ["messages"]) if query.starts_with("labelIds=TRASH&") => json!({
+                "messages": self.drafts.values()
+                    .filter(|draft| draft.labels.contains("TRASH"))
+                    .map(|draft| json!({"id": draft.message, "threadId": draft.thread}))
+                    .collect::<Vec<_>>()
+            }),
             ("GET", ["messages"]) => {
                 let message_id = query
                     .split('&')
@@ -264,6 +372,9 @@ impl Gmail {
                 let message_id = message_id.map(|id| id.trim_matches(['<', '>']).to_owned());
                 let found = self.listed(query, false).filter(|(_, draft)| {
                     message_id.as_ref().is_none_or(|wanted| {
+                        if self.search_behind {
+                            return false;
+                        }
                         let mail = mail_parser::MessageParser::default().parse(&draft.mime);
                         mail.and_then(|mail| mail.message_id().map(str::to_owned))
                             .is_some_and(|id| id == *wanted)
@@ -274,6 +385,10 @@ impl Gmail {
                         .map(|(_, draft)| json!({"id": draft.message, "threadId": draft.thread}))
                         .collect::<Vec<_>>()
                 })
+            }
+            ("GET", ["messages", _]) if query == "format=raw" => {
+                let found = &self.drafts[&draft];
+                json!({"id": found.message, "raw": URL_SAFE_NO_PAD.encode(&found.mime)})
             }
             ("GET", ["messages", _]) => self.message(&draft, full),
             ("GET", ["messages", _, "attachments", attachment]) => {
@@ -299,16 +414,17 @@ impl Gmail {
             }),
             ("GET", ["drafts", _]) => {
                 let found = &self.drafts[&draft];
-                let message =
-                    json!({"id": found.message, "threadId": draft, "labelIds": found.labels});
+                let message = json!({
+                    "id": found.message, "threadId": found.thread, "labelIds": found.labels,
+                });
                 if self.discarding.take_if(|id| *id == draft).is_some() {
-                    self.drafts.remove(&draft);
-                    self.history.push(draft.clone());
+                    let thread = self.drafts.remove(&draft).unwrap().thread;
+                    self.history.push(thread);
                 }
                 json!({"id": draft, "message": message})
             }
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {
-                let Some(mime) = draft_mime(content_type, body) else {
+                let Some((metadata, mime)) = draft_parts(content_type, body) else {
                     return (
                         400,
                         json!({"error": {"code": 400, "message": "Invalid draft upload"}}),
@@ -319,12 +435,23 @@ impl Gmail {
                     _ => ("create", self.new_id(mime)),
                 };
                 self.calls.push(format!("{call} {id}"));
-                self.write(&id, mime);
+                // A new draft joins the thread it names, as a reply does.
+                let thread = metadata["message"]["threadId"].as_str();
+                match thread.filter(|thread| call == "create" && self.has_thread(thread)) {
+                    Some(thread) => self.write_in(&id, thread, mime),
+                    None => self.write(&id, mime),
+                }
                 let draft = &self.drafts[&id];
                 json!({
                     "id": id,
-                    "message": {"id": draft.message, "threadId": id, "labelIds": draft.labels},
+                    "message": {
+                        "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+                    },
                 })
+            }
+            ("DELETE", ["drafts", _]) => {
+                self.delete(&draft);
+                Value::Null
             }
             // drafts.send sends a draft as a new message. Google doesn't say
             // whether one in Trash leaves its sent copy there, so here it does.
@@ -337,9 +464,11 @@ impl Gmail {
                 draft.message = format!("{id}-sent");
                 draft.labels.remove("DRAFT");
                 draft.labels.insert("SENT".to_owned());
-                let sent = json!({"id": draft.message, "threadId": id, "labelIds": draft.labels});
+                let sent = json!({
+                    "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+                });
+                self.history.push(draft.thread.clone());
                 self.calls.push(format!("send {id}"));
-                self.history.push(id);
                 sent
             }
             // A page token is the place in the history where its page
@@ -352,10 +481,14 @@ impl Gmail {
                 let seen = start.parse::<usize>().unwrap() - FIRST_HISTORY_ID;
                 let from = asked("pageToken=").map_or(seen, |token| token.parse().unwrap());
                 let page = self.history_page.unwrap_or(usize::MAX);
-                let changed = self.history[from..]
-                    .iter()
+                let changed = self.history.iter().enumerate();
+                let changed = changed
+                    .skip(from)
                     .take(page)
-                    .map(|id| {
+                    .map(|(at, id)| {
+                        if let Some(record) = self.records.get(&at) {
+                            return record.clone();
+                        }
                         let draft = self.drafts.get(id);
                         let thread = draft.map_or(id, |draft| &draft.thread);
                         json!({"messages": [{"id": id, "threadId": thread}]})
@@ -367,6 +500,35 @@ impl Gmail {
                 }
                 answer["history"] = json!(changed);
                 answer
+            }
+            ("POST", ["messages", "batchDelete"]) => {
+                let body: Value = serde_json::from_str(body).unwrap();
+                for message in body["ids"].as_array().unwrap() {
+                    let id = self.draft_of(message.as_str().unwrap()).unwrap();
+                    self.delete(&id);
+                }
+                Value::Null
+            }
+            ("DELETE", ["messages", _]) => {
+                self.delete(&draft);
+                Value::Null
+            }
+            // Google doesn't say what this does when a message is gone or
+            // takes no labels, so here it changes none.
+            ("POST", ["messages", "batchModify"]) => {
+                let asked: Value = serde_json::from_str(body).unwrap();
+                let messages = asked["ids"].as_array().unwrap().iter();
+                let messages = messages.map(|id| self.draft_of(id.as_str().unwrap()));
+                let Some(messages) = messages.collect::<Option<Vec<_>>>() else {
+                    return missing;
+                };
+                self.calls.push(format!("modify {}", messages.join(" ")));
+                if messages.iter().any(|id| self.drafts[id].unsent())
+                    || !self.relabel(&messages, body)
+                {
+                    return invalid_label();
+                }
+                Value::Null
             }
             // Gmail keeps the DRAFT label of a draft in Trash.
             ("POST", ["messages", _, "trash"]) => {
@@ -383,11 +545,49 @@ impl Gmail {
             // guide says, and nothing says a client may take one off.
             ("POST", ["messages", _, "modify"]) => {
                 self.calls.push(format!("modify {draft}"));
-                let error = json!({
-                    "code": 400, "message": "Invalid label", "status": "INVALID_ARGUMENT",
-                    "errors": [{"domain": "global", "reason": "invalidArgument"}],
-                });
-                return (400, json!({ "error": error }));
+                if self.drafts[&draft].unsent() || !self.relabel(std::slice::from_ref(&draft), body)
+                {
+                    return invalid_label();
+                }
+                self.message(&draft, false)
+            }
+            // This one reaches "any messages that belong to the thread".
+            ("POST", ["threads", thread, "untrash"]) => {
+                let messages = self.drafts.iter();
+                let messages = messages
+                    .filter(|(_, draft)| draft.thread == *thread)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                if messages.is_empty() {
+                    return missing;
+                }
+                self.calls.push(format!("untrash thread {thread}"));
+                for id in &messages {
+                    self.change(id, &[], &["TRASH"]);
+                }
+                json!({"id": thread})
+            }
+            // A change to a thread reaches each of its messages. Google
+            // doesn't say what it does to a draft among them, so here nothing.
+            ("POST", ["threads", thread, change @ ("modify" | "trash")]) => {
+                let messages = self.drafts.iter();
+                let messages = messages
+                    .filter(|(_, draft)| draft.thread == *thread)
+                    .filter(|(_, draft)| *change == "trash" || !draft.unsent())
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                if messages.is_empty() {
+                    return missing;
+                }
+                self.calls.push(format!("{change} thread {thread}"));
+                if *change == "trash" {
+                    for id in &messages {
+                        self.change(id, &["TRASH"], &[]);
+                    }
+                } else if !self.relabel(&messages, body) {
+                    return invalid_label();
+                }
+                json!({"id": thread})
             }
             _ => {
                 if method != "GET" {
@@ -399,12 +599,76 @@ impl Gmail {
         (200, answer)
     }
 
-    pub fn change(&mut self, id: &str, add: &[&str], remove: &[&str]) {
-        let labels = &mut self.drafts.get_mut(id).unwrap().labels;
-        labels.extend(add.iter().map(|label| (*label).to_owned()));
-        labels.retain(|label| !remove.contains(&label.as_str()));
+    /// Change the labels of `messages` as the request `body` asks, and only
+    /// those: a label it adds takes no other one off. Google's labels guide
+    /// says that SENT and DRAFT can't be applied, so a request to add one
+    /// changes nothing, and this gives false, as for one without labels.
+    fn relabel(&mut self, messages: &[String], body: &str) -> bool {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let labels = |key: &str| {
+            let labels = body[key].as_array().into_iter().flatten();
+            labels
+                .map(|label| label.as_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (add, remove) = (labels("addLabelIds"), labels("removeLabelIds"));
+        if add.iter().any(|label| ["SENT", "DRAFT"].contains(label))
+            || (add.is_empty() && remove.is_empty())
+        {
+            return false;
+        }
+        for id in messages {
+            self.change(id, &add, &remove);
+        }
+        true
+    }
+
+    /// The account deletes message `id` for good.
+    fn delete(&mut self, id: &str) {
+        self.calls.push(format!("delete {id}"));
+        let draft = self.drafts.remove(id).unwrap();
+        let message = json!({"id": draft.message, "threadId": draft.thread});
+        let record = json!({"messagesDeleted": [{"message": message}]});
+        self.records.insert(self.history.len(), record);
         self.history.push(id.to_owned());
     }
+
+    pub fn change(&mut self, id: &str, add: &[&str], remove: &[&str]) {
+        let draft = self.drafts.get_mut(id).unwrap();
+        let before = draft.labels.clone();
+        let labels = &mut draft.labels;
+        labels.extend(add.iter().map(|label| (*label).to_owned()));
+        labels.retain(|label| !remove.contains(&label.as_str()));
+        // Google's reference promises the two ids of the message. Gmail gives
+        // the labels it has after the change as well.
+        let message = json!({
+            "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+        });
+        let mut record = serde_json::Map::new();
+        for (kind, changed) in [
+            ("labelsAdded", draft.labels.difference(&before)),
+            ("labelsRemoved", before.difference(&draft.labels)),
+        ] {
+            let changed = changed.collect::<Vec<_>>();
+            if !changed.is_empty() {
+                let changed = json!([{"message": message, "labelIds": changed}]);
+                record.insert(kind.to_owned(), changed);
+            }
+        }
+        if !record.is_empty() {
+            self.records.insert(self.history.len(), record.into());
+        }
+        self.history.push(draft.thread.clone());
+    }
+}
+
+/// The answer to a change of labels that Gmail refuses.
+fn invalid_label() -> (u16, Value) {
+    let error = json!({
+        "code": 400, "message": "Invalid label", "status": "INVALID_ARGUMENT",
+        "errors": [{"domain": "global", "reason": "invalidArgument"}],
+    });
+    (400, json!({ "error": error }))
 }
 
 /// A value of a URL query, decoded.
@@ -476,8 +740,9 @@ fn part(mail: &Message, id: u32, part_id: &str, files: &mut Vec<(String, Vec<u8>
     value
 }
 
-/// Remove only the multipart framing, including the CRLF before the closing boundary.
-fn draft_mime<'a>(content_type: &str, body: &'a str) -> Option<&'a str> {
+/// The metadata and the MIME of a draft upload. Remove only the multipart
+/// framing, including the CRLF before the closing boundary.
+fn draft_parts<'a>(content_type: &str, body: &'a str) -> Option<(Value, &'a str)> {
     let mut parts = content_type.split(';');
     if parts.next()?.trim() != "multipart/related" {
         return None;
@@ -495,7 +760,8 @@ fn draft_mime<'a>(content_type: &str, body: &'a str) -> Option<&'a str> {
     if metadata["message"].get("raw").is_some() {
         return None;
     }
-    mime.strip_suffix(&format!("\r\n--{boundary}--\r\n"))
+    let mime = mime.strip_suffix(&format!("\r\n--{boundary}--\r\n"))?;
+    Some((metadata, mime))
 }
 
 /// The lines of an HTTP head, without the blank one, and its body.
@@ -570,10 +836,26 @@ async fn serve(
             .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .map_or("", |(_, value)| value.trim());
-        let (status, answer) = gmail
-            .lock()
-            .unwrap()
-            .answer(method, target, content_type, &body);
+        let (answer, held, late) = {
+            let mut gmail = gmail.lock().unwrap();
+            let held = gmail.hold(method, target);
+            let path = target.split('?').next().unwrap();
+            let late = gmail
+                .late_answer
+                .take_if(|(end, ..)| method != "GET" && path.ends_with(*end));
+            let answer = gmail.answer(method, target, content_type, &body);
+            (answer, held, late)
+        };
+        if let Some(release) = held {
+            release.notified().await;
+        }
+        if let Some((_, made, resume)) = late {
+            let _ = made.send(());
+            if resume.await.is_err() {
+                return tls.shutdown().await;
+            }
+        }
+        let (status, answer) = answer;
         (status, "application/json", answer.to_string())
     };
     let head = format!(

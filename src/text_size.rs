@@ -39,6 +39,8 @@ pub(crate) fn refresh(app: &AppWindow) {
 /// scaled Slint's fallback size.
 #[must_use = "the text size follows the system only while the tracker lives"]
 pub(crate) fn follow_system(app: &AppWindow) -> ChangeTracker {
+    #[cfg(target_os = "windows")]
+    windows::follow(app);
     let tracker = ChangeTracker::default();
     tracker.init(
         app.as_weak(),
@@ -56,6 +58,66 @@ pub(crate) fn follow_system(app: &AppWindow) -> ChangeTracker {
         },
     );
     tracker
+}
+
+/// "Text size" in Windows' accessibility settings. Slint reads it once, as the
+/// app starts. Windows tells every top-level window of a change, which their
+/// subclasses pass on (src/window_chrome/windows.rs).
+#[cfg(target_os = "windows")]
+pub(crate) mod windows {
+    use super::{AppWindow, ComponentHandle, WindowInner};
+    use i_slint_core::lengths::LogicalLength;
+    use std::cell::{Cell, RefCell};
+    use windows_sys::Win32::UI::HiDpi::SystemParametersInfoForDpi;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS};
+
+    thread_local! {
+        static APP: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
+        /// The size when it was last read.
+        static LAST: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn follow(app: &AppWindow) {
+        APP.with_borrow_mut(|weak| *weak = Some(app.as_weak()));
+        LAST.set(read());
+    }
+
+    /// A window was made, or heard that Windows' fonts changed.
+    pub(crate) fn system_changed() {
+        let size = read();
+        if size.is_none() || size == LAST.replace(size) {
+            return;
+        }
+        // The window procedure is mid-dispatch, so update the interface after it.
+        slint::Timer::single_shot(std::time::Duration::ZERO, || {
+            let app = APP.with_borrow(|weak| weak.as_ref().and_then(slint::Weak::upgrade));
+            if let (Some(app), Some(size)) = (app, LAST.get()) {
+                WindowInner::from_pub(app.window())
+                    .context()
+                    .set_platform_default_font_size(Some(LogicalLength::new(size as f32)));
+            }
+        });
+    }
+
+    /// The size of the font of Windows' own messages at 96 DPI, where a pixel
+    /// is Slint's.
+    fn read() -> Option<u32> {
+        // SAFETY: a plain structure of numbers, for which zeros are valid.
+        let mut metrics: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+        metrics.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
+        // SAFETY: Windows writes as many bytes as `cbSize` says there are.
+        let read = unsafe {
+            SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS,
+                metrics.cbSize,
+                std::ptr::from_mut(&mut metrics).cast(),
+                0,
+                96,
+            )
+        };
+        let size = metrics.lfMessageFont.lfHeight.unsigned_abs();
+        (read != 0 && size != 0).then_some(size)
+    }
 }
 
 #[cfg(test)]

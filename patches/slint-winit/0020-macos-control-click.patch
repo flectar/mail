@@ -1,0 +1,93 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 627fd2d6..0a6f1e3b 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -41,6 +41,8 @@ mod ios;
+ #[cfg(target_os = "macos")]
+ mod macos;
+ #[cfg(target_os = "macos")]
++mod macos_click;
++#[cfg(target_os = "macos")]
+ mod macos_ime;
+ mod touch_finger_id;
+ #[cfg(target_os = "windows")]
+diff --git a/crates/i-slint-backend-winit/macos_click.rs b/crates/i-slint-backend-winit/macos_click.rs
+new file mode 100644
+index 00000000..96b2e74d
+--- /dev/null
++++ b/crates/i-slint-backend-winit/macos_click.rs
+@@ -0,0 +1,31 @@
++//! On a Mac a click with the left button is a secondary click while Control is
++//! held, as one with the right button is. AppKit and winit report the left
++//! button and leave the rest to the toolkit (rust-windowing/winit#4469).
++
++use i_slint_core::items::PointerEventButton;
++use std::cell::Cell;
++
++#[derive(Default)]
++pub(crate) struct ControlClick {
++    control: Cell<bool>,
++    /// The left button went down with Control. It comes up as the same button,
++    /// whether Control is still held by then or not.
++    secondary: Cell<bool>,
++}
++
++impl ControlClick {
++    pub(crate) fn set_control(&self, held: bool) {
++        self.control.set(held);
++    }
++
++    /// The button that the left one stands for as it goes down or comes up.
++    pub(crate) fn left_button(&self, down: bool) -> PointerEventButton {
++        if down {
++            self.secondary.set(self.control.get());
++        }
++        match self.secondary.get() {
++            true => PointerEventButton::Right,
++            false => PointerEventButton::Left,
++        }
++    }
++}
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index df0ef216..cb1df35e 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -759,6 +759,8 @@ pub struct WinitWindowAdapter {
+     /// Whether a *mouse* button is currently pressed. Touch input is handled
+     /// separately via `process_touch_input` and does not affect this flag.
+     pressed: Cell<bool>,
++    #[cfg(target_os = "macos")]
++    control_click: crate::macos_click::ControlClick,
+     current_resize_direction: Cell<Option<ResizeDirection>>,
+     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
+     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
+@@ -819,6 +821,8 @@ impl WinitWindowAdapter {
+             custom_cursor_source: Cell::new(None),
+             cursor_pos: Default::default(),
+             pressed: Default::default(),
++            #[cfg(target_os = "macos")]
++            control_click: Default::default(),
+             current_resize_direction: Default::default(),
+             touch_finger_ids: Default::default(),
+         });
+@@ -1936,6 +1940,8 @@ impl WinitWindowAdapter {
+                 self.dispatch_internal_event(event);
+             }
+             WinitWindowEvent::ModifiersChanged(modifiers) => {
++                #[cfg(target_os = "macos")]
++                self.control_click.set_control(modifiers.state().control_key());
+                 // A modifier's release can arrive as a key that doesn't map to the modifier,
+                 // such as Shift's `Caps_Lock` level with xkb's `shift:both_capslock_cancel` (#14429).
+                 let state = modifiers.state();
+@@ -2026,6 +2032,11 @@ impl WinitWindowAdapter {
+             }
+             WinitWindowEvent::MouseInput { state, button, .. } => {
+                 let button = match button {
++                    #[cfg(target_os = "macos")]
++                    winit::event::MouseButton::Left => {
++                        self.control_click.left_button(state.is_pressed())
++                    }
++                    #[cfg(not(target_os = "macos"))]
+                     winit::event::MouseButton::Left => PointerEventButton::Left,
+                     winit::event::MouseButton::Right => PointerEventButton::Right,
+                     winit::event::MouseButton::Middle => PointerEventButton::Middle,

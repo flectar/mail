@@ -5,6 +5,7 @@
 use super::client::{Answer, ConnectedClient};
 use crate::error::{CoreError, Result};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// The most objects one call gets, as Stalwart refuses more than 500.
 pub(crate) const PAGE: usize = 500;
@@ -20,6 +21,10 @@ pub(crate) struct Kind {
 /// What a /changes call told, with the objects it created or updated.
 pub(crate) struct Changes {
     pub objects: Vec<Value>,
+    /// The ids of those it created. One it only updated was there before,
+    /// though the user may not have had it: a calendar someone shares comes
+    /// so, and no change tells of what is in it.
+    pub created: HashSet<String>,
     pub destroyed: Vec<String>,
     pub state: String,
     pub more: bool,
@@ -75,6 +80,7 @@ pub(crate) fn read_changes(
     found.extend(objects(updated, kind.get)?);
     Ok(Some(Changes {
         objects: found,
+        created: strings(&changes["created"]).into_iter().collect(),
         destroyed: strings(&changes["destroyed"]),
         state: text(&changes, "newState", kind.changes)?,
         more: changes["hasMoreChanges"].as_bool() == Some(true),
@@ -181,12 +187,17 @@ pub(crate) fn list(mut response: Value) -> Vec<Value> {
 }
 
 pub(crate) fn failure(method: &str, answer: Answer) -> CoreError {
-    match answer {
-        Answer::Failed { kind, description } => CoreError::Jmap(match description {
-            Some(description) => format!("{method} failed: {kind}: {description}"),
-            None => format!("{method} failed: {kind}"),
-        }),
-        Answer::Done(_) => CoreError::Jmap(format!("{method} answered unexpectedly")),
+    let Answer::Failed { kind, description } = answer else {
+        return CoreError::Jmap(format!("{method} answered unexpectedly"));
+    };
+    let message = match description {
+        Some(description) => format!("{method} failed: {kind}: {description}"),
+        None => format!("{method} failed: {kind}"),
+    };
+    match kind.as_str() {
+        // See `client::is_refusal`.
+        "forbidden" | "accountReadOnly" => CoreError::JmapRefused(message),
+        _ => CoreError::Jmap(message),
     }
 }
 
@@ -195,6 +206,16 @@ pub(crate) fn text(response: &Value, key: &str, method: &str) -> Result<String> 
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| CoreError::Jmap(format!("{method} omitted its {key}")))
+}
+
+/// Whether a /set's response has the change under `key` in `answered`: a
+/// map of those created or updated, or a list of those destroyed.
+pub(crate) fn took(response: &Value, answered: &str, key: &str) -> bool {
+    match &response[answered] {
+        Value::Object(changes) => changes.contains_key(key),
+        Value::Array(ids) => ids.iter().any(|id| id == key),
+        _ => false,
+    }
 }
 
 pub(crate) fn strings(value: &Value) -> Vec<String> {

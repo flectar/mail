@@ -1,6 +1,6 @@
 //! Durable projections and operation history. Every projection update and its
 //! sync cursor commit in the same SQLite transaction.
-use super::{ConnectionSettings, FileNode};
+use super::{ConnectionSettings, FileNode, dav::Contents, jmap::StateMove};
 use crate::{Core, db::Db, error::Result};
 use rusqlite::{OptionalExtension, params};
 use std::fmt::Write as _;
@@ -12,43 +12,47 @@ pub struct Operation {
     pub state: String,
     pub error: String,
     pub bytes: u64,
-    pub description: String,
+    /// The folder it was made in, from the top.
+    pub folder: String,
+    /// The file or folder it is about.
+    pub name: String,
 }
+/// Why nobody knows whether a change went through that was cut off.
+pub(super) const CANCELLED: &str = "Cancelled before the server answered.";
+/// The same after the app was closed.
+pub(super) const CLOSED: &str = "The app was closed before the server answered.";
+/// Why an upload can't go on whose file wasn't kept yet.
+pub(super) const NOT_COMPLETE: &str =
+    "The upload was interrupted before it was sent. Choose the file again.";
+/// The latest changes, and those that still wait or need a look, however old
+/// they are. The newest comes first, so a change keeps its place when it is
+/// settled.
 pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
     db.read(move |c| {
-        let mut query=c.prepare("SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY id DESC LIMIT 100")?;
+        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state IN ('queued','uncertain') DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
         let rows=query.query_map([account],|r|{
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
-            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,description:operation_description(&payload)})
+            let (folder,name)=folder_and_name(&payload);
+            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,folder,name})
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }).await
 }
 
-fn operation_description(payload: &serde_json::Value) -> String {
+fn folder_and_name(payload: &serde_json::Value) -> (String, String) {
     let name = payload["stagedName"]
         .as_str()
         .or_else(|| payload["node"]["name"].as_str())
         .or_else(|| payload["a"].as_str())
         .unwrap_or("");
-    let mut description = String::from("/");
-    let mut first = true;
-    for folder in payload["history"]
+    let folders = payload["history"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|node| node["name"].as_str())
-    {
-        if !first {
-            description.push_str(" / ");
-        }
-        description.push_str(folder);
-        first = false;
-    }
-    description.push_str(" · ");
-    description.push_str(name);
-    description
+        .collect::<Vec<_>>();
+    (format!("/{}", folders.join(" / ")), name.to_owned())
 }
 
 impl Core {
@@ -92,8 +96,8 @@ impl Core {
             let tx=c.transaction()?;
             let ids={let mut q=tx.prepare("SELECT account_id FROM connections")?;q.query_map([],|r| r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?};
             for id in ids { if !accounts.contains(&id) { tx.execute("DELETE FROM connections WHERE account_id=?1",[id])?; } }
-            tx.execute("UPDATE operations SET state='uncertain',error='Interrupted during a server request. Refresh and reconcile before retrying.',updated_at=?1 WHERE state='running'",[chrono::Utc::now().timestamp_millis()])?;
-            tx.execute("UPDATE operations SET state='failed',error='Interrupted while staging an upload. Select the source again.' WHERE state='preparing'",[])?;
+            tx.execute("UPDATE operations SET state='uncertain',error=?2,updated_at=?1 WHERE state='running'",params![chrono::Utc::now().timestamp_millis(),CLOSED])?;
+            tx.execute("UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",[NOT_COMPLETE])?;
             tx.commit()?; Ok(())
         }).await?;
         self.prune_file_staging().await
@@ -199,8 +203,47 @@ pub async fn cached(
         Ok(nodes)
     }).await
 }
+/// All that is known to be in a WebDAV folder, or None when one of the folders
+/// in it was never listed.
+pub async fn contents(db: &Db, space: i64, folder: String) -> Result<Option<Contents>> {
+    db.read(move |c| {
+        let mut listed = c.prepare(
+            "SELECT 1 FROM collections WHERE space_id=?1 AND parent_id=?2 AND complete=1",
+        )?;
+        let mut children =
+            c.prepare("SELECT node_json FROM nodes WHERE space_id=?1 AND parent_id=?2")?;
+        let mut nodes = Vec::new();
+        let mut folders = vec![folder];
+        while let Some(folder) = folders.pop() {
+            if !listed.exists(params![space, folder])? {
+                return Ok(None);
+            }
+            let mut rows = children.query(params![space, folder])?;
+            while let Some(row) = rows.next()? {
+                let node: FileNode = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                if node.is_directory() {
+                    folders.push(node.id.clone());
+                }
+                nodes.push(node);
+            }
+        }
+        Ok(Contents::of(&nodes))
+    })
+    .await
+}
 pub async fn selected_space(db: &Db, account: i64) -> Result<Option<i64>> {
     db.read(move |c|Ok(c.query_row("SELECT s.id FROM spaces s JOIN connections c ON c.account_id=s.account_id AND c.selected_space=s.remote_id WHERE s.account_id=?1",[account],|r|r.get(0)).optional()?)).await
+}
+/// Where the changes after the last complete scan of `space` start.
+pub(crate) async fn cursor(db: &Db, space: i64) -> Result<Option<String>> {
+    db.read(move |c| {
+        Ok(
+            c.query_row("SELECT state FROM spaces WHERE id=?1", [space], |r| {
+                r.get(0)
+            })?,
+        )
+    })
+    .await
 }
 pub async fn begin(
     db: &Db,
@@ -211,6 +254,17 @@ pub async fn begin(
 ) -> Result<i64> {
     db.write(move |c| {let now=chrono::Utc::now().timestamp_millis();c.execute("INSERT INTO operations(account_id,space_id,action,payload_json,state,created_at,updated_at) VALUES(?1,?2,?3,?4,'queued',?5,?5)",params![account,space,action,payload,now])?;Ok(c.last_insert_rowid())}).await
 }
+/// How many changes of the account wait for a Resume.
+pub async fn waiting(db: &Db, account: i64) -> Result<u32> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM operations WHERE account_id=?1 AND state='queued'",
+            [account],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
 pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Result<()> {
     let state = state.to_owned();
     let bytes = super::progress::bytes().min(i64::MAX as u64) as i64;
@@ -220,6 +274,71 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
             params![id, state, error, chrono::Utc::now().timestamp_millis(),bytes],
         )?;
         Ok(())
+    })
+    .await
+}
+/// The server is asked for a change from now on. Not even a power loss may undo
+/// that, or the change would look as if it could be sent again.
+pub async fn start(db: &Db, id: i64) -> Result<()> {
+    db.write_durable(move |c| {
+        c.execute(
+            "UPDATE operations SET state='running',error=NULL,updated_at=?2 WHERE id=?1",
+            params![id, chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    })
+    .await
+}
+/// Settles the changes that were cut off, such as by Cancel or another choice of
+/// accounts. Only for whoever holds `Core::file_work_lock`, so that nothing is
+/// being sent now.
+pub async fn interrupted(db: &Db) -> Result<()> {
+    db.write(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",
+            [NOT_COMPLETE],
+        )?;
+        tx.execute(
+            "UPDATE operations SET state='uncertain',error=?1,updated_at=?2 WHERE state='running'",
+            params![CANCELLED, chrono::Utc::now().timestamp_millis()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+}
+/// Lets the changes still waiting follow what `operation` did to a storage. An
+/// earlier one could undo it, so only later ones do, and uploads, which touch
+/// nothing that is there. The others stay as they are, like those made in any
+/// other state, and are refused on Resume.
+pub async fn follow(db: &Db, account: i64, operation: i64, moves: Vec<StateMove>) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    db.write(move |c| {
+        let tx = c.transaction()?;
+        for StateMove { storage, from, to } in moves {
+            tx.execute(
+                "UPDATE operations SET payload_json=json_set(payload_json,'$.state',?4) WHERE account_id=?1 AND state='queued' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?2) AND json_extract(payload_json,'$.state')=?3 AND (id>?5 OR action='upload')",
+                params![account, storage, from, to, operation],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+}
+/// Whether a change made after `operation` went to the storage `target`, or may
+/// have. A copy to another storage is kept with the one it comes from, which it
+/// doesn't change.
+pub async fn changed_later(db: &Db, account: i64, operation: i64, target: String) -> Result<bool> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE account_id=?1 AND id>?2 AND state IN ('completed','uncertain','running') AND (action!='copy-space' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?3) OR action='copy-space' AND substr(json_extract(payload_json,'$.b'),1,length(?3)+1)=?3||'|'))",
+            params![account, operation, target],
+            |r| r.get(0),
+        )?)
     })
     .await
 }

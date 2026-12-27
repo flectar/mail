@@ -39,6 +39,10 @@ impl Provider {
 pub enum AuthKind {
     Password,
     Oauth2,
+    /// The Kerberos sign-in the computer holds, which an Exchange account
+    /// signs in with as the principal in its user name (#809). Nothing
+    /// secret is kept.
+    Device,
 }
 
 /// The wire protocol an account uses for mail. Every synchronization,
@@ -169,6 +173,7 @@ impl AuthKind {
         match self {
             Self::Password => "password",
             Self::Oauth2 => "oauth2",
+            Self::Device => "device",
         }
     }
 
@@ -176,6 +181,7 @@ impl AuthKind {
         match value {
             "password" => Some(Self::Password),
             "oauth2" => Some(Self::Oauth2),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -339,6 +345,10 @@ pub struct MailConnectionSettings {
     /// host and port, and waives only the name check.
     #[serde(default)]
     pub certificate_exceptions: Vec<CertificateException>,
+    /// The account's servers the user allowed older encryption, DHE key
+    /// exchange, because they offer nothing newer (#721).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhe_servers: Vec<DheServer>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -357,10 +367,12 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook
-    /// account it was added from. The mailbox opens with that account's
-    /// sign-in and keeps no tokens of its own, while
-    /// [`AccountConfig::email`] and `username` hold the shared address.
+    /// For a shared mailbox, the address of the account it was added from,
+    /// whose sign-in opens it: a Microsoft 365 one keeps no tokens of its
+    /// own, and [`AccountConfig::email`] and `username` hold the shared
+    /// address; a JMAP one keeps no password of its own, and
+    /// [`AccountConfig::jmap_account_id`] names the shared account in that
+    /// account's JMAP Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_login_email: Option<String>,
 }
@@ -372,6 +384,7 @@ impl MailConnectionSettings {
             smtp_security,
             trusted_certificate_pem: String::new(),
             certificate_exceptions: Vec::new(),
+            dhe_servers: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -420,6 +433,25 @@ pub struct CertificateException {
 impl CertificateException {
     /// Whether this exception is for the server at `host` and `port`. Host
     /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
+/// One of an account's servers that the user allowed DHE key exchange,
+/// which the app otherwise doesn't offer, because the server offers no
+/// ECDHE (#721). DHE stays limited to the groups the app checked in advance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DheServer {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+}
+
+impl DheServer {
+    /// Whether this is the server at `host` and `port`, host names compared
+    /// without regard to case.
     pub fn is_for(&self, host: &str, port: u16) -> bool {
         self.port == port && self.host.eq_ignore_ascii_case(host)
     }
@@ -611,6 +643,14 @@ impl CheckInterval {
 }
 
 /// Typed contents of `accounts.settings_json`.
+///
+/// Flectar Mail Sync takes them to the user's other devices, but for those in
+/// `PER_DEVICE_ACCOUNT_SETTINGS`. A new field that syncs is always written,
+/// also when it is empty: a device that updates takes on what the others have
+/// only for a field that is always there, and a field left out can't be
+/// emptied on the others. It goes here and not into a type inside, such as
+/// [`MailConnectionSettings`]: versions that don't know a field there drop it
+/// when they write the account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSettings {
@@ -631,6 +671,12 @@ pub struct AccountSettings {
     /// authenticated account address remains the account/login identity.
     #[serde(default)]
     pub default_sender_email: Option<String>,
+    /// The name people see next to the sign-in address in mail from it, as
+    /// the user chose it (#1219). `None` sends with the name the provider
+    /// gives, if any. Always written, null too, as Flectar Mail Sync carries
+    /// a field a record leaves out over from the copy it replaces.
+    #[serde(default)]
+    pub sender_name: Option<String>,
     #[serde(default)]
     pub sent_copy_policy: SentCopyPolicy,
     /// POP3 accounts only.
@@ -647,6 +693,17 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// Archived mail goes to folders by its date, inside the Archive.
+    #[serde(default)]
+    pub archive_by: crate::archive_by_date::ArchiveBy,
+    /// Archived mail went to folders by its date at some time, so the Archive
+    /// lists what is in those too.
+    #[serde(default)]
+    pub archived_by_date: bool,
+    /// Why the server refused this device one of those folders, until it
+    /// makes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_refused: Option<String>,
     /// A signature goes into a message under the standard `-- ` line, which
     /// lets mail apps tell it from the message and leave it out of quotes.
     #[serde(default = "signature_separator_default")]
@@ -663,10 +720,11 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP, JMAP and Gmail accounts: the server tells of new mail as it
-    /// arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP IDLE wakes
-    /// the sync through its API). Off, the account checks at its interval
-    /// instead. An account that checks only when asked doesn't
+    /// IMAP, JMAP, Gmail and Exchange accounts: the server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP
+    /// IDLE wakes the sync through its API; for Exchange, the streaming
+    /// notifications of its web services). Off, the account checks at its
+    /// interval instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
@@ -689,6 +747,12 @@ pub struct AccountSettings {
     /// written, empty too, as `folder_roles` is.
     #[serde(default)]
     pub hidden_folders: std::collections::BTreeSet<String>,
+    /// The account's folders and Gmail labels kept at the top of the sidebar,
+    /// by their paths, with the place each has among the favorites of all
+    /// accounts. See `repo::favorite_folders`. Always written, empty too, as
+    /// `folder_roles` is.
+    #[serde(default)]
+    pub favorite_folders: std::collections::BTreeMap<String, i64>,
     /// IMAP accounts: the folders this device leaves out of its background
     /// sync, by their paths (#253). Opening one checks it once. The Inbox,
     /// Sent, Drafts and Scheduled always sync. Each device keeps its own, as
@@ -701,6 +765,24 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// Only this device may send recipient prefixes to this account's
+    /// Microsoft 365 directory, and only after an explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_directory: bool,
+    /// For a JMAP account, the shared accounts of its Session, by id, whose
+    /// shared mailbox the user removed. They aren't added again by
+    /// themselves, only from Add shared mailbox. Kept even when empty, as
+    /// Flectar Mail Sync carries a field a record leaves out over from the
+    /// copy it replaces (see `keep_unknown_fields`), so a list emptied here
+    /// would come back.
+    #[serde(default)]
+    pub declined_shared_accounts: std::collections::BTreeSet<String>,
+    /// For a JMAP shared mailbox, that the user can't send from it, as the
+    /// server last said. Always written, `false` too, as Flectar Mail Sync
+    /// keeps the fields a record leaves out as a newer version's. Another
+    /// device's word counts only until this one has asked the server.
+    #[serde(default)]
+    pub receives_only: bool,
 }
 
 /// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
@@ -753,11 +835,15 @@ impl AccountSettings {
             security: Default::default(),
             connection,
             default_sender_email: None,
+            sender_name: None,
             sent_copy_policy: SentCopyPolicy::Auto,
             keep_on_server: KeepOnServer::Always,
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            archive_by: Default::default(),
+            archived_by_date: false,
+            archive_refused: None,
             signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
@@ -765,10 +851,14 @@ impl AccountSettings {
             push: push_default(),
             folder_roles: std::collections::BTreeMap::new(),
             hidden_folders: std::collections::BTreeSet::new(),
+            favorite_folders: std::collections::BTreeMap::new(),
             unsynced_folders: std::collections::BTreeSet::new(),
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            company_directory: false,
+            declined_shared_accounts: std::collections::BTreeSet::new(),
+            receives_only: false,
         }
     }
 
@@ -1179,6 +1269,13 @@ pub struct Account {
     /// then. `None` before its first complete check.
     #[serde(default)]
     pub caught_up_at: Option<i64>,
+    /// Whether it's a shared mailbox (see [`AccountConfig::is_shared_mailbox`]).
+    #[serde(default)]
+    pub shared: bool,
+    /// Whether no folder of it lets the user add, remove or star mail, as in
+    /// a mailbox shared only to be read.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl Account {
@@ -1264,10 +1361,26 @@ impl AccountConfig {
             .unwrap_or(&self.username)
     }
 
-    /// Whether this is a Microsoft 365 shared mailbox, which opens with the
-    /// sign-in of the Outlook account it was added from.
+    /// Whether this is a shared mailbox, which opens with the sign-in of the
+    /// account it was added from: a Microsoft 365 one with its Outlook
+    /// account's, a JMAP one with the password of the account whose JMAP
+    /// Session shares it.
     pub fn is_shared_mailbox(&self) -> bool {
         self.shared_mailbox_owner().is_some()
+    }
+
+    /// Graph /me must refer to the owner of the mailbox on this account.
+    pub fn can_sync_outlook_contacts(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && matches!(self.mail_protocol, MailProtocol::Graph | MailProtocol::Imap)
+            && !self.is_shared_mailbox()
+    }
+
+    /// The signed-in user's Entra organization. A shared mailbox does
+    /// not have a directory or a delegated consent of its own.
+    pub fn can_search_company_directory(&self) -> bool {
+        self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
     }
 
     /// Whether this is a personal Microsoft account, such as an Outlook.com
@@ -1282,18 +1395,35 @@ impl AccountConfig {
     }
 
     /// Whether shared mailboxes can be added from this account: a work or
-    /// school Microsoft 365 account that signs in with Microsoft. Personal
-    /// Microsoft accounts have none.
+    /// school Microsoft 365 account that signs in with Microsoft, or a JMAP
+    /// account, whose Session may list mail accounts shared with it.
+    /// Personal Microsoft accounts have none.
     pub fn opens_shared_mailboxes(&self) -> bool {
-        self.provider == Provider::Microsoft
-            && self.auth_kind == AuthKind::Oauth2
-            && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
-            && !self.is_shared_mailbox()
-            && !self.personal_microsoft_account()
+        if self.is_shared_mailbox() {
+            return false;
+        }
+        self.opens_jmap_shared_mailboxes()
+            || self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
+                && !self.personal_microsoft_account()
     }
 
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook account
-    /// whose sign-in opens it.
+    /// Whether this is a JMAP account, which signs in with a password.
+    fn opens_jmap_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Generic
+            && self.auth_kind == AuthKind::Password
+            && self.mail_protocol == MailProtocol::Jmap
+    }
+
+    /// Whether this is a JMAP shared mailbox: a mail account another JMAP
+    /// account's Session shares with it, opened with that account's password.
+    pub fn jmap_shared_mailbox(&self) -> bool {
+        self.mail_protocol == MailProtocol::Jmap && self.is_shared_mailbox()
+    }
+
+    /// For a shared mailbox, the address of the account whose sign-in opens
+    /// it.
     pub fn shared_mailbox_owner(&self) -> Option<&str> {
         self.settings
             .connection
@@ -1303,13 +1433,19 @@ impl AccountConfig {
             .filter(|owner| !owner.is_empty())
     }
 
-    /// Whether this is the Outlook account that `shared`, a Microsoft 365
-    /// shared mailbox, was added from, whose sign-in opens it.
+    /// Whether this is the account that `shared`, a shared mailbox, was added
+    /// from, whose sign-in opens it: the Outlook account of a Microsoft 365
+    /// one, or the JMAP account of a JMAP one.
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
-            self.provider == Provider::Microsoft
-                && self.mail_protocol == shared.mail_protocol
-                && self.auth_kind == AuthKind::Oauth2
+            let same_kind = if shared.mail_protocol == MailProtocol::Jmap {
+                self.opens_jmap_shared_mailboxes()
+            } else {
+                self.provider == Provider::Microsoft
+                    && self.mail_protocol == shared.mail_protocol
+                    && self.auth_kind == AuthKind::Oauth2
+            };
+            same_kind
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
         })
@@ -1334,16 +1470,37 @@ impl AccountConfig {
     }
 
     /// Whether the account sends mail. API accounts send through their API,
-    /// IMAP and POP3 accounts through an SMTP server unless they only
-    /// receive (#252).
+    /// but for the JMAP shared mailboxes the server doesn't let the user send
+    /// from, and IMAP and POP3 accounts through an SMTP server unless they
+    /// only receive (#252).
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail
-            | MailProtocol::Jmap
-            | MailProtocol::Exchange
-            | MailProtocol::Graph => true,
+            MailProtocol::Jmap => !self.settings.receives_only,
+            MailProtocol::Gmail | MailProtocol::Exchange | MailProtocol::Graph => true,
             MailProtocol::Local => false,
+        }
+    }
+
+    /// Whether an invitation in the account's mail can be answered without
+    /// its calendar server: by mail, or in the user's own calendar alone when
+    /// the account only receives mail (#252). An answer in the name of
+    /// someone whose mailbox the user can't send from would reach no one.
+    pub fn answers_alone(&self) -> bool {
+        self.sends_mail() || !self.jmap_shared_mailbox()
+    }
+
+    /// Whether drafts written here are saved on the account's server too.
+    /// Those of an account that protects its mail stay on this device until
+    /// they are sent, so that none goes up in plain text.
+    pub fn uploads_drafts(&self) -> bool {
+        match self.mail_protocol {
+            MailProtocol::Gmail | MailProtocol::Jmap => !self.settings.security.enabled(),
+            MailProtocol::Imap
+            | MailProtocol::Pop3
+            | MailProtocol::Local
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => false,
         }
     }
 
@@ -1374,6 +1531,11 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    /// The shared account a JMAP shared mailbox opens in its owner's JMAP
+    /// Session. Other accounts leave it out: they find their own account
+    /// when they first connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap_account_id: Option<String>,
     #[serde(default)]
     pub ews_url: String,
     pub incoming_host: String,
@@ -1394,6 +1556,10 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            jmap_account_id: config
+                .jmap_shared_mailbox()
+                .then(|| config.jmap_account_id.clone())
+                .flatten(),
             ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
@@ -1401,6 +1567,8 @@ impl From<&AccountConfig> for PortableAccountConfig {
             smtp_port: config.smtp_port,
             settings: {
                 let mut settings = config.settings.clone();
+                settings.company_directory = false;
+                settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -1637,6 +1805,69 @@ pub enum ContactSync {
     Failed(String),
 }
 
+/// The parts of a contact's name, each as one text. Address books keep them
+/// apart from the full name, `ContactRecord::name`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactName {
+    pub prefix: String,
+    pub given: String,
+    pub middle: String,
+    pub surname: String,
+    /// Only of a card that keeps it apart from the surname (RFC 9554
+    /// section 2.2).
+    pub second_surname: String,
+    pub suffix: String,
+}
+
+impl ContactName {
+    /// `changes` between names that differ in every part.
+    pub const ALL_CHANGES: u8 = 0b1_1111;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts().iter().all(|part| part.trim().is_empty())
+    }
+
+    /// The parts that differ, one bit for each that Outlook keeps: prefix,
+    /// given, middle, surnames and suffix.
+    pub fn changes(&self, other: &Self) -> u8 {
+        [
+            self.prefix != other.prefix,
+            self.given != other.given,
+            self.middle != other.middle,
+            self.surname != other.surname || self.second_surname != other.second_surname,
+            self.suffix != other.suffix,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(bit, changed)| u8::from(changed) << bit)
+        .sum()
+    }
+
+    pub fn trimmed(&self) -> Self {
+        let [prefix, given, middle, surname, second_surname, suffix] =
+            self.parts().map(|part| part.trim().to_owned());
+        Self {
+            prefix,
+            given,
+            middle,
+            surname,
+            second_surname,
+            suffix,
+        }
+    }
+
+    fn parts(&self) -> [&String; 6] {
+        [
+            &self.prefix,
+            &self.given,
+            &self.middle,
+            &self.surname,
+            &self.second_surname,
+            &self.suffix,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactDetails {
     /// Changes whenever the stored contact changes. Saving or resolving a
@@ -1644,6 +1875,10 @@ pub struct ContactDetails {
     pub revision: i64,
     pub emails: Vec<ContactValue>,
     pub phones: Vec<ContactValue>,
+    /// None when they weren't read, as in lists. Saving then keeps the ones
+    /// the contact has.
+    #[serde(default)]
+    pub name_parts: Option<ContactName>,
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
@@ -1700,6 +1935,29 @@ impl ContactRecord {
         self.email = primary(&self.details.emails).to_lowercase();
         self.phone = primary(&self.details.phones);
     }
+
+    /// Whether an address or a number stands in for the name.
+    pub fn has_stand_in_name(&self) -> bool {
+        let details = &self.details;
+        details
+            .name_parts
+            .as_ref()
+            .is_none_or(ContactName::is_empty)
+            && details
+                .emails
+                .iter()
+                .chain(&details.phones)
+                .map(|value| &value.value)
+                .chain([&self.email, &self.phone])
+                .any(|value| *value == self.name)
+    }
+
+    /// Leave the name empty when an address or a number stands in for one.
+    pub fn clear_stand_in_name(&mut self) {
+        if self.has_stand_in_name() {
+            self.name.clear();
+        }
+    }
 }
 
 /// One bounded page for the contacts workspace. Counts are scalar metadata;
@@ -1738,7 +1996,7 @@ pub struct AddressBook {
     pub last_synced_at: Option<i64>,
 }
 
-/// How a CardDAV connection signs in.
+/// The provider behind an account’s address books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CardDavKind {
@@ -1746,6 +2004,8 @@ pub enum CardDavKind {
     Generic,
     /// Google Contacts, with the Gmail account's own OAuth tokens.
     Google,
+    /// Personal Outlook contacts over Microsoft Graph.
+    Microsoft,
 }
 
 impl CardDavKind {
@@ -1753,6 +2013,7 @@ impl CardDavKind {
         match self {
             Self::Generic => "generic",
             Self::Google => "google",
+            Self::Microsoft => "microsoft",
         }
     }
 
@@ -1760,6 +2021,7 @@ impl CardDavKind {
         match value {
             "generic" => Some(Self::Generic),
             "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
             _ => None,
         }
     }
@@ -1818,7 +2080,8 @@ pub struct JmapAddressBook {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it (RFC 9670).
+    /// Others have access to it (RFC 9670), such as whoever a shared mailbox
+    /// belongs to.
     pub shared: bool,
 }
 
@@ -1847,6 +2110,75 @@ pub enum AddressBookChange {
     },
 }
 
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it, such as whoever a shared mailbox belongs
+    /// to.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1868,6 +2200,27 @@ pub struct ContactImportPreview {
     /// Cards with nothing to call the contact by, or that are malformed.
     pub unreadable: usize,
     pub problem: Option<ContactFileProblem>,
+}
+
+/// What importing a calendar file would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventImportPreview {
+    /// Events the file has.
+    pub events: usize,
+    /// Events that can't be read (see `calendar::collection`).
+    pub unreadable: usize,
+    /// Events that can't go to an Outlook calendar and stay on this device.
+    pub not_in_outlook: usize,
+    /// The file is larger than [`crate::calendar_files::MAX_FILE_BYTES`].
+    pub too_large: bool,
+}
+
+/// What an import of events did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventImport {
+    /// The events that are new here.
+    pub added: Vec<i64>,
+    pub unreadable: usize,
 }
 
 /// What importing does with a contact that is already saved.
@@ -1931,6 +2284,9 @@ pub struct ThreadSummary {
     pub subject: String,
     pub snippet: String,
     pub participants: Vec<Address>,
+    /// Whom the newest message went to, or a draft is for. Empty once someone
+    /// else has written in the conversation, whom `participants` names.
+    pub sent_to: Vec<Address>,
     pub last_message_at: i64,
     pub message_count: i64,
     pub unread_count: i64,
@@ -1953,6 +2309,111 @@ pub struct ThreadSummary {
     pub first_attachment: Option<AttachmentMeta>,
     /// How many files the thread holds.
     pub attachment_total: i64,
+    pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
+}
+
+/// What the user may do with the mail of a list row, as the folders it is in
+/// and those it would go to say (see [`MailRights`]). A conversation allows
+/// what any of its messages does, and the others stay as they are then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowRights {
+    pub archive: bool,
+    pub spam: bool,
+    pub trash: bool,
+    /// Take it out of a folder it is in: move it to another, or delete it for
+    /// good.
+    pub remove: bool,
+    pub mark_read: bool,
+    /// Star it, and change the labels its server keeps.
+    pub set_keywords: bool,
+    /// Edit a draft, which a shared mailbox the user can't send from only
+    /// shows.
+    pub edit_drafts: bool,
+    /// All of it, but for drafts in Trash, is drafts in Drafts. Nobody sent
+    /// those, so they go neither to Archive nor to Spam, whatever the folders
+    /// allow.
+    #[serde(default)]
+    pub unsent: bool,
+}
+
+impl RowRights {
+    pub const ALL: Self = Self {
+        archive: true,
+        spam: true,
+        trash: true,
+        remove: true,
+        mark_read: true,
+        set_keywords: true,
+        edit_drafts: true,
+        unsent: false,
+    };
+
+    /// Those of drafts in Drafts. A folder is a label in Gmail, and a draft
+    /// there has no other than Drafts (Gmail API, "Create and send drafts").
+    pub fn for_drafts(self, uses_labels: bool) -> Self {
+        Self {
+            archive: false,
+            spam: false,
+            remove: self.remove && !uses_labels,
+            unsent: true,
+            ..self
+        }
+    }
+}
+
+impl Default for RowRights {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
+}
+
+/// What a list row has to archive. Mail in Trash, Spam, Sent or Archive is
+/// nothing of that, nor is a Gmail message without the Inbox label, which is
+/// archived already.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Archivable {
+    #[default]
+    None,
+    /// Mail in folders of the user's own, which are below none for Trash, Spam,
+    /// Sent or Archive, or, for a row that is one message, a draft.
+    Elsewhere,
+    /// Mail in the Inbox.
+    Inbox,
+    /// It is kept on this device, where no archive is.
+    Never,
+}
+
+/// The mail Archive takes from a conversation: that of the list it was chosen
+/// in. The rest of the conversation stays where it is. A message chosen on
+/// its own goes from the Inbox with any of these, and from Drafts unless it is
+/// a draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveFrom {
+    #[default]
+    Inbox,
+    /// A folder of the user's own.
+    Folder(i64),
+    /// From a list of no folder, such as a search: its mail in the Inbox or,
+    /// without any there, in folders of the user's own.
+    Wherever,
 }
 
 /// Whether mail lists show conversations or each message on its own, like
@@ -1975,12 +2436,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,
@@ -2002,6 +2465,9 @@ pub struct MessageSummary {
     /// The message's first file. Inline images are not files.
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
+    pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2026,6 +2492,14 @@ pub struct Label {
     /// shows it (#253). Every other label shows.
     #[serde(default)]
     pub list_visibility: LabelListVisibility,
+}
+
+/// A row kept at the top of the sidebar: a folder, or a Gmail label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Favorite {
+    Folder(i64),
+    Label(i64),
 }
 
 /// Gmail's "Show in label list" choice for a label, its `labelListVisibility`
@@ -2073,8 +2547,9 @@ pub struct AttachmentMeta {
     pub mime_type: Option<String>,
     pub size: Option<i64>,
     pub is_inline: bool,
-    /// The message's body shows it, through a `cid:` link, so it isn't
-    /// listed with the files. A body loaded with its images drawn in says
+    /// The message's body shows it, through a `cid:` link or in the local
+    /// copy of a sent message as a `data:` address, so it isn't listed with
+    /// the files. A body loaded with its images drawn in says
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
@@ -2110,6 +2585,9 @@ pub struct MessageDetail {
     pub is_outgoing: bool,
     pub snippet: String,
     pub body_state: String,
+    /// Why the body the reader asked for couldn't be downloaded, while it
+    /// isn't stored (#1116).
+    pub body_failure: Option<crate::sync::body_failures::BodyFailure>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     /// Local-only note appended by an AI automation. It is displayed after the
@@ -2120,6 +2598,8 @@ pub struct MessageDetail {
     /// Raw List-Unsubscribe-Post header; "List-Unsubscribe=One-Click" marks the
     /// HTTPS URI in `list_unsubscribe` as an RFC 8058 one-click endpoint.
     pub list_unsubscribe_post: Option<String>,
+    /// The address that takes mail for the mailing list the message came from.
+    pub list_post: Option<String>,
     /// Transmitting party (Sender:, Return-Path or DKIM d=) when its domain
     /// doesn't align with `from` - mailing lists, ESPs, spoofed From:.
     /// Email address or bare domain; the UI shows it as "via <domain>".
@@ -2127,17 +2607,24 @@ pub struct MessageDetail {
     /// Strongest trusted sender-authentication result available to the UI.
     pub sender_verification: SenderVerification,
     /// Delivery state for a local draft that has been queued to send:
-    /// `"queued"` while its send is still in flight, `"failed"` once a dispatch
-    /// attempt errored (e.g. the account needs re-authentication, or SMTP
-    /// rejected it). `None` for received mail and for drafts never sent. Lets the
+    /// `"queued"` while its send is still in flight, `"retrying"` once an
+    /// attempt errored and another follows by itself (e.g. the account needs
+    /// re-authentication), and `"failed"` when none does (e.g. SMTP rejected
+    /// it). `None` for received mail and for drafts never sent. Lets the
     /// UI keep a failed send visible with an error instead of it silently
     /// reverting to a plain draft. `"uncertain"` when it may have gone out,
     /// the mail server never having confirmed it.
     pub send_state: Option<String>,
-    /// The last delivery error when `send_state` is `"failed"`.
+    /// The last delivery error when `send_state` is `"retrying"` or `"failed"`.
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// Its home folder is its account's drafts folder. A draft in Trash is not in
+    /// it, though Gmail keeps the label on it.
+    pub in_drafts: bool,
+    /// Its account is a shared mailbox, whose mail blocking a sender leaves
+    /// alone, as others use it too.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The read receipt it asks for, when one may be sent and nothing has
@@ -2146,6 +2633,25 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// Its body shows messages it carries below its own text, such as a
+    /// forward sent as an attachment or the messages of a digest (#455,
+    /// #257). Their senders wrote those, not its own.
+    pub shows_messages_inside: bool,
+    /// What can be done about the encoding of its text (#883).
+    pub text_repair: TextRepair,
+}
+
+/// What a message's menu offers for the encoding of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextRepair {
+    /// Nothing: its text can't be read another way.
+    #[default]
+    None,
+    /// To repair it.
+    Offered,
+    /// To take the repair back.
+    Repaired,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -2625,9 +3131,9 @@ impl ListOrder {
     }
 }
 
-/// What a mail list's saved order belongs to. The order goes when its
+/// What a mail list's saved order and columns belong to. They go when its
 /// account, folder or label does, so a later one that takes the same id
-/// starts newest first.
+/// starts newest first and without columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListOwner {
     /// A list across accounts, such as a unified mailbox or an inbox half.
@@ -2635,6 +3141,32 @@ pub enum ListOwner {
     Account(i64),
     Folder(i64),
     Label(i64),
+}
+
+/// Which messages of a conversation a mail list is of.
+#[derive(Debug, Clone, Default)]
+pub struct ListedMail {
+    /// Those in these folders.
+    pub folders: Vec<i64>,
+    /// Drafts that wait for their time too, wherever they are, as in
+    /// Scheduled.
+    pub scheduled: bool,
+    /// Its rows stand for nothing but them, as in Drafts.
+    pub alone: bool,
+}
+
+/// What only the columns of a mail list show of a row. A conversation has the
+/// recipients and the folder of the latest message the list is of, or else of
+/// its latest, and the size of all the messages its row stands for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowDetails {
+    pub to: Vec<Address>,
+    pub folder_id: Option<i64>,
+    /// In bytes, of the messages whose size the server told.
+    pub size: Option<i64>,
+    /// The recipients and the folder are of a message the list is of, which
+    /// Gmail and JMAP can have there through another folder.
+    pub listed: bool,
 }
 
 /// Stable keyset cursor for the thread timeline, in either order. Timestamps
@@ -2768,6 +3300,21 @@ pub struct AddExchangeOAuthArgs {
     pub connection: MailConnectionSettings,
 }
 
+/// An Exchange account that signs in with the Kerberos sign-in the
+/// computer holds (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeDeviceArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+    /// The principal it signs in as, such as `ana@CORP.EXAMPLE.COM`: the
+    /// one the computer offered.
+    pub principal: String,
+}
+
 /// What an account's mail export wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2861,6 +3408,29 @@ impl ActionKind {
     pub fn keeps_waiting_mail_out(&self) -> bool {
         self.moves_mail() || *self == ActionKind::DeletePermanently
     }
+    /// What to say when folders don't allow it on their mail.
+    pub fn not_allowed(&self) -> &'static str {
+        match self {
+            ActionKind::MarkRead | ActionKind::MarkUnread => {
+                "the folder does not allow marking its mail as read or unread"
+            }
+            ActionKind::Star | ActionKind::Unstar => "the folder does not allow starring its mail",
+            ActionKind::AddLabel | ActionKind::RemoveLabel => {
+                "the folder does not allow labeling its mail"
+            }
+            ActionKind::Copy => "the folder does not allow adding mail to it",
+            ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
+            ActionKind::Archive | ActionKind::Spam | ActionKind::Move => {
+                "the folders do not allow this move, or it is a draft that stays in Drafts"
+            }
+            ActionKind::Unarchive | ActionKind::Trash | ActionKind::NotSpam => {
+                "the folders do not allow this move"
+            }
+            ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
+                "the folder does not allow this"
+            }
+        }
+    }
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "mark_read" => ActionKind::MarkRead,
@@ -2885,12 +3455,22 @@ impl ActionKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
+    /// The folder whose list a move or a copy was made from. Of a conversation
+    /// it takes what that folder has. A JMAP message in several leaves this one
+    /// when it moves, and without one the folder it is at home in.
+    pub source_folder_id: Option<i64>,
+    /// What an archive takes of each conversation.
+    #[serde(default)]
+    pub archive_from: ArchiveFrom,
     pub label_id: Option<i64>,
+    /// The app does it by itself, as it marks a message read that was opened.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A message to forward as an attachment, as the composer names it before its original is
@@ -2901,15 +3481,19 @@ pub struct ForwardedMessage {
     pub account_id: i64,
     pub thread_id: Option<i64>,
     pub subject: String,
+    /// When it's from, in milliseconds.
+    pub date: i64,
 }
 
-/// What an action applies to: whole conversations, or single messages, as a
-/// mail list without conversations shows them.
+/// What an action applies to: whole conversations, single messages, as a
+/// mail list without conversations shows them, or what Drafts has of
+/// conversations, given by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionTarget {
     Threads(Vec<i64>),
     Messages(Vec<i64>),
+    Drafts(Vec<i64>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2921,10 +3505,16 @@ pub struct PerformActionArgs {
     pub params: Option<ActionParams>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
+    /// The messages it left as they were, because a folder they are in, or
+    /// were to go to, doesn't allow it.
+    pub refused: Vec<i64>,
+    /// The folder a move or a copy was made from has none of the conversation
+    /// any more, so nothing was done.
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2938,8 +3528,10 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What an open message keeps is read by later versions too, so a field added
+/// here has its default where it was written without one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveDraftArgs {
     pub draft_id: Option<i64>,
     pub account_id: i64,
@@ -2971,6 +3563,42 @@ pub struct SaveDraftArgs {
     /// How important the message says it is.
     #[serde(default)]
     pub importance: Importance,
+}
+
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
+/// A file of the message a draft forwards that isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    /// The forwarded message, and its Message-ID as saves record it.
+    pub message_id: i64,
+    pub header_id: Option<String>,
+    /// The message's file, or with `None` the message itself, forwarded as
+    /// an attachment.
+    pub attachment_id: Option<i64>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl MissingFile {
+    pub fn name(&self) -> String {
+        self.filename.clone().unwrap_or_else(|| "attachment".into())
+    }
 }
 
 /// How important a message's sender marked it, from its Importance or
@@ -3029,6 +3657,15 @@ pub struct ScheduledSend {
     /// it, so it isn't sent again by itself.
     pub state: String,
     pub error: Option<String>,
+}
+
+/// A send that may have gone out, as the mail server never confirmed it. Its
+/// message is still in Drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncertainSend {
+    pub action_id: i64,
+    pub draft_id: i64,
+    pub subject: String,
 }
 
 /// What stopping a draft's scheduled send did.
@@ -3135,6 +3772,36 @@ pub struct AccountFolder {
     pub syncable: bool,
 }
 
+/// What a folder lets the user do with its mail. One that someone shares over
+/// JMAP may allow less than all of it (RFC 8621 section 2, `myRights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRights {
+    /// Put mail in the folder.
+    pub add: bool,
+    /// Take mail out of it, or delete it there.
+    pub remove: bool,
+    /// Mark its mail read or unread.
+    pub mark_read: bool,
+    /// Star its mail and change its labels.
+    pub set_keywords: bool,
+}
+
+impl MailRights {
+    pub const ALL: Self = Self {
+        add: true,
+        remove: true,
+        mark_read: true,
+        set_keywords: true,
+    };
+}
+
+impl Default for MailRights {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderInfo {
@@ -3158,6 +3825,7 @@ pub struct FolderInfo {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail_rights: MailRights,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3319,6 +3987,10 @@ pub struct MailboxBadgeCounts {
     pub archive: i64,
     pub spam: i64,
     pub trash: i64,
+    /// What to subtract from the other rows when a collapsed account leaves
+    /// out Spam and Trash. The rows themselves keep their regular badges.
+    #[serde(skip)]
+    pub spam_trash_overlap: SpamTrashOverlap,
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
@@ -3329,6 +4001,16 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// Items listed in these mailboxes but unread only in Spam or Trash, and all
+/// of those listed in the folders inside Spam and Trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpamTrashOverlap {
+    pub inbox: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub folders: std::collections::HashMap<i64, i64>,
 }
 
 /// Which of an account's built-in mailboxes hold mail, read or not, as
@@ -3810,6 +4492,49 @@ impl AddInvitations {
     }
 }
 
+/// What a swipe across a message in a phone's mail list does (#256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwipeAction {
+    None,
+    Archive,
+    Trash,
+    ToggleRead,
+    ToggleStar,
+    Move,
+    Snooze,
+    Spam,
+}
+
+impl SwipeAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Archive => "archive",
+            Self::Trash => "trash",
+            Self::ToggleRead => "toggle_read",
+            Self::ToggleStar => "toggle_star",
+            Self::Move => "move",
+            Self::Snooze => "snooze",
+            Self::Spam => "spam",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "archive" => Some(Self::Archive),
+            "trash" => Some(Self::Trash),
+            "toggle_read" => Some(Self::ToggleRead),
+            "toggle_star" => Some(Self::ToggleStar),
+            "move" => Some(Self::Move),
+            "snooze" => Some(Self::Snooze),
+            "spam" => Some(Self::Spam),
+            _ => None,
+        }
+    }
+}
+
 /// How times of day are written: with the clock the user's region prefers,
 /// or always with a 12- or 24-hour clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4047,16 +4772,18 @@ pub struct BackgroundSettings {
     pub show_tray_icon: bool,
     pub keep_running_on_close: bool,
     pub start_in_background: bool,
+    pub hide_dock_icon: bool,
 }
 
 /// Older versions implied an icon whenever they hid the window. Resolve
-/// those defaults once on read, then save the three independent choices.
+/// those defaults once on read, then save the independent choices.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredBackgroundSettings {
     show_tray_icon: Option<bool>,
     keep_running_on_close: Option<bool>,
     start_in_background: Option<bool>,
+    hide_dock_icon: Option<bool>,
     close_to_tray: Option<bool>,
     start_minimized: Option<bool>,
     hide_tray_icon: Option<bool>,
@@ -4064,6 +4791,9 @@ struct StoredBackgroundSettings {
 
 impl StoredBackgroundSettings {
     fn apply_to(self, mut current: BackgroundSettings) -> BackgroundSettings {
+        if let Some(hide) = self.hide_dock_icon {
+            current.hide_dock_icon = hide;
+        }
         if self.keep_running_on_close.is_none()
             && self.start_in_background.is_none()
             && (self.close_to_tray.is_some() || self.start_minimized.is_some())
@@ -4160,6 +4890,11 @@ pub struct Settings {
     /// `MAX_PREVIEW_LINES`.
     #[serde(default = "default_preview_lines")]
     pub preview_lines: u8,
+    /// What a swipe across a message to the left and to the right does.
+    #[serde(default = "default_swipe_left")]
+    pub swipe_left_action: SwipeAction,
+    #[serde(default = "default_swipe_right")]
+    pub swipe_right_action: SwipeAction,
     /// Show browser-style tabs: the strip in the desktop top bar, and the tab
     /// switcher in compact layouts. Saved tabs are kept while they are hidden.
     #[serde(default = "default_true")]
@@ -4182,6 +4917,14 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// How wide that pane was before the mail list became a table and needed
+    /// more room, which it gives back. `None` once somebody drags it.
+    #[serde(default)]
+    pub list_pane_width_before_table: Option<i64>,
+    /// The width somebody dragged the sidebar of Mail, Calendar, Contacts and
+    /// Files to on a computer. `None` is the look's own width.
+    #[serde(default)]
+    pub workspace_sidebar_width: Option<i64>,
     /// Desktop window frame: "system" keeps the platform title bar, while
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
@@ -4213,6 +4956,9 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// On the desktop, a field under the open message takes a reply to it.
+    #[serde(default)]
+    pub reply_under_message: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -4231,6 +4977,9 @@ pub struct Settings {
     /// Load verified BIMI SVG logos and sender favicons from the network.
     #[serde(default)]
     pub load_sender_icons: bool,
+    /// Exceptions to blocking remote images, shared by all accounts.
+    #[serde(default)]
+    pub remote_image_senders: crate::remote_images::RemoteImageRules,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -4421,6 +5170,10 @@ pub struct Settings {
     /// Show which account each mail-list row belongs to with a color marker.
     #[serde(default)]
     pub show_account_badges: bool,
+    /// Leave Spam and Trash out of a collapsed account's unread count. Open
+    /// accounts still show each folder's own count.
+    #[serde(default)]
+    pub exclude_spam_trash_from_account_unread: bool,
     /// Flectar Mail Sync carries passwords and sign-ins between the user's
     /// devices too, end-to-end encrypted, so accounts arrive signed in.
     #[serde(default = "default_true")]
@@ -4436,6 +5189,11 @@ pub struct Settings {
     /// Searches kept in the sidebar, in its order.
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
+    /// The folders of mail kept on this device that are at the top of the
+    /// sidebar, as an account's settings have its own. They stay on this
+    /// device, as that mail does.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub device_favorite_folders: std::collections::BTreeMap<String, i64>,
     /// The profile whose accounts the mail view shows. `None` shows every
     /// account. Never names a deleted or empty profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4475,9 +5233,10 @@ pub struct AiPrompt {
 }
 
 impl AiSettings {
-    /// A server and a model are set, so AI features can run.
+    /// A server and a model are set, so AI features can run. Never in a build
+    /// without them, whatever the saved or imported settings say.
     pub fn ready(&self) -> bool {
-        !self.url.trim().is_empty() && !self.model.trim().is_empty()
+        crate::ai::offered() && !self.url.trim().is_empty() && !self.model.trim().is_empty()
     }
 }
 
@@ -4496,8 +5255,8 @@ pub struct AiAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    /// "deepl", "libretranslate" or "model", the AI server in `Settings::ai`,
-    /// or "" while none is set up.
+    /// "deepl", "microsoft", "google", "libretranslate" or "model", the AI server in
+    /// `Settings::ai`, or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
     /// "de" or "pt-BR". "" follows the app's language.
@@ -4511,6 +5270,9 @@ pub struct TranslationSettings {
     pub never: Vec<String>,
     /// The LibreTranslate server's address.
     pub libretranslate_url: String,
+    /// The Azure resource region for Microsoft Translator, or "" for a global
+    /// resource.
+    pub microsoft_region: String,
     /// The language a message being written was last translated into.
     pub compose_target: String,
 }
@@ -4524,6 +5286,7 @@ impl Default for TranslationSettings {
             always: Vec::new(),
             never: Vec::new(),
             libretranslate_url: String::new(),
+            microsoft_region: String::new(),
             compose_target: String::new(),
         }
     }
@@ -4557,6 +5320,9 @@ pub struct AgentAccess {
     pub can_label: bool,
     /// Send drafts, each one approved in the app first.
     pub can_send: bool,
+    /// Write rules and changes to rules, each one saved by the user in the
+    /// app first. Settings saved before this switch existed read it as off.
+    pub can_write_rules: bool,
 }
 
 impl AgentAccess {
@@ -4631,6 +5397,9 @@ fn default_workspace_layout() -> String {
 }
 pub const MIN_WORKSPACE_LIST_PANE_WIDTH: i64 = 390;
 pub const MAX_WORKSPACE_LIST_PANE_WIDTH: i64 = 8192;
+/// The narrowest a look lets it be, and the widest (ui/components/sidebar-pane.slint).
+pub const MIN_WORKSPACE_SIDEBAR_WIDTH: i64 = 200;
+pub const MAX_WORKSPACE_SIDEBAR_WIDTH: i64 = 560;
 
 fn default_workspace_list_pane_width() -> i64 {
     MIN_WORKSPACE_LIST_PANE_WIDTH
@@ -4638,6 +5407,10 @@ fn default_workspace_list_pane_width() -> i64 {
 
 pub fn normalized_workspace_list_pane_width(width: i64) -> i64 {
     width.clamp(MIN_WORKSPACE_LIST_PANE_WIDTH, MAX_WORKSPACE_LIST_PANE_WIDTH)
+}
+
+pub fn normalized_workspace_sidebar_width(width: i64) -> i64 {
+    width.clamp(MIN_WORKSPACE_SIDEBAR_WIDTH, MAX_WORKSPACE_SIDEBAR_WIDTH)
 }
 
 /// New installs draw the window frame themselves; a saved choice is kept.
@@ -4669,6 +5442,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 #[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
+    pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
     /// Resolved before the tray or the main window is shown.
     pub background: BackgroundSettings,
@@ -4691,6 +5465,14 @@ fn default_preview_lines() -> u8 {
     1
 }
 
+fn default_swipe_left() -> SwipeAction {
+    SwipeAction::Archive
+}
+
+fn default_swipe_right() -> SwipeAction {
+    SwipeAction::ToggleRead
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -4710,11 +5492,15 @@ impl Default for Settings {
             group_mail_by_date: true,
             list_density: ListDensity::Comfortable,
             preview_lines: default_preview_lines(),
+            swipe_left_action: default_swipe_left(),
+            swipe_right_action: default_swipe_right(),
             show_tabs: true,
             conversation_view: true,
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            list_pane_width_before_table: None,
+            workspace_sidebar_width: None,
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
             sidebar_views: SidebarViews::default(),
@@ -4726,11 +5512,13 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            reply_under_message: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
             load_sender_icons: false,
+            remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
@@ -4778,10 +5566,12 @@ impl Default for Settings {
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
             show_account_badges: false,
+            exclude_spam_trash_from_account_unread: false,
             sync_sign_ins: true,
             account_colors: std::collections::HashMap::new(),
             mail_profiles: Vec::new(),
             saved_searches: Vec::new(),
+            device_favorite_folders: std::collections::BTreeMap::new(),
             active_mail_profile: None,
             agent_access: AgentAccess::default(),
             translation: TranslationSettings::default(),
@@ -4874,6 +5664,20 @@ pub struct CalendarEvent {
     /// to answer. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub invited: bool,
+    /// An invitation the user may answer: in a shared mailbox, for its owner,
+    /// one that its server lets them answer and tells the organizer of, or
+    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub answerable: bool,
+    /// An event that someone else cancelled, which the user may take out of
+    /// its calendar. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub removable: bool,
+    /// Someone else's private event, of which their server shows its time
+    /// alone (draft-ietf-calext-jscalendarbis, `privacy`). Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default)]
+    pub private: bool,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4896,6 +5700,12 @@ pub enum CalendarConnectionKind {
     /// A JMAP account's server, which offers its calendars
     /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
     Jmap,
+    /// An Exchange account's mailbox, whose calendars sync over Exchange Web
+    /// Services as its mail does (#809). It comes and goes with the account.
+    Exchange,
+    /// A calendar published on the web as a file (#258), of this device
+    /// (account 0) rather than of an account. It is only read.
+    Subscription,
 }
 
 impl CalendarConnectionKind {
@@ -4905,6 +5715,8 @@ impl CalendarConnectionKind {
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
             Self::Jmap => "jmap",
+            Self::Exchange => "exchange",
+            Self::Subscription => "subscription",
         }
     }
 
@@ -4914,13 +5726,15 @@ impl CalendarConnectionKind {
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
             "jmap" => Some(Self::Jmap),
+            "exchange" => Some(Self::Exchange),
+            "subscription" => Some(Self::Subscription),
             _ => None,
         }
     }
 }
 
 /// A calendar collection synced through one connection.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Calendar {
     pub id: i64,
@@ -4931,11 +5745,21 @@ pub struct Calendar {
     pub url: String,
     pub display_name: Option<String>,
     pub color: Option<String>,
+    /// The user chose the color here, and the calendar's server doesn't have
+    /// it.
+    pub color_here: bool,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
+    /// mailbox on a JMAP server. The user's own meetings there are their
+    /// guests' copies.
     pub shared_in: bool,
+    /// The user may write only events without guests there: in a shared
+    /// mailbox's calendar on a JMAP server that lets them write their own
+    /// events alone (`mayWriteOwn` without `mayWriteAll`,
+    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
+    /// owner's.
+    pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
@@ -4955,6 +5779,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5031,6 +5859,20 @@ pub struct EventFromMessage {
     pub link: Option<String>,
 }
 
+/// What an email template made from a message starts with (#1668), for the
+/// user to change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateFromMessage {
+    /// Its subject without reply and forward markers or tags.
+    pub subject: String,
+    /// What its sender wrote, without quotes and the signature.
+    pub body: String,
+    /// The message has formatting, pictures or files, which a template, being
+    /// text, can't keep.
+    pub leaves_out: bool,
+}
+
 /// The stored message a `mid:` link names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5090,6 +5932,15 @@ pub struct InvitationCard {
     pub invited_as: Option<String>,
     /// The user organizes the event.
     pub organized: bool,
+    /// Whose invitation it is, in a shared mailbox: its owner's, by the name
+    /// the guest list has for them, or else by the mailbox's address. They
+    /// are then who is invited, organizes the event or answered it here.
+    pub owner: Option<Address>,
+    /// The user may answer it (see [`CalendarEvent::answerable`]).
+    pub answerable: bool,
+    /// The user may take the event out of the calendar that has it, once it
+    /// is cancelled.
+    pub removable: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
     /// The message would change or cancel an event the calendar has, From
@@ -5104,7 +5955,9 @@ pub struct InvitationCard {
     /// The message is in Spam or Trash, or from a blocked sender. Its card
     /// shows, but nothing is answered from it until it is moved out.
     pub kept_out: bool,
-    /// The titles of the user's other events at the same time.
+    /// The titles of the other events at the same time of whoever is
+    /// invited: the user, or the owner of a shared mailbox on a JMAP server.
+    /// Empty for one that its owner keeps private.
     pub conflicts: Vec<String>,
     /// How many other events the message's calendar holds, such as the other
     /// tickets of an order. Adding the event adds them too.
@@ -5195,6 +6048,16 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+
+    /// The names of the folder that is the archive of an account whose server
+    /// marks none, the one to make first.
+    pub const ARCHIVE_NAMES: [&str; 2] = ["Archive", "Archives"];
+
+    pub fn names_archive(name: &str) -> bool {
+        ARCHIVE_NAMES
+            .iter()
+            .any(|archive| name.eq_ignore_ascii_case(archive))
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -5289,7 +6152,7 @@ mod tests {
 
     #[test]
     fn auth_kind_roundtrip_rejects_unknown_values() {
-        for kind in [AuthKind::Password, AuthKind::Oauth2] {
+        for kind in [AuthKind::Password, AuthKind::Oauth2, AuthKind::Device] {
             assert_eq!(AuthKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(AuthKind::parse("token"), None);
@@ -5320,6 +6183,16 @@ mod tests {
     }
 
     #[test]
+    fn ai_runs_with_a_server_and_a_model_in_a_build_that_has_it() {
+        let ai = AiSettings {
+            url: "http://localhost:1/v1".into(),
+            model: "small".into(),
+            ..Default::default()
+        };
+        assert_eq!(ai.ready(), crate::ai::offered());
+    }
+
+    #[test]
     fn settings_serde_defaults_for_new_fields() {
         let s: Settings = serde_json::from_str(
             r#"{"theme":"snow","undoSendSeconds":5,"loadRemoteImages":false}"#,
@@ -5329,6 +6202,7 @@ mod tests {
         assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
+        assert!(s.remote_image_senders.is_empty());
         // Nothing is preset for AI: no server, no model.
         assert_eq!(s.ai, AiSettings::default());
         assert!(!s.ai.ready());
@@ -5388,10 +6262,27 @@ mod tests {
             assert_eq!(ListDensity::parse(density.as_str()), Some(density));
         }
         assert_eq!(ListDensity::parse("cozy"), None);
+        assert_eq!(s.swipe_left_action, SwipeAction::Archive);
+        assert_eq!(s.swipe_right_action, SwipeAction::ToggleRead);
+        for action in [
+            SwipeAction::None,
+            SwipeAction::Archive,
+            SwipeAction::Trash,
+            SwipeAction::ToggleRead,
+            SwipeAction::ToggleStar,
+            SwipeAction::Move,
+            SwipeAction::Snooze,
+            SwipeAction::Spam,
+        ] {
+            assert_eq!(SwipeAction::parse(action.as_str()), Some(action));
+            assert_eq!(serde_json::to_value(action).unwrap(), action.as_str());
+        }
+        assert_eq!(SwipeAction::parse("reply"), None);
         assert!(s.show_tabs);
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.reply_under_message);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
@@ -5407,6 +6298,7 @@ mod tests {
         assert_eq!(saved.window_frame, "system");
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.workspace_list_pane_width, MIN_WORKSPACE_LIST_PANE_WIDTH);
+        assert_eq!(s.workspace_sidebar_width, None);
         assert_eq!(s.time_format, TimeFormat::Automatic);
         // Spelling is checked in the system's languages until the user picks theirs.
         assert!(s.spelling_enabled);
@@ -5531,6 +6423,18 @@ mod tests {
     }
 
     #[test]
+    fn leaving_spam_and_trash_out_of_account_unread_counts_round_trips() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+        settings.exclude_spam_trash_from_account_unread = true;
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], true);
+        let parsed: Settings = serde_json::from_value(serialized).unwrap();
+        assert!(parsed.exclude_spam_trash_from_account_unread);
+    }
+
+    #[test]
     fn workspace_list_pane_width_is_bounded() {
         assert_eq!(
             normalized_workspace_list_pane_width(120),
@@ -5544,6 +6448,19 @@ mod tests {
     }
 
     #[test]
+    fn workspace_sidebar_width_is_bounded() {
+        assert_eq!(
+            normalized_workspace_sidebar_width(120),
+            MIN_WORKSPACE_SIDEBAR_WIDTH
+        );
+        assert_eq!(normalized_workspace_sidebar_width(300), 300);
+        assert_eq!(
+            normalized_workspace_sidebar_width(i64::MAX),
+            MAX_WORKSPACE_SIDEBAR_WIDTH
+        );
+    }
+
+    #[test]
     fn background_choices_round_trip_independently() {
         assert_eq!(
             Settings::default().background,
@@ -5552,24 +6469,28 @@ mod tests {
         for show_tray_icon in [false, true] {
             for keep_running_on_close in [false, true] {
                 for start_in_background in [false, true] {
-                    let background = BackgroundSettings {
-                        show_tray_icon,
-                        keep_running_on_close,
-                        start_in_background,
-                    };
-                    let value = serde_json::to_value(Settings {
-                        background,
-                        ..Settings::default()
-                    })
-                    .unwrap();
-                    assert_eq!(value["showTrayIcon"], show_tray_icon);
-                    assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
-                    assert_eq!(value["startInBackground"], start_in_background);
-                    for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
-                        assert!(value.get(old).is_none());
+                    for hide_dock_icon in [false, true] {
+                        let background = BackgroundSettings {
+                            show_tray_icon,
+                            keep_running_on_close,
+                            start_in_background,
+                            hide_dock_icon,
+                        };
+                        let value = serde_json::to_value(Settings {
+                            background,
+                            ..Settings::default()
+                        })
+                        .unwrap();
+                        assert_eq!(value["showTrayIcon"], show_tray_icon);
+                        assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
+                        assert_eq!(value["startInBackground"], start_in_background);
+                        assert_eq!(value["hideDockIcon"], hide_dock_icon);
+                        for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
+                            assert!(value.get(old).is_none());
+                        }
+                        let saved: Settings = serde_json::from_value(value).unwrap();
+                        assert_eq!(saved.background, background);
                     }
-                    let saved: Settings = serde_json::from_value(value).unwrap();
-                    assert_eq!(saved.background, background);
                 }
             }
         }

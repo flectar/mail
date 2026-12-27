@@ -1,4 +1,4 @@
-# Contacts, CardDAV and JMAP
+# Contacts, CardDAV, Microsoft Graph and JMAP
 
 ## Storage
 
@@ -15,6 +15,35 @@ Editing changes only the properties the editor shows. Structured values,
 parameters, photos, and properties the app does not model survive unchanged.
 Email is optional and repeatable. It never identifies a contact, so two address
 books can hold entries with the same address and they stay separate.
+
+The full name (FN) and its parts (N) are kept apart. An edit rewrites only the
+components of N that changed, and a second surname or a generation in both
+places RFC 9554 section 2.2 gives it. A part stored as several values, such as
+two middle names, becomes one value when it is edited. The full name follows an
+edited part where it has it (`contact_name::follow`).
+
+A name that is only known as a whole gets no parts on its own. For someone who
+isn't saved yet, the form suggests a first and last name when the name is
+exactly two words of letters (`contact_name::suggest`), which may have a hyphen
+or an apostrophe inside but no point as in "Dr." or "J.", so the user sees them
+before saving. Two words in katakana give no suggestion, as foreign names are
+written there with the first name first. A name that still has no parts goes to Outlook and JMAP servers
+as the full name alone, which
+[RFC 9553 section 2.2.1.1](https://www.rfc-editor.org/rfc/rfc9553.html#section-2.2.1.1)
+allows. A contact made in the form for a CardDAV address book has it as N's
+given name too, as clients that show N alone would show no name otherwise. The
+form shows such a contact's whole name as its first name, where it can be
+corrected. An imported vCard keeps the name parts its file has, even none.
+
+`contact_entries::save_edit` puts an edit on top of what a sync changed in the
+contact while it was open. Where the server changed the same field to something
+else, both versions are kept as a conflict for the user to choose, as when a
+pending upload meets a newer version on the server.
+
+`Core::add_contact_from_message` saves someone a message is from or to, unless
+an entry has their address already. Where several have it, an entry of the
+message's account comes first, then one stored only on this device, then
+another account's (`contacts::saved_with_emails`).
 
 `contacts` keeps only per-address mail history for suggestions and ranking.
 Mail never changes a saved contact.
@@ -110,6 +139,78 @@ can disappear when Google's version comes back. An account syncs one contacts
 server, so a Gmail account syncs either Google Contacts or another CardDAV
 server.
 
+## Outlook Contacts
+
+**Connect Outlook Contacts** uses Microsoft Graph v1.0 with the signed-in
+user's delegated [`Contacts.ReadWrite` permission](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite).
+It works with Microsoft sign-in for both Graph and IMAP mail. The contacts
+worker caches a separate access token and uses the account's existing refresh
+lock. Mail setup and background sync never open a contacts consent prompt.
+Organization policies can require administrator approval.
+
+Only the user's own Outlook.com or Microsoft 365 contact folders sync. Shared
+mailboxes, the company directory and on-premises Exchange Server are outside
+this connection. Disconnect an existing CardDAV server before switching to
+Outlook Contacts.
+
+- The worker follows [folder changes](https://learn.microsoft.com/en-us/graph/api/contactfolder-delta?view=graph-rest-1.0)
+  and a separate [contact delta](https://learn.microsoft.com/en-us/graph/api/contact-delta?view=graph-rest-1.0)
+  for each book. The default folder receives new entries. Each cursor is
+  checked against its collection before use and storage. All pages must
+  succeed before a single transaction applies the changes and advances the
+  cursors. An expired token starts a fresh listing of that collection.
+- [Immutable IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)
+  keep a contact's local identity when Outlook moves it between folders.
+  A missing folder keeps its entries read-only. A contact deleted on the
+  server while a local edit is pending waits for conflict resolution.
+- Updates compare the current server version with the stored one and use
+  `If-Match` on PATCH and DELETE. A [PATCH](https://learn.microsoft.com/en-us/graph/api/contact-update?view=graph-rest-1.0)
+  sends changed fields and the display name, which Outlook can otherwise
+  recalculate. Of the name's parts it sends those the user changed, and all of
+  them while Outlook has none, as for contacts it only got a display name of.
+  A refresh leaves such parts alone while the display name is the same. An edit
+  made during upload remains pending.
+- Before a create, the worker durably records a random request ID. It sends
+  that ID in one [named extended property](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties?view=graph-rest-1.0).
+  If the response is lost, the worker looks up the ID before importing
+  new entries. It never blindly repeats a POST. An unconfirmed entry stays
+  on this device with a warning while other changes continue to sync.
+
+The fields that sync are the display name and its parts, email addresses,
+mobile, home and work numbers, company, job title, website, birthday, notes, tags (Outlook
+categories) and one postal address. The editor shows the first populated
+address in home, business, other order. Changing it replaces that address
+with free-form text. Other addresses and Outlook-only fields stay on the
+server. Favorites, embedded vCard photos and custom vCard properties stay
+local. The connection does not transfer Outlook contact photos.
+
+## Microsoft 365 company directory
+
+Flectar Mail searches the signed-in work or school account's Microsoft Entra
+[users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0).
+This covers Microsoft sign-in for Graph and IMAP mail. Personal accounts and
+shared mailboxes have no directory option. Guest users can be denied access.
+The results can differ from Exchange's global address list and its address
+book policies. The search covers user records with an email address and
+excludes distribution lists and organizational contacts.
+
+Enabling search requests delegated
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall)
+and checks access before saving the setting. The basic grant covers display,
+first and last names, email addresses and [photos](https://learn.microsoft.com/en-us/graph/api/profilephoto-get?view=graph-rest-1.0).
+Contacts shows job title and department only if the service returns them.
+Turning search off stops lookups on this device and clears the cached
+directory token. It leaves the consent recorded by Microsoft in place.
+
+Searches match the beginning of a display name, given name, surname or
+email address. Contacts requests up to 20 results at a time. Type more
+to narrow the list. With avatars enabled, Contacts requests small photos
+for the results. The composer searches only the unfinished entry in the
+active field and makes room for up to six suggestions including local
+matches. Flectar Mail keeps directory results in memory and discards them
+when the search closes. Saving a contact or using an address in a message
+follows the usual contact and mail storage rules.
+
 ## JMAP
 
 A JMAP account whose server offers contacts (RFC 9610) syncs them over its
@@ -155,10 +256,30 @@ go up, as a patch.
   upload got lost, links to that card.
 - **Address books** in the account's settings reads and changes the address
   books on the server, then asks for a contacts sync, which brings the cards
-  along. Make default shows only where the server lists `isDefault`, and
-  Delete only where `myRights` has `mayDelete`, which Cyrus never gives its
-  default address book. Cyrus also keeps the user's own address books synced,
-  so turning one off there says the server always keeps it synced.
+  along. Make default shows only where the server lists `isDefault`, and in a
+  shared mailbox only where the user may create address books too, as in a
+  team's. Delete shows only where `myRights` has `mayDelete`, which Cyrus never
+  gives its default address book. Cyrus also keeps the user's own address books
+  synced, so turning one off there says the server always keeps it synced.
+
+A [shared mailbox](features.md#jmap-shared-mailboxes) has the address books of
+its own account on the server, a team's or another person's. Stalwart's session
+lists contacts for an account that shares only its mail too, so the first sync
+asks for its address books first, and an answer of `accountNotSupportedByMethod`
+means it has none. A book shared later comes in AddressBook/changes as an
+updated one, and its cards are listed, as no change of cards tells of them. The
+contacts are someone else's, so they go from this device when they are no
+longer shared or the mailbox is removed, but for changes that never reached the
+server. A contact goes to such an address book only when it's made among the
+mailbox's contacts, and a saved suggestion never does. A CardDAV server lists
+the address books shared with a user among their own. While the account that
+opens the mailbox syncs one of the mailbox's over CardDAV from the same site,
+the mailbox's contacts stay with it. The book's address tells whose it is, as
+[for calendars](jmap-calendars.md#shared-mailboxes). Once CardDAV is
+disconnected, the mailbox's cards link the entries kept from its address books,
+and none of the account's own. That takes a book whose address names the
+mailbox's. The entries of one that names its account otherwise stay beside the
+mailbox's cards.
 
 An account syncs its contacts over CardDAV or JMAP. While CardDAV is
 connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last

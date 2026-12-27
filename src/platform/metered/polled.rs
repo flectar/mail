@@ -1,10 +1,8 @@
-//! A metered connection on Android and HarmonyOS (#253), as the host reads it:
-//! on Android ConnectivityManager's answer for the network in use, through
-//! JNI, and on HarmonyOS Network Kit's for the default network. Either way it
-//! is mobile data or a network the user marked as metered. Both tell of
-//! changes through callbacks, but reading the answer again every quarter
-//! minute is soon enough to pause or resume downloads, and registers nothing
-//! with the system.
+//! A metered connection on HarmonyOS (#253), as Network Kit tells the host
+//! for the default network: mobile data or a network the user marked as
+//! metered. The system tells of changes through callbacks, but reading the
+//! answer again every quarter minute is soon enough to pause or resume
+//! downloads, and registers nothing with the system.
 
 use std::time::Duration;
 

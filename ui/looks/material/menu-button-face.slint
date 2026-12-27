@@ -2,6 +2,7 @@ import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a MenuButton looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's filter chip with the arrow that drops a menu
@@ -21,6 +22,9 @@ export component MenuButtonFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
     // The width that shows the whole name.
@@ -29,7 +33,7 @@ export component MenuButtonFace inherits Rectangle {
     // UnselectedLabelTextColor and SelectedLabelTextColor, which the icons
     // and the state layer take too.
     private property <color> content: root.selected ? M3.on-secondary-container : M3.on-surface-variant;
-    private property <bool> held: root.pressed || root.focus-visible || root.open;
+    private property <bool> held: root.focus-visible || root.open;
     private property <bool> has-dot: root.dot.alpha > 0;
 
     // The control hands its own corners to this box, which draws nothing:
@@ -38,7 +42,7 @@ export component MenuButtonFace inherits Rectangle {
     width: 100%;
     height: 100%;
 
-    Rectangle {
+    chip := Rectangle {
         y: (parent.height - self.height) / 2;
         // ContainerHeight.
         height: min(parent.height, LayoutMetrics.small-control-height);
@@ -56,6 +60,14 @@ export component MenuButtonFace inherits Rectangle {
         // DisabledLabelTextOpacity, for all that is on the chip.
         opacity: root.enabled ? 1 : 0.38;
         animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.content;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y - chip.y;
+        }
 
         // The focus indicator follows the chip.
         if root.focus-visible : FocusRing {

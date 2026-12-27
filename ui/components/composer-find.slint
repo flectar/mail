@@ -1,0 +1,342 @@
+import { Button } from "button.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
+import { TypeScale } from "../typography.slint";
+
+// Finding text in the message being written, and replacing it
+// (src/composer/find.rs).
+export global FindInText {
+    in-out property <bool> open;
+    in-out property <string> query;
+    in-out property <string> substitute;
+    // Which of the places that say `query` is selected, from 1, and how many
+    // there are.
+    in property <int> place;
+    in property <int> places;
+    // How many were just replaced at once.
+    in property <int> replaced;
+    // The text these are for, as the composer's `text-revision` has it.
+    in property <int> text-revision;
+    // Whether the cursor is in one of the bar's fields.
+    in-out property <bool> has-cursor;
+    // Counts up for the cursor to go to the field for what to find.
+    in-out property <int> asked;
+    // Takes the words that are selected in the message as `query`.
+    callback opening();
+    callback find(/* sought */ string, /* direction */ int);
+    callback replace(/* sought */ string, /* with */ string);
+    callback replace-all(/* sought */ string, /* with */ string);
+
+    // Ctrl+F, as for a message being read. A Mac's own Control+F moves the cursor.
+    public pure function is-asked-by(event: KeyEvent) -> bool {
+        event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+            && event.text.to-lowercase() == "f"
+    }
+
+    public function show() {
+        root.opening();
+        root.open = true;
+        root.asked += 1;
+    }
+}
+
+component StatusText inherits Text {
+    color: AppTheme.secondary;
+    font-size: TypeScale.secondary;
+}
+
+component FindButtons inherits HorizontalLayout {
+    in property <length> size;
+    callback find(/* direction */ int);
+    callback closed();
+
+    IconButton {
+        width: root.size;
+        height: root.size;
+        icon: Icons.chevron-up;
+        icon-color: AppTheme.secondary;
+        hover-background: AppTheme.muted-control-bg;
+        tooltip-text: @tr("Previous match");
+        clicked => { root.find(-1); }
+    }
+    IconButton {
+        width: root.size;
+        height: root.size;
+        icon: Icons.chevron-down;
+        icon-color: AppTheme.secondary;
+        hover-background: AppTheme.muted-control-bg;
+        tooltip-text: @tr("Next match");
+        clicked => { root.find(1); }
+    }
+    IconButton {
+        width: root.size;
+        height: root.size;
+        icon: Icons.x;
+        icon-color: AppTheme.secondary;
+        hover-background: AppTheme.muted-control-bg;
+        tooltip-text: @tr("Close find");
+        clicked => { root.closed(); }
+    }
+}
+
+// The bar for it, between the composer's toolbar and the text.
+export component ComposerFind inherits FocusScope {
+    in property <bool> compact;
+    // On a touch layout, what the page has for the bar, the text and a row above them,
+    // and how high a line of the text is.
+    in property <length> room;
+    in property <length> line-height;
+    // The cursor is in the text or a row above.
+    in property <bool> cursor-outside;
+    // The message is on its way and can't change.
+    in property <bool> sending;
+    // Changes with the text. What the bar says of it goes then.
+    in property <int> text-revision;
+    callback closed();
+
+    private property <bool> replacing;
+    private property <string> status: FindInText.text-revision != root.text-revision ? ""
+        : FindInText.replaced > 0
+        ? root.words-for(FindInText.replaced)
+        : FindInText.query == "" ? ""
+        : FindInText.places == 0 ? @tr("No matches")
+        : FindInText.place + "/" + FindInText.places;
+    private property <bool> in-words: root.status != "" && (FindInText.replaced > 0 || FindInText.places == 0);
+    private property <length> control-size: root.compact ? 44px : LayoutMetrics.medium-control-height;
+    private property <length> button-gap: root.compact ? 4px : 8px;
+    private property <length> row-width: root.width - rows.padding-left - rows.padding-right;
+    // The least a field shows.
+    private property <length> field-width: 80px;
+    private property <length> status-room: root.row-width - root.field-width - 3 * root.control-size - 4 * root.button-gap;
+    // On a touch layout longer words go onto two lines there, if two do.
+    private property <length> status-width: root.compact && folded-status.preferred-height <= root.control-size
+        ? min(whole-status.preferred-width, folded-status.width) : whole-status.preferred-width;
+    // What doesn't fit beside the field has a line of its own. On a touch layout words
+    // have one wherever there is room for both rows, or while the field isn't there.
+    private property <bool> status-below: root.status != ""
+        && (root.status-width > root.status-room || (root.in-words && root.compact && (!root.short || root.replacing)));
+    // On the lowest pages it leaves its room to the text. Its field still tells a screen reader.
+    private property <bool> status-has-room: !root.compact
+        || last-status.preferred-height + 24px <= root.room - 8px - root.control-size;
+    private property <length> replace-width: max(64px, replace-button.content-width);
+    private property <length> all-width: max(64px, all-button.content-width);
+    private property <bool> buttons-below: root.field-width + 8px + root.replace-width + 8px + root.all-width > root.row-width;
+    private property <bool> buttons-stacked: root.replace-width + 8px + root.all-width > root.row-width;
+    private property <length> replacement-height: root.control-size
+        + (root.buttons-stacked ? 2 : root.buttons-below ? 1 : 0) * (root.control-size + 6px);
+    // These count what the bar says once all are replaced, so that nothing goes as it
+    // comes. A row above the text and two lines have to stay as well.
+    private property <length> both-rows-height: 28px + root.control-size + last-status.preferred-height + root.replacement-height;
+    private property <length> replacement-row-height: 8px + last-status.preferred-height + root.replacement-height;
+    private property <length> bar-room: root.room - 42px - 36px;
+    // There is room for one row only, which is the one with the cursor.
+    private property <bool> short: root.compact && root.both-rows-height > root.bar-room;
+    // And for no buttons under it. Return in the field replaces as well.
+    private property <bool> buttons-away: root.short && root.buttons-below && root.replacement-row-height > root.bar-room;
+    // Buttons that aren't there would narrow the columns of the others.
+    private property <bool> whole-rows: root.buttons-stacked || root.buttons-away;
+    // The text has the page to itself while the cursor is there or in a row above, if a
+    // line wouldn't show. The bar's own buttons take the focus and leave the bar there.
+    private property <bool> away: root.compact && root.cursor-outside
+        && root.room - rows.preferred-height < root.line-height;
+
+    focus-on-tab-navigation: false;
+    visible: !root.away;
+    height: root.away ? 0px : rows.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: @tr("Find and replace");
+
+    init => { root.start(); }
+    private property <int> asked: FindInText.asked;
+    changed asked => { root.start(); }
+
+    pure function words-for(replaced: int) -> string {
+        @tr("One match replaced" | "{n} matches replaced" % replaced)
+    }
+    function start() {
+        sought.focus();
+        sought.select-all();
+        // `changed` isn't called for a cursor that is there as the bar opens.
+        FindInText.has-cursor = sought.has-focus || substitute.has-focus;
+    }
+    function find(direction: int) {
+        FindInText.find(FindInText.query, direction);
+    }
+    function replace() {
+        if !root.sending {
+            FindInText.replace(FindInText.query, FindInText.substitute);
+        }
+    }
+
+    capture-key-pressed(event) => {
+        if event.text == Key.Return && event.modifiers.shift && sought.has-focus && !sought.composing {
+            root.find(-1);
+            return accept;
+        }
+        if FindInText.is-asked-by(event) {
+            root.start();
+            return accept;
+        }
+        // Tab passes a hidden row by. The focus shows it.
+        if root.short && (event.text == Key.Tab || event.text == Key.Backtab)
+            && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+            let back = event.text == Key.Backtab || event.modifiers.shift;
+            if !back && sought.has-focus && !sought.composing {
+                substitute.focus();
+                substitute.select-all();
+                return accept;
+            }
+            if back && substitute.has-focus && !substitute.composing {
+                root.start();
+                return accept;
+            }
+        }
+        reject
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.closed();
+            return accept;
+        }
+        reject
+    }
+
+    // How much room the status needs, wherever it stands.
+    // A count has the room for the last one, so that it stays where it is.
+    whole-status := StatusText {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.in-words || root.status == "" ? root.status : FindInText.places + "/" + FindInText.places;
+    }
+
+    folded-status := StatusText {
+        x: 0px;
+        y: 0px;
+        width: 140px;
+        visible: false;
+        text: root.status;
+        wrap: word-wrap;
+    }
+
+    last-status := StatusText {
+        x: 0px;
+        y: 0px;
+        width: root.row-width;
+        visible: false;
+        text: root.words-for(FindInText.replaced > 0 ? FindInText.replaced : FindInText.places);
+        wrap: word-wrap;
+    }
+
+    // With an `x` the bar's width never comes from the rows, which follow it.
+    rows := VerticalLayout {
+        x: 0px;
+        width: root.width;
+        padding: root.short ? 4px : 8px;
+        padding-left: 18px;
+        padding-right: root.compact ? 8px : 18px;
+        spacing: root.short ? 0px : 6px;
+
+        Rectangle {
+            visible: !root.short || !root.replacing;
+            height: self.visible ? root.control-size : 0px;
+
+            HorizontalLayout {
+                spacing: root.button-gap;
+
+                sought := LineEdit {
+                    horizontal-stretch: 1;
+                    height: root.control-size;
+                    text <=> FindInText.query;
+                    placeholder-text: @tr("Find in message");
+                    input-label: self.placeholder-text;
+                    input-description: root.status;
+                    edited => { root.find(0); }
+                    accepted => { root.find(1); }
+                    changed has-focus => {
+                        FindInText.has-cursor = self.has-focus || substitute.has-focus;
+                        if self.has-focus { root.replacing = false; }
+                    }
+                }
+                if !root.status-below : StatusText {
+                    min-width: min(48px, root.status-room);
+                    max-width: max(self.min-width, root.status-width);
+                    text: root.status;
+                    accessible-live-region: polite;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: root.compact ? word-wrap : no-wrap;
+                    overflow: elide;
+                }
+                FindButtons {
+                    spacing: root.button-gap;
+                    size: root.control-size;
+                    find(direction) => { root.find(direction); }
+                    closed => { root.closed(); }
+                }
+            }
+        }
+        if root.status-below && root.status-has-room : StatusText {
+            text: root.status;
+            accessible-live-region: polite;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            visible: !root.short || root.replacing;
+            height: !self.visible ? 0px : root.buttons-away ? root.control-size : root.replacement-height;
+
+            GridLayout {
+                spacing-horizontal: 8px;
+                spacing-vertical: root.buttons-away ? 0px : 6px;
+
+                substitute := LineEdit {
+                    row: 0;
+                    col: 0;
+                    colspan: root.buttons-below && !root.buttons-away ? 3 : 1;
+                    horizontal-stretch: 1;
+                    height: root.control-size;
+                    text <=> FindInText.substitute;
+                    placeholder-text: @tr("Replace with");
+                    input-label: self.placeholder-text;
+                    accepted => { root.replace(); }
+                    changed has-focus => {
+                        FindInText.has-cursor = self.has-focus || sought.has-focus;
+                        if self.has-focus { root.replacing = true; }
+                    }
+                }
+                if root.buttons-away : FindButtons {
+                    row: 0;
+                    col: 1;
+                    colspan: 2;
+                    spacing: root.button-gap;
+                    size: root.control-size;
+                    find(direction) => { root.find(direction); }
+                    closed => { root.closed(); }
+                }
+                replace-button := Button {
+                    row: root.buttons-below ? 1 : 0;
+                    col: root.whole-rows ? 0 : 1;
+                    colspan: root.whole-rows ? 3 : 1;
+                    visible: !root.buttons-away;
+                    width: root.whole-rows ? root.row-width : root.replace-width;
+                    height: root.buttons-away ? 0px : root.control-size;
+                    enabled: !root.sending;
+                    text: @tr("Replace");
+                    clicked => { root.replace(); }
+                }
+                all-button := Button {
+                    row: root.buttons-stacked ? 2 : root.buttons-below ? 1 : 0;
+                    col: root.whole-rows ? 0 : 2;
+                    colspan: root.whole-rows ? 3 : 1;
+                    visible: !root.buttons-away;
+                    width: root.whole-rows ? root.row-width : root.all-width;
+                    height: root.buttons-away ? 0px : root.control-size;
+                    enabled: !root.sending;
+                    text: @tr("Replace all");
+                    clicked => { FindInText.replace-all(FindInText.query, FindInText.substitute); }
+                }
+            }
+        }
+    }
+}

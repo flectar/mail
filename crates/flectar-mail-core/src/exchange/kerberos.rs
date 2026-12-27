@@ -18,7 +18,7 @@
 
 use super::auth::{self, Scheme};
 use super::connection::{Connection, Sent};
-use super::{BeforeSend, Client, Credentials, Outcome, Server, lock, read_challenge_body};
+use super::{BeforeSend, Client, Credentials, Outcome, Read, Server, lock, read_challenge_body};
 use crate::error::{CoreError, Result};
 use crate::net;
 use crate::net::proxy::{self, Route};
@@ -101,7 +101,7 @@ impl Client {
         connection: &mut Connection,
         credentials: &Credentials,
         envelope: &Bytes,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Kerberos> {
         let ticket = match service_ticket(credentials, &self.server).await {
@@ -154,7 +154,7 @@ impl Client {
                 return Err(self.unproven(&error, once));
             }
             let persistent = persistent(response.headers());
-            let answer = self.answer_once(response, max_bytes, once).await?;
+            let answer = self.answer_once(response, read, once).await?;
             connection.signed_in = persistent;
             return Ok(Kerberos::Done(Outcome::Answered(answer)));
         }
@@ -169,7 +169,7 @@ impl Client {
     pub(super) fn kerberos_eligible(&self) -> bool {
         match &self.access {
             super::SignIn::Password(credentials) => eligible(&credentials.user, &self.server),
-            super::SignIn::Token(_) => false,
+            super::SignIn::Token(_) | super::SignIn::Device(_) => false,
         }
     }
 
@@ -647,7 +647,7 @@ fn negotiate_token(headers: &HeaderMap) -> Option<String> {
 
 /// Whether the server says the connection stays signed in, as IIS does
 /// with `Persistent-Auth: true`.
-fn persistent(headers: &HeaderMap) -> bool {
+pub(super) fn persistent(headers: &HeaderMap) -> bool {
     headers
         .get("persistent-auth")
         .and_then(|value| value.to_str().ok())

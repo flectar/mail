@@ -23,6 +23,7 @@ extern void flectar_cancel_check(void *check);
 extern void flectar_release_check(void *check);
 extern bool flectar_wants_background_checks(void);
 extern void flectar_app_became_active(void);
+extern void flectar_app_leaves_the_front(void);
 extern void flectar_background_refresh_changed(void);
 
 // Asks iOS for the next check, or cancels it when the user wants nothing a
@@ -196,6 +197,13 @@ void flectar_register_background_checks(void) {
                             (void)notification;
                             flectar_app_became_active();
                         }];
+        [center addObserverForName:UIApplicationWillResignActiveNotification
+                            object:nil
+                             queue:main
+                        usingBlock:^(NSNotification *notification) {
+                            (void)notification;
+                            flectar_app_leaves_the_front();
+                        }];
         for (NSNotificationName name in @[
                  UIApplicationBackgroundRefreshStatusDidChangeNotification,
                  NSProcessInfoPowerStateDidChangeNotification,
@@ -214,6 +222,13 @@ void flectar_register_background_checks(void) {
 // Whether the app is in front of the user. Main thread only.
 bool flectar_app_is_active(void) {
     return UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+
+// Whether the app runs in the background, as when iOS started it for a check
+// for mail with nobody to see its window. A start for the user is inactive
+// until it is in front. Main thread only.
+bool flectar_app_in_background(void) {
+    return UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
 }
 
 // 0 when iOS checks for mail in the background, 1 when Background App Refresh

@@ -1,9 +1,12 @@
 //! Thin HTTP layer for WebDAV verbs. The `Transport` trait is the seam that
 //! makes discovery/sync/push unit-testable against canned responses.
 
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
+use crate::net::retry_after::NamedWait;
+
+use super::origins::Origins;
 
 const MAX_DAV_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DAV_URL_BYTES: usize = 16 * 1024;
@@ -86,29 +89,42 @@ pub trait Transport: Send + Sync {
         extra: &[(&str, &str)],
         body: Option<String>,
     ) -> Result<DavResponse>;
+
+    /// Let requests go to the origin of `home_set_url` too, which the server
+    /// named as the account's home set, or refuse to.
+    fn follow_home_set(&self, _home_set_url: &str) -> Result<()> {
+        Err(CoreError::CalDav(
+            "calendar href changed origin; refusing to forward credentials".into(),
+        ))
+    }
 }
 
 pub struct HttpTransport {
     client: reqwest::Client,
     auth: DavAuth,
-    origin: url::Origin,
+    /// Boxed, as it is several times the size of the others.
+    origins: Box<Origins>,
+    wait: NamedWait,
 }
 
 impl HttpTransport {
-    /// Bind credentials to one origin. Server-provided hrefs, persisted
+    /// Bind credentials to the origin of `base_url`, and to the home set's
+    /// once discovery follows it there. Other server-provided hrefs, persisted
     /// calendar URLs, and redirects can never forward them elsewhere.
     /// Requests go through the proxy of `owner`.
     pub fn new(owner: Owner, auth: DavAuth, base_url: &str) -> Result<Self> {
         let base_url = validated_dav_url(base_url)?;
-        let origin = base_url.origin();
-        let redirect_origin = origin.clone();
         let client = crate::net::proxy::http_builder(owner)
             .user_agent("flectar-mail-caldav/0.1")
             .timeout(std::time::Duration::from_secs(45))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > 5 {
                     attempt.error("too many CalDAV redirects")
-                } else if attempt.url().origin() != redirect_origin {
+                } else if attempt
+                    .previous()
+                    .last()
+                    .is_none_or(|from| from.origin() != attempt.url().origin())
+                {
                     attempt.error("CalDAV redirect changed origin")
                 } else {
                     attempt.follow()
@@ -119,13 +135,47 @@ impl HttpTransport {
         Ok(Self {
             client,
             auth,
-            origin,
+            origins: Box::new(Origins::new(base_url)),
+            wait: NamedWait::default(),
         })
+    }
+
+    /// The transport of a saved connection, whose home set discovery found
+    /// at `home_set_url`. One that may not be there is left out.
+    pub fn with_home_set(self, home_set_url: &str) -> Self {
+        if let Ok(home_set) = validated_dav_url(home_set_url) {
+            self.origins.follow_home_set(&home_set);
+        }
+        self
+    }
+
+    /// The server's word to wait, while the wait it named goes on. No
+    /// request goes out until it is over.
+    pub(crate) fn asked_to_wait(&self) -> Option<CoreError> {
+        self.wait.goes_on()
+    }
+
+    /// Whether a request to `url` would go out.
+    #[cfg(test)]
+    pub(crate) fn reaches(&self, url: &str) -> bool {
+        self.origins.include(&url::Url::parse(url).unwrap())
     }
 }
 
 #[async_trait::async_trait]
 impl Transport for HttpTransport {
+    fn follow_home_set(&self, home_set_url: &str) -> Result<()> {
+        if self
+            .origins
+            .follow_home_set(&validated_dav_url(home_set_url)?)
+        {
+            return Ok(());
+        }
+        Err(CoreError::CalDav(
+            "calendar href changed origin; refusing to forward credentials".into(),
+        ))
+    }
+
     async fn request(
         &self,
         method: &str,
@@ -137,10 +187,13 @@ impl Transport for HttpTransport {
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_| CoreError::CalDav(format!("bad method {method}")))?;
         let url = validated_dav_url(url)?;
-        if url.origin() != self.origin {
+        if !self.origins.include(&url) {
             return Err(CoreError::CalDav(
                 "calendar URL changed origin; refusing to forward credentials".into(),
             ));
+        }
+        if let Some(wait) = self.wait.goes_on() {
+            return Err(wait);
         }
         // A calendar object is stored as iCalendar (RFC 4791 §5.3.2); every
         // other body is a WebDAV XML request.
@@ -174,6 +227,9 @@ impl Transport for HttpTransport {
         if status == 401 {
             return Err(CoreError::NeedsReauth);
         }
+        if let Some(wait) = self.wait.asked_by(&resp) {
+            return Err(wait);
+        }
         let etag = resp
             .headers()
             .get("etag")
@@ -188,6 +244,14 @@ impl Transport for HttpTransport {
         let dav = (!dav.is_empty()).then(|| dav.join(", "));
         let body =
             http_body::text(resp, MAX_DAV_RESPONSE_BODY_BYTES, "CalDAV response body").await?;
+        if status == 403 && crate::carddav::google::over_calendar_limit(&body) {
+            return Err(CoreError::RateLimited {
+                service: "Google".into(),
+                kind: LimitKind::Requests,
+                retry_after: None,
+                detail: "HTTP 403".into(),
+            });
+        }
         Ok(DavResponse {
             status,
             etag,
@@ -223,6 +287,10 @@ impl MockTransport {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl Transport for MockTransport {
+    fn follow_home_set(&self, _home_set_url: &str) -> Result<()> {
+        Ok(())
+    }
+
     async fn request(
         &self,
         method: &str,
@@ -319,5 +387,81 @@ mod request_tests {
                 "{method}"
             );
         }
+    }
+
+    /// Two servers: one that answers its first request with `answer`, whose
+    /// `{other}` is the second's address, and one nothing may reach.
+    async fn servers(
+        answer: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let answer = answer.replace(
+            "{other}",
+            &format!("http://{}/", other.local_addr().unwrap()),
+        );
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        });
+        (url, server, other)
+    }
+
+    async fn nothing_arrived(other: &tokio::net::TcpListener) -> bool {
+        let wait = std::time::Duration::from_millis(100);
+        tokio::time::timeout(wait, other.accept()).await.is_err()
+    }
+
+    #[tokio::test]
+    async fn the_password_stays_with_the_server_and_its_home_set() {
+        let (url, _server, other) = servers("").await;
+        let refused = format!("http://{}/", other.local_addr().unwrap());
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url)
+            .unwrap()
+            .with_home_set(&refused);
+        assert!(transport.follow_home_set(&refused).is_err());
+        assert!(
+            transport
+                .request("PROPFIND", &refused, None, &[], None)
+                .await
+                .is_err()
+        );
+        assert!(nothing_arrived(&other).await);
+
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, "https://caldav.icloud.com/")
+            .unwrap()
+            .with_home_set("https://p52-caldav.icloud.com/123/");
+        assert!(transport.reaches("https://caldav.icloud.com/123/principal/"));
+        assert!(transport.reaches("https://p52-caldav.icloud.com/123/home/a/"));
+        assert!(!transport.reaches("https://p53-caldav.icloud.com/123/home/a/"));
+        assert!(!transport.reaches("https://icloud.com/"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_never_leaves_its_server() {
+        let (url, server, other) = servers(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {other}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url).unwrap();
+        assert!(
+            transport
+                .request("PROPFIND", &url, None, &[], None)
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
+        assert!(nothing_arrived(&other).await);
     }
 }

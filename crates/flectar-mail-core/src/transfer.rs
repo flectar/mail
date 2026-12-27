@@ -18,10 +18,14 @@ use crate::mail_import::{Uploaded, Uploads};
 use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
+use crate::waiting::large_step;
 use crate::{imap, jmap, queue, sync};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::time::Duration;
+
+mod save;
+pub use save::SavedMessages;
 
 /// Tries at a stage that failed for want of a connection before the
 /// transfer gives up.
@@ -51,7 +55,8 @@ struct ImapSource {
     session: imap::Session,
     /// The folder it has selected, and whether its UIDs are those this app
     /// knows.
-    selected: Option<(i64, bool)>,
+    selected: Option<(i64, bool, imap::SelectedFolder)>,
+    newest_mail: queue::NewestMail,
     /// The account's server timeout (#252).
     timeout: std::time::Duration,
 }
@@ -65,18 +70,29 @@ enum Next {
     },
 }
 
+/// What [`Core::transfer_mail`](crate::Core::transfer_mail) did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transferring {
+    /// How many messages are on their way.
+    pub started: usize,
+    /// The messages a move left where they are, because a folder they are in
+    /// doesn't let them out.
+    pub refused: Vec<i64>,
+}
+
 impl crate::Core {
     /// Copies or moves mail to a folder of another account. Mail of the
-    /// folder's own account and drafts are left out. Returns how many
-    /// messages are on their way.
+    /// folder's own account, drafts, and mail a move may not take out of its
+    /// folders are left out.
     pub async fn transfer_mail(
         &self,
         target: ActionTarget,
         folder_id: i64,
         is_move: bool,
-    ) -> Result<usize> {
+    ) -> Result<Transferring> {
+        self.credentials.ask_again();
         let now = now_ms();
-        let started = self
+        let transferring = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -88,6 +104,9 @@ impl crate::Core {
                         folder.path
                     )));
                 }
+                if !folder.mail_rights.add {
+                    return Err(CoreError::NotAllowed(ActionKind::Copy));
+                }
                 // Graph's create-message endpoint creates drafts. It can't
                 // preserve an imported message as received or sent mail.
                 if repo::accounts::protocol(&tx, folder.account_id)? == Some(MailProtocol::Graph) {
@@ -95,28 +114,47 @@ impl crate::Core {
                         "Copying messages from another account into a Microsoft Graph mailbox isn't supported.".into(),
                     ));
                 }
-                let mut started = 0;
+                let mut transferring = Transferring::default();
+                // What Drafts has of a conversation stays in its account.
+                if let ActionTarget::Drafts(thread_ids) = &target {
+                    for thread_id in thread_ids {
+                        let drafts = repo::threads::drafts_of(&tx, *thread_id)?;
+                        transferring.refused.extend(drafts);
+                    }
+                }
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
                     }
+                    // A move takes the original out of every folder it is in.
+                    if is_move {
+                        let id = source.source_message_id;
+                        let folders = crate::folder_ids(&tx, id)?;
+                        if !repo::rights::can_refile(&tx, id, &folders, &[])? {
+                            transferring.refused.push(id);
+                            continue;
+                        }
+                    }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
                     if repo::transfers::insert(&tx, &source, now)?.is_some() {
-                        started += 1;
+                        transferring.started += 1;
                     }
                 }
-                if started > 0 {
+                if transferring.started == 0 && !transferring.refused.is_empty() {
+                    return Err(CoreError::NotAllowed(ActionKind::Move));
+                }
+                if transferring.started > 0 {
                     repo::folders::mark_moved_to(&tx, folder_id, now)?;
                 }
                 tx.commit()?;
-                Ok(started)
+                Ok(transferring)
             })
             .await?;
-        if started > 0 {
+        if transferring.started > 0 {
             self.transfers.notify_one();
         }
-        Ok(started)
+        Ok(transferring)
     }
 
     /// Long-lived loop: runs transfers as they come due, one at a time, and
@@ -135,8 +173,8 @@ impl crate::Core {
                 .await
             {
                 Ok(Some(transfer)) => {
-                    self.run_transfer(run.get_or_insert_with(Run::default), transfer)
-                        .await;
+                    let run = run.get_or_insert_with(Run::default);
+                    large_step(self.run_transfer(run, transfer)).await;
                     continue;
                 }
                 Ok(None) => {}
@@ -213,7 +251,7 @@ impl crate::Core {
                 } else {
                     run.report.copied += 1;
                 }
-                self.end_transfer(&transfer).await
+                self.end_transfer(&transfer, None).await
             }
             Err(error) => {
                 // A connection that failed is made again for the next try.
@@ -242,7 +280,7 @@ impl crate::Core {
                     tracing::warn!(id, %error, "a mail transfer failed");
                     run.report.failed += 1;
                     run.report.error.get_or_insert_with(|| error.to_string());
-                    self.end_transfer(&transfer).await
+                    self.end_transfer(&transfer, Some(error.to_string())).await
                 }
             }
         };
@@ -251,12 +289,43 @@ impl crate::Core {
         }
     }
 
-    /// The transfer's row and file go.
-    async fn end_transfer(&self, transfer: &Transfer) -> Result<()> {
-        let id = transfer.id;
-        self.db
-            .write(move |conn| repo::transfers::finish(conn, id))
+    /// Mail on its way to the Trash of an account ends the Empty Trash that
+    /// waits there, which would delete it too.
+    async fn end_empty_trash_at(&self, folder_id: i64) -> Result<()> {
+        let ended = self
+            .db
+            .write(move |conn| match repo::folders::get(conn, folder_id)? {
+                Some(folder) if folder.role.as_deref() == Some(roles::TRASH) => {
+                    repo::actions::end_empty_trash_for_arrival(conn, folder.account_id, None)
+                }
+                _ => Ok(Vec::new()),
+            })
             .await?;
+        queue::tell_ended(&self.bus, ended);
+        Ok(())
+    }
+
+    /// The transfer's row and file go. `failed` is why it failed, if it did.
+    async fn end_transfer(&self, transfer: &Transfer, failed: Option<String>) -> Result<()> {
+        let (id, account_id) = (transfer.id, transfer.source_account_id);
+        let empty_trash = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                match failed {
+                    Some(reason) => repo::transfers::fail(&tx, id, &reason)?,
+                    None => repo::transfers::finish(&tx, id)?,
+                }
+                let ready = repo::actions::empty_trash_ready(&tx, account_id, now_ms())?;
+                tx.commit()?;
+                Ok(ready)
+            })
+            .await?;
+        // It waited for this transfer, and nothing else tells its worker.
+        if empty_trash {
+            self.nudge(Some(account_id), || sync::engine::SyncCmd::RunActions)
+                .await;
+        }
         if let Some(path) = &transfer.staged_path {
             let _ = tokio::fs::remove_file(path).await;
         }
@@ -321,6 +390,7 @@ impl crate::Core {
     /// original (#253): from where this app keeps the whole message, and
     /// otherwise from its server. A draft shows as it would be sent.
     pub async fn message_original(&self, message_id: i64) -> Result<Vec<u8>> {
+        self.credentials.ask_again();
         let (source, draft) = self
             .db
             .read(move |conn| {
@@ -379,28 +449,50 @@ impl crate::Core {
         message_id: i64,
         source: &Source,
     ) -> Result<Vec<u8>> {
-        let raw = match source.full_original() {
-            Some(path) => {
-                self.read_original(
-                    source.account_id,
-                    message_id,
-                    path,
-                    crate::MAX_CACHED_MESSAGE_BYTES,
-                    "original message",
-                )
-                .await?
+        match self.kept_original(message_id, source).await? {
+            Some(raw) => Ok(raw),
+            None => self.original_from_server(run, source).await,
+        }
+    }
+
+    /// The source's raw message from the file this app keeps of it, or `None` for its server to
+    /// be asked: when there is no such file, and when it's gone or can't be read. The server's
+    /// copy of mail sent from here may lack its Bcc field.
+    async fn kept_original(&self, message_id: i64, source: &Source) -> Result<Option<Vec<u8>>> {
+        let Some(path) = source.full_original() else {
+            return Ok(None);
+        };
+        let read = self
+            .read_original(
+                source.account_id,
+                message_id,
+                path,
+                crate::MAX_CACHED_MESSAGE_BYTES,
+                "original message",
+            )
+            .await;
+        match (read, source.protocol) {
+            (Ok(raw), _) => Ok(Some(raw)),
+            // The first was asked for it again already, and the other has no server.
+            (Err(error), MailProtocol::Pop3 | MailProtocol::Local) => Err(error),
+            (Err(error), _) => {
+                tracing::warn!(message_id, %error, "a kept original could not be read");
+                Ok(None)
             }
-            None => match source.protocol {
-                MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
-                MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
-                MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
-                MailProtocol::Pop3 | MailProtocol::Local => {
-                    return Err(CoreError::NotFound("the message's original".into()));
-                }
-                MailProtocol::Exchange | MailProtocol::Graph => {
-                    self.fetch_from_exchange(run, source).await?
-                }
-            },
+        }
+    }
+
+    async fn original_from_server(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let raw = match source.protocol {
+            MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
+            MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
+            MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                return Err(CoreError::NotFound("the message's original".into()));
+            }
+            MailProtocol::Exchange | MailProtocol::Graph => {
+                self.fetch_from_exchange(run, source).await?
+            }
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
             return Err(CoreError::Other("the message is too large".into()));
@@ -443,6 +535,7 @@ impl crate::Core {
         let ImapSource {
             session,
             selected,
+            newest_mail,
             timeout,
         } = match run.imap.entry(source.account_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -452,30 +545,37 @@ impl crate::Core {
                 entry.insert(ImapSource {
                     session,
                     selected: None,
+                    newest_mail: Default::default(),
                     timeout: config.settings.connection.server_timeout(),
                 })
             }
         };
         // As long as the source account's server timeout says (#252).
         crate::net::timeouts::scope(*timeout, async {
-            let current = match *selected {
-                Some((selected_id, current)) if selected_id == folder_id => current,
-                _ => {
+            // Whatever else was open closes, also when this folder is refused
+            // (RFC 9051 6.3.2).
+            let open = selected.take().filter(|(open, ..)| *open == folder_id);
+            let (_, current, mailbox) = match open {
+                Some(open) => selected.insert(open),
+                None => {
                     let mailbox = imap::select(session, &folder.path).await?;
                     let current =
                         folder.uidvalidity.is_some() && folder.uidvalidity == mailbox.uid_validity;
-                    *selected = Some((folder_id, current));
-                    current
+                    selected.insert((folder_id, current, mailbox))
                 }
             };
             let uid = match source
                 .uid
-                .filter(|_| current)
+                .filter(|_| *current)
                 .and_then(|uid| u32::try_from(uid).ok())
                 .filter(|uid| *uid > 0)
             {
                 Some(uid) => Some(uid),
-                None => queue::uid_by_message_id(session, source.message_id.as_deref()).await?,
+                None => {
+                    let there = (folder_id, &*mailbox);
+                    let name = source.message_id.as_deref();
+                    queue::uid_in_folder(newest_mail, session, there, name).await?
+                }
             };
             let uid = uid.ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
             imap::fetch_full(session, uid)
@@ -494,13 +594,9 @@ impl crate::Core {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let config = self.folder_account_config(source.account_id).await?;
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    config.id,
-                    crate::accounts::credentials::Slot::Password,
+                entry.insert(
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?,
                 )
-                .await?;
-                entry.insert(jmap::client::connect(&config, &secret).await?)
             }
         };
         jmap::sync::download_message_bounded(client, &blob_id).await
@@ -563,17 +659,20 @@ impl crate::Core {
                     .ok_or_else(|| CoreError::NotFound("the folder's account".into()))
             })
             .await?;
-        match protocol {
-            MailProtocol::Pop3 | MailProtocol::Local => Ok(!self
-                .store_in_folder(
-                    folder_id,
-                    raw,
-                    transfer.seen,
-                    transfer.flagged,
-                    transfer.received_at,
-                    &mut run.originals,
-                )
-                .await?),
+        self.end_empty_trash_at(folder_id).await?;
+        let present = match protocol {
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                !self
+                    .store_in_folder(
+                        folder_id,
+                        raw,
+                        transfer.seen,
+                        transfer.flagged,
+                        transfer.received_at,
+                        &mut run.originals,
+                    )
+                    .await?
+            }
             MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Gmail
@@ -590,14 +689,19 @@ impl crate::Core {
                     )
                     .await?
                 {
-                    Uploaded::Copied => Ok(false),
-                    Uploaded::Present => Ok(true),
-                    Uploaded::Refused(reason) => Err(CoreError::Other(format!(
-                        "the server refused the message: {reason}"
-                    ))),
+                    Uploaded::Copied => false,
+                    Uploaded::Present => true,
+                    Uploaded::Refused(reason) => {
+                        return Err(CoreError::Other(format!(
+                            "the server refused the message: {reason}"
+                        )));
+                    }
                 }
             }
-        }
+        };
+        // One asked for during the upload may wait for other mail.
+        self.end_empty_trash_at(folder_id).await?;
+        Ok(present)
     }
 
     /// Removes the source of a move, now that the copy is in place, the way
@@ -787,15 +891,16 @@ impl Source {
 fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<ForwardedMessage>> {
     let (sql, ids) = match target {
         ActionTarget::Threads(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE thread_id = ?1 AND is_draft = 0 ORDER BY date, id",
             ids,
         ),
         ActionTarget::Messages(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut messages = Vec::new();
@@ -806,6 +911,7 @@ fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<Fo
                 account_id: row.get(1)?,
                 thread_id: row.get(2)?,
                 subject: row.get(3)?,
+                date: row.get(4)?,
             })
         })?;
         for message in rows {
@@ -831,6 +937,7 @@ fn transfer_sources(conn: &Connection, target: &ActionTarget) -> Result<Vec<NewT
              FROM messages WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut sources = Vec::new();
@@ -858,7 +965,10 @@ fn transfer_sources(conn: &Connection, target: &ActionTarget) -> Result<Vec<NewT
 /// asked to slow down.
 fn retryable(error: &CoreError) -> bool {
     match error {
-        CoreError::Network(_) | CoreError::Offline | CoreError::RateLimited { .. } => true,
+        CoreError::Network(_)
+        | CoreError::NotConnected(_)
+        | CoreError::Offline
+        | CoreError::RateLimited { .. } => true,
         CoreError::Imap(reason) | CoreError::Jmap(reason) => queue::is_connection_failure(reason),
         _ => false,
     }

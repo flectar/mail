@@ -10,13 +10,19 @@ else has to know which look it is. This fails when
 - a look's list of icons doesn't match the files of its icon set in ui/icons,
 - a file imports from a look's folder, or from the `look` library, instead of
   from the files that hand it on,
+- a file of the UI takes Slint's own scroll view or list, whose bars no look
+  draws, instead of ui/scroll-view.slint's,
+- a text of the UI takes the red of a fill, too dark to read on a dark ground,
+  instead of the look's red for text,
+- a dialog dims what is behind it and lays no `InputShield` over that, so the
+  wheel would still scroll it,
 - a face handles the pointer, the keyboard or the accessibility tree, which
   are its control's to handle,
 - a look lacks a file, a face, a value or an icon the default look has, or
   gives one other properties,
 - a look that shows the system's symbols has no symbol for an icon, or none
   that the oldest systems the app runs on have,
-- a `slint!` test that draws the app's UI doesn't name the default look,
+- a `slint!` test that draws the app's UI names no look,
 - slint-project.json names another folder than the default look's.
 
 --fix writes each look's list of icons, the Rust that sets a look's icons to
@@ -35,7 +41,7 @@ DEFAULT = LOOKS / "flectar"
 ENTRY = UI / "look.slint"
 # The files that hand a look on, the only ones to import from the library.
 HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "look-host.slint", UI / "design-system.slint",
-            UI / "typography.slint", UI / "typeface.slint"}
+            UI / "scroll-view.slint", UI / "typography.slint", UI / "typeface.slint"}
 # Each look's icon set, a folder in ui/icons. The default look's names the roles.
 ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material", "apple": "lucide"}
 # A look that draws its set in one weight: a filled role shows its outline
@@ -61,12 +67,31 @@ SYMBOL = re.compile(r"([a-z0-9]+(?:\.[a-z0-9]+)*) ([0-9]{4})(?:\.([0-9]+))?")
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
-LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/flectar"]'
+LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/{}"]'
+# A test that makes its window for several looks names each in a macro's call.
+LOOK_BY_MACRO = "#[library_path(look) = $folder]"
 
 ICON_FILE = re.compile(r'@image-url\("[^"]*icons/[a-z0-9-]+/(outline|filled)/([^/"]+)\.svg"\)')
 IMPORT = re.compile(r'^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"\s*;[ \t]*\n', re.M)
 LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
-BEHAVIOR = re.compile(r"\b(TouchArea|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
+SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}\s*from\s*"std-widgets\.slint"')
+COMMENT = re.compile(r"//.*")
+SCRIM = re.compile(r"\bAppTheme\.scrim\b")
+TAKES_POINTER = re.compile(r"\b(TouchArea|InputShield)\s*\{")
+DIALOG = re.compile(r"(?:([a-z-]+)\s*:=\s*)?\bDialogSurface\s*\{")
+# The cards that aren't a form's: the form's own, a question's, one whose Tab
+# moves between its answers, and two that show progress, the last of them in the
+# app's window.
+PLAIN_DIALOGS = {UI / "components" / "form-surface.slint", UI / "components" / "confirmation-dialog.slint",
+                 UI / "dialogs" / "rendering-info-dialog.slint", UI / "dialogs" / "store-damage-dialog.slint"}
+PLAIN_CARDS = {(UI / "app.slint", "startup-card")}
+# The test that opens every form names each. A form's title may be one of
+# several, or come from what uses it, which can't be told here.
+FORM = re.compile(r"\bFormSurface\s*\{.*?^\s*name:([^;]*);", re.M | re.S)
+FORM_TITLE = re.compile(r'@tr\("([^"{]*)')
+FORMS_TEST = ROOT / "tests" / "form_keyboard.rs"
+FILL_RED = re.compile(r"(?<![\w-])(?:text-)?color\s*:[^;{}]*\bAppTheme\.destructive(?![\w-])")
+BEHAVIOR = re.compile(r"\b(TouchArea|InputShield|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
                       r"|\baccessible-(?!role:\s*none\b)[a-z-]+\s*(?::|=>)")
 COMPONENT = re.compile(r"^export (?:component|global) ([A-Za-z0-9_]+)[^\n]*\{\n(.*?)^\}", re.M | re.S)
 MEMBER = re.compile(r"^    (?:(in|out|in-out) property <([^>]+)> ([a-z0-9-]+)"
@@ -293,10 +318,11 @@ def check_macros():
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[found.end():end]
-            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and LOOK_ATTRIBUTE not in body:
+            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and not any(
+                    LOOK_ATTRIBUTE.format(look) in body for look in ICON_SETS) and LOOK_BY_MACRO not in body:
                 line = text.count("\n", 0, found.start()) + 1
                 problems.append(f"{name(path)}:{line}: this `slint!` draws the app's UI without naming the "
-                                f"look. Add `{LOOK_ATTRIBUTE}` under its edition.")
+                                f"look. Add `{LOOK_ATTRIBUTE.format(DEFAULT.name)}` under its edition.")
     return problems
 
 
@@ -350,6 +376,7 @@ def main():
                     problems.append(f"{name(rust)} doesn't set the symbols in {name(look / SYMBOL_TABLE)}. "
                                     "Run scripts/check-looks.py --fix.")
     changed = 0
+    forms_test = FORMS_TEST.read_text(encoding="utf-8")
     for path in sources():
         if path.name == "icons.slint" and LOOKS in path.parents:
             continue
@@ -370,6 +397,36 @@ def main():
                                 "from ui/look.slint, its parts from ui/look-parts.slint, its values "
                                 "from ui/design-system.slint and ui/typography.slint, and its font "
                                 "from ui/typeface.slint.")
+            if not path.is_relative_to(UI) or LOOKS in path.parents:
+                continue
+            if SLINT_SCROLLS.search(line):
+                problems.append(f"{name(path)}:{number}: imports Slint's own scroll view, whose bars are the "
+                                "same in every look. Import ScrollView and ListView from ui/scroll-view.slint.")
+            if FILL_RED.search(line):
+                problems.append(f"{name(path)}:{number}: gives a text the red of a fill. "
+                                "Take AppTheme.destructive-text.")
+        if not path.is_relative_to(UI) or LOOKS in path.parents:
+            continue
+        code = COMMENT.sub("", text)
+        for card in () if path in PLAIN_DIALOGS else DIALOG.finditer(code):
+            if (path, card.group(1)) in PLAIN_CARDS:
+                continue
+            number = code.count("\n", 0, card.start()) + 1
+            problems.append(f"{name(path)}:{number}: puts a form on a DialogSurface, where the keyboard stays "
+                            "behind it. Use a FormSurface (docs/design-system.md, Dialogs).")
+        for form in FORM.finditer(code):
+            titles = FORM_TITLE.findall(form.group(1))
+            if titles and not any(f'"{title}' in forms_test for title in titles):
+                number = code.count("\n", 0, form.start()) + 1
+                problems.append(f"{name(path)}:{number}: no form in {name(FORMS_TEST)} is called {titles[0]!r}. "
+                                "Add it to FORMS there.")
+        scrims = [scrim.start() for scrim in SCRIM.finditer(code)]
+        for start, end in zip(scrims, scrims[1:] + [len(code)]):
+            over = TAKES_POINTER.search(code, start, end)
+            if not over or over.group(1) != "InputShield":
+                number = code.count("\n", 0, start) + 1
+                problems.append(f"{name(path)}:{number}: dims what is behind a dialog, where the wheel still "
+                                "scrolls. Lay an InputShield over it (docs/design-system.md, Dialogs).")
     if fix:
         print(f"{changed} files now name their icons by role")
     problems += check_looks()

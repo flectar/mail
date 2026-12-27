@@ -15,6 +15,9 @@ export component SelectableText {
     in property <int> max-lines: 0;
     in property <string> accessible-text: root.text;
     in property <bool> compact: false;
+    // Where the popup it is in starts in the window, for its menu.
+    in property <length> popup-x: 0px;
+    in property <length> popup-y: 0px;
     out property <bool> focused: input.has-focus;
 
     private property <length> line-height: input.font-metrics.ascent - input.font-metrics.descent;
@@ -75,6 +78,8 @@ export component SelectableText {
     }
 
     menu := PopupMenu {
+        popup-x: root.popup-x;
+        popup-y: root.popup-y;
         entries: [
             { id: "copy", title: @tr("Copy") },
             { id: "select-all", title: @tr("Select all"), hidden: root.compact },
@@ -107,8 +112,8 @@ export component SelectableText {
             wrap: word-wrap;
             // Selectable text, not an editor: no caret.
             text-cursor-width: 0px;
-            selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
             accessible-label: root.accessible-text;
             // Slint would take this from `enabled`, which compact layouts
             // turn off, and screen readers would call the text unavailable.

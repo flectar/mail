@@ -50,7 +50,9 @@ pub(crate) fn prepare(out: OutgoingMessage<'_>) -> Result<(String, Vec<u8>, Opti
     };
     let (_, draft) = build_message_owned(body)?;
     if draft.len() > MAX_MIME || files.is_empty() {
-        return Err(too_large());
+        // SMTP may still accept the original. Mail::send checks the direct
+        // limit before requesting a Graph token.
+        return Ok((id, raw, None));
     }
     let original = Sha256::digest(&raw).into();
     Ok((
@@ -152,7 +154,10 @@ impl Mail {
             let next = start + chunk.len();
             let response = http
                 .put(url.clone())
-                .timeout(timeouts::scaled(timeouts::STANDARD))
+                .timeout(timeouts::for_size(
+                    timeouts::scaled(self.wait),
+                    chunk.len() as u64,
+                ))
                 .header("Content-Type", "application/octet-stream")
                 .header(
                     "Content-Range",

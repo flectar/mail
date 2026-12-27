@@ -109,73 +109,85 @@ impl ItemRef {
     }
 }
 
-/// A change UpdateItem makes to an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ItemUpdate {
-    Read(bool),
+/// The most items that a request changes. The server gives each request a
+/// minute at most.
+pub(crate) const CHANGED_MOST: usize = 100;
+
+/// The marks that a change gives a message. One left out stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    pub(crate) read: Option<bool>,
     /// Flagged for follow-up, or not flagged.
-    Flagged(bool),
+    pub(crate) flagged: Option<bool>,
 }
 
-impl ItemUpdate {
+impl Marks {
+    pub(crate) const READ: Self = Self {
+        read: Some(true),
+        flagged: None,
+    };
+
+    /// What UpdateItem changes for them.
     fn xml(self) -> String {
-        match self {
-            Self::Read(read) => format!(
+        let mut updates = String::new();
+        if let Some(read) = self.read {
+            updates += &format!(
                 concat!(
                     r#"<t:SetItemField><t:FieldURI FieldURI="message:IsRead"/>"#,
                     "<t:Message><t:IsRead>{read}</t:IsRead></t:Message></t:SetItemField>",
                 ),
                 read = read
-            ),
-            // The flag's status is set as its property too, as other
-            // clients found that the flag alone may not change it on the
-            // server: 2 is followupFlagged, and a message that isn't flagged
-            // has none ([MS-OXOFLAG] 2.2.1.1, 3.1.4.1.3).
-            Self::Flagged(flagged) => {
-                let status = format!(
-                    concat!(
-                        r#"<t:SetItemField><t:FieldURI FieldURI="item:Flag"/>"#,
-                        "<t:Message><t:Flag><t:FlagStatus>{status}</t:FlagStatus></t:Flag></t:Message>",
-                        "</t:SetItemField>",
-                    ),
-                    status = if flagged { "Flagged" } else { "NotFlagged" }
-                );
-                let property = format!(
-                    r#"<t:ExtendedFieldURI PropertyTag="{FLAG_STATUS_TAG}" PropertyType="Integer"/>"#
-                );
-                let property = if flagged {
-                    format!(
-                        concat!(
-                            "<t:SetItemField>{property}<t:Message><t:ExtendedProperty>{property}",
-                            "<t:Value>2</t:Value></t:ExtendedProperty></t:Message></t:SetItemField>",
-                        ),
-                        property = property
-                    )
-                } else {
-                    format!("<t:DeleteItemField>{property}</t:DeleteItemField>")
-                };
-                status + &property
-            }
+            );
         }
+        // The flag's status is set as its property too, as other clients found
+        // that the flag alone may not change it on the server: 2 is
+        // followupFlagged, and a message that isn't flagged has none
+        // ([MS-OXOFLAG] 2.2.1.1, 3.1.4.1.3).
+        if let Some(flagged) = self.flagged {
+            updates += &format!(
+                concat!(
+                    r#"<t:SetItemField><t:FieldURI FieldURI="item:Flag"/>"#,
+                    "<t:Message><t:Flag><t:FlagStatus>{status}</t:FlagStatus></t:Flag></t:Message>",
+                    "</t:SetItemField>",
+                ),
+                status = if flagged { "Flagged" } else { "NotFlagged" }
+            );
+            let property = format!(
+                r#"<t:ExtendedFieldURI PropertyTag="{FLAG_STATUS_TAG}" PropertyType="Integer"/>"#
+            );
+            updates += &if flagged {
+                format!(
+                    concat!(
+                        "<t:SetItemField>{property}<t:Message><t:ExtendedProperty>{property}",
+                        "<t:Value>2</t:Value></t:ExtendedProperty></t:Message></t:SetItemField>",
+                    ),
+                    property = property
+                )
+            } else {
+                format!("<t:DeleteItemField>{property}</t:DeleteItemField>")
+            };
+        }
+        updates
     }
 }
 
+/// The most messages [`Client::with_message_id`] returns.
+pub(crate) const SAME_ID_MOST: usize = 16;
+
 impl Client {
-    /// Makes `update` to the items `ids`, in that order. An item whose
-    /// update needs its change key gets it read and is updated again.
-    pub(crate) async fn update_items(
+    /// Gives each of `items`, by its id, its marks, in that order. An item
+    /// whose update needs its change key gets it read and is updated again.
+    /// Returns what the answer names each one by from then on.
+    pub(crate) async fn mark_items(
         &self,
-        ids: &[String],
-        update: ItemUpdate,
-    ) -> Result<Vec<Outcome<()>>> {
-        let items = ids
-            .iter()
-            .map(|id| ItemRef {
-                id: id.clone(),
-                change_key: None,
-            })
-            .collect::<Vec<_>>();
-        let mut outcomes = self.update(&items, update).await?;
+        items: &[(String, Marks)],
+    ) -> Result<Vec<Outcome<Option<ItemRef>>>> {
+        let keyed = |(id, marks): &(String, Marks), change_key| {
+            let id = id.clone();
+            (ItemRef { id, change_key }, *marks)
+        };
+        let first = items.iter().map(|item| keyed(item, None));
+        let mut outcomes = self.update(&first.collect::<Vec<_>>()).await?;
         let keyless = outcomes
             .iter()
             .enumerate()
@@ -189,17 +201,14 @@ impl Client {
         }
         let keyless_ids = keyless
             .iter()
-            .map(|&index| ids[index].clone())
+            .map(|&index| items[index].0.clone())
             .collect::<Vec<_>>();
         let mut again = Vec::new();
         let mut again_at = Vec::new();
         for (&index, key) in keyless.iter().zip(self.change_keys(&keyless_ids).await?) {
             match key {
                 Ok(change_key) => {
-                    again.push(ItemRef {
-                        id: ids[index].clone(),
-                        change_key: Some(change_key),
-                    });
+                    again.push(keyed(&items[index], Some(change_key)));
                     again_at.push(index);
                 }
                 Err(problem) => outcomes[index] = Err(problem),
@@ -208,20 +217,20 @@ impl Client {
         if again.is_empty() {
             return Ok(outcomes);
         }
-        for (index, outcome) in again_at.into_iter().zip(self.update(&again, update).await?) {
+        for (index, outcome) in again_at.into_iter().zip(self.update(&again).await?) {
             outcomes[index] = outcome;
         }
         Ok(outcomes)
     }
 
-    async fn update(&self, items: &[ItemRef], update: ItemUpdate) -> Result<Vec<Outcome<()>>> {
+    async fn update(&self, items: &[(ItemRef, Marks)]) -> Result<Vec<Outcome<Option<ItemRef>>>> {
         let changes = items
             .iter()
-            .map(|item| {
+            .map(|(item, marks)| {
                 format!(
-                    "<t:ItemChange>{id}<t:Updates>{update}</t:Updates></t:ItemChange>",
+                    "<t:ItemChange>{id}<t:Updates>{updates}</t:Updates></t:ItemChange>",
                     id = item.xml(),
-                    update = update.xml()
+                    updates = marks.xml()
                 )
             })
             .collect::<String>();
@@ -237,7 +246,7 @@ impl Client {
         );
         let answer = self.call(&operation, CHANGES_LIMIT).await?;
         let messages = self.response_messages(&answer, items.len())?;
-        Ok(messages.iter().map(super::mail::outcome).collect())
+        Ok(messages.iter().map(changed_item).collect())
     }
 
     /// The change keys of the items `ids`, in that order.
@@ -267,13 +276,13 @@ impl Client {
     }
 
     /// Moves the items `ids` to `folder`, in that order, and returns the id
-    /// each has there, as Exchange gives a moved item a new one. A server
-    /// may leave one out, as for a move to another mailbox.
+    /// and version each has there, as Exchange gives a moved item new ones. A
+    /// server may leave one out, as for a move to another mailbox.
     pub(crate) async fn move_items(
         &self,
         ids: &[String],
         folder: FolderRef<'_>,
-    ) -> Result<Vec<Outcome<Option<String>>>> {
+    ) -> Result<Vec<Outcome<Option<ItemRef>>>> {
         // ReturnNewItemIds came with Exchange 2010 SP1.
         let operation = format!(
             concat!(
@@ -288,13 +297,7 @@ impl Client {
         );
         let answer = self.call(&operation, CHANGES_LIMIT).await?;
         let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages
-            .iter()
-            .map(|message| {
-                super::mail::outcome(message)?;
-                Ok(first_item(message).and_then(|item| super::mail::id_of(item, "ItemId")))
-            })
-            .collect())
+        Ok(messages.iter().map(changed_item).collect())
     }
 
     /// Deletes the items `ids` for good, in that order. Unread mail goes
@@ -369,7 +372,7 @@ impl Client {
             ),
             id = xml::escape(message_id)
         );
-        self.find(folder, &restriction, 16).await
+        self.find(folder, &restriction, SAME_ID_MOST).await
     }
 
     /// The first `limit` items of `folder` that `restriction` keeps, by
@@ -678,10 +681,9 @@ impl Client {
     /// to wait, as a busy server asks, to try again, for a failure that
     /// passes, or that asking again gets the same answer.
     pub(crate) fn refusal(&self, problem: Problem) -> CoreError {
-        if TRANSIENT.contains(&problem.code()) {
-            return CoreError::Network(self.error(problem).to_string());
-        }
+        let passes = TRANSIENT.contains(&problem.code());
         match self.error(problem) {
+            CoreError::Exchange(message) if passes => CoreError::Network(message),
             CoreError::Exchange(message) => CoreError::ExchangeRefused(message),
             other => other,
         }
@@ -764,6 +766,18 @@ pub(crate) struct Saved {
     pub(crate) read: bool,
     pub(crate) flagged: bool,
     pub(crate) received_ms: Option<i64>,
+}
+
+/// What the answer to a change names the item by, if it does.
+fn changed_item(message: &Element) -> Outcome<Option<ItemRef>> {
+    super::mail::outcome(message)?;
+    let id = first_item(message).and_then(|item| item.child("ItemId"));
+    Ok(id.and_then(|id| {
+        Some(ItemRef {
+            id: id.attribute("Id")?.to_owned(),
+            change_key: id.attribute("ChangeKey").map(str::to_owned),
+        })
+    }))
 }
 
 /// The first item a response message holds.

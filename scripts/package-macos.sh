@@ -7,13 +7,19 @@ project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 binary_path="${1:-$project_dir/target/release/flectar-mail}"
 output_dir="${2:-$project_dir/target/macos}"
 architecture="${3:-$(uname -m)}"
+# The app built again in the Apple-style look, as a library that the program
+# loads when Settings chose that look (src/system_look.rs). Releases give it.
+# Without it the app has its own look alone.
+look_library="${4:-}"
 case "$architecture" in
   arm64|aarch64)
     asset_architecture="arm64"
+    mach_architecture="arm64"
     pdfium_target="mac-arm64"
     ;;
   x64|x86_64|amd64)
     asset_architecture="x64"
+    mach_architecture="x86_64"
     pdfium_target="mac-x64"
     ;;
   *)
@@ -28,6 +34,19 @@ if [[ ! -x "$binary_path" ]]; then
   printf 'Missing release binary: %s\n' "$binary_path" >&2
   exit 1
 fi
+if [[ -n "$look_library" && ! -f "$look_library" ]]; then
+  printf 'Missing library of the Apple-style look: %s\n' "$look_library" >&2
+  exit 1
+fi
+# One kind of Mac may build for the other, and Rosetta would run an Intel app
+# on Apple silicon without a word.
+for built in "$binary_path" ${look_library:+"$look_library"}; do
+  built_architecture="$(lipo -archs "$built")"
+  if [[ "$built_architecture" != "$mach_architecture" ]]; then
+    printf '%s is built for %s, not %s.\n' "$built" "$built_architecture" "$mach_architecture" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$app_dir"
 mkdir -p \
@@ -48,6 +67,19 @@ python3 "$project_dir/scripts/stage-pdfium.py" \
   "$pdfium_target" "$app_dir/Contents/Frameworks" \
   --licenses-destination "$app_dir/Contents/Resources/Licenses/PDFium"
 chmod 0755 "$app_dir/Contents/Frameworks/libpdfium.dylib"
+packaged_look="$app_dir/Contents/Frameworks/libflectar-mail-look.dylib"
+if [[ -n "$look_library" ]]; then
+  cp "$look_library" "$packaged_look"
+  chmod 0755 "$packaged_look"
+  # A library is named by the path it was built at unless its build names it
+  # by its place in the app, as the macOS job's does.
+  look_name='@executable_path/../Frameworks/libflectar-mail-look.dylib'
+  if [[ "$(otool -D "$packaged_look" | tail -n 1)" != "$look_name" ]]; then
+    printf 'The library of the Apple-style look is not named %s:\n' "$look_name" >&2
+    otool -D "$packaged_look" >&2
+    exit 1
+  fi
+fi
 
 # Every size follows Apple's macOS icon grid (resources/app-icon/generate.py),
 # so the Dock shows the icon at the size of other apps' icons.
@@ -77,14 +109,18 @@ sed \
 # builds without Apple credentials; sign-macos-release.sh replaces them with
 # the Developer ID and notarizes the app when the credentials exist.
 codesign --force --sign - "$app_dir/Contents/Frameworks/libpdfium.dylib"
+if [[ -n "$look_library" ]]; then
+  codesign --force --sign - "$packaged_look"
+fi
 # The hardened runtime ignores DYLD_ variables, so other programs can't load
 # code into the app to read its keychain items. Its library validation would
-# refuse the PDFium library that the PDF worker loads with dlopen()
-# (src/pdf_preview.rs), because ad-hoc signatures have no Team ID, so the
-# entitlements turn that one check off. The Developer ID signing leaves them
-# out: one team signs both there, which library validation accepts. With
-# library validation off, Gatekeeper rejects any library or rpath load
-# command that points outside the app and the system.
+# refuse the libraries the app loads with dlopen(), PDFium in the PDF worker
+# (src/pdf_preview.rs) and the Apple-style look (src/system_look.rs), because
+# ad-hoc signatures have no Team ID, so the entitlements turn that one check
+# off. The Developer ID signing leaves them out: one team signs everything
+# there, which library validation accepts. With library validation off,
+# Gatekeeper rejects any library or rpath load command that points outside
+# the app and the system.
 entitlements="$project_dir/platform/macos/flectar-mail.entitlements"
 plutil -lint "$entitlements"
 codesign --force --options runtime --entitlements "$entitlements" --sign - "$app_dir"
@@ -94,9 +130,25 @@ if [[ ! "$signature" =~ $runtime_flag ]]; then
   printf 'The app is not signed with the hardened runtime:\n%s\n' "$signature" >&2
   exit 1
 fi
-# The PDF preview test runs the signed app, so it also shows that the
-# hardened runtime still lets the worker load PDFium.
-python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
+# An Intel Mac can package the Apple silicon app but not run it. The
+# macos-release-check job of native-platforms.yml runs the same tests on Apple
+# silicon. `uname -m` also says x86_64 in a shell under Rosetta, so ask the
+# system what the Mac is. Only an Apple silicon one answers 1.
+tested=true
+if [[ "$mach_architecture" == arm64 && "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+  tested=false
+else
+  # The PDF preview test runs the signed app, so it also shows that the
+  # hardened runtime still lets the worker load PDFium.
+  python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
+  if [[ -n "$look_library" ]]; then
+    # Each look starts from its own code, and the hardened runtime lets the
+    # program load the library.
+    python3 "$project_dir/scripts/test-macos-look.py" "$app_dir"
+    # A start in the look that doesn't finish goes back to Flectar Mail's own.
+    python3 "$project_dir/scripts/test-look-start-guard.py" "$app_dir"
+  fi
+fi
 
 mkdir -p "$output_dir"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path.zip"
@@ -105,3 +157,6 @@ printf 'Built %s\n' "$archive_path.zip"
 bash "$project_dir/scripts/macos-disk-image.sh" "$app_dir" "$archive_path.dmg"
 codesign --verify --deep --strict "$app_dir"
 printf 'Built %s\n' "$archive_path.dmg"
+if [[ "$tested" == false ]]; then
+  printf 'NOT TESTED: this Mac cannot run the %s app. Test it on Apple silicon.\n' "$mach_architecture"
+fi

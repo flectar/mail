@@ -1,4 +1,4 @@
-import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow, LocalizedMessage } from "../models.slint";
+import { AccountRow, ComposeAttachment, ComposeLink, ComposeMissing, ComposeContact, ComposeEditorTile, EmailTemplateRow, LocalizedMessage, SendCheckFiles } from "../models.slint";
 import { PopupMenuEntry } from "popup-menu.slint";
 import { AppTheme } from "../design-system.slint";
 import { EmailComposer } from "email-composer.slint";
@@ -36,14 +36,22 @@ export global ComposerUi {
     // the name it was saved with.
     in property <bool> signature-edited: false;
     in property <string> signature-saved-name: "";
+    // Goes up when the app asks about the signature's changes as it ends.
+    in property <int> discard-asks;
     in property <[AccountRow]> accounts: [];
     in-out property <int> account-id: -1;
     in-out property <string> from-label: @tr("No connected account");
     in property <[ComposeContact]> contact-suggestions: [];
     in property <[ComposeAttachment]> attachments: [];
-    in property <string> attachment-summary: "";
+    // How many files are attached, and their size in all, which the footer words.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
     // Files the message sends by link, and whether a storage service is there to send them.
     in property <[ComposeLink]> links: [];
+    // The files of a forwarded message that couldn't be fetched, and how many came last.
+    in property <ComposeMissing> missing;
+    in property <int> files-added: 0;
+    callback retry-files;
     in property <bool> link-sharing: false;
     // The message's JPEG photos that can go out shrunk: how many, their size as they go out
     // and at full size, whether they go out shrunk, and whether they're being shrunk.
@@ -60,11 +68,13 @@ export global ComposerUi {
     in property <bool> attaching-files: false;
     // The message goes out as plain text only.
     in property <bool> plain-text: false;
-    // What sending asks first: "subject", or "attachment" with the keyword the
-    // message mentions. Answered "send", "attach" or "cancel".
+    // What sending asks first: "files" with those that aren't here, "subject", or
+    // "attachment" with the keyword the message mentions. Answered "send", "retry",
+    // "attach" or "cancel".
     in-out property <bool> send-check-open: false;
     in property <string> send-check;
     in property <string> send-check-keyword;
+    in property <SendCheckFiles> send-check-files;
     callback answer-send-check(string);
     in property <[EmailTemplateRow]> templates: [];
     in property <LocalizedMessage> message;
@@ -90,12 +100,19 @@ export global ComposerUi {
     in property <string> active-link-url: "";
     // What the selection's text shares, for the toolbar: its color and highlight as
     // "#rrggbb" or "none", its size and font, each empty when it mixes several, and the
-    // alignment of the paragraph it starts in.
+    // alignment and direction of the paragraph it starts in.
     in property <string> active-color: "none";
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
+    // Whether the caret is in a list item, how far its paragraph is indented,
+    // and its heading level (0 for body text).
+    in property <bool> active-list: false;
+    in property <int> active-indent: 0;
+    in property <int> active-heading: 0;
     // The selected image's size, as "small", "medium", "large", "original" or "custom",
     // or empty when the selection isn't one image; its alt text, and its own width in pixels.
     in property <string> active-image-size: "";
@@ -123,6 +140,13 @@ export global ComposerUi {
     // The original, drawn read-only by the reader's renderer.
     in property <[ComposeEditorTile]> quote-tiles: [];
     in property <float> quote-height: 0;
+    // Goes up when the text changed from outside the field: its cursor then goes to the
+    // selection above. The view stays where it is while `view-stays` and the caret is at
+    // `view-stays-at`, moving only with the text, by `view-shift`.
+    in property <int> cursor-moves: 0;
+    in property <bool> view-stays: false;
+    in property <float> view-stays-at: 0;
+    in property <float> view-shift: 0;
     // Published by the editor surface for the Rust layout.
     in-out property <length> editor-width;
     in-out property <length> editor-viewport-height;
@@ -130,11 +154,11 @@ export global ComposerUi {
     in-out property <string> editor-preedit-text;
     in-out property <length> quote-top;
     out property <color> editor-text-color: AppTheme.body;
-    out property <color> editor-link-color: AppTheme.accent;
-    out property <color> editor-selection-color: AppTheme.accent;
+    out property <color> editor-link-color: AppTheme.accent-text;
+    out property <color> editor-selection-color: AppTheme.editor-selection;
     // The wavy line under misspelled words, brighter on dark backgrounds.
     out property <color> editor-misspelling-color: AppTheme.dark ? #ff7b63 : AppTheme.destructive;
-    out property <color> editor-selected-text-color: white;
+    out property <color> editor-selected-text-color: AppTheme.on-text-selection;
     // Spelling, for the editor menu: whether it can be checked here and is, the languages to
     // choose from, and the misspelled word the menu opened on with its corrections.
     in property <bool> spelling-available: false;
@@ -151,6 +175,10 @@ export global ComposerUi {
     in property <bool> editor-menu-touch: false;
     in property <length> editor-menu-word-bottom: 0px;
 
+    // Something the message is kept or saved with may have changed.
+    callback changed();
+    // Another number with each change to the text or its formatting.
+    in property <int> text-revision: 0;
     callback close();
     callback save-signature();
     callback pop-out();
@@ -178,6 +206,12 @@ export global ComposerUi {
     callback link(string, string, int, int);
     // Translating the message (#240): see EmailComposer.
     in property <bool> translate-shown: false;
+    // Google Translate is the service.
+    in property <bool> translate-with-google: false;
+    // How many texts Google translated for this message, and whether one of
+    // them still stands in it as it came.
+    in property <int> google-translations: 0;
+    pure callback google-translation-stands(string) -> bool;
     in property <[string]> translate-choices: [];
     in-out property <int> translate-index: 0;
     in-out property <bool> translate-open: false;
@@ -185,6 +219,7 @@ export global ComposerUi {
     in property <string> translate-failure: "";
     in property <string> translate-detail: "";
     callback translate-opened();
+    callback translate-cancelled();
     callback translate(int, string, int, int);
     // Improve writing (#241): see EmailComposer.
     in property <bool> improve-shown: false;
@@ -195,10 +230,10 @@ export global ComposerUi {
     callback edit-body(string, int, int, string);
     callback update-selection(string, int, int);
     callback history(string);
-    callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed();
-    callback search-contacts(string, int);
+    callback search-contacts(string, int, bool);
     callback select-contact(int, string) -> string;
     callback refresh-templates();
     callback use-template(int) -> bool;
@@ -237,6 +272,7 @@ export component BoundComposer inherits EmailComposer {
     review-note: ComposerUi.review-note;
     signature-edited: ComposerUi.signature-edited;
     signature-saved-name: ComposerUi.signature-saved-name;
+    discard-asks: ComposerUi.discard-asks;
     accounts: ComposerUi.accounts;
     selected-account-id <=> ComposerUi.account-id;
     contact-suggestions: ComposerUi.contact-suggestions;
@@ -244,7 +280,8 @@ export component BoundComposer inherits EmailComposer {
     links: ComposerUi.links;
     link-sharing: ComposerUi.link-sharing;
     templates: ComposerUi.templates;
-    attachment-summary: ComposerUi.attachment-summary;
+    attachment-count: ComposerUi.attachment-count;
+    attachment-size: ComposerUi.attachment-size;
     photo-count: ComposerUi.photo-count;
     photo-size: ComposerUi.photo-size;
     photo-full-size: ComposerUi.photo-full-size;
@@ -252,6 +289,8 @@ export component BoundComposer inherits EmailComposer {
     shrinking-photos: ComposerUi.shrinking-photos;
     request-receipt <=> ComposerUi.request-receipt;
     translate-shown: ComposerUi.translate-shown;
+    translate-with-google: ComposerUi.translate-with-google;
+    translated-by-google: ComposerUi.google-translations > 0 && ComposerUi.google-translation-stands(self.body);
     translate-choices: ComposerUi.translate-choices;
     translate-index <=> ComposerUi.translate-index;
     translate-open <=> ComposerUi.translate-open;
@@ -259,6 +298,7 @@ export component BoundComposer inherits EmailComposer {
     translate-failure: ComposerUi.translate-failure;
     translate-detail: ComposerUi.translate-detail;
     translate-opened => { ComposerUi.translate-opened(); }
+    translate-cancelled => { ComposerUi.translate-cancelled(); }
     translate-requested(index, body, anchor, cursor) => { ComposerUi.translate(index, body, anchor, cursor); }
     improve-shown: ComposerUi.improve-shown;
     ai-prompts: ComposerUi.ai-prompts;
@@ -271,11 +311,20 @@ export component BoundComposer inherits EmailComposer {
     send-check-open <=> ComposerUi.send-check-open;
     send-check: ComposerUi.send-check;
     send-check-keyword: ComposerUi.send-check-keyword;
+    send-check-files: ComposerUi.send-check-files;
+    missing: ComposerUi.missing;
+    files-added: ComposerUi.files-added;
+    retry-files => { ComposerUi.retry-files(); }
     answer-send-check(answer) => { ComposerUi.answer-send-check(answer); }
     from-label <=> ComposerUi.from-label;
     notice-is-error: ComposerUi.notice-is-error;
     selection-start: ComposerUi.selection-start;
     selection-end: ComposerUi.selection-end;
+    cursor-moves: ComposerUi.cursor-moves;
+    view-stays: ComposerUi.view-stays;
+    view-stays-at: ComposerUi.view-stays-at;
+    text-revision: ComposerUi.text-revision;
+    view-shift: ComposerUi.view-shift;
     editor-tiles: ComposerUi.editor-tiles;
     editor-content-height: ComposerUi.editor-content-height;
     editor-caret-x: ComposerUi.editor-caret-x;
@@ -297,6 +346,11 @@ export component BoundComposer inherits EmailComposer {
     active-size: ComposerUi.active-size;
     active-family: ComposerUi.active-family;
     active-align: ComposerUi.active-align;
+    active-direction: ComposerUi.active-direction;
+    auto-align-right: ComposerUi.auto-align-right;
+    active-list: ComposerUi.active-list;
+    active-indent: ComposerUi.active-indent;
+    active-heading: ComposerUi.active-heading;
     active-image-size: ComposerUi.active-image-size;
     active-image-alt: ComposerUi.active-image-alt;
     active-image-width: ComposerUi.active-image-width;
@@ -332,6 +386,24 @@ export component BoundComposer inherits EmailComposer {
     accent-color: AppTheme.accent;
     accent-background: AppTheme.accent-soft;
 
+    // By the user or the app: whoever keeps the message looks at what is new.
+    changed text-revision => { ComposerUi.changed(); }
+    changed body => { ComposerUi.changed(); }
+    changed to => { ComposerUi.changed(); }
+    changed cc => { ComposerUi.changed(); }
+    changed bcc => { ComposerUi.changed(); }
+    changed subject => { ComposerUi.changed(); }
+    changed selected-account-id => { ComposerUi.changed(); }
+    changed from-label => { ComposerUi.changed(); }
+    changed attachments => { ComposerUi.changed(); }
+    changed links => { ComposerUi.changed(); }
+    changed shrinking-photos => { ComposerUi.changed(); }
+    changed request-receipt => { ComposerUi.changed(); }
+    changed importance => { ComposerUi.changed(); }
+    changed plain-text => { ComposerUi.changed(); }
+    // A send that failed leaves the message open.
+    changed sending => { ComposerUi.changed(); }
+
     close => { ComposerUi.close(); }
     save-signature => { ComposerUi.save-signature(); }
     pop-out => { ComposerUi.pop-out(); }
@@ -363,14 +435,14 @@ export component BoundComposer inherits EmailComposer {
     body-edited(body, anchor, cursor, key-text) => { ComposerUi.edit-body(body, anchor, cursor, key-text); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
     history-requested(direction) => { ComposerUi.history(direction); }
-    editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
-        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta);
+    editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y) => {
+        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y);
     }
     editor-key-event(key, control, shift, alt, meta) => {
         ComposerUi.editor-key-event(key, control, shift, alt, meta)
     }
     editor-layout-changed => { root.publish-layout(); }
-    search-contacts(query, account-id) => { ComposerUi.search-contacts(query, account-id); }
+    search-contacts(query, account-id, typed) => { ComposerUi.search-contacts(query, account-id, typed); }
     select-contact(index, recipients) => ComposerUi.select-contact(index, recipients);
     refresh-templates => { ComposerUi.refresh-templates(); }
     use-template(id) => ComposerUi.use-template(id);

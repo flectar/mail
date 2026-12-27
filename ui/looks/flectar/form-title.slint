@@ -1,0 +1,12 @@
+import { TypeScale } from "../../typography.slint";
+
+// The title of a form in the default look (docs/design-system.md, Looks), in
+// the size and weight its dialog gives it.
+export component FormTitle inherits Text {
+    // The default look's own. The others give every form's title the same.
+    in property <relative-font-size> size: TypeScale.heading;
+    in property <int> weight: 700;
+
+    font-size: root.size;
+    font-weight: root.weight;
+}

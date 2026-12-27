@@ -1,0 +1,95 @@
+import { MotionSettings } from "../../design-system.slint";
+
+// Material's ripple, what a press shows in this look (RippleAnimation): a
+// circle in the color of the content that grows from where the pointer went
+// down until it fills its shape, moves to the shape's middle on the way, and
+// fades once it has grown and the press is over. A face puts it in the shape
+// that the press fills and gives it the shape's corners.
+export component Ripple inherits Rectangle {
+    // The color of what stands on the shape.
+    in property <color> ink;
+    in property <bool> pressed;
+    // Where the pointer last went down, in the shape.
+    in property <length> press-x;
+    in property <length> press-y;
+    // The ripple around a small mark starts from the mark's middle and stops
+    // at the edge of its state layer. Any other grows 10 px past its shape's
+    // corners.
+    in property <bool> from-middle;
+    in property <length> reach: root.corner-reach + 10px;
+
+    private property <length> corner-reach: sqrt(pow(self.width / 1px, 2) + pow(self.height / 1px, 2)) * 0.5px;
+    private property <length> start: max(self.width, self.height) * 0.3;
+
+    // The next values are where the animations start, not where they go.
+    private property <bool> placing;
+    // How long the ripple still grows after the press is over.
+    private property <duration> remaining;
+    private property <duration> began;
+    private property <float> grown;
+    private property <float> centered;
+    private property <float> strength;
+    animate grown { duration: 225ms; easing: cubic-bezier(0.4, 0, 0.2, 1); enabled: !root.placing && MotionSettings.movement; }
+    animate centered { duration: 225ms; enabled: !root.placing && MotionSettings.movement; }
+    animate strength {
+        duration: root.pressed ? 75ms : 150ms;
+        delay: root.pressed ? 0ms : root.remaining;
+        enabled: !root.placing && MotionSettings.enabled;
+    }
+
+    private property <length> radius: root.start + (root.reach - root.start) * root.grown;
+    private property <float> way: root.from-middle ? 1 : root.centered;
+    private property <length> middle-x: root.press-x + (root.width / 2 - root.press-x) * root.way;
+    private property <length> middle-y: root.press-y + (root.height / 2 - root.press-y) * root.way;
+    // PressedStateLayerOpacity.
+    private property <color> shade: root.ink.with-alpha(0.1 * root.strength);
+
+    // A press can be over before this hears of it: a list keeps a finger's
+    // press back until it knows that the finger doesn't scroll, and a quick
+    // tap then arrives all at once, seen only by its place.
+    private property <Point> place: { x: root.press-x, y: root.press-y };
+    changed place => {
+        root.begin();
+        if !root.pressed {
+            root.end();
+        }
+    }
+    changed pressed => {
+        if root.pressed {
+            root.begin();
+        } else {
+            root.end();
+        }
+    }
+
+    function begin() {
+        root.placing = true;
+        root.grown = 0;
+        root.centered = 0;
+        root.strength = 0;
+        root.placing = false;
+        root.began = animation-tick();
+        root.grown = 1;
+        root.centered = 1;
+        root.strength = 1;
+    }
+
+    function end() {
+        root.remaining = max(0ms, 225ms - (animation-tick() - root.began));
+        root.placing = true;
+        root.strength = 1;
+        root.placing = false;
+        root.strength = 0;
+    }
+
+    Rectangle {
+        border-radius: root.border-radius;
+        visible: root.strength > 0;
+        background: @radial-gradient(
+            circle root.radius at root.middle-x root.middle-y,
+            root.shade 0%,
+            root.shade max(0, 1 - 1px / max(1px, root.radius)),
+            root.shade.with-alpha(0) 100%);
+        accessible-role: none;
+    }
+}

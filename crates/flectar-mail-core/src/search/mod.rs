@@ -12,8 +12,10 @@
 //! [`Expr`] instead of the all-terms query, which keeps its relaxed any-term fallback.
 
 pub(crate) mod server;
+pub(crate) mod unspaced;
 
 use chrono::{DateTime, Months, NaiveDate, TimeZone};
+use unicode_normalization::char::is_combining_mark;
 
 /// Lowercase and strip diacritics for accent-insensitive matching, so that
 /// unaccented input ("be don dep") matches accented text ("Bé Dọn Dẹp").
@@ -425,10 +427,7 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
             "newer_than" => filter(ago(value, self.now).map(Filter::After)),
             "larger" | "size" => filter(bytes(value).map(Filter::Larger)),
             "smaller" => filter(bytes(value).map(Filter::Smaller)),
-            "filename" => {
-                let name = clean_token(value).to_lowercase();
-                filter((!name.is_empty()).then_some(Filter::Filename(name)))
-            }
+            "filename" => filter(words_of(value).map(|name| Filter::Filename(name.to_lowercase()))),
             // Gmail's operator, for a link to one message. Message-IDs keep
             // their case and every character, angle brackets aside.
             "rfc822msgid" => {
@@ -439,12 +438,11 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
             // match to that column. A bare `subject:` / `body:` is a no-op.
             // Free-text (embedding) still sees the word; sender-boost does not.
             "subject" | "body" => {
-                let clean = clean_token(value);
                 let column = if key == "subject" { "subject" } else { "body" };
-                (!clean.is_empty()).then(|| {
+                words_of(value).map(|words| {
                     Expr::Text(Text {
-                        fts: fts_col_term(Some(column), &clean),
-                        words: clean,
+                        fts: fts_col_term(Some(column), &words),
+                        words,
                         sender: None,
                         column: Some(column),
                         phrase: false,
@@ -453,31 +451,25 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
             }
             // Exclude a term from results: "exclude:draft" drops any thread
             // whose messages match "draft". A bare "exclude:" is a no-op.
-            "exclude" => {
-                let clean = clean_token(value);
-                (!clean.is_empty()).then(|| {
-                    Expr::Not(Box::new(Expr::Text(Text {
-                        fts: fts_term(&clean),
-                        words: clean,
-                        sender: None,
-                        column: None,
-                        phrase: false,
-                    })))
-                })
-            }
+            "exclude" => words_of(value).map(|words| {
+                Expr::Not(Box::new(Expr::Text(Text {
+                    fts: fts_term(&words),
+                    words,
+                    sender: None,
+                    column: None,
+                    phrase: false,
+                })))
+            }),
             // Not an operator (includes non-operator tokens with ':' like "12:30").
-            _ => {
-                let clean = clean_token(token);
-                (!clean.is_empty()).then(|| {
-                    Expr::Text(Text {
-                        fts: fts_term(&clean),
-                        sender: Some(fold(&clean)),
-                        words: clean,
-                        column: None,
-                        phrase: false,
-                    })
+            _ => words_of(token).map(|words| {
+                Expr::Text(Text {
+                    fts: fts_term(&words),
+                    sender: Some(fold(&words)),
+                    words,
+                    column: None,
+                    phrase: false,
                 })
-            }
+            }),
         }
     }
 }
@@ -496,8 +488,7 @@ fn all_of(mut items: Vec<Expr>) -> Option<Expr> {
 fn phrase_text(column: Option<&'static str>, phrase: &str) -> Option<Text> {
     let words = phrase
         .split_whitespace()
-        .map(clean_token)
-        .filter(|word| !word.is_empty())
+        .filter_map(words_of)
         .collect::<Vec<_>>();
     if words.is_empty() {
         return None;
@@ -505,7 +496,7 @@ fn phrase_text(column: Option<&'static str>, phrase: &str) -> Option<Text> {
     let phrase = words.join(" ");
     Some(match column {
         Some(column) => Text {
-            fts: format!("{column}:\"{phrase}\""),
+            fts: format!("{column}:{}", unspaced::matching(&phrase, false)),
             words: phrase,
             sender: None,
             column: Some(column),
@@ -513,7 +504,7 @@ fn phrase_text(column: Option<&'static str>, phrase: &str) -> Option<Text> {
         },
         // Sender-boost only applies to unscoped free text.
         None => Text {
-            fts: format!("\"{phrase}\""),
+            fts: unspaced::matching(&phrase, false),
             sender: Some(fold(&phrase)),
             words: phrase,
             column: None,
@@ -639,30 +630,43 @@ pub fn parse_at<Tz: TimeZone>(input: &str, now: &DateTime<Tz>) -> ParsedQuery {
     q
 }
 
-/// Escape FTS special syntax by dropping everything but word-ish characters.
-fn clean_token(token: &str) -> String {
-    token
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '@' || *c == '.' || *c == '-' || *c == '_')
-        .collect()
+/// What `typed` asks for, or None without a letter or digit, which is all the
+/// index has words of. Punctuation inside stays: the index cuts "l'offre" into
+/// two words, and a quoted FTS5 string is cut at the same places, whatever is
+/// in it. Only the quote itself ends one. What surrounds the words goes, as a
+/// comma after them, but for the characters of addresses and file names.
+fn words_of(typed: &str) -> Option<String> {
+    let words = typed.replace(|c: char| c == '"' || c.is_control(), " ");
+    let words = words.trim_matches(|c: char| {
+        !(c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '@' | '.' | '-' | '_'))
+    });
+    words
+        .contains(|c: char| c.is_alphanumeric() && !is_combining_mark(c))
+        .then(|| words.to_owned())
 }
 
-/// One FTS5 prefix term for a cleaned token. The index tokenizer
+/// The FTS5 expression for words the last of which is only started. The words
+/// have no quote in them.
+pub(crate) fn starting(words: &str) -> String {
+    unspaced::matching(words, true)
+}
+
+/// One FTS5 prefix term for typed words. The index tokenizer
 /// (unicode61 remove_diacritics 2) folds Vietnamese vowel diacritics but not
 /// đ/Đ - a distinct letter, not a combining mark - so a leading unaccented
 /// "d" also tries the "đ" variant ("don" matches both "dọn" and "đơn").
-fn fts_term(clean: &str) -> String {
-    fts_col_term(None, clean)
+fn fts_term(words: &str) -> String {
+    fts_col_term(None, words)
 }
 
 /// Like `fts_term`, but optionally constrained to a single FTS5 column
 /// (`subject` / `body`) so `subject:foo` only matches the subject. FTS5 accepts
 /// a column filter in front of a phrase or a parenthesized group.
-fn fts_col_term(col: Option<&str>, clean: &str) -> String {
-    let base = if let Some(rest) = clean.strip_prefix(['d', 'D']) {
-        format!("(\"{clean}\"* OR \"đ{rest}\"*)")
+fn fts_col_term(col: Option<&str>, words: &str) -> String {
+    let base = if let Some(rest) = words.strip_prefix(['d', 'D']) {
+        format!("({} OR {})", starting(words), starting(&format!("đ{rest}")))
     } else {
-        format!("\"{clean}\"*")
+        starting(words)
     };
     match col {
         Some(c) => format!("{c}:{base}"),
@@ -791,7 +795,48 @@ mod tests {
     fn non_operator_colon_token_is_free_text() {
         // A time like "12:30" is not an operator and stays searchable.
         let q = parse("12:30");
-        assert_eq!(q.fts, "\"1230\"*");
+        assert_eq!(q.fts, "\"12:30\"*");
+    }
+
+    #[test]
+    fn punctuation_stays_inside_words_and_goes_around_them() {
+        for word in [
+            "l'offre",
+            "l\u{2019}offre",
+            "TCP/IP",
+            "1,000",
+            "a+b",
+            "ह\u{93f}न\u{94d}द\u{940}",
+        ] {
+            let q = parse(word);
+            assert_eq!(q.fts, format!("\"{word}\"*"));
+            assert_eq!(q.text, word);
+            assert_eq!(parse(&format!("\"{word}\"")).fts, format!("\"{word}\""));
+            assert_eq!(parse(&format!("({word}),")).fts, format!("\"{word}\"*"));
+        }
+        assert_eq!(parse("O'Brien").terms, ["o'brien"]);
+        assert_eq!(
+            parse("filename:l'offre.pdf").filters,
+            [Filter::Filename("l'offre.pdf".into())]
+        );
+        // A quote ends an FTS5 string, and a NUL the whole expression.
+        assert_eq!(parse("a\0b").fts, "\"a b\"*");
+    }
+
+    #[test]
+    fn words_without_a_letter_or_digit_are_left_out() {
+        for query in [
+            "report @",
+            "report & ...",
+            "report \"--\"",
+            "report \u{94d}",
+            "report -/",
+        ] {
+            let q = parse(query);
+            assert_eq!(q.fts, "\"report\"*", "{query}");
+            assert!(q.fts_not.is_empty(), "{query}");
+        }
+        assert!(parse("subject:/ body:@ filename:.").tree.is_none());
     }
 
     #[test]

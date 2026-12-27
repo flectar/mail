@@ -88,8 +88,14 @@ pub enum BackendEvent {
     SurfaceHidden,
     /// The window is visible again; repaint from the retained frame.
     SurfaceShown,
-    /// A touch event in physical surface coordinates.
-    Touch { x: f32, y: f32, phase: TouchPhase },
+    /// A touch event in physical surface coordinates. `id` is the platform's
+    /// finger id for the touch point.
+    Touch {
+        id: i32,
+        x: f32,
+        y: f32,
+        phase: TouchPhase,
+    },
     /// A mouse wheel / touchpad scroll in physical surface coordinates; the
     /// deltas are logical pixels, positive toward the start of the content.
     Scroll {
@@ -138,8 +144,8 @@ impl core::fmt::Debug for BackendEvent {
             }
             BackendEvent::SurfaceHidden => write!(f, "SurfaceHidden"),
             BackendEvent::SurfaceShown => write!(f, "SurfaceShown"),
-            BackendEvent::Touch { x, y, phase } => {
-                write!(f, "Touch {{ x: {x}, y: {y}, phase: {phase:?} }}")
+            BackendEvent::Touch { id, x, y, phase } => {
+                write!(f, "Touch {{ id: {id}, x: {x}, y: {y}, phase: {phase:?} }}")
             }
             BackendEvent::Scroll {
                 x,

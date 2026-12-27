@@ -41,7 +41,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 ## 🎨 风格
 
-Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。它也可以按 Windows 11、Android 或 Apple 系统的设计来构建，并采用对应系统的字体、图标和窗口。这三种目前只是[构建选项](../design-system.md#looks)，尚未包含在下载中。
+Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。从 0.1.0-beta.2 起，Windows、macOS、iOS 和 Android 的下载包还自带各自系统的风格，分别采用 Windows 11、Apple 系统或 Android 的设计，并使用对应系统的字体、图标和窗口。同样在**风格**中选择即可，Flectar Mail 自己的风格仍是默认。从源代码构建时只有一种风格，由[构建选项](../design-system.md#looks)决定。
 
 <table>
   <thead>
@@ -137,7 +137,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 | 优势 | 说明 |
 | --- | --- |
 | **从第一次点击起就快** | 原生界面与本地优先的数据通路，让你无需等待浏览器运行时即可进入收件箱。 |
-| **空闲时私有内存约 20 MB** | 计入代码和库约为 110 MB；处理同一邮箱时，私有内存约为 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
+| **空闲时私有内存约 20 MB** | 计入代码和库约为 60 MB；处理同一邮箱时，私有内存不到 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
 | **所有内容集中一处** | 在邮件、日历和联系人之间切换，无需拼凑多个相互独立的应用。 |
 | **生来支持离线** | 邮箱和日历都存储在本地，因此已同步的数据在没有网络连接时依然可用。 |
 | **兼容你的各类账户** | 可连接 Gmail、Outlook 和 Microsoft 365，也可连接基于标准的 IMAP、POP3、SMTP、JMAP、CalDAV 与 CardDAV 服务。 |
@@ -149,19 +149,46 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 
 ## ⚡ 性能
 
-| 空闲时（同一邮箱） | 私有内存 | 含代码与库（PSS） | 邮件渲染方式 |
-| --- | ---: | ---: | --- |
-| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
+<picture>
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="../../resources/charts/performance-dark.svg">
+  <source media="(prefers-color-scheme: light) and (min-width: 768px)" srcset="../../resources/charts/performance-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../../resources/charts/performance-narrow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../resources/charts/performance-narrow-light.svg">
+  <img src="../../resources/charts/performance-light.svg" alt="九款邮件客户端的私有内存、启动、打开邮件和空闲时处理器时间的条形图，Flectar Mail 在每一项中都最低">
+</picture>
 
-以上数据在 Linux 上测得：一个 IMAP 账户（860 封邮件），打开收件箱并显示一封 HTML 新闻简报，采用默认的 CPU 渲染器，在启动 60 秒后采样。每个范围涵盖两次测量，百分比表示该应用比 Flectar Mail 多用多少内存，按两次测量的平均值计算。每个应用启动的全部进程均计算在内。私有内存即 Windows 任务管理器中 **内存** 一栏显示的数值。在 Windows 上，使用 7 个真实账户、约 69,000 封未读邮件时，任务管理器在窗口打开时显示 37.8 MiB，关闭到系统托盘后为 4.2 MiB。详见[我们的测量方法及自行验证方式](../performance.md)。
+图表比较了九款邮件客户端在同一台 Linux 电脑、同一邮箱下的表现：私有内存、从启动到显示邮件列表的时间、从点击到完整显示邮件的时间，以及空闲时的处理器时间。条形越短越好，百分比表示该应用比 Flectar Mail 多用多少内存或时间。启动和点击的时间均为多次测量的中位数。[性能页面](../performance.md)以可复制的表格列出全部数据，并说明我们的测量方法。
 
 ### 与其他客户端对比
+
+上方的图表比较内存和速度。下表比较 Flectar Mail 与 Thunderbird 162、Evolution 3.62、Geary 51 和 Mailspring 2.0.3 的功能，信息截至 2026 年 12 月。这五款均为开源软件，都能在 Linux 上运行，并支持 IMAP。
+
+| 功能 | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows 和 macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone 和 iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| 加密同步账户和设置 | ✅² | ❌ | ❌ | ❌ | ❌ |
+| 无需浏览器引擎 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 日历和通讯录 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| 任务 | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 统一收件箱 | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| 延后邮件 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| 定时发送 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 默认拦截远程图片 | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Windows 和 macOS 原生风格（WinUI、AppKit） | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| 附加组件 | ❌ | ✅ | ✅ | ❌ | ✅ |
+| 稳定版 | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 需要附加组件。¹ 侧载。² [Flectar Mail Sync](../features.md#flectar-mail-sync) 是可免费试用的付费服务，还会同步签名、延后的邮件和定时发送的邮件。³ 需自行创建搜索文件夹。⁴ 没有 Pro 时，每周最多延后 15 次、定时发送 5 次。⁵ 仅桌面端。⁶ 在设置中选择，iOS 和 Android 上也有（[图片](#-风格)）。
+
+下面这张表介绍一些客户端的构建方式，以及它们如何渲染邮件。
 
 | 邮件客户端 | 界面 | 邮件渲染方式 | 平台 |
 | --- | --- | --- | --- |
@@ -401,6 +428,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-zh-cn.svg" height="56" alt="去商店下载 Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store.svg" height="56" alt="从 Snap Store 获取"></a>
 </p>
 
 > [!WARNING]
@@ -408,9 +436,9 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm` 或 Flatpak 包 | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
+| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm`、Flatpak 包或 [snap](https://snapcraft.io/flectar-mail) | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
-| macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 临时签名（ad-hoc），未经公证 |
+| macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 使用 Developer ID 签名，并经 Apple 公证 |
 | Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
@@ -428,7 +456,7 @@ Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需�
 | 🌍 **翻译** | 在 [Weblate](https://translate.flectar.com/) 上翻译应用、改进现有译文或参与审校，无需编程或 GitHub 使用经验。译文会以拉取请求的形式提交到本仓库，贡献者可在 GitHub 上获得署名。README 译文在本仓库中维护，详见[翻译贡献指南](../../CONTRIBUTING.md#translations)。 |
 | ♿ **无障碍** | 提供键盘导航、浅色和深色主题以及灵活的布局，无障碍支持仍在持续改进。有关现有功能、测试局限以及如何报告使用障碍，请参阅 [ACCESSIBILITY.md](../../ACCESSIBILITY.md)。 |
 | 🔒 **安全** | 如需私下报告安全漏洞，请遵循 [SECURITY.md](../../SECURITY.md)。请勿在公开的问题报告中披露漏洞细节。 |
-| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
+| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权，并附有适用于 Apple App Store 和 Slint 的[额外许可](../../LICENSING.md#additional-permissions)。实际细节请阅读[许可说明](../../LICENSING.md)。 |
 | 🛠️ **参与贡献** | 如需参与项目建设，请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。 |
 | 💬 **交流** | 在 [Discord](https://discord.gg/Jk5TUhwdUx) 上提问、分享想法，与开发团队和社区成员互动。 |
 

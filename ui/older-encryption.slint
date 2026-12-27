@@ -1,0 +1,139 @@
+// Older encryption for one of an account's servers (#721): DHE key
+// exchange, which the app offers only to servers the user allows, because
+// a server that offers it alone has nothing newer. The account form offers
+// it when a connection test found that a server offers only DHE with the
+// parameters the app checked in advance, and allows it only on an explicit
+// choice; Cancel is the default. src/older_encryption.rs fills these in.
+
+import { OlderEncryptionRow } from "models.slint";
+import { Button } from "components/button.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+
+export global OlderEncryption {
+    // The servers the account in the form allows it.
+    in-out property <[OlderEncryptionRow]> servers;
+    // A server waits for the user's choice.
+    in-out property <bool> pending: false;
+    in property <OlderEncryptionRow> server;
+    // Allows it for the pending server.
+    callback allow();
+    callback remove(index: int);
+}
+
+// The offer, a warning, and the choice. The form connects again with
+// `allowed`.
+export component OlderEncryptionPanel inherits VerticalLayout {
+    in property <bool> enabled: true;
+    // A phone width: the buttons stack.
+    in property <bool> compact: false;
+    callback allowed();
+
+    Rectangle {
+        background: AppTheme.destructive.transparentize(0.92);
+        border-radius: LayoutMetrics.corner-radius;
+        border-width: 1px;
+        border-color: AppTheme.destructive.transparentize(0.45);
+        accessible-role: groupbox;
+        accessible-label: title.text;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            title := Text {
+                text: @tr("{} offers only older encryption", OlderEncryption.server.host);
+                color: AppTheme.heading;
+                font-size: TypeScale.body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("This server doesn't support the encryption Flectar Mail normally requires. It offers an older kind, DHE key exchange, which current standards no longer allow because a client usually can't check its parameters. Flectar Mail has checked this server's parameters in advance. Your mail and password stay encrypted, also against someone who later obtains the server's private key, but the connection lacks some protections of current encryption. Allow it only for this server. Flectar Mail switches back to current encryption by itself once the server supports it.");
+                color: AppTheme.destructive-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if !root.compact : HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    width: max(64px, self.content-width);
+                    text: @tr("Allow for this server");
+                    enabled: root.enabled;
+                    clicked => { root.allow(); }
+                }
+                Button {
+                    width: max(64px, self.content-width);
+                    text: @tr("Cancel");
+                    primary: true;
+                    enabled: root.enabled;
+                    clicked => { OlderEncryption.pending = false; }
+                }
+            }
+            // On a phone the buttons stack at full width, the choice first
+            // and Cancel last, and a long label wraps.
+            if root.compact : VerticalLayout {
+                spacing: 8px;
+                Button {
+                    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                    wrap-label: true;
+                    text: @tr("Allow for this server");
+                    enabled: root.enabled;
+                    clicked => { root.allow(); }
+                }
+                Button {
+                    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                    wrap-label: true;
+                    text: @tr("Cancel");
+                    primary: true;
+                    enabled: root.enabled;
+                    clicked => { OlderEncryption.pending = false; }
+                }
+            }
+        }
+    }
+
+    function allow() {
+        OlderEncryption.allow();
+        root.allowed();
+    }
+}
+
+// The servers the account in the form allows older encryption, each with
+// Remove.
+export component OlderEncryptionList inherits VerticalLayout {
+    in property <bool> enabled: true;
+    spacing: 8px;
+
+    Text {
+        text: @tr("Servers allowed older encryption");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+    }
+    Text {
+        text: @tr("These servers support only older encryption (DHE key exchange), which you allowed for them. Connections stay encrypted, without some protections of current encryption.");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    for server[index] in OlderEncryption.servers : HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: server.host + ":" + server.port;
+            color: AppTheme.body;
+            font-size: TypeScale.caption;
+            overflow: elide;
+        }
+        Button {
+            width: max(64px, self.content-width);
+            text: @tr("Remove");
+            accessible-label: @tr("Remove {}", server.host + ":" + server.port);
+            enabled: root.enabled;
+            clicked => { OlderEncryption.remove(index); }
+        }
+    }
+}

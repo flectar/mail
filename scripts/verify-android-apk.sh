@@ -83,6 +83,34 @@ assert_contains "$xmltree" 'com.flectar.mail.JoinActivity' 'reminder Join activi
 assert_contains "$xmltree" 'com.flectar.mail.MailCheckJob' 'background mail check job'
 assert_contains "$xmltree" 'android.permission.BIND_JOB_SERVICE' 'mail check job binding permission'
 assert_contains "$xmltree" 'android:allowBackup(0x01010280)=(type 0x12)0x0' 'Android backup disabled'
+# On Android 12 and later, allowBackup="false" doesn't stop device-to-device
+# transfer on some devices. The data extraction rules keep everything out of
+# both cloud backup and device transfer.
+rules_entry="$($aapt dump --values resources "$apk" | awk '
+  / com\.flectar\.mail:xml\/data_extraction_rules: t=/ { id = $2; next }
+  id != "" && /\(string8\) "/ { sub(/.*\(string8\) "/, ""); sub(/".*/, ""); print id, $0; exit }')"
+if [[ -z "$rules_entry" ]]; then
+  printf 'APK verification failed: data extraction rules resource is missing\n' >&2
+  exit 1
+fi
+assert_contains "$xmltree" "android:dataExtractionRules(0x0101063e)=@${rules_entry%% *}" 'data extraction rules referenced'
+rules="$($aapt dump xmltree "$apk" "${rules_entry#* }")"
+if [[ "$rules" == *'E: include'* ]]; then
+  printf 'APK verification failed: data extraction rules include app data\n' >&2
+  exit 1
+fi
+# A section without excludes backs up everything, so each one must exclude
+# every storage root.
+for section in cloud-backup device-transfer; do
+  body="$(awk -v s="E: $section" '
+    index($0, s) { on = 1; depth = match($0, /[^ ]/); next }
+    on && /E: / && match($0, /[^ ]/) <= depth { exit }
+    on { print }' <<<"$rules")"
+  assert_contains "$body" 'E: exclude' "$section rules"
+  for domain in root device_root external; do
+    assert_contains "$body" "domain=\"$domain\"" "$section excludes $domain"
+  done
+done
 
 if [[ "$badging" == *"application-debuggable"* ]]; then
   printf 'APK verification failed: release application is debuggable\n' >&2

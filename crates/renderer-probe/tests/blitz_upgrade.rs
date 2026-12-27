@@ -1,9 +1,28 @@
 //! Behavioral coverage for the overlap between upstream layout and our email patches.
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, Node};
+use blitz_dom::{
+    DocumentConfig, Node,
+    node::{GeneratedText, ListItemLayoutPosition},
+};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
+use keyboard_types::NamedKey;
+use parley::layout::{Affinity, Cursor};
+
+// Exercise the actual HTML that survives quoting, including the styles
+// inlined from the document head before embedding it in a new message.
+#[path = "../../../src/email_document.rs"]
+#[allow(dead_code)]
+mod email_document;
+
+// Exercise the reader's actual keyboard and pointer mapping against the
+// pinned Parley and Blitz layout without starting a Slint window.
+#[path = "../../../src/renderer/text.rs"]
+mod text;
+#[path = "../../../src/text_search.rs"]
+#[allow(dead_code)]
+mod text_search;
 
 fn document(html: &str) -> HtmlDocument {
     let mut doc = HtmlDocument::from_html(
@@ -267,11 +286,12 @@ fn decode_limits() -> blitz_dom::net::ImageDecodeLimits {
     blitz_dom::net::ImageDecodeLimits {
         max_source_dimension: 4096,
         max_source_pixels: 8 * 1024 * 1024,
-        max_jpeg_source_dimension: 16_384,
-        max_jpeg_source_pixels: 64 * 1024 * 1024,
+        max_reduced_source_dimension: 16_384,
+        max_reduced_source_pixels: 64 * 1024 * 1024,
         max_alloc: 32 * 1024 * 1024,
         target_dimension: 4096,
         target_pixels: 2048 * 2048,
+        strip_rows: 1024,
     }
 }
 
@@ -351,7 +371,7 @@ fn translucent_images_shrink_without_dark_fringes() {
     };
     let decoded = limits.decode(&png).unwrap();
     assert_eq!(decoded.pixel_width, 2048);
-    let first = &decoded.data.data()[..4];
+    let first = &decoded.strips[0].data.data()[..4];
     assert!(
         first[0] > 250 && (100..156).contains(&first[3]),
         "{first:?}"
@@ -820,6 +840,765 @@ fn a_stale_line_cache_does_not_break_painting() {
     blitz_paint::paint_scene_cached(&mut scene, &mut doc, 1.0, 400, 300, 0, 0, &cache);
 }
 
+/// First-line text range relative to the block, as measured in Chromium.
+/// A physical text-align can put an RTL paragraph on the left and vice versa.
+fn assert_first_line_edge(doc: &HtmlDocument, selector: &str, right: bool) {
+    let block = node(doc, selector);
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let line = text.layout.lines().next().unwrap();
+    let metrics = line.metrics();
+    let gap = if right {
+        block.final_layout().size.width - metrics.offset - metrics.advance
+    } else {
+        metrics.offset
+    };
+    assert!(
+        gap.abs() <= 1.0,
+        "{selector} is {gap}px from the expected edge"
+    );
+}
+
+#[test]
+fn nested_reply_rules_and_text_keep_their_own_direction() {
+    fn reply(original: &str) -> String {
+        let body = email_document::quoted_body(original);
+        let mut html = String::new();
+        email_document::open_quote(&mut html, body.rtl);
+        html.push_str(&body.html);
+        html.push_str("</blockquote>");
+        html
+    }
+
+    let earlier = reply("<html dir=ltr><body><div id=early>Friday at 10:30?</div></body></html>");
+    let recent = reply(&format!(
+        "<style>body{{direction:rtl}}</style><body><div id=recent>نعم، شكراً</div>{earlier}</body>"
+    ));
+    let doc = document(&format!(
+        "<div id=reply dir=rtl>תודה</div><div id=by dir=auto>Maya wrote:</div>{recent}"
+    ));
+    for (selector, rtl) in [
+        ("#reply", true),
+        ("#by", false),
+        ("#recent", true),
+        ("#early", false),
+    ] {
+        assert_first_line_edge(&doc, selector, rtl);
+    }
+    let outer = node(&doc, "blockquote").final_layout();
+    let inner = node(&doc, "blockquote blockquote").final_layout();
+    close(outer.border.right, 1.0);
+    close(inner.border.left, 1.0);
+    assert_eq!(outer.border.left, 0.0);
+    assert_eq!(inner.border.right, 0.0);
+    assert!(outer.padding.right > 0.0 && outer.padding.left == 0.0);
+    assert!(inner.padding.left > 0.0 && inner.padding.right == 0.0);
+    assert!(outer.margin.right > 0.0 && outer.margin.left == 0.0);
+    assert!(inner.margin.left > 0.0 && inner.margin.right == 0.0);
+}
+
+#[test]
+fn html_direction_and_alignment_match_the_browser() {
+    let doc = document(
+        "<div id=unmarked>١٢ — مرحباً يا سارة</div>
+         <div id=rtl dir=rtl>١٢ — مرحباً يا سارة</div>
+         <div id=auto dir=auto>١٢ — مرحباً يا سارة</div>
+         <div id=plain style='unicode-bidi:plaintext'>١٢ — مرحباً يا سارة</div>
+         <section dir=rtl>
+           <div id=inherited>See you at 12:30</div>
+           <div id=ltr dir=ltr>See you at 12:30</div>
+           <div id=english dir=auto>See you at 12:30</div>
+           <div id=neutral dir=auto>123!</div>
+         </section>
+         <div id=name dir=auto><bdi>Ada</bdi> مرحباً</div>
+         <div id=span dir=auto><span dir=ltr>Ada</span> مرحباً</div>
+         <div id=url dir=auto>https://team.example/a?b=1 مرحباً</div>
+         <div id=start dir=rtl style='text-align:start'>Ada 123</div>
+         <div id=left dir=rtl style='text-align:left'>Ada 123</div>
+         <div id=right dir=ltr style='text-align:right'>Ada 123</div>
+         <div id=end dir=rtl style='text-align:end'>Ada 123</div>
+         <blockquote dir=rtl style='border-inline-start:2px solid'><div id=quote dir=rtl>مرحباً</div></blockquote>",
+    );
+    for selector in [
+        "#rtl",
+        "#auto",
+        "#plain",
+        "#inherited",
+        "#name",
+        "#span",
+        "#start",
+        "#right",
+        "#quote",
+    ] {
+        assert_first_line_edge(&doc, selector, true);
+    }
+    for selector in [
+        "#unmarked",
+        "#ltr",
+        "#english",
+        "#neutral",
+        "#url",
+        "#left",
+        "#end",
+    ] {
+        assert_first_line_edge(&doc, selector, false);
+    }
+}
+
+#[test]
+fn automatic_direction_uses_eligible_dom_text_and_keeps_author_styles() {
+    // See WPT html/dom/elements/global-attributes/dir-assorted.window.js.
+    let doc = document(
+        "<style>#author[dir=auto] { direction:ltr }</style>
+         <section dir=AuTo>
+           <script>ignored</script><style>/* ignored */</style><!-- ignored -->
+           <textarea>ignored</textarea><bdi><b>Ada</b></bdi>
+           <span dir=LTR><i>abc</i></span><span dir=auto>abc</span>
+           <div id=first>123 <span dir=invalid><strong>שלום</strong></span></div>
+           <div id=second>Inherited</div>
+         </section>
+         <div id=author dir=auto>مرحباً</div>
+         <div dir=rtl><bdi>123!</bdi><bdi dir=invalid>Ada</bdi></div>
+         <table dir=ltr style='width:380px;table-layout:fixed'><tr>
+           <td dir=auto>שלום</td><td dir=auto>Hello</td><td>مرحباً</td>
+         </tr></table>",
+    );
+    assert_first_line_edge(&doc, "#first", true);
+    assert_first_line_edge(&doc, "#second", true);
+    assert_first_line_edge(&doc, "#author", false);
+    for selector in ["div > bdi:first-child", "div > bdi:last-child"] {
+        assert!(
+            node(&doc, selector)
+                .primary_styles()
+                .unwrap()
+                .writing_mode
+                .is_bidi_ltr()
+        );
+    }
+    assert_first_line_edge(&doc, "td:first-child", true);
+    assert_first_line_edge(&doc, "td:nth-child(2)", false);
+    assert_first_line_edge(&doc, "td:last-child", false);
+}
+
+#[test]
+fn inline_isolates_keep_punctuation_inside_the_link_without_changing_copied_text() {
+    // Compare the first character and the exclamation mark with Chromium
+    // Range.getBoundingClientRect(). The unisolated controls put the mark
+    // on the other side. The surrounding parentheses belong to the sentence.
+    for (html, first, mark_on_right) in [
+        (
+            "<div dir=rtl>שלום (<a dir=ltr href='mailto:ada@example.org'>ada@example.org!</a>) היום</div>",
+            'a',
+            true,
+        ),
+        (
+            "<div dir=rtl>שלום (<a href='mailto:ada@example.org'>ada@example.org!</a>) היום</div>",
+            'a',
+            false,
+        ),
+        (
+            "<div dir=ltr>News (<bdi>שלום!</bdi>) done.</div>",
+            'ש',
+            false,
+        ),
+        (
+            "<div dir=ltr>News (<span>שלום!</span>) done.</div>",
+            'ש',
+            true,
+        ),
+    ] {
+        let mut doc = document(html);
+        let block = node(&doc, "div");
+        let text = block
+            .element_data()
+            .unwrap()
+            .inline_layout_data
+            .as_ref()
+            .unwrap();
+        let x = |c: char| {
+            let byte = text.text.find(c).unwrap();
+            text.layout
+                .lines()
+                .flat_map(|line| line.runs())
+                .flat_map(|run| run.clusters())
+                .find(|cluster| cluster.text_range().contains(&byte))
+                .unwrap()
+                .visual_offset()
+                .unwrap()
+        };
+        assert_eq!(x(first) < x('!'), mark_on_right, "{html}");
+        let (left, right) = if first == 'a' { (')', '(') } else { ('(', ')') };
+        assert!(
+            x(left) < x(first).min(x('!')) && x(right) > x(first).max(x('!')),
+            "{html}"
+        );
+        let expected = if first == 'a' {
+            "שלום (ada@example.org!) היום"
+        } else {
+            "News (שלום!) done."
+        };
+        let len = text.text.len();
+        assert_eq!(text.document_text(0..len).unwrap(), expected);
+        let id = block.id;
+        doc.set_text_selection(id, 0, id, len);
+        assert_eq!(doc.get_selected_text().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn inline_isolates_keep_authored_controls_and_collapse_spaces_across_tags() {
+    let mut doc = document(
+        "<div>See <bdi>   שלום <span dir=ltr>  Ada! </span>  </bdi>  \u{2066}a\u{2060}b\u{2069}.</div>",
+    );
+    let block = node(&doc, "div");
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let expected = "See שלום Ada! \u{2066}a\u{2060}b\u{2069}.";
+    let len = text.text.len();
+    assert_eq!(text.document_text(0..len).unwrap(), expected);
+    let id = block.id;
+    doc.set_text_selection(id, 0, id, len);
+    assert_eq!(doc.get_selected_text().as_deref(), Some(expected));
+}
+
+#[test]
+fn inline_controls_preserve_tab_stops_and_copy_in_logical_order() {
+    let mut doc = document("<pre dir=auto style='tab-size:4'>A<bdo dir=rtl>123!</bdo>\tB</pre>");
+    let block = node(&doc, "pre");
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let len = text.text.len();
+    assert_eq!(text.document_text(0..len).unwrap(), "A123!   B");
+    let byte = text.text.find('1').unwrap();
+    assert!(
+        text.layout
+            .lines()
+            .flat_map(|line| line.runs())
+            .any(|run| run.text_range().contains(&byte) && run.is_rtl())
+    );
+    let id = block.id;
+    doc.set_text_selection(id, 0, id, len);
+    assert_eq!(doc.get_selected_text().as_deref(), Some("A123!\tB"));
+}
+
+/// The letters on each line of a paragraph from left to right, as they are
+/// painted, without the spaces at its ends.
+fn painted_lines(doc: &HtmlDocument, selector: &str) -> Vec<String> {
+    let inline = text::inline(doc, node(doc, selector).id).unwrap();
+    let lines = inline.layout.lines().map(|line| {
+        let mut letters: Vec<(f32, &str)> = line
+            .runs()
+            .flat_map(|run| run.clusters().collect::<Vec<_>>())
+            .filter(|c| c.style().brush.generated == GeneratedText::None)
+            .filter(|c| !c.is_hard_line_break())
+            .map(|c| (c.visual_offset().unwrap(), &inline.text[c.text_range()]))
+            .collect();
+        letters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line: String = letters.into_iter().map(|(_, letter)| letter).collect();
+        line.trim().to_owned()
+    });
+    lines.collect()
+}
+
+#[test]
+fn each_line_after_a_break_is_ordered_by_itself() {
+    // The order Chromium paints. CSS Writing Modes 4 section 2.4.4 has the
+    // directional scopes end at a forced break and start again after it.
+    for (html, expected) in [
+        ("<p>שלום<br>123-456</p>", &["םולש", "123-456"][..]),
+        ("<p dir=rtl>שלום<br>123-456</p>", &["םולש", "123-456"]),
+        (
+            "<p dir=rtl>שלום <br> <bdi></bdi> 123-456</p>",
+            &["םולש", "123-456"],
+        ),
+        (
+            "<p dir=rtl>טלפון:<br><a href='tel:1'>+20 2 1234-5678</a></p>",
+            &[":ןופלט", "1234-5678 2 20+"],
+        ),
+        (
+            "<p dir=rtl>טלפון:<br><a dir=ltr href='tel:1'>+20 2 1234-5678</a></p>",
+            &[":ןופלט", "+20 2 1234-5678"],
+        ),
+        (
+            "<p><span dir=rtl>Hello!<br>World!</span></p>",
+            &["!Hello", "!World"],
+        ),
+        (
+            "<p>(<span dir=rtl>Hello! <bdi>Ada!<br>Bob!</bdi> Sam!<br> World!</span>) x</p>",
+            &["(Ada! !Hello", "!Sam Bob!", "!World) x"],
+        ),
+        ("<p><bdo dir=rtl>abc<br>def</bdo></p>", &["cba", "fed"]),
+        (
+            "<p style='white-space:pre'><bdo dir=rtl>abc\ndef</bdo></p>",
+            &["cba", "fed"],
+        ),
+        (
+            "<p style='white-space:pre-line' dir=rtl>שלום \n <bdi>Ada!</bdi>  123-456 </p>",
+            &["םולש", "123-456 Ada!"],
+        ),
+        (
+            "<p style='unicode-bidi:bidi-override;direction:rtl'>abc!<br>de</p>",
+            &["!cba", "ed"],
+        ),
+        (
+            "<p style='unicode-bidi:plaintext'>שלום<br>123-456</p>",
+            &["םולש", "123-456"],
+        ),
+    ] {
+        let doc = document(html);
+        assert_eq!(painted_lines(&doc, "p"), expected, "{html}");
+        let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+        let read = inline.document_text(0..inline.text.len()).unwrap();
+        assert!(!read.contains("\n "), "{html}: {read:?}");
+    }
+    // Leaving an element after its last break adds no line.
+    let height = |html: &str| node(&document(html), "p").final_layout().size.height;
+    assert_eq!(
+        height("<p>שלום <bdi>Ada!<br></bdi></p>"),
+        height("<p>שלום <bdi>Ada!</bdi></p>")
+    );
+}
+
+#[test]
+fn directions_leave_left_to_right_paragraphs_as_they_were() {
+    // Invisible controls would change where lines end.
+    let words = "Your order has shipped, Ada (invoice 2026-12-23). ";
+    let plain = words.repeat(4);
+    let marked = format!(
+        "<span dir=ltr>{}</span>{}<span dir=auto>{words}</span>",
+        words.repeat(2),
+        "Your order has <bdi>shipped, </bdi><bdo dir=ltr>Ada </bdo>(invoice 2026-12-23). "
+    );
+    let lines = |html: &str| {
+        let doc = document(&format!("<p style='width:180px'>{html}</p>"));
+        let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+        assert_eq!(inline.text, plain.trim_end());
+        let ranges = inline.layout.lines().map(|line| line.text_range());
+        ranges.collect::<Vec<_>>()
+    };
+    assert!(lines(&plain).len() > 4);
+    assert_eq!(lines(&marked), lines(&plain));
+}
+
+#[test]
+fn a_paragraph_can_have_any_number_of_directions() {
+    // Parley panics above 65,535 styles in one paragraph.
+    let doc = document(&format!(
+        "<p>{}</p>",
+        "<bdo dir=rtl>ab</bdo>".repeat(20_000)
+    ));
+    let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+    let read = inline.document_text(0..inline.text.len()).unwrap();
+    assert!(read == "ab".repeat(20_000));
+}
+
+#[test]
+fn list_numbers_go_the_way_of_their_item() {
+    for (list, expected) in [
+        ("<ol dir=rtl><li>שלום", " .1"),
+        ("<ol dir=rtl><li>Ada", " .1"),
+        ("<ol><li dir=auto>שלום", " .1"),
+        ("<ol><li>שלום", "1. "),
+        ("<ol dir=rtl><li dir=ltr>Ada", "1. "),
+    ] {
+        let doc = document(list);
+        let item = node(&doc, "li").element_data().unwrap();
+        let ListItemLayoutPosition::Outside(marker) =
+            &item.list_item_data.as_ref().unwrap().position
+        else {
+            panic!("the marker is outside");
+        };
+        let mut letters: Vec<(f32, usize)> = marker
+            .lines()
+            .flat_map(|line| line.runs().collect::<Vec<_>>())
+            .flat_map(|run| run.clusters().collect::<Vec<_>>())
+            .map(|c| (c.visual_offset().unwrap(), c.text_range().start))
+            .collect();
+        letters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let shown: String = letters.iter().map(|&(_, at)| &"1. "[at..=at]).collect();
+        assert_eq!(shown, expected, "{list}");
+    }
+}
+
+#[test]
+fn inline_buttons_answer_wherever_they_are_painted() {
+    // Rows in Chromium. Padding is painted beside a line without making it
+    // taller, and a small line height leaves the text itself outside of it.
+    let button = "<a id=a href='https://example.org' \
+                  style='padding:12px 24px;background:#06c;color:#06c'>View</a>";
+    let blue = [0, 0x66, 0xcc, 0xff];
+    let hits = |doc: &HtmlDocument, x: f32, y: usize, id| {
+        doc.hit(x, y as f32 + 0.5)
+            .is_some_and(|hit| doc.node_chain(hit.node_id).contains(&id))
+    };
+    for html in [
+        format!("<table style='border-spacing:0'><tr><td style='padding:20px'>{button}</table>"),
+        format!("<p style='margin:20px'>{button}</p>"),
+        format!("<div>Dear Sam,<br><br>{button}</div>"),
+        format!("<div style='margin:20px;line-height:0'>{button}</div>"),
+        format!("<div style='margin:20px;line-height:0'>{button}</div>").replace("12px 24px", "0"),
+        format!("<div style='margin:20px;font-size:32px;line-height:10px'>{button}</div>"),
+        format!(
+            "<div style='margin:20px'><b style='padding:30px;background:#06c'>{button}</b></div>"
+        )
+        .replace("<a id=a", "<a")
+        .replace("<b", "<b id=a"),
+    ] {
+        let mut doc = document(&html);
+        let id = node(&doc, "#a").id;
+        let (first, last) = rows_with(&paint(&mut doc), blue).unwrap();
+        assert!(last - first > 10, "{html}: {first}..={last}");
+        let rows: Vec<usize> = (0..300).filter(|&y| hits(&doc, 30.0, y, id)).collect();
+        assert_eq!(rows, (first..=last).collect::<Vec<_>>(), "{html}");
+    }
+}
+
+#[test]
+fn a_line_is_clicked_over_the_button_above_it() {
+    let doc = document(
+        "<div style='font:16px/20px sans-serif'>\
+         <a id=a href='https://example.org' style='padding:12px 80px 12px 0;background:#06c'>View</a><br>\
+         <b id=b>Next line</b><br><i id=i style='pointer-events:none;padding:30px'>Last</i></div>",
+    );
+    let hit = |x: f32, y: f32| {
+        let chain = doc.node_chain(doc.hit(x, y).unwrap().node_id);
+        ["#a", "#b", "#i"]
+            .into_iter()
+            .find(|id| chain.contains(&node(&doc, id).id))
+    };
+    assert_eq!(hit(5.0, 10.0), Some("#a"));
+    assert_eq!(hit(5.0, 30.0), Some("#b"));
+    // Beside that text the padding shows, and under it nothing.
+    assert_eq!(hit(100.0, 28.0), Some("#a"));
+    assert_eq!(hit(5.0, 50.0), None);
+    // A long link has no gaps between its lines.
+    let doc = document(
+        "<div style='width:80px;font:16px/40px sans-serif'><a id=a href='https://example.org'>\
+         View your order</a></div>",
+    );
+    let id = node(&doc, "#a").id;
+    let lines = text::inline(&doc, node(&doc, "div").id)
+        .unwrap()
+        .layout
+        .len();
+    assert!(lines > 1);
+    for y in 0..lines * 40 {
+        let hit = doc.hit(5.0, y as f32 + 0.5).unwrap();
+        assert!(doc.node_chain(hit.node_id).contains(&id), "row {y}");
+    }
+}
+
+#[test]
+fn arrows_cross_isolates_and_rtl_paragraph_edges_without_extra_stops() {
+    let doc = document("<p id=r dir=rtl>אב<bdi dir=ltr>XY</bdi>גד</p><p id=l>Next</p>");
+    let r = node(&doc, "#r").id;
+    let l = node(&doc, "#l").id;
+    let inline = text::inline(&doc, r).unwrap();
+    let step = |(id, cursor): (_, Cursor), key| {
+        text::move_cursor(
+            &doc,
+            &[r, l],
+            (id, cursor.index()),
+            cursor.affinity(),
+            key,
+            false,
+        )
+        .unwrap()
+    };
+    let start = (
+        r,
+        Cursor::from_byte_index(&inline.layout, 0, Affinity::Downstream),
+    );
+    let x = |cursor: Cursor| cursor.geometry(&inline.layout, 1.0).x0;
+    let mut here = start;
+    for _ in 0..6 {
+        let next = step(here, NamedKey::ArrowLeft);
+        assert_eq!(next.0, r);
+        assert!(x(next.1) < x(here.1), "{here:?} -> {next:?}");
+        here = next;
+    }
+    let end = here;
+    assert_eq!(step(end, NamedKey::End), end);
+    for _ in 0..6 {
+        let next = step(here, NamedKey::ArrowRight);
+        assert!(x(next.1) > x(here.1), "{here:?} -> {next:?}");
+        here = next;
+    }
+    assert_eq!(here, start);
+    let next = step(end, NamedKey::ArrowLeft);
+    assert_eq!((next.0, next.1.index()), (l, 0));
+    assert_eq!(step(next, NamedKey::Home), next);
+    assert_eq!(step(next, NamedKey::ArrowLeft), end);
+}
+
+#[test]
+fn a_drag_over_an_image_on_a_line_of_its_own_selects_no_text() {
+    let doc = document(
+        "<p id=p style='margin:0;font:20px/30px sans-serif'>\
+         <img style='width:390px;height:40px'>Wrapped</p><p id=i><img style='height:40px'></p>",
+    );
+    let p = node(&doc, "#p").id;
+    let below = node(&doc, "#i").absolute_position(0.0, 0.0).y;
+    assert!(text::cursor_at(&doc, 5.0, 20.0).is_none());
+    let (id, cursor, _) = text::cursor_at(&doc, 5.0, 60.0).unwrap();
+    assert_eq!((id, cursor.index()), (p, 0));
+    // One can start on an image that is a paragraph by itself.
+    assert!(text::cursor_at(&doc, 5.0, below + 10.0).is_some());
+}
+
+#[test]
+fn whole_paragraph_handles_touch_the_letters_inside_the_isolate() {
+    let doc = document("<p dir=rtl><bdi dir=ltr>Ada</bdi></p>");
+    let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+    let first = text::handle_cursor(inline, 0, Affinity::Downstream);
+    let last = text::handle_cursor(inline, inline.text.len(), Affinity::Upstream);
+    assert_eq!(&inline.text[first.index()..last.index()], "Ada");
+    let rects = blitz_paint::text_selection_rects(&inline.layout, 0, inline.text.len(), false);
+    assert_eq!(rects.len(), 1);
+    close(
+        first.geometry(&inline.layout, 1.).x0 as f32,
+        rects[0].1.x0 as f32,
+    );
+    close(
+        last.geometry(&inline.layout, 1.).x0 as f32,
+        rects[0].1.x1 as f32,
+    );
+}
+
+#[test]
+fn arrow_keys_take_one_press_for_each_letter_across_a_line_wrap() {
+    let doc = document(
+        "<div id=p dir=rtl style='width:65px;font:22px/32px sans-serif'>\
+         אבגד אבגד אבגד אבגד</div>",
+    );
+    let p = node(&doc, "#p").id;
+    let inline = text::inline(&doc, p).unwrap();
+    let layout = &inline.layout;
+    assert!(layout.len() >= 2);
+    let wrap = layout.get(0).unwrap().text_range().end;
+    let step = |at, affinity, key| {
+        let (_, cursor) = text::move_cursor(&doc, &[p], (p, at), affinity, key, false).unwrap();
+        (cursor.index(), cursor.affinity())
+    };
+    let letters: Vec<usize> = inline.text.char_indices().map(|(at, _)| at).collect();
+    let across = letters.iter().position(|&at| at == wrap).unwrap();
+    for side in [Affinity::Upstream, Affinity::Downstream] {
+        assert_eq!(step(wrap, side, NamedKey::ArrowLeft).0, letters[across + 1]);
+        assert_eq!(
+            step(wrap, side, NamedKey::ArrowRight).0,
+            letters[across - 1]
+        );
+    }
+    let mut at = (0, Affinity::Downstream);
+    for &letter in &letters[1..] {
+        at = step(at.0, at.1, NamedKey::ArrowLeft);
+        assert_eq!(at.0, letter);
+    }
+    let down = step(0, Affinity::Downstream, NamedKey::ArrowDown);
+    assert!(layout.get(1).unwrap().text_range().contains(&down.0));
+    let up = step(down.0, down.1, NamedKey::ArrowUp);
+    assert!(up.0 < wrap);
+    let rects = blitz_paint::text_selection_rects(layout, 0, wrap, false);
+    assert!(!rects.is_empty() && rects.iter().all(|(line, _)| *line == 0));
+}
+
+#[test]
+fn mixed_search_and_touch_use_the_same_visible_clusters_as_links() {
+    let doc = document(
+        "<div id=r dir=rtl style='height:140px;padding:12px;align-content:center;font:20px/32px sans-serif'>\
+         مرحبا <a dir=ltr id=a href='https://example.org'>Ada</a> اليوم</div>",
+    );
+    let r = node(&doc, "#r");
+    let a = node(&doc, "#a");
+    let inline = text::inline(&doc, r.id).unwrap();
+    let matches: Vec<_> =
+        text::matches(inline, &text_search::Sought::new("مرحبا ada اليوم")).collect();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(
+        inline.document_text(matches[0].clone()).unwrap(),
+        "مرحبا Ada اليوم"
+    );
+    let word = text::matches(inline, &text_search::Sought::new("ada"))
+        .next()
+        .unwrap();
+    let at =
+        |i, side| Cursor::from_byte_index(&inline.layout, i, side).geometry(&inline.layout, 1.0);
+    let start = at(word.start, Affinity::Downstream);
+    let end = at(word.end, Affinity::Upstream);
+    let y = 12.0 + inline.block_offset + ((start.y0 + start.y1) / 2.) as f32;
+    let x = 12.0 + end.x0 as f32 - 1.;
+    assert!(end.x0 > start.x0);
+    let (id, cursor, _) = text::cursor_at(&doc, x, y).unwrap();
+    assert_eq!(
+        (id, cursor.index(), cursor.affinity()),
+        (r.id, word.end, Affinity::Upstream)
+    );
+    assert_eq!(text::unit_at(inline, cursor, false), word);
+    let hits_link = |x, y| {
+        doc.hit(x, y)
+            .is_some_and(|hit| doc.node_chain(hit.node_id).contains(&a.id))
+    };
+    assert!(hits_link(x, y));
+    assert!(!hits_link(x, 15.0));
+    assert!(!hits_link(x + 5.0, y));
+    assert!(!hits_link(10.0 + start.x0 as f32, y));
+}
+
+#[test]
+fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
+    let mut doc = document(
+        "<p id=p dir=rtl style='margin:0;font:24px/36px sans-serif'>\
+         שלום <a dir=ltr href='https://example.org'>Ada<b>42</b>!</a> היום</p>",
+    );
+    let p = node(&doc, "#p").id;
+    let inline = text::inline(&doc, p).unwrap();
+    let range = text::matches(inline, &text_search::Sought::new("ום ada"))
+        .next()
+        .unwrap();
+    let parts = text::spans(inline, range.clone());
+    let copied: String = parts.iter().map(|(r, _)| &inline.text[r.clone()]).collect();
+    assert_eq!(copied, "ום Ada");
+    // The logical prefix of the LTR link lies to the left of the *unselected*
+    // suffix. Neither the selection nor the search paint may fill that gap.
+    let mut rects =
+        blitz_paint::text_selection_rects(&inline.layout, range.start, range.end, false);
+    rects.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    let (left, right) = (rects[0].1, rects[1].1);
+    assert!(left.x1 + 5.0 < right.x0);
+    let runs = [left, right].map(|r| (r.x0.ceil() as usize + 1)..(r.x1.floor() as usize - 1));
+    let gap = left.x1.ceil() as usize + 1..right.x0.floor() as usize - 1;
+    let check = |pixels: &[u8], color: [u8; 4]| {
+        let painted = |x: usize| {
+            (0..36).any(|y| {
+                let i = (y * 400 + x) * 4;
+                pixels[i..i + 4] == color
+            })
+        };
+        assert!(runs.iter().all(|run| run.clone().any(painted)));
+        assert!(!gap.clone().any(painted));
+    };
+    doc.set_text_selection(p, range.start, p, range.end);
+    assert_eq!(doc.get_selected_text(), Some(copied));
+    check(&paint(&mut doc), [180, 213, 255, 255]);
+    doc.clear_text_selection();
+    doc.set_text_highlights(vec![blitz_dom::TextHighlight {
+        node: p,
+        range,
+        active: true,
+    }]);
+    check(&paint(&mut doc), [255, 150, 50, 255]);
+}
+
+/// A match can end before the vowel sign of its last letter, which is one with
+/// the letter on the screen.
+#[test]
+fn a_match_that_ends_inside_a_cluster_is_marked_whole() {
+    let doc = document(
+        "<p id=a style='margin:0;font:24px/36px sans-serif'>กิน</p>\
+         <p id=b style='margin:0;font:24px/36px sans-serif'>लड़का</p>",
+    );
+    for (id, words, marked) in [("#a", "ก", "กิ"), ("#b", "लड़क", "लड़का")]
+    {
+        let inline = text::inline(&doc, node(&doc, id).id).unwrap();
+        let sought = text_search::Sought::new(words);
+        let mut found = text::matches(inline, &sought);
+        assert_eq!(found.next(), Some(0..words.len()));
+        assert_eq!(found.next(), None);
+        let marks = |end| {
+            let rects = blitz_paint::text_selection_rects(&inline.layout, 0, end, false);
+            rects.iter().map(|(_, rect)| rect.width()).sum::<f64>()
+        };
+        assert!(marks(words.len()) > 0.0, "{words}");
+        close(marks(words.len()) as f32, marks(marked.len()) as f32);
+    }
+}
+
+#[test]
+fn rtl_selection_continues_to_the_left_at_a_paragraph_break() {
+    let mut doc = document(
+        "<p id=a dir=rtl style='margin:0;font:20px/30px sans-serif'>موعد</p>\
+         <p id=b style='margin:0;font:20px/30px sans-serif'>Meeting</p>",
+    );
+    let a = node(&doc, "#a").id;
+    let b = node(&doc, "#b").id;
+    let bounds = |doc: &mut HtmlDocument| {
+        let pixels = paint(doc);
+        bounds_where(&pixels[..400 * 30 * 4], |p| *p == [180, 213, 255, 255]).unwrap()
+    };
+    doc.set_text_selection(a, 0, a, "موعد".len());
+    let within = bounds(&mut doc);
+    doc.set_text_selection(a, 0, b, 4);
+    let across = bounds(&mut doc);
+    assert_eq!(doc.get_selected_text().as_deref(), Some("موعد\n\nMeet"));
+    assert!(across.0 + 2 < within.0, "{across:?} {within:?}");
+    assert_eq!(across.2, within.2);
+}
+
+#[test]
+fn outside_list_markers_follow_the_items_direction() {
+    // Paint only the marker in red. Both border edges are 60px from
+    // the viewport edges, with asymmetric insets inside the item.
+    for list in ["ul", "ol"] {
+        for (dir, right) in [("ltr", false), ("rtl", true), ("auto", true)] {
+            let mut doc = document(&format!(
+                "<{list} style='margin:0;padding:0 60px'>
+                   <li dir={dir} style='color:red;border:3px solid transparent;padding:0 5px 0 17px'>
+                     <span style='color:black'>שלום</span>
+                   </li>
+                 </{list}>"
+            ));
+            let pixels = paint(&mut doc);
+            let (left, _, last, _) = bounds_where(&pixels, |p| {
+                p[0] > 128 && p[1] < 32 && p[2] < 32 && p[3] > 128
+            })
+            .expect("visible list marker");
+            assert!(
+                if right { left >= 340 } else { last < 60 },
+                "{list} {dir} at {left}..={last}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copied_text_counts_a_trailing_break_once() {
+    // Chromium's Selection.toString() counts each empty line once, even
+    // when the next block is a quote in the opposite direction.
+    for (lines, expected) in [
+        ("<div>مرحباً</div><div><br></div>", "مرحباً\n\nHello"),
+        ("<div>A</div><div><br></div><div><br></div>", "A\n\n\nHello"),
+        ("<div>A<br></div>", "A\nHello"),
+        ("<div>A\n</div>", "A\nHello"),
+        ("<div>A</div><div><br>B</div>", "A\n\nB\nHello"),
+    ] {
+        let mut doc = document(&format!(
+            "<style>div {{ white-space: pre-wrap; unicode-bidi: plaintext }}</style>\
+             {lines}<blockquote><div id='end'>Hello</div></blockquote>"
+        ));
+        let first = doc.query_selector("div").unwrap().unwrap();
+        let last = doc.query_selector("#end").unwrap().unwrap();
+        doc.set_text_selection(first, 0, last, "Hello".len());
+        assert_eq!(
+            doc.get_selected_text().as_deref(),
+            Some(expected),
+            "{lines}"
+        );
+    }
+}
+
 #[test]
 fn copied_text_keeps_cells_and_paragraphs_apart() {
     // Like innerText: a tab between the cells of a row and a blank line around
@@ -1181,10 +1960,10 @@ fn text_culling_follows_the_painter_offset() {
 
 #[test]
 fn tall_images_keep_their_detail_within_the_pixel_budget() {
-    // Decoded images are bounded by their pixel count, not only their longer
-    // side: a tall newsletter image within the budget keeps its resolution.
+    // Decoded images are bounded by their pixel count and their width: a tall
+    // newsletter image within the budget keeps its resolution.
     let limits = blitz_dom::net::ImageDecodeLimits {
-        target_dimension: 1000,
+        target_dimension: 300,
         target_pixels: 100 * 100,
         ..decode_limits()
     };
@@ -1673,6 +2452,45 @@ fn highlighted_text_paints_as_blink_paints_find_matches() {
     };
     assert!(any_inside(&|pixel| pixel[..3].iter().all(|&c| c < 60)));
     assert!(!any_inside(&|pixel| pixel[..3].iter().all(|&c| c > 200)));
+}
+
+#[test]
+fn text_beside_a_highlight_stays_wherever_its_line_is() {
+    // Only the match changes, also in a line that is centered, set to the
+    // right or lower than its text.
+    for style in [
+        "",
+        "text-align:center",
+        "text-align:right",
+        "direction:rtl",
+        "text-align:justify;text-align-last:justify",
+        "line-height:0;padding:40px 0",
+    ] {
+        let mut doc = document(&format!(
+            "<p id=p style='margin:0;font:20px/30px sans-serif;{style}'>one two six</p>"
+        ));
+        let p = node(&doc, "#p").id;
+        let plain = paint(&mut doc);
+        doc.set_text_highlights(vec![blitz_dom::TextHighlight {
+            node: p,
+            range: 4..7,
+            active: true,
+        }]);
+        let marked = paint(&mut doc);
+        let mark = bounds_where(&marked, |pixel| *pixel == [255, 150, 50, 255]).unwrap();
+        // The text left and right of the match.
+        for columns in [0..mark.0 - 1, mark.2 + 2..400] {
+            let ink = |pixels: &[u8]| -> Vec<u8> {
+                let rows = pixels.as_chunks::<{ 400 * 4 }>().0.iter();
+                rows.flat_map(|row| &row[columns.start * 4..columns.end * 4])
+                    .copied()
+                    .collect()
+            };
+            let (before, after) = (ink(&plain), ink(&marked));
+            assert!(before.iter().any(|&value| value < 100), "{style}");
+            assert!(before == after, "{style}: {columns:?}");
+        }
+    }
 }
 
 #[test]
@@ -2525,7 +3343,7 @@ fn ex_and_cap_come_from_the_glyphs_when_the_font_does_not_give_them() {
     // its "x" and "H", which match the values this font gives. They were half
     // an em and the ascent.
     let font = include_bytes!(
-        "../../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+        "../../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
     );
     let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
     let os2 = (0..tables)
@@ -2704,4 +3522,362 @@ fn a_details_closed_again_frees_no_parent_of_a_split_elements_pseudo() {
         );
     }
     before.absolute_position(0.0, 0.0);
+}
+
+/// `html` laid out in a window of `(view_w, view_h)` CSS pixels, with
+/// `image_bytes` for each of its images.
+fn document_with_image(
+    html: &str,
+    image_bytes: &[u8],
+    limits: blitz_dom::net::ImageDecodeLimits,
+    (view_w, view_h): (u32, u32),
+    scale: f32,
+) -> HtmlDocument {
+    let images = std::sync::Arc::new(HeldImages::default());
+    let (dev_w, dev_h) = (
+        (view_w as f32 * scale).round() as u32,
+        (view_h as f32 * scale).round() as u32,
+    );
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(dev_w, dev_h, scale, ColorScheme::Light)),
+            net_provider: Some(images.clone()),
+            image_decode_limits: Some(limits),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    for (url, handler) in images.0.lock().unwrap().drain(..) {
+        handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(image_bytes));
+    }
+    doc.resolve(0.0);
+    doc
+}
+
+fn render_with_limits(
+    html: &str,
+    image_bytes: &[u8],
+    limits: blitz_dom::net::ImageDecodeLimits,
+    view: (u32, u32),
+    scale: f32,
+) -> (Vec<u8>, usize) {
+    let mut doc = document_with_image(html, image_bytes, limits, view, scale);
+    let (dev_w, dev_h) = doc.viewport().window_size;
+    let strip_count = doc
+        .query_selector("#target")
+        .ok()
+        .flatten()
+        .and_then(|id| doc.get_node(id))
+        .and_then(|node| node.element_data())
+        .and_then(|el| {
+            el.raster_image_data()
+                .map(|img| img.strips.len())
+                .or_else(|| {
+                    el.background_images
+                        .first()
+                        .and_then(|bg| bg.as_ref())
+                        .and_then(|bg| match &bg.image {
+                            blitz_dom::node::ImageData::Raster(img) => Some(img.strips.len()),
+                            _ => None,
+                        })
+                })
+        })
+        .unwrap_or(0);
+    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), dev_w, dev_h, 0, 0),
+        dev_w,
+        dev_h,
+    );
+    (pixels, strip_count)
+}
+
+#[test]
+fn tall_png_and_jpeg_strips_paint_without_seams_at_fractional_scales() {
+    let unbroken = decode_limits();
+    let stripped = blitz_dom::net::ImageDecodeLimits {
+        strip_rows: 64,
+        ..unbroken
+    };
+
+    // High-contrast dark gradient over white backdrop exposes both 1px white
+    // conflation gaps and bilinear discontinuities across strip boundaries.
+    let gradient = image::RgbImage::from_fn(48, 200, |x, y| {
+        image::Rgb([12 + (x as u8), 18 + ((y * 80 / 200) as u8), 90])
+    });
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let bytes = encoded(format, image::DynamicImage::ImageRgb8(gradient.clone()));
+        for (css_w, scale) in [(73, 1.0_f32), (31, 1.0), (59, 1.5)] {
+            let html = format!(
+                "<body style='margin:0;background:#fff'>\
+                 <img id='target' src='https://cdn.example/tall' \
+                 style='display:block;width:{css_w}px'></body>"
+            );
+            let (actual, strips) = render_with_limits(&html, &bytes, stripped, (140, 340), scale);
+            let (reference, ref_strips) =
+                render_with_limits(&html, &bytes, unbroken, (140, 340), scale);
+            assert!(strips >= 4, "{format:?} strips: {strips}");
+            assert_eq!(ref_strips, 1);
+            let max_diff = actual
+                .iter()
+                .zip(&reference)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 1,
+                "{format:?} width={css_w} scale={scale}: seam diff {max_diff}"
+            );
+        }
+    }
+
+    // Translucent PNG must neither leak unblended white nor double-composite a
+    // darker seam row where two strips meet.
+    let translucent = image::RgbaImage::from_pixel(48, 200, image::Rgba([20, 60, 180, 128]));
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgba8(translucent),
+    );
+    let html = "<body style='margin:0;background:#fff'>\
+                <img id='target' src='https://cdn.example/alpha.png' \
+                style='display:block;width:67px'></body>";
+    let (actual, strips) = render_with_limits(html, &png, stripped, (100, 320), 1.0);
+    let (reference, _) = render_with_limits(html, &png, unbroken, (100, 320), 1.0);
+    assert!(strips >= 4);
+    let max_diff = actual
+        .iter()
+        .zip(&reference)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(max_diff <= 1, "translucent strip seam diff {max_diff}");
+
+    // Repeated CSS background-image with multiple horizontal strips matches an
+    // unbroken background texture across tile and strip boundaries, including
+    // fractional HiDPI tile heights (149 * 1.5 = 223.5 device px).
+    let periodic = image::RgbImage::from_fn(48, 200, |x, y| {
+        let wave = if y < 100 { y } else { 199 - y };
+        image::Rgb([12 + (x as u8), 18 + ((wave * 80 / 100) as u8), 90])
+    });
+    let bg_bytes = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgb8(periodic),
+    );
+    let bg_html = "<body style='margin:0;background:#fff'>\
+                   <div id='target' style='width:90px;height:310px;\
+                   background-image:url(https://cdn.example/bg.png);\
+                   background-size:53px 149px;background-repeat:repeat'></div></body>";
+    for scale in [1.0_f32, 1.5] {
+        let (actual, strips) = render_with_limits(bg_html, &bg_bytes, stripped, (100, 320), scale);
+        let (reference, ref_strips) =
+            render_with_limits(bg_html, &bg_bytes, unbroken, (100, 320), scale);
+        assert!(strips >= 4);
+        assert_eq!(ref_strips, 1);
+        let max_diff = actual
+            .iter()
+            .zip(&reference)
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "background strip seam diff {max_diff} at {scale}"
+        );
+    }
+
+    // Near-zero repeated background-size on a multi-strip image must not hang.
+    let tiny_bg = "<body style='margin:0;background:#fff'>\
+                   <div id='target' style='width:90px;height:90px;\
+                   background-image:url(https://cdn.example/bg.png);\
+                   background-size:53px 0.0001px;background-repeat:repeat'></div></body>";
+    let (_, strips) = render_with_limits(tiny_bg, &bg_bytes, stripped, (100, 100), 1.0);
+    assert!(strips >= 4);
+}
+
+/// How many images a window of 100 x 40 pixels paints, scrolled to `y`.
+fn painted_images(doc: &mut HtmlDocument, y: f64) -> usize {
+    doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y });
+    let mut scene = anyrender::Scene::default();
+    blitz_paint::paint_scene(&mut scene, doc, 1.0, 100, 40, 0, 0);
+    scene
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(command, anyrender::recording::RenderCommand::Fill(fill)
+                if matches!(fill.brush, anyrender::Paint::Image(_)))
+        })
+        .count()
+}
+
+#[test]
+fn only_the_strips_in_view_are_painted() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        strip_rows: 64,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(48, 620),
+    );
+    let painted = |html: &str, y: f64| {
+        let html = format!("<body style='margin:0'>{html}<p style='height:900px'></p></body>");
+        let mut doc = document_with_image(&html, &png, limits, (100, 40), 1.0);
+        painted_images(&mut doc, y)
+    };
+    // Ten strips of 62 rows each.
+    let image = "<img src='https://cdn.example/tall' style='display:block'>";
+    assert_eq!(painted(image, 0.0), 1);
+    assert_eq!(painted(image, 300.0), 2);
+    assert_eq!(painted(image, 580.0), 1);
+    // A blur brings rows from outside the window into it.
+    let blurred = format!("<div style='filter:blur(80px)'>{image}</div>");
+    assert_eq!(painted(&blurred, 300.0), 10);
+    // Turned a quarter around its middle, it lies across the window.
+    let turned = image.replace("block", "block;transform:rotate(90deg)");
+    let across = painted(&turned, 290.0);
+    assert!((1..10).contains(&across), "{across}");
+    // Of thirty repeats, those in view.
+    let repeated = "<div style='width:90px;height:18600px;\
+                    background:url(https://cdn.example/bg.png)'></div>";
+    assert_eq!(painted(repeated, 6200.0 + 300.0), 2);
+    assert_eq!(painted(repeated, 6200.0 - 20.0), 2);
+}
+
+#[test]
+fn small_repeats_of_a_tall_image_are_painted_far_down() {
+    // More repeats than are painted at once.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    let html = "<body style='margin:0;background:#fff'>\
+                <div style='width:100px;height:9000px;\
+                background:url(https://cdn.example/bg.png) 0 0/8px 10px'></div></body>";
+    let mut doc = document_with_image(html, &png, decode_limits(), (100, 40), 1.0);
+    assert!(painted_images(&mut doc, 8000.0) > 0);
+}
+
+#[test]
+fn repeats_of_a_tall_image_meet_on_one_pixel() {
+    // At 1.25, a repeat is 127.5 pixels high. Computed from the rows of the
+    // image, its end can come out a hair lower than the start of the next one,
+    // and round to the pixel before.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            7480,
+            image::Rgba([10, 20, 160, 128]),
+        )),
+    );
+    for top in [0, 3, 10] {
+        let html = format!(
+            "<body style='margin:0;background:#fff'>\
+             <div id='target' style='width:80px;height:1500px;margin-top:{top}px;\
+             background:url(https://cdn.example/bg.png) 0 0/80px 102px'></div></body>"
+        );
+        let view = (80, 1400);
+        let (pixels, strips) = render_with_limits(&html, &png, decode_limits(), view, 1.25);
+        assert_eq!(strips, 8);
+        let row = |y: usize| &pixels[(y * 100 + 50) * 4..][..4];
+        let inside = row(60);
+        assert!(inside[0] < 200, "{inside:?}");
+        for y in top as usize * 5 / 4 + 1..1750 {
+            assert_eq!(row(y), inside, "row {y}, {top} px down");
+        }
+    }
+}
+
+#[test]
+fn a_turned_tall_image_shows_nothing_between_its_strips() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        strip_rows: 64,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            60,
+            400,
+            image::Rgb([10, 20, 160]),
+        )),
+    );
+    // In its size, and at a third of it.
+    for (angle, width) in [(7, 60), (90, 60), (187, 60), (7, 20), (120, 20)] {
+        let height = width * 400 / 60;
+        let html = format!(
+            "<body style='margin:0;background:#fff'>\
+             <img id='target' src='https://cdn.example/tall' \
+             style='display:block;position:absolute;width:{width}px;height:{height}px;\
+             left:{}px;top:{}px;transform:rotate({angle}deg)'></body>",
+            200 - width / 2,
+            200 - height / 2,
+        );
+        let (pixels, strips) = render_with_limits(&html, &png, limits, (400, 400), 1.0);
+        assert_eq!(strips, 7);
+        // Along the middle of the image, from near one end to the other.
+        let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+        for along in 10 - height / 2..height / 2 - 10 {
+            let along = f64::from(along);
+            let x = (200.0 - along * sin) as usize;
+            let y = (200.0 + along * cos) as usize;
+            let pixel = &pixels[(y * 400 + x) * 4..][..4];
+            assert_eq!(
+                pixel,
+                [10, 20, 160, 255],
+                "{along} along, {width} wide, turned {angle}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tall_image_is_not_decoded_for_a_closed_document() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        target_pixels: 1000,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    for close in [false, true] {
+        let images = std::sync::Arc::new(HeldImages::default());
+        let abort = blitz_traits::net::AbortController::default();
+        let mut doc = HtmlDocument::from_html(
+            "<img id='target' src='https://cdn.example/tall'>\
+             <p style='background:url(https://cdn.example/bg.png)'></p>\
+             <div style='content:url(https://cdn.example/content.png)'></div>",
+            DocumentConfig {
+                viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
+                net_provider: Some(images.clone()),
+                image_decode_limits: Some(limits),
+                abort_signal: Some(abort.signal.clone()),
+                ..Default::default()
+            },
+        );
+        doc.resolve(0.0);
+        if close {
+            abort.abort();
+        }
+        let held: Vec<_> = images.0.lock().unwrap().drain(..).collect();
+        assert_eq!(held.len(), 3);
+        for (url, handler) in held {
+            handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(&png));
+        }
+        doc.resolve(0.0);
+        let image = doc.query_selector("#target").unwrap().unwrap();
+        let image = doc.get_node(image).unwrap().element_data().unwrap();
+        assert_eq!(image.raster_image_data().is_none(), close);
+        let paragraph = doc.query_selector("p").unwrap().unwrap();
+        let paragraph = doc.get_node(paragraph).unwrap().element_data().unwrap();
+        let background = paragraph.background_images[0].as_ref().unwrap();
+        assert_eq!(
+            !matches!(background.image, blitz_dom::node::ImageData::Raster(_)),
+            close
+        );
+        let content = doc.query_selector("div").unwrap().unwrap();
+        let content = doc.get_node(content).unwrap().element_data().unwrap();
+        assert_eq!(!content.has_loaded_content_image(), close, "content: url()");
+    }
 }

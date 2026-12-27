@@ -318,12 +318,19 @@ fn finish_part(
 
 /// Shows the mailboxes where `views` says: the sidebar redraws, and
 /// Settings shows the choices.
-pub(super) fn apply(app: &AppWindow, state: &Rc<RefCell<InboxState>>, views: &SidebarViews) {
+pub(super) fn apply(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    views: &SidebarViews,
+    exclude_spam_trash: bool,
+) {
     publish(app, views);
     let changed = {
         let mut state = state.borrow_mut();
-        let changed = state.sidebar_views != *views;
+        let changed = state.sidebar_views != *views
+            || state.exclude_spam_trash_from_account_unread != exclude_spam_trash;
         state.sidebar_views = views.clone();
+        state.exclude_spam_trash_from_account_unread = exclude_spam_trash;
         changed
     };
     if changed {
@@ -361,6 +368,38 @@ pub(super) fn install(
 ) {
     publish(app, &state.borrow().sidebar_views);
     let app_weak = app.as_weak();
+    let counts_state = Rc::clone(state);
+    let counts_runtime = runtime.clone();
+    app.global::<SidebarViewsUi>()
+        .on_choose_spam_trash(move |include| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let exclude = !include;
+            let previous = counts_state.borrow().exclude_spam_trash_from_account_unread;
+            if previous == exclude {
+                return;
+            }
+            let core = counts_state.borrow().core.clone();
+            if let Some(core) = core
+                && let Err(error) = counts_runtime.block_on(core.update_settings(move |settings| {
+                    settings.exclude_spam_trash_from_account_unread = exclude;
+                }))
+            {
+                app.global::<SidebarViewsUi>()
+                    .set_include_spam_trash(!previous);
+                crate::undo::tell(
+                    &app,
+                    UiMessage::detail("Could not save the sidebar: {}", error),
+                );
+                return;
+            }
+            counts_state
+                .borrow_mut()
+                .exclude_spam_trash_from_account_unread = exclude;
+            refresh_sidebar(&counts_state);
+        });
+    let app_weak = app.as_weak();
     let state = Rc::clone(state);
     let runtime = runtime.clone();
     app.global::<SidebarViewsUi>()
@@ -378,7 +417,8 @@ pub(super) fn install(
             if views == previous {
                 return;
             }
-            apply(&app, &state, &views);
+            let exclude = state.borrow().exclude_spam_trash_from_account_unread;
+            apply(&app, &state, &views, exclude);
             let Some(core) = state.borrow().core.clone() else {
                 return;
             };
@@ -386,7 +426,7 @@ pub(super) fn install(
                 settings.sidebar_views.set(view, visibility);
             }));
             if let Err(error) = saved {
-                apply(&app, &state, &previous);
+                apply(&app, &state, &previous, exclude);
                 crate::undo::tell(
                     &app,
                     UiMessage::detail("Could not save the sidebar: {}", error),

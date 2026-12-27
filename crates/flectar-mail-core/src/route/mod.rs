@@ -61,12 +61,11 @@ fn parse_label_key(key: &str) -> Option<i64> {
 
 fn newest_inbound_id(conn: &Connection, thread_id: i64) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT id FROM messages WHERE thread_id = ?1 AND is_outgoing = 0 AND is_draft = 0
              ORDER BY date DESC, id DESC LIMIT 1",
-            params![thread_id],
-            |r| r.get(0),
-        )
+        )?
+        .query_row(params![thread_id], |r| r.get(0))
         .optional()?)
 }
 
@@ -74,23 +73,22 @@ fn newest_inbound_id(conn: &Connection, thread_id: i64) -> Result<Option<i64>> {
 /// incoming message (all outgoing/draft).
 pub fn thread_facts(conn: &Connection, thread_id: i64) -> Result<Option<ThreadFacts>> {
     let row = conn
-        .query_row(
+        .prepare_cached(
             "SELECT COALESCE(m.from_addr,''), COALESCE(m.subject,''), m.is_automated,
                     m.list_unsubscribe, COALESCE(m.snippet,'')
              FROM messages m
              WHERE m.thread_id = ?1 AND m.is_outgoing = 0 AND m.is_draft = 0
              ORDER BY m.date DESC, m.id DESC LIMIT 1",
-            params![thread_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            },
-        )
+        )?
+        .query_row(params![thread_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
         .optional()?;
     Ok(row.map(|(from, subject, is_automated, unsub, snippet)| {
         let from = from.to_lowercase();
@@ -110,27 +108,23 @@ pub fn thread_facts(conn: &Connection, thread_id: i64) -> Result<Option<ThreadFa
 /// it (exclusive: at most one auto-category label per thread). `key` is a route
 /// key or `None` (unrouted -> Important/Other).
 pub fn apply_tab(conn: &Connection, thread_id: i64, key: Option<&str>) -> Result<()> {
-    conn.execute(
-        "UPDATE threads SET routed_tab = ?2 WHERE id = ?1",
-        params![thread_id, key],
-    )?;
+    conn.prepare_cached("UPDATE threads SET routed_tab = ?2 WHERE id = ?1")?
+        .execute(params![thread_id, key])?;
     let target_label = key.and_then(parse_label_key);
     // Drop every auto-category membership on this thread except the target one.
-    conn.execute(
+    conn.prepare_cached(
         "DELETE FROM message_labels
          WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?1)
            AND label_id IN (SELECT id FROM labels WHERE is_auto = 1)
            AND label_id IS NOT ?2",
-        params![thread_id, target_label],
-    )?;
+    )?
+    .execute(params![thread_id, target_label])?;
     if let Some(lid) = target_label {
         // Guard the message_labels foreign key: a key can outlive its label row
         // (e.g. a category deleted between resolve and apply).
-        let exists: i64 = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)",
-            params![lid],
-            |r| r.get(0),
-        )?;
+        let exists: i64 = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)")?
+            .query_row(params![lid], |r| r.get(0))?;
         if exists != 0
             && let Some(msg_id) = newest_inbound_id(conn, thread_id)?
         {
@@ -154,11 +148,8 @@ pub fn pin_tab(conn: &Connection, thread_id: i64, key: Option<&str>) -> Result<(
 /// queue (when `ai_on`) or the built-in heuristic.
 pub fn route_thread_deterministic(conn: &Connection, ai_on: bool, thread_id: i64) -> Result<()> {
     let pinned: Option<String> = conn
-        .query_row(
-            "SELECT pinned_tab FROM threads WHERE id = ?1",
-            params![thread_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT pinned_tab FROM threads WHERE id = ?1")?
+        .query_row(params![thread_id], |row| row.get(0))
         .optional()?
         .flatten();
     if let Some(key) = pinned {

@@ -1,0 +1,24 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 8f9152b82..4375b8128 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -929,12 +929,15 @@ impl WinitWindowAdapter {
+             }
+         }
+ 
++        // A window shown before the event loop runs has its icon in the attributes already, from
++        // update_window_properties(). Drawing an SVG icon takes milliseconds.
+         if self.shows_window_icon()
+             && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+-            && let Some(icon) = icon_to_winit(
+-                window_item.as_pin_ref().icon(),
+-                window_icon_size(self.window().scale_factor()),
+-            )
++            && let icon_image = window_item.as_pin_ref().icon()
++            && (window_attributes.window_icon.is_none()
++                || !is_same_icon(&self.window_icon.borrow(), &icon_image))
++            && let Some(icon) =
++                icon_to_winit(icon_image, window_icon_size(self.window().scale_factor()))
+         {
+             window_attributes.window_icon = Some(icon);
+         }

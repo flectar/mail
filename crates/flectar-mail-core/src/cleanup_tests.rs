@@ -88,6 +88,19 @@ fn time_in_a_folder_counts_from_when_mail_went_there() {
 }
 
 #[test]
+fn a_shared_mailbox_keeps_its_old_mail() {
+    let conn = conn();
+    let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Old", false);
+    conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+        .unwrap();
+    age(&conn, message, 40);
+    let old = || old_mail(&conn, roles::TRASH, now_ms() - 30 * DAY, 10).unwrap();
+    assert_eq!(old(), [(message, thread)]);
+    testutil::share_account(&conn, 1);
+    assert!(old().is_empty());
+}
+
+#[test]
 fn a_folder_a_message_stays_in_keeps_its_time() {
     let conn = conn();
     let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Labeled", false);
@@ -126,16 +139,128 @@ fn a_folder_a_message_stays_in_keeps_its_time() {
     );
 }
 
+/// Old mail in Trash on its way to another account stays until its copy is
+/// there.
+#[test]
+fn mail_being_moved_to_another_account_stays_in_trash() {
+    let conn = conn();
+    let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Old", false);
+    conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+        .unwrap();
+    age(&conn, message, 40);
+    let transfer = repo::transfers::NewTransfer {
+        source_message_id: message,
+        source_account_id: 1,
+        target_folder_id: 4,
+        is_move: true,
+        rfc_message_id: None,
+        seen: true,
+        flagged: false,
+        received_at: None,
+    };
+    let id = repo::transfers::insert(&conn, &transfer, 0)
+        .unwrap()
+        .unwrap();
+    let old = || old_mail(&conn, roles::TRASH, now_ms() - 30 * DAY, 10).unwrap();
+    assert!(old().is_empty());
+    repo::transfers::advance(&conn, id, repo::transfers::Stage::Upload, None).unwrap();
+    assert!(old().is_empty());
+    repo::transfers::advance(&conn, id, repo::transfers::Stage::Remove, None).unwrap();
+    assert_eq!(old(), [(message, thread)]);
+}
+
+async fn start_core(directory: &std::path::Path) -> Core {
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        directory.join("credentials.json"),
+    ));
+    Core::start_mail_ui_with_credentials(Paths::for_tests(directory), credentials)
+        .await
+        .unwrap()
+}
+
+/// Old mail in a folder that somebody makes the Junk folder has the whole
+/// time there, however often the folder list is read meanwhile.
+#[tokio::test]
+async fn mail_in_a_folder_made_junk_counts_from_then() {
+    const LISTS: &str = "Lists";
+    async fn read_folder_list(core: &Core) {
+        let read = core.db.write(|conn| {
+            let tx = conn.transaction()?;
+            repo::folders::upsert(&tx, 1, LISTS, Some("/"), None)?;
+            repo::folders::upsert(&tx, 1, "Junk", Some("/"), Some(roles::SPAM))?;
+            let config = repo::accounts::get_config(&tx, 1)?.unwrap();
+            repo::folders::apply_chosen_roles(&tx, 1, &config.settings.folder_roles)?;
+            tx.commit()?;
+            Ok(())
+        });
+        read.await.unwrap();
+    }
+    async fn junk_since(core: &Core) -> Option<i64> {
+        let since = core.db.read(|conn| {
+            let sql = "SELECT role_since FROM folders WHERE path = ?1 AND role = 'spam'";
+            Ok(conn.query_row(sql, [LISTS], |row| row.get(0))?)
+        });
+        since.await.unwrap()
+    }
+    async fn chosen_for(core: &Core, days: i64) -> i64 {
+        let since = now_ms() - days * DAY;
+        let write = core.db.write(move |conn| {
+            let sql = "UPDATE folders SET role_since = ?2 WHERE path = ?1";
+            conn.execute(sql, params![LISTS, since])?;
+            Ok(())
+        });
+        write.await.unwrap();
+        since
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let core = start_core(directory.path()).await;
+    let seeded = core.db.write(|conn| {
+        testutil::seed_account(conn);
+        Ok(())
+    });
+    seeded.await.unwrap();
+    read_folder_list(&core).await;
+    let lists = core.db.write(|conn| {
+        let lists = repo::folders::upsert(conn, 1, LISTS, Some("/"), None)?;
+        let (_, message) = testutil::seed_message(conn, "a@example.com", "Old", false);
+        conn.execute(
+            "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+            params![message, lists],
+        )?;
+        age(conn, message, 1000);
+        Ok(lists)
+    });
+    let lists = lists.await.unwrap();
+    core.set_folder_cleanup(0, 30).await.unwrap();
+    let choose = |folder| core.set_account_folder_role(1, roles::SPAM.into(), folder);
+
+    choose(Some(lists)).await.unwrap();
+    assert!(junk_since(&core).await.is_some());
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+    let since = chosen_for(&core, 29).await;
+    for _ in 0..10 {
+        read_folder_list(&core).await;
+    }
+    assert_eq!(junk_since(&core).await, Some(since));
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+
+    // Taken back and made again, the choice begins anew.
+    let since = chosen_for(&core, 31).await;
+    choose(None).await.unwrap();
+    choose(Some(lists)).await.unwrap();
+    assert!(junk_since(&core).await.unwrap() > since);
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+
+    chosen_for(&core, 31).await;
+    read_folder_list(&core).await;
+    assert_eq!(core.empty_old_mail().await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
     let directory = tempfile::tempdir().unwrap();
-    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
-        directory.path().join("credentials.json"),
-    ));
-    let core =
-        Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
-            .await
-            .unwrap();
+    let core = start_core(directory.path()).await;
     let (old, recent, junk) = core
         .db
         .write(|conn| {
@@ -187,6 +312,10 @@ async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
     assert_eq!(core.empty_old_mail().await.unwrap(), 0);
     core.set_folder_cleanup(30, 30).await.unwrap();
     assert!(queued(junk).await);
+    // The user isn't told should the server refuse one.
+    let made = core.db.read(|conn| Ok(testutil::queued(conn))).await;
+    let deletion = || ("delete_permanently".to_owned(), true);
+    assert_eq!(made.unwrap(), [deletion(), deletion()]);
     let settings = core
         .db
         .read(|conn| repo::settings::get(conn))
@@ -199,4 +328,58 @@ async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
         ),
         (30, 30)
     );
+}
+
+/// The syncs of these accounts forget none themselves (#1338).
+#[tokio::test]
+async fn finished_actions_go_after_a_week_with_every_kind_of_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = start_core(directory.path()).await;
+    let recent = core
+        .db
+        .write(|conn| {
+            let mut recent = Vec::new();
+            for (account_id, protocol, provider, auth_kind, ews_url) in [
+                (1, "gmail", "gmail", "oauth2", ""),
+                (2, "jmap", "generic", "password", ""),
+                (3, "exchange", "generic", "password", "https://example.com/ews"),
+                (4, "graph", "microsoft", "oauth2", ""),
+            ] {
+                conn.execute(
+                    "INSERT INTO accounts
+                       (id, email, mail_protocol, provider, auth_kind, ews_url, username,
+                        incoming_host, incoming_port, smtp_host, smtp_port, settings_json,
+                        created_at)
+                     VALUES (?1, ?2 || '@example.com', ?2, ?3, ?4, ?5, 'me', '', 0, '', 0, '{}', 0)",
+                    params![account_id, protocol, provider, auth_kind, ews_url],
+                )?;
+                for days in [8, 6] {
+                    conn.execute(
+                        "INSERT INTO pending_actions
+                           (account_id, kind, state, created_at, finished_at)
+                         VALUES (?1, 'mark_read', 'done', ?2, ?2)",
+                        params![account_id, now_ms() - days * DAY],
+                    )?;
+                    if days == 6 {
+                        recent.push(conn.last_insert_rowid());
+                    }
+                }
+            }
+            Ok(recent)
+        })
+        .await
+        .unwrap();
+
+    core.clean_up().await;
+
+    let left: Vec<i64> = core
+        .db
+        .read(|conn| {
+            let mut stmt = conn.prepare("SELECT id FROM pending_actions ORDER BY id")?;
+            let ids = stmt.query_map([], |row| row.get(0))?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(left, recent);
 }

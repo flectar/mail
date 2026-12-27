@@ -1,9 +1,10 @@
 name: Look screenshots
 
-# The README's pictures of the looks, each taken on a machine of the system
-# its look is made for (scripts/generate-look-screenshots.sh). Run it by hand
-# after a change that shows in them, and put the pictures of its artifacts in
-# resources/screenshots/looks.
+# The README's pictures of Omarchy's and the Material-style look, drawn
+# offscreen (scripts/generate-look-screenshots.sh). The Windows-style and the
+# Apple-style look's come from the Photographs workflow
+# (scripts/photographs). Run it by hand after a change that shows in them, and
+# put the pictures of its artifacts in resources/screenshots/looks.
 on:
   workflow_dispatch:
 
@@ -16,46 +17,30 @@ env:
   # the rest of each build can use every core (.cargo/config.toml).
   CARGO_BUILD_JOBS: "4"
   # A picture needs no debug info, and the build is quicker and takes less
-  # memory without it, which a Mac's machine has the least of.
+  # memory without it.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   pictures:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
           # Omarchy's look is the default build's.
-          - { name: Omarchy, look: "", runner: ubuntu-24.04 }
-          - { name: Material, look: material, runner: ubuntu-24.04 }
-          - { name: Windows, look: windows, runner: windows-2025 }
-          # The macOS the Apple-style look follows.
-          - { name: Apple, look: apple, runner: macos-26 }
+          - { name: Omarchy, look: "" }
+          - { name: Material, look: material }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: ./.github/actions/linux-build-setup
-        if: runner.os == 'Linux'
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
-      # GitHub's Windows machines have no graphics card, and DWM then shows a
-      # plain color in a material's place. This undocumented switch has it
-      # draw its effects anyway.
-      - name: Have DWM draw its materials
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Force | Out-Null
-          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name ForceEffectMode -Value 2 -Type DWord
-          Stop-Process -Name dwm -Force
-          Start-Sleep -Seconds 10
-          Get-Process dwm | Format-Table Id, StartTime
       - name: Take the pictures
         shell: bash
         run: scripts/generate-look-screenshots.sh ${{ matrix.look }}

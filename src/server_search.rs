@@ -237,7 +237,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         .filter_map(|(account_id, cursor)| Some((*account_id, cursor.clone()?)))
         .collect();
     let task = runtime.spawn({
-        let query = list.1.clone();
+        let query = crate::mail::scoped_search_query_for_scope(&list.1, list.0);
         async move { core.search_server(query, ids, cursors).await }
     });
     let abort = task.abort_handle();

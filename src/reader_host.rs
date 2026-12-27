@@ -39,6 +39,53 @@ pub(crate) fn with_messages<R>(
     }
 }
 
+/// What the core changed of the mail that readers show.
+pub(crate) struct ChangedMail<'a> {
+    pub(crate) threads: &'a HashSet<i64>,
+    pub(crate) all: bool,
+    /// A send was tried, so a draft that waits to go out may tell more.
+    pub(crate) send_tried: bool,
+}
+
+impl ChangedMail<'_> {
+    /// Whether it reaches the conversation of `row`, of which a reader has
+    /// loaded `messages`.
+    pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
+        let waits = |message: &MailMessage| {
+            message.send_at.is_some()
+                || message.send_uncertain
+                || message.send_waiting
+                || message.being_sent
+        };
+        self.all
+            || row
+                .thread_id
+                .is_some_and(|thread| self.threads.contains(&thread))
+            || (self.send_tried && (waits(row) || messages.iter().any(waits)))
+    }
+}
+
+/// The core changed mail: conversation windows it reaches read theirs again,
+/// whichever view the main window shows. Returns the thread of the main
+/// window's open conversation, and whether that is to be read again too.
+pub(crate) fn mail_changed(
+    state: &RefCell<InboxState>,
+    changed: &ChangedMail<'_>,
+) -> (Option<i64>, bool) {
+    #[cfg(desktop)]
+    crate::reader_window::mail_changed(changed);
+    let Some(row) = row(state, ReaderKey::Main) else {
+        return (None, changed.all);
+    };
+    let state = state.borrow();
+    let messages = if state.conversation_owner_id == Some(row.id) {
+        state.conversation_messages.as_slice()
+    } else {
+        &[]
+    };
+    (row.thread_id, changed.reaches(&row, messages))
+}
+
 /// The list row of the conversation a reader shows, which names the thread
 /// or message that actions act on.
 pub(crate) fn row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
@@ -56,13 +103,14 @@ pub(crate) fn row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMes
 }
 
 /// The mailbox a reader's conversation is in, as moving it counts it: the
-/// list's, or the one a window's conversation was opened from.
-pub(crate) fn scope(state: &RefCell<InboxState>, key: ReaderKey) -> Scope {
+/// list's, or the one a window's conversation was opened from. A search that
+/// looks in every folder says of none.
+pub(crate) fn listed_in(state: &RefCell<InboxState>, key: ReaderKey) -> Option<Scope> {
     match key {
-        ReaderKey::Main => state.borrow().scope,
+        ReaderKey::Main => state.borrow().listed_in(),
         #[cfg(desktop)]
         ReaderKey::Window(id) => {
-            crate::reader_window::scope(id).unwrap_or_else(|| state.borrow().scope)
+            crate::reader_window::listed_in(id).unwrap_or_else(|| state.borrow().listed_in())
         }
     }
 }
@@ -91,6 +139,18 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
     }
 }
 
+/// What lays out the message a reader shows.
+pub(crate) fn renderer(
+    state: &RefCell<InboxState>,
+    key: ReaderKey,
+) -> Option<Rc<RefCell<crate::renderer::GpuEmailRenderer>>> {
+    match key {
+        ReaderKey::Main => Some(Rc::clone(&state.borrow().email_renderer)),
+        #[cfg(desktop)]
+        ReaderKey::Window(id) => crate::reader_window::renderer(id),
+    }
+}
+
 /// The message of the conversation a reader shows, once the conversation is
 /// here: not the list's row, which stands in for it while it loads.
 pub(crate) fn shown_conversation_message(
@@ -111,6 +171,73 @@ pub(crate) fn shown_conversation_message(
         }
         #[cfg(desktop)]
         ReaderKey::Window(id) => crate::reader_window::shown_conversation_message(id),
+    }
+}
+
+/// The draft a reader shows, as a row that names it alone, so that what the
+/// user does with it reaches it and no other draft of its conversation. While
+/// the conversation loads, that is the list's row.
+pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
+    let mut draft = shown_message(state, key)?;
+    if let Some(id) = shown_conversation_message(state, key) {
+        draft.message_id = Some(id);
+    }
+    Some(draft)
+}
+
+/// The newest draft among a conversation's `messages` that Continue editing
+/// opens beside the one shown. None while that is a draft itself.
+pub(crate) fn newest_draft_beside(messages: &[MailMessage], shown: usize) -> Option<i64> {
+    messages
+        .get(shown)
+        .filter(|shown| !shown.opens_as_draft())?;
+    messages
+        .iter()
+        .rfind(|message| message.goes_on_from_beside())
+        .map(|draft| i64::from(draft.id))
+}
+
+impl InboxState {
+    /// [`newest_draft_beside`] of the conversation the main window shows.
+    pub(super) fn draft_beside(&self) -> Option<i64> {
+        self.selected_id
+            .filter(|selected| self.conversation_owner_id == Some(*selected))?;
+        newest_draft_beside(
+            &self.conversation_messages,
+            self.conversation_selected_index,
+        )
+    }
+}
+
+/// [`newest_draft_beside`] of the conversation a reader shows, once that is
+/// here.
+pub(crate) fn draft_beside(state: &RefCell<InboxState>, key: ReaderKey) -> Option<i64> {
+    match key {
+        ReaderKey::Main => state.borrow().draft_beside(),
+        #[cfg(desktop)]
+        ReaderKey::Window(id) => crate::reader_window::draft_beside(id),
+    }
+}
+
+/// What an action on one message of a reader acts on: the message shown, or
+/// while its conversation loads, the whole row.
+pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailTarget> {
+    let row = MailTarget::of(&row(state, key)?)?;
+    Some(match shown_conversation_message(state, key) {
+        Some(id) => MailTarget::Message {
+            id,
+            thread_id: row.thread_id(),
+        },
+        None => row,
+    })
+}
+
+/// `reader` shows its message anew. What was asked for while its conversation
+/// loaded was of the newest message, and goes when another one opened.
+pub(crate) fn shown_again(state: &RefCell<InboxState>, reader: &ReaderRef) {
+    if let Some(id) = shown_conversation_message(state, reader.key()) {
+        crate::message_source::opened(reader, id);
+        crate::account_mail_preferences::opened(reader, id);
     }
 }
 
@@ -353,6 +480,10 @@ impl ReaderRef {
     }
 
     pub(crate) fn block_sender(&self) -> BlockSender<'_> {
+        self.global()
+    }
+
+    pub(crate) fn remote_images(&self) -> RemoteImages<'_> {
         self.global()
     }
 

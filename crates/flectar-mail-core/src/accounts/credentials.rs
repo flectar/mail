@@ -23,6 +23,12 @@ mod sealed_file;
 #[cfg(desktop)]
 pub use migrating::MigratingCredentialStore;
 #[cfg(desktop)]
+mod portal;
+#[cfg(desktop)]
+mod prompts;
+#[cfg(desktop)]
+pub use portal::{PortalCredentialStore, PortalSecret};
+#[cfg(desktop)]
 pub use sealed_file::SealedFileCredentialStore;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +54,10 @@ pub enum Slot {
     /// The app password of the CalDAV connection with this id. Google and
     /// Microsoft connections ride the account's OAuth tokens instead.
     CaldavPassword(i64),
+    /// The address of the calendar subscription with this `address_key`,
+    /// under account id 0 as it belongs to no account. Whoever has the
+    /// address can read the calendar.
+    CalendarSubscription(i64),
     /// CardDAV app password. Kept separate because a user may configure
     /// different DAV providers for calendars and contacts.
     CarddavPassword,
@@ -65,6 +75,8 @@ pub enum Slot {
     /// Each service keeps its own, so switching services keeps them. A model
     /// uses the AI server's key.
     DeeplKey,
+    MicrosoftTranslateKey,
+    GoogleTranslateKey,
     LibreTranslateKey,
     /// The password of a proxy (#250): the app's under account id 0, and an
     /// account's own proxy under the account.
@@ -89,6 +101,9 @@ impl Slot {
             Slot::CaldavPassword(connection_id) => {
                 format!("caldav_password:{connection_id}").into()
             }
+            Slot::CalendarSubscription(address_key) => {
+                format!("calendar_subscription:{address_key}").into()
+            }
             Slot::CarddavPassword => "carddav_password".into(),
             Slot::DeviceSync => "device_sync".into(),
             Slot::SyncTrial => "sync_trial".into(),
@@ -96,12 +111,38 @@ impl Slot {
                 format!("link_service_password:{service_id}").into()
             }
             Slot::DeeplKey => "deepl_key".into(),
+            Slot::MicrosoftTranslateKey => "microsoft_translate_key".into(),
+            Slot::GoogleTranslateKey => "google_translate_key".into(),
             Slot::LibreTranslateKey => "libretranslate_key".into(),
             Slot::ProxyPassword => "proxy_password".into(),
             Slot::SmtpPassword => "smtp_password".into(),
         }
     }
 }
+
+/// The slots of an account, or of the app itself under account id 0, that
+/// `delete_all` deletes in a store that can't list its entries, as the desktops'
+/// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
+/// own are noted and deleted by [`crate::removal_notes`].
+pub const WITHOUT_ID: [Slot; 17] = [
+    Slot::Password,
+    Slot::RefreshToken,
+    Slot::AccessToken,
+    Slot::OAuthClientId,
+    Slot::OAuthClientSecret,
+    Slot::OAuthBundle,
+    Slot::AiApiKey,
+    Slot::AccountCaldavPassword,
+    Slot::CarddavPassword,
+    Slot::DeviceSync,
+    Slot::SyncTrial,
+    Slot::DeeplKey,
+    Slot::MicrosoftTranslateKey,
+    Slot::GoogleTranslateKey,
+    Slot::LibreTranslateKey,
+    Slot::ProxyPassword,
+    Slot::SmtpPassword,
+];
 
 /// Platform-owned secret persistence. Implementations must be durable across
 /// process death and must never put secret material in SQLite or logs.
@@ -111,12 +152,19 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()>;
     /// Remove the account's secrets. A backend that cannot enumerate its
     /// entries removes the fixed slots; callers delete each
-    /// [`Slot::CaldavPassword`] with its connection first.
+    /// [`Slot::CaldavPassword`], [`Slot::CalendarSubscription`] and
+    /// [`Slot::LinkServicePassword`] by its id.
     fn delete_all(&self, account_id: i64) -> Result<()>;
+
+    /// The user did something that needs a credential, so a prompt they
+    /// dismissed may come up again. Until then a keyring they left closed fails
+    /// each call without asking. Never waits for a prompt that is open.
+    fn ask_again(&self) {}
 
     /// Verify that this backend can complete a write/read/delete cycle before
     /// an external OAuth grant or a remote account check begins.
     fn check_available(&self) -> Result<()> {
+        self.ask_again();
         static PROBE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         let _guard = PROBE_LOCK
             .get_or_init(|| std::sync::Mutex::new(()))
@@ -229,9 +277,14 @@ pub async fn check_available_async(store: CredentialStoreHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The credentials, and how often it was told that the user needs one.
     #[derive(Default)]
-    struct MemoryStore(std::sync::Mutex<std::collections::HashMap<(i64, Slot), String>>);
+    struct MemoryStore(
+        std::sync::Mutex<std::collections::HashMap<(i64, Slot), String>>,
+        AtomicUsize,
+    );
 
     impl CredentialStore for MemoryStore {
         fn store(&self, account_id: i64, slot: Slot, secret: &str) -> Result<()> {
@@ -263,6 +316,44 @@ mod tests {
                 .retain(|(id, _), _| *id != account_id);
             Ok(())
         }
+
+        fn ask_again(&self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// What the app also does by itself must not bring back a keyring prompt
+    /// that the user dismissed (#1349).
+    #[tokio::test]
+    async fn only_what_the_user_asks_for_asks_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let memory = Arc::new(MemoryStore::default());
+        let core = crate::Core::start_mail_ui_with_credentials(
+            crate::config::Paths::for_tests(directory.path()),
+            memory.clone(),
+        )
+        .await
+        .unwrap();
+        let asked = || memory.1.swap(0, Ordering::Relaxed);
+        assert_eq!(asked(), 0, "a start");
+        // The reader fetches the pictures of a message, and an opened folder
+        // is checked for new mail.
+        let _ = core.get_attachment(1).await;
+        let _ = core.check_folder(1).await;
+        assert_eq!(asked(), 0);
+
+        let _ = core.sync_accounts(None).await;
+        assert_eq!(asked(), 1, "a check for mail");
+        core.sync_calendars_now().await;
+        assert_eq!(asked(), 1, "a check of the calendars");
+        core.sync_contacts_now().await;
+        assert_eq!(asked(), 1, "a check of the contacts");
+        let _ = core.send_now(1).await;
+        assert_eq!(asked(), 1, "a send");
+        let _ = check_available_async(memory.clone()).await;
+        assert_eq!(asked(), 1, "a sign-in");
+        core.ask_for_credentials_again();
+        assert_eq!(asked(), 1, "an attachment the user opened");
     }
 
     #[tokio::test]

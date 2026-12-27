@@ -1,0 +1,110 @@
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index 92d825b2f..83187871a 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -797,19 +797,12 @@ public class SlintAndroidJavaHelper {
+         mActivity.addContentView(mInputView, params);
+         View rootView = rootView();
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+-            rootView.setOnApplyWindowInsetsListener((v, insets) -> dispatchInsets(insets));
++            InsetsListener listener = new InsetsListener();
++            rootView.setOnApplyWindowInsetsListener(listener);
+             // Attach the IME animation callback to the input view rather than the
+             // decor root: some OEM ROMs fail to render the IME surface when an
+             // animation callback is installed on the window's root view.
+-            mInputView.setWindowInsetsAnimationCallback(
+-                    new WindowInsetsAnimation.Callback(
+-                            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+-                        @Override
+-                        public WindowInsets onProgress(WindowInsets insets,
+-                                List<WindowInsetsAnimation> runningAnimations) {
+-                            return dispatchInsets(insets);
+-                        }
+-                    });
++            mInputView.setWindowInsetsAnimationCallback(listener);
+         } else {
+             rootView.getViewTreeObserver().addOnGlobalLayoutListener(this::dispatchLayoutInsets);
+         }
+@@ -839,6 +832,82 @@ public class SlintAndroidJavaHelper {
+         return new Rect(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
+     }
+ 
++    /**
++     * Android reports the insets as they will be after an animation before its first
++     * step, and Slint's own thread can draw a frame with them. So they wait until the
++     * animation has run.
++     *
++     * Adapted from InsetsListener in Compose's WindowInsets.android.kt, Copyright 2022
++     * The Android Open Source Project, licensed under the Apache License, Version 2.0.
++     */
++    private final class InsetsListener extends WindowInsetsAnimation.Callback
++            implements View.OnApplyWindowInsetsListener, Runnable {
++        // An animation is about to start, and the next insets are its end.
++        private boolean mPrepared;
++        // The types of insets that move.
++        private int mRunning;
++        private WindowInsets mLastInsets;
++
++        InsetsListener() {
++            super(DISPATCH_MODE_CONTINUE_ON_SUBTREE);
++        }
++
++        @Override
++        public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
++            mLastInsets = insets;
++            if (mPrepared) {
++                // Android 11 doesn't tell of an animation that is cancelled before its start.
++                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
++                    view.post(this);
++                }
++            } else if (mRunning == 0) {
++                dispatchInsets(insets);
++            }
++            return insets;
++        }
++
++        @Override
++        public void run() {
++            if (mPrepared && Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
++                mPrepared = false;
++                mRunning = 0;
++            }
++            if (!mPrepared && mRunning == 0 && mLastInsets != null) {
++                dispatchInsets(mLastInsets);
++            }
++        }
++
++        @Override
++        public void onPrepare(WindowInsetsAnimation animation) {
++            mPrepared = true;
++        }
++
++        @Override
++        public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
++                WindowInsetsAnimation.Bounds bounds) {
++            mPrepared = false;
++            if (animation.getDurationMillis() != 0) {
++                mRunning |= animation.getTypeMask();
++            }
++            return bounds;
++        }
++
++        @Override
++        public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> runningAnimations) {
++            return dispatchInsets(insets);
++        }
++
++        @Override
++        public void onEnd(WindowInsetsAnimation animation) {
++            mPrepared = false;
++            mRunning &= ~animation.getTypeMask();
++            // A swipe for Back that is given up ends with the insets of a closed keyboard
++            // still held back. The layout that Android has asked for by now brings those of
++            // the open one, and comes before a posted message.
++            mInputView.post(this);
++        }
++    }
++
+     private WindowInsets dispatchInsets(WindowInsets insets) {
+         // The listener-supplied `insets` reflects what reaches the decor view
+         // AFTER any ancestor has consumed insets, so in edge-to-edge mode the

@@ -7,6 +7,8 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,13 +18,13 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.ApiException;
-import com.google.android.gms.common.api.Scope;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,10 +34,10 @@ import java.security.NoSuchAlgorithmException;
 /** NativeActivity host plus the supported Google AuthorizationClient bridge. */
 public final class FlectarActivity extends NativeActivity {
     static {
-        // NativeActivity loads the library for ANativeActivity_onCreate, but
-        // Java's native-method lookup also needs it registered with this class
-        // loader. Load before any OAuth, document or lifecycle callback runs.
-        System.loadLibrary("flectar_mail_android");
+        // FlectarApplication has loaded the app's library by now, in the
+        // look to start in. Only a process that Android started without it
+        // loads one here.
+        FlectarApplication.loadIfNone();
     }
 
     private static native void nativeSuspendPdfPreview();
@@ -68,7 +70,9 @@ public final class FlectarActivity extends NativeActivity {
     protected void onDestroy() {
         dismissMagnifierNow();
         selectionMagnifier = null;
+        // NativeActivity waits here until Rust has closed the window.
         super.onDestroy();
+        FlectarApplication.windowClosed(getApplicationContext());
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
@@ -174,6 +178,43 @@ public final class FlectarActivity extends NativeActivity {
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    /**
+     * Called from Rust as a finger moves a message's row aside. A swipe from
+     * the window's left or right side is Android's own Back, unless Android
+     * has buttons for it.
+     *
+     * @param x where the finger went down, in pixels from the window's left
+     */
+    @SuppressWarnings("deprecation")
+    public boolean takesSwipeFrom(float x) {
+        View window = getWindow().getDecorView();
+        WindowInsets insets = window.getRootWindowInsets();
+        if (Build.VERSION.SDK_INT < 29 || insets == null) {
+            return false;
+        }
+        Insets sides = Build.VERSION.SDK_INT < 30
+                ? insets.getSystemGestureInsets()
+                : insets.getInsets(WindowInsets.Type.systemGestures());
+        return x < sides.left || x >= window.getWidth() - sides.right;
+    }
+
+    /**
+     * Called from Rust as the bar at the end of the screen changes. Android
+     * has nothing to tap there with its gestures, only a line. Asks where
+     * Slint takes the bar's height from, so that the two agree.
+     */
+    @SuppressWarnings("deprecation")
+    public boolean navigationHasButtons() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets =
+                    getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+            return insets.getInsets(WindowInsets.Type.tappableElement()).bottom > 0;
+        }
+        WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        return Build.VERSION.SDK_INT < 29 || insets == null
+                || insets.getTappableElementInsets().bottom > 0;
     }
 
     private Magnifier selectionMagnifier;
@@ -349,6 +390,29 @@ public final class FlectarActivity extends NativeActivity {
             }
         },"flectar-documents").start();
     }
+    /**
+     * Called from Rust: copy the files another app shared. Those that can't be
+     * read are left out.
+     */
+    public void copyShared(long requestId, String[] files, int limit) {
+        List<Uri> uris = new ArrayList<>();
+        for (String file : files) {
+            Uri uri = Uri.parse(file);
+            if (uris.size() < limit && Incoming.readable(this, uri)) uris.add(uri);
+        }
+        SharedCopies.start(this, uris, SharedCopies.PATIENCE_MS, new SharedCopies.Request() {
+            @Override
+            public boolean active() {
+                return nativeDocumentRequestActive(requestId);
+            }
+
+            @Override
+            public void done(List<String> paths, List<String> names, String error) {
+                deliverDocuments(requestId, limit, paths, names, error);
+            }
+        });
+    }
+
     private void exportDocument(long id,String exportPath,Uri uri) {
         new Thread(() -> {
             try {
@@ -405,15 +469,25 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
+        FlectarApplication.windowOpened();
+        SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");
             pendingGoogleRequest = savedInstanceState.getLong("pendingGoogleRequest", -1);
         } else {
-            // Rust keeps the tap until the mail store opens.
-            openNotification(getIntent());
+            // Rust keeps the tap until the mail store opens, and so what
+            // another app asks to write. An activity made again has a saved
+            // state, and both have been opened.
+            openIntent(getIntent());
         }
     }
 
@@ -471,23 +545,43 @@ public final class FlectarActivity extends NativeActivity {
                 && "com.flectar.mail".equals(intent.getData().getHost())) {
             nativeMicrosoftRedirect(intent.getData().toString());
         }
-        openNotification(intent);
+        openIntent(intent);
     }
 
-    /** Called from Rust. Must return quickly; Play Services completes asynchronously. */
-    public void authorizeGoogle(String[] requestedScopes, long requestId, boolean interactive) {
+    private static void openIntent(Intent intent) {
+        if (!isFromRecentApps(intent)) {
+            openNotification(intent);
+            Incoming.open(intent);
+        }
+    }
+
+    /**
+     * Opened again from the list of recent apps, the app gets the intent that
+     * once started it, and what that asked for has been opened.
+     */
+    static boolean isFromRecentApps(Intent intent) {
+        return (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+    }
+
+    /**
+     * Called from Rust. Must return quickly; Play Services completes
+     * asynchronously. `accountName` names the Google account the token is
+     * for; an empty one, when an account is added, lets the person pick.
+     */
+    public void authorizeGoogle(
+            String[] requestedScopes, String accountName, long requestId, boolean interactive) {
         runOnUiThread(() -> {
-            List<Scope> scopes = new ArrayList<>(requestedScopes.length);
-            for (String scope : requestedScopes) {
-                scopes.add(new Scope(scope));
+            try {
+                AuthorizationRequest request =
+                        GoogleAuthorization.buildRequest(requestedScopes, accountName);
+                Identity.getAuthorizationClient(this)
+                        .authorize(request)
+                        .addOnSuccessListener(
+                                result -> handleAuthorization(result, requestId, interactive))
+                        .addOnFailureListener(error -> deliverFailure(requestId, error));
+            } catch (RuntimeException error) {
+                deliverFailure(requestId, error);
             }
-            AuthorizationRequest request = AuthorizationRequest.builder()
-                    .setRequestedScopes(scopes)
-                    .build();
-            Identity.getAuthorizationClient(this)
-                    .authorize(request)
-                    .addOnSuccessListener(result -> handleAuthorization(result, requestId, interactive))
-                    .addOnFailureListener(error -> deliverFailure(requestId, error));
         });
     }
 
@@ -555,11 +649,7 @@ public final class FlectarActivity extends NativeActivity {
     }
 
     private static void deliverFailure(long requestId, Exception error) {
-        String detail = error.getMessage();
         nativeGoogleAuthorizationResult(
-                requestId,
-                "",
-                0,
-                detail == null || detail.isEmpty() ? error.getClass().getSimpleName() : detail);
+                requestId, "", 0, GoogleAuthorization.failureText(error));
     }
 }

@@ -15,10 +15,12 @@ use crate::{
     error::{CoreError, Result},
     models::{
         AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
-        normalized_workspace_list_pane_width,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
@@ -31,6 +33,9 @@ enum Command {
     Release(oneshot::Sender<()>),
     /// Free the page cache but keep the connection open.
     ReleaseMemory(oneshot::Sender<()>),
+    /// Free the page cache alone if it holds more than [`READ_PAGES_KEPT`],
+    /// and say whether it did.
+    ReleasePages(oneshot::Sender<bool>),
     Inspect(oneshot::Sender<Result<Option<SqliteCacheUsage>>>),
     /// Close the connection and do this while the thread has none. The next
     /// job opens it again.
@@ -68,10 +73,25 @@ struct LazyStore {
 const JOB_QUEUE_CAPACITY: usize = 128;
 const MAIL_READER_CACHE_KIB: i64 = 2_048;
 const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
-/// How long a store's writer works before it looks again at whether the
-/// planner's statistics still describe the store. A look takes a few
+/// How many statements the mail writer keeps prepared. Storing one message
+/// runs about 40 of them, and SQLite takes longer to prepare most than to run
+/// them. One takes about 6 KB, until [`Db::release_cache_memory`].
+const MAIL_WRITER_STATEMENTS: usize = 64;
+/// How many bytes of pages an idle window keeps from what it read. Opening
+/// mail and changing folders leaves less, and reading it again would slow the
+/// next click by some 2 ms. A search leaves more.
+const READ_PAGES_KEPT: i64 = 1 << 20;
+/// How long a store's writer works at most before it looks again at whether
+/// the planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
 const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long it works before the first look, and before the next one after new
+/// statistics: a new account's store fills while somebody reads in it. Each
+/// look that finds nothing new doubles the wait.
+const STATISTICS_FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(3);
+/// How many rows a store's writer changes before it also looks once a burst of
+/// work is over. A mail check that finds nothing changes a few.
+const STATISTICS_LOOK_ROWS: u64 = 100;
 /// How long a rebuild waits for the store's reader to finish what it reads
 /// and close its connection.
 const READER_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -200,6 +220,19 @@ fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> 
     Ok(())
 }
 
+fn configure_writer_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+    if matches!(kind, StoreKind::Mail) {
+        conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
+        // SQLite may plan a statement by the values it is given, and prepares
+        // it again once they change. A kept statement's values are cleared
+        // after each use, so those statements were prepared for each message
+        // all the same. With this, plans don't depend on values. Those of the
+        // reader still do.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Db {
     write_tx: Option<mpsc::Sender<Command>>,
@@ -208,6 +241,12 @@ pub struct Db {
     damage: std::sync::Arc<Damage>,
     /// The store's file.
     path: std::sync::Arc<Path>,
+    /// Counts the writes, each once it is done, and the opening of a store
+    /// that opens later.
+    written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    /// How many jobs its threads were given.
+    #[cfg(test)]
+    jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -226,8 +265,15 @@ struct StatisticsKeeper {
     /// The store's reader, when it has a connection of its own. A connection
     /// plans with the statistics it loaded when it opened.
     reader: Option<mpsc::Sender<Command>>,
+    /// The longest wait between two looks.
     look_every: std::time::Duration,
+    /// The wait before the next look, see [`STATISTICS_FIRST_LOOK`].
+    wait: std::time::Duration,
     looked: std::time::Instant,
+    /// How many rows the connection had changed by the last look.
+    changes: u64,
+    /// How many rows earlier connections changed after the last look.
+    unseen: u64,
     /// A look reads each table, for no caller. Damage it runs into is the
     /// store's all the same.
     damage: std::sync::Arc<Damage>,
@@ -242,18 +288,51 @@ impl StatisticsKeeper {
         Self {
             reader,
             look_every,
+            wait: STATISTICS_FIRST_LOOK,
             looked: std::time::Instant::now(),
+            changes: 0,
+            unseen: 0,
             damage,
         }
     }
 
+    /// How many rows changed since the last look.
+    fn changed(&self, conn: &Connection) -> u64 {
+        self.unseen + (conn.total_changes() - self.changes)
+    }
+
+    /// Called before `conn` closes. The next one counts its changes from 0.
+    fn closing(&mut self, conn: &Connection) {
+        self.unseen = self.changed(conn);
+        self.changes = 0;
+    }
+
     /// Called between the writer's jobs, where no statement is under way.
     fn after_job(&mut self, conn: &Connection) {
-        if self.looked.elapsed() < self.look_every {
-            return;
+        // Without a change they still hold: the calendar's connection reads too.
+        if self.changed(conn) > 0 && self.looked.elapsed() >= self.wait.min(self.look_every) {
+            self.look(conn);
         }
+    }
+
+    /// Called once a burst of work is over: queries after a first sync
+    /// shouldn't be planned for the empty store it started with.
+    fn at_rest(&mut self, conn: &Connection) {
+        if self.changed(conn) >= STATISTICS_LOOK_ROWS {
+            self.look(conn);
+        }
+    }
+
+    fn look(&mut self, conn: &Connection) {
         self.looked = std::time::Instant::now();
-        match refresh_statistics(conn) {
+        self.unseen = 0;
+        let refreshed = refresh_statistics(conn);
+        self.changes = conn.total_changes();
+        self.wait = match refreshed {
+            Ok(true) => STATISTICS_FIRST_LOOK,
+            _ => (self.wait * 2).min(STATISTICS_LOOK_INTERVAL),
+        };
+        match refreshed {
             Ok(true) => {
                 if let Some(reader) = &self.reader {
                     // The reader opens again with its next job. Nothing waits
@@ -265,7 +344,7 @@ impl StatisticsKeeper {
             Ok(false) => {}
             Err(error) => {
                 let error = self.damage.named(error);
-                tracing::debug!("refreshing the planner's statistics: {error}");
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
             }
         }
     }
@@ -315,10 +394,16 @@ fn spawn_conn_thread(
 ) -> Result<mpsc::Sender<Command>> {
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
     let query_only = matches!(role, Role::Reader);
-    let conn = open_connection(&path, kind)?;
-    if query_only {
-        configure_query_connection(&conn, kind)?;
-    }
+    let open = move |path: &Path| -> Result<Connection> {
+        let conn = open_connection(path, kind)?;
+        if query_only {
+            configure_query_connection(&conn, kind)?;
+        } else {
+            configure_writer_connection(&conn, kind)?;
+        }
+        Ok(conn)
+    };
+    let conn = open(&path)?;
     std::thread::Builder::new()
         .name(format!("flectar-mail-db-{name}"))
         .spawn(move || {
@@ -328,17 +413,35 @@ fn spawn_conn_thread(
                     Command::Release(done) => {
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
-                        connection.take();
+                        if let Some(conn) = connection.take() {
+                            if let Role::Writer(statistics) = &mut role {
+                                statistics.closing(&conn);
+                            }
+                            close_connection(conn, &path);
+                        }
                         let _ = done.send(());
                     }
                     Command::ReleaseMemory(done) => {
-                        // Between jobs no statement holds a page, so SQLite can
-                        // free the whole cache. It never fails on an open
-                        // connection, and later reads fetch pages from the file.
+                        // Between jobs no statement runs or holds a page, so
+                        // the kept ones can go and SQLite can free the whole
+                        // cache. It never fails on an open connection, and
+                        // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
+                            if let Role::Writer(statistics) = &mut role {
+                                statistics.at_rest(conn);
+                            }
+                            conn.flush_prepared_statement_cache();
                             let _ = conn.release_memory();
                         }
                         let _ = done.send(());
+                    }
+                    Command::ReleasePages(done) => {
+                        let large = connection.as_ref().filter(|conn| {
+                            sqlite_cache_usage(conn)
+                                .is_ok_and(|usage| usage.cache_bytes > READ_PAGES_KEPT)
+                        });
+                        let freed = large.is_some_and(|conn| conn.release_memory().is_ok());
+                        let _ = done.send(freed);
                     }
                     Command::Inspect(reply) => {
                         let _ = reply.send(connection.as_ref().map(sqlite_cache_usage).transpose());
@@ -347,17 +450,16 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work, as a release is.
                         // The next job opens the file that has the store's
                         // name by then.
+                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                            statistics.closing(conn);
+                        }
                         connection.take();
                         work();
                     }
                     Command::Run(job) => {
                         let result = (|| {
                             if connection.is_none() {
-                                let conn = open_connection(&path, kind)?;
-                                if query_only {
-                                    configure_query_connection(&conn, kind)?;
-                                }
-                                connection = Some(conn);
+                                connection = Some(open(&path)?);
                             }
                             Ok(())
                         })();
@@ -371,6 +473,24 @@ fn spawn_conn_thread(
         })
         .map_err(CoreError::Io)?;
     Ok(tx)
+}
+
+/// The longest log a closing connection leaves. SQLite copies a store's
+/// write-ahead log into its file once the log holds 1,000 pages, 4 MiB, and
+/// writes it from the start again. A burst of mail, an update or many short
+/// sessions make it longer, and closing the store's last connection removes it.
+const LONGEST_LOG_LEFT: u64 = 16 << 20;
+
+/// Close `conn`, a connection to the store at `path`, and leave the store's
+/// log. By default the last connection to close copies the log into the file,
+/// waiting for the disk up to three times, and with it everyone who waits for
+/// the store: a launch above all, for as long as the disk is busy with others.
+fn close_connection(conn: Connection, path: &Path) {
+    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
+    if log <= LONGEST_LOG_LEFT {
+        // A connection that refuses this closes the default way.
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    }
 }
 
 fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
@@ -412,12 +532,13 @@ fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
 const SLOW_STATEMENT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Have `report` told of each statement on `conn` that takes `slow` or
-/// longer: its text as [`statement_shape`] gives it, how long it took, and
-/// how many steps it took through a table without an index.
+/// longer: its text as [`statement_shape`] gives it, how long it took, how
+/// many steps it took through a table without an index, and in how many runs.
+/// SQLite adds up the steps of all the runs of a statement that is kept.
 fn report_slow_statements(
     conn: &mut Connection,
     slow: std::time::Duration,
-    mut report: impl FnMut(&str, std::time::Duration, i32) + Send + 'static,
+    mut report: impl FnMut(&str, std::time::Duration, i32, i32) + Send + 'static,
 ) -> Result<()> {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     conn.trace_v2(
@@ -427,7 +548,8 @@ fn report_slow_statements(
                 && took >= slow
             {
                 let scanned = statement.get_status(rusqlite::StatementStatus::FullscanStep);
-                report(&statement_shape(&statement.sql()), took, scanned);
+                let runs = statement.get_status(rusqlite::StatementStatus::Run);
+                report(&statement_shape(&statement.sql()), took, scanned, runs);
             }
         }),
     )?;
@@ -470,13 +592,14 @@ fn statement_shape(sql: &str) -> String {
 
 /// Tells whoever reads diagnostics of a slow statement on one of the app's
 /// stores, and of the thread it held up.
-fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
+fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32, runs: i32) {
     let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     let thread = std::thread::current();
     let thread = thread.name().unwrap_or("a thread without a name");
     tracing::warn!(
         took_ms,
         scanned,
+        runs,
         thread,
         statement = shape,
         "slow database statement"
@@ -484,7 +607,9 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
     crate::events::sync_diagnostic(
         "slow_statement",
         None,
-        &format!("{took_ms} ms on {thread}, {scanned} steps without an index: {shape}"),
+        &format!(
+            "{took_ms} ms on {thread}, {scanned} steps without an index in {runs} runs: {shape}"
+        ),
     );
 }
 
@@ -504,6 +629,30 @@ fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
     configured(Connection::open_with_flags(path, there)?, kind)
 }
 
+/// Give `conn` the SQL function `search_text`, which cuts text up for the
+/// search tables ([`crate::search::unspaced`]). Triggers of the mail and files
+/// stores call it, so a connection without it can't store a file's name. It
+/// reads nothing but its argument, which the innocuous flag says: a schema
+/// that isn't trusted may call no other function.
+pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "search_text",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => {
+                    let text = String::from_utf8_lossy(text);
+                    Value::Text(crate::search::unspaced::indexed(&text).into_owned())
+                }
+                other => other.try_into()?,
+            })
+        },
+    )
+}
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -517,6 +666,7 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // schema objects from invoking non-innocuous application functions.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    add_search_text(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -557,6 +707,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("workspaceListPaneWidth")
             .and_then(serde_json::Value::as_i64)
             .map(normalized_workspace_list_pane_width),
+        workspace_sidebar_width: value
+            .get("workspaceSidebarWidth")
+            .and_then(serde_json::Value::as_i64)
+            .map(normalized_workspace_sidebar_width),
         window_frame: value
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
@@ -634,6 +788,7 @@ fn prepare_store(
     // launch after an update that adds an index to a large table waits for
     // that table's statistics once.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    close_connection(conn, path);
     Ok(())
 }
 
@@ -649,6 +804,9 @@ impl Db {
             })),
             damage: Damage::new(kind),
             path: path.into(),
+            written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         }
     }
 
@@ -673,6 +831,7 @@ impl Db {
                 let initializing = store.clone();
                 // The store that opens tells of damage as this one.
                 let damage = self.damage.clone();
+                let written = self.written.clone();
                 tokio::spawn(async move {
                     // Not while the store's file is being rebuilt, and held
                     // until the store counts as opened: a rebuild closes the
@@ -687,8 +846,11 @@ impl Db {
                                 .await
                                 .map_err(|error| CoreError::Other(error.to_string()))?
                         })
-                        .await
-                        .map(|_| ())
+                        .await?;
+                    // What it holds is as new to those who follow it as a
+                    // write is.
+                    written.send_modify(|writes| *writes += 1);
+                    Ok::<_, CoreError>(())
                 })
                 .await
                 .map_err(|error| CoreError::Other(error.to_string()))??;
@@ -723,14 +885,21 @@ impl Db {
     /// behind the jobs already submitted, and wait until each has run it.
     async fn on_each_connection(&self, command: fn(oneshot::Sender<()>) -> Command) -> Result<()> {
         for (_, tx) in self.connection_threads() {
-            let (done, wait) = oneshot::channel();
-            tx.send(command(done))
-                .await
-                .map_err(|_| CoreError::Other("db thread gone".into()))?;
-            wait.await
-                .map_err(|_| CoreError::Other("db thread gone".into()))?;
+            Self::on_connection(tx, command).await?;
         }
         Ok(())
+    }
+
+    async fn on_connection<T>(
+        tx: &mpsc::Sender<Command>,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<T> {
+        let (done, wait) = oneshot::channel();
+        tx.send(command(done))
+            .await
+            .map_err(|_| CoreError::Other("db thread gone".into()))?;
+        wait.await
+            .map_err(|_| CoreError::Other("db thread gone".into()))
     }
 
     /// Release resident connections without opening an unused product store.
@@ -739,12 +908,24 @@ impl Db {
         self.on_each_connection(Command::Release).await
     }
 
-    /// Free the page cache of each live connection once a burst of work is
-    /// over. Connections stay open and later queries read the pages they need
-    /// back from the file. A connection closed by `release_idle_connections`,
-    /// or a store that was never opened, stays closed.
+    /// Free the page cache and the kept statements of each live connection
+    /// once a burst of work is over. Connections stay open and later queries
+    /// read the pages they need back from the file. A connection closed by
+    /// `release_idle_connections`, or a store that was never opened, stays
+    /// closed. The writer first looks at the planner's statistics, if enough
+    /// has changed.
     pub async fn release_cache_memory(&self) -> Result<()> {
         self.on_each_connection(Command::ReleaseMemory).await
+    }
+
+    /// Free the pages that reading for the window left in memory if they take
+    /// more than [`READ_PAGES_KEPT`], and say whether they did. The statements
+    /// stay prepared: preparing them takes longer than reading the pages again.
+    pub async fn release_read_pages(&self) -> Result<bool> {
+        match self.connection_threads().last() {
+            Some((_, reader)) => Self::on_connection(reader, Command::ReleasePages).await,
+            None => Ok(false),
+        }
     }
 
     /// Inspect currently live connections without opening a deferred store or
@@ -839,6 +1020,9 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -868,6 +1052,9 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -898,6 +1085,9 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
+            #[cfg(test)]
+            jobs: std::sync::Arc::default(),
         })
     }
 
@@ -936,7 +1126,7 @@ impl Db {
             }
             outcome
         };
-        match &self.lazy {
+        let outcome = match &self.lazy {
             None => self.while_closed(work).await?,
             Some(store) => {
                 // No first use opens the store while its file is replaced.
@@ -948,7 +1138,10 @@ impl Db {
                         .map_err(|error| CoreError::Other(error.to_string()))?,
                 }
             }
-        }
+        };
+        // What it holds now can differ, as after a write.
+        self.written.send_modify(|writes| *writes += 1);
+        outcome
     }
 
     /// How far [`Db::rebuild`] has got, from 0 to 1. `None` while none runs.
@@ -1006,6 +1199,8 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
+        #[cfg(test)]
+        self.jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         let damage = self.damage.clone();
         tx.send(Command::Run(Box::new(move |conn| {
@@ -1018,14 +1213,51 @@ impl Db {
             .map_err(|_| CoreError::Other("db call dropped".into()))?
     }
 
+    #[cfg(all(test, desktop))]
+    pub(crate) fn jobs(&self) -> usize {
+        self.jobs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Run a write (or transactional) closure on the writer connection.
     pub async fn write<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
+        self.write_telling(move |conn| f(conn).map(|value| (value, true)))
+            .await
+    }
+
+    /// As [`Db::write`], for a job that says besides its result whether those
+    /// who follow the [writes](Db::writes) have anything new to look at. A
+    /// check that found nothing new wakes none of them that way. A job that
+    /// failed may have written, so they look after it.
+    pub(crate) async fn write_telling<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<(T, bool)> + Send + 'static,
+    {
         let db = self.ready().await?;
-        db.call(db.write_tx.as_ref().unwrap(), f).await
+        let written = self.written.clone();
+        let write = move |conn: &mut Connection| {
+            let result = f(conn);
+            if result.as_ref().is_err_and(repair::out_of_room) {
+                // Deleting mail takes room too, which the log can give back.
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+            if !matches!(result, Ok((_, false))) {
+                written.send_modify(|writes| *writes += 1);
+            }
+            result.map(|(value, _)| value)
+        };
+        db.call(db.write_tx.as_ref().unwrap(), write).await
+    }
+
+    /// Follows the writes to the store from now on: their number, which
+    /// changes once each is done, but not for those that say through
+    /// [`Db::write_telling`] that they changed nothing to look at.
+    pub(crate) fn writes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.written.subscribe()
     }
 
     /// Run `f` in one transaction whose commit has reached stable storage when
@@ -1087,6 +1319,27 @@ pub(crate) mod testutil {
         c
     }
 
+    /// Wait until a started core has sorted the conversations it found, which
+    /// it does once and then tells of. A test that listens for events and
+    /// adds mail after the start could otherwise hear of it too.
+    pub async fn sorted_after_start(core: &crate::Core) {
+        while !core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM route_cache
+                                   WHERE sender_domain = '__routing_backfill__')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Settings of a test account that connects with TLS.
     pub fn account_settings() -> crate::models::AccountSettings {
         use crate::models::{AccountSettings, ConnectionSecurity, MailConnectionSettings};
@@ -1094,6 +1347,14 @@ pub(crate) mod testutil {
             ConnectionSecurity::Tls,
             ConnectionSecurity::Tls,
         ))
+    }
+
+    /// Stores the settings of `config`, which its worker reads.
+    pub async fn store_settings(db: &super::Db, config: &crate::models::AccountConfig) {
+        let (id, settings) = (config.id, config.settings.clone());
+        db.write(move |conn| super::repo::accounts::set_settings(conn, id, &settings))
+            .await
+            .unwrap();
     }
 
     /// Account 1 with an inbox folder 1, the minimum most repos need.
@@ -1108,6 +1369,37 @@ pub(crate) mod testutil {
         c.execute(
             "INSERT INTO folders (id, account_id, path, role) VALUES (1,1,'INBOX','inbox')",
             [],
+        )
+        .unwrap();
+    }
+
+    /// Folders of account 1 inside Trash and Spam, as IMAP and JMAP have them,
+    /// and others that only look like them: 2 to 4 are in Trash, 5, 6 and 11
+    /// in Spam, 7 to 10 in neither. The archive in Trash keeps the folder in
+    /// it, and 11 was a JMAP folder that the server has no more.
+    pub fn seed_folders_inside_trash(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, delimiter, role, jmap_id, parent_id)
+             VALUES (2, 1, 'Trash', '/', 'trash', NULL, NULL),
+                    (3, 1, 'Trash/Old project', '/', NULL, NULL, 2),
+                    (4, 1, 'Trash/Old project/2024', '/', NULL, NULL, 3),
+                    (5, 1, 'Junk', '/', 'spam', 'junk', NULL),
+                    (6, 1, 'Junk / Offers', '/', NULL, 'offers', 5),
+                    (7, 1, 'Trash bags', '/', NULL, NULL, NULL),
+                    (8, 1, 'Trash/Archive', '/', 'archive', NULL, 2),
+                    (9, 1, 'Projects', '/', NULL, NULL, NULL),
+                    (10, 1, 'Trash/Archive/2024', '/', NULL, NULL, 8),
+                    (11, 1, 'Junk / Old', '/', NULL, NULL, 5);",
+        )
+        .unwrap();
+    }
+
+    /// Makes account `id` a mailbox shared with another account.
+    pub fn share_account(c: &Connection, id: i64) {
+        c.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'owner@test.dev') WHERE id = ?1",
+            [id],
         )
         .unwrap();
     }
@@ -1135,6 +1427,20 @@ pub(crate) mod testutil {
         .unwrap();
         let msg_id = c.last_insert_rowid();
         (thread_id, msg_id)
+    }
+
+    /// The kind of each queued action, and whether the app made it by itself
+    /// (see `repo::actions::note_automatic`), in the order they were made.
+    pub fn queued(c: &Connection) -> Vec<(String, bool)> {
+        c.prepare(
+            "SELECT kind, COALESCE(json_extract(payload, '$.automatic'), 0)
+             FROM pending_actions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
     }
 }
 
@@ -1165,8 +1471,8 @@ mod slow_statement_tests {
         let watched = |slow: Duration| {
             let mut conn = Connection::open_in_memory().unwrap();
             let kept = Arc::clone(&reports);
-            report_slow_statements(&mut conn, slow, move |shape, _, scanned| {
-                kept.lock().unwrap().push((shape.to_owned(), scanned));
+            report_slow_statements(&mut conn, slow, move |shape, _, scanned, runs| {
+                kept.lock().unwrap().push((shape.to_owned(), scanned, runs));
             })
             .unwrap();
             conn.execute_batch(
@@ -1178,18 +1484,25 @@ mod slow_statement_tests {
             let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
             assert_eq!(count("SELECT COUNT(*) FROM notes WHERE body = 'second'"), 1);
             assert_eq!(count("SELECT COUNT(*) FROM notes WHERE id = 2"), 1);
+            let mut all = conn.prepare("SELECT body FROM notes").unwrap();
+            for _ in 0..2 {
+                assert_eq!(all.query_map([], |_| Ok(())).unwrap().count(), 3);
+            }
             std::mem::take(&mut *reports.lock().unwrap())
         };
 
         let all = watched(Duration::ZERO);
-        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all.len(), 4, "{all:?}");
         // The first read every row to find its note, the second went to it.
         assert_eq!(all[0].0, "SELECT COUNT(*) FROM notes WHERE body = '?'");
         assert!(all[0].1 > 0, "{all:?}");
         assert_eq!(
             all[1],
-            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0)
+            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0, 1)
         );
+        // The second run of a kept statement comes with the first one's steps.
+        assert_eq!((all[2].2, all[3].2), (1, 2), "{all:?}");
+        assert_eq!(all[3].1, 2 * all[2].1, "{all:?}");
 
         assert!(watched(Duration::from_secs(3600)).is_empty());
     }
@@ -1197,9 +1510,12 @@ mod slow_statement_tests {
 
 #[cfg(test)]
 mod connection_profile_tests {
-    use super::{Command, Damage, Db, StatisticsKeeper, StoreKind, refresh_statistics, statistics};
-    use rusqlite::Connection;
+    use super::{
+        Command, Damage, Db, LONGEST_LOG_LEFT, STATISTICS_FIRST_LOOK, STATISTICS_LOOK_ROWS,
+        StatisticsKeeper, StoreKind, refresh_statistics, repair, statistics,
+    };
     use rusqlite::config::DbConfig;
+    use rusqlite::{Connection, StatementStatus};
     use std::time::Duration;
 
     #[tokio::test]
@@ -1257,15 +1573,24 @@ mod connection_profile_tests {
     async fn releasing_cache_memory_empties_caches_and_keeps_connections_open() {
         let temp = tempfile::tempdir().unwrap();
         let mail = Db::open(&temp.path().join("mail.db")).unwrap();
-        // About 1.5 MiB of rows, one per page, warms both caches.
+        // 4 MiB of rows, one per page, warm both caches. The reader maps the
+        // first 2 MiB of the file, and a cache holds only what isn't mapped.
         mail.write(|conn| {
             conn.execute_batch(
                 "CREATE TABLE cache_probe(body BLOB);
-                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 512)
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
                  INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
             )?;
             Ok(())
         })
+        .await
+        .unwrap();
+        // So much new mail brings new statistics, for which the reader opens
+        // again. The rows change without that.
+        mail.release_cache_memory().await.unwrap();
+        mail.write(
+            |conn| Ok(conn.execute_batch("UPDATE cache_probe SET body = randomblob(3000)")?),
+        )
         .await
         .unwrap();
         mail.read(scan_cache_probe).await.unwrap();
@@ -1286,7 +1611,7 @@ mod connection_profile_tests {
                 .all(|connection| connection.usage.cache_bytes < 64 << 10),
             "{released:?}"
         );
-        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 512 * 6_000);
+        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 1024 * 6_000);
 
         // Neither a closed connection nor an unopened store is opened again.
         mail.release_idle_connections().await.unwrap();
@@ -1296,6 +1621,145 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    #[tokio::test]
+    async fn an_idle_window_frees_many_read_pages_and_keeps_the_statements() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        mail.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TABLE cache_probe(body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
+                 INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
+            )?)
+        })
+        .await
+        .unwrap();
+        // How often the statement ran since it was prepared.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached("SELECT COUNT(*) FROM messages")?;
+            let runs = statement.get_status(StatementStatus::Run);
+            statement.query_row([], |row| row.get::<_, i64>(0))?;
+            Ok(runs)
+        };
+        assert_eq!(mail.read(look_up).await.unwrap(), 0);
+        // The few pages of a click stay.
+        assert!(!mail.release_read_pages().await.unwrap());
+        mail.read(scan_cache_probe).await.unwrap();
+        assert!(mail.release_read_pages().await.unwrap());
+        assert!(!mail.release_read_pages().await.unwrap());
+        assert!(mail.read(look_up).await.unwrap() > 0);
+        // A closed connection stays closed.
+        mail.release_idle_connections().await.unwrap();
+        assert!(!mail.release_read_pages().await.unwrap());
+        assert!(mail.cache_usage().await.unwrap().is_empty());
+    }
+
+    /// A store that was empty at the launch has the planner's statistics of
+    /// its mail once the first sync is over, and its reader plans with them.
+    #[tokio::test]
+    async fn statistics_are_taken_once_a_store_that_filled_comes_to_rest() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("mail.db")).unwrap();
+        let known = |conn: &mut Connection| Ok(rows_in_statistics(conn));
+        let grow_to = |rows| {
+            db.write(move |conn| {
+                grow(conn, rows);
+                Ok(())
+            })
+        };
+        grow_to(100).await.unwrap();
+        db.release_cache_memory().await.unwrap();
+        assert_eq!(db.read(known).await.unwrap(), Some(100));
+        // Changes made by a connection that closed before it count too.
+        grow_to(10_000).await.unwrap();
+        db.release_idle_connections().await.unwrap();
+        db.write(|_| Ok(())).await.unwrap();
+        db.release_cache_memory().await.unwrap();
+        assert_eq!(db.read(known).await.unwrap(), Some(10_000));
+    }
+
+    /// Storing mail runs the same statements for each message, so the writer
+    /// keeps them prepared until its memory is wanted back. SQLite would
+    /// prepare this one again for each: it may plan by whether an account's
+    /// id is 0 or 1.
+    #[tokio::test]
+    async fn the_writer_keeps_its_statements_until_a_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        // How often the statement ran and was prepared again until now.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id FROM messages WHERE account_id = ?1 AND message_id = ?2
+                 ORDER BY uid IS NULL DESC, id LIMIT 1",
+            )?;
+            let status = [StatementStatus::Run, StatementStatus::RePrepare]
+                .map(|status| statement.get_status(status));
+            statement.exists(rusqlite::params![1, "plans@example.com"])?;
+            Ok(status)
+        };
+        for runs in 0..3 {
+            assert_eq!(mail.write(look_up).await.unwrap(), [runs, 0]);
+        }
+        mail.release_cache_memory().await.unwrap();
+        assert_eq!(mail.write(look_up).await.unwrap(), [0, 0]);
+    }
+
+    /// Neither a launch nor a view that gives its store back waits for the
+    /// disk to take the log in, unless the log got long.
+    #[tokio::test]
+    async fn closing_connections_leaves_a_short_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let rows = |conn: &mut rusqlite::Connection| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM log_probe", [], |row| {
+                row.get::<_, i64>(0)
+            })?)
+        };
+        let fill = |rows: i64| {
+            move |conn: &mut rusqlite::Connection| {
+                conn.execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO log_probe SELECT randomblob(4000) FROM n",
+                    [rows],
+                )?;
+                Ok(())
+            }
+        };
+
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        mail.write(fill(1)).await.unwrap();
+        mail.release_idle_connections().await.unwrap();
+        let left = log();
+        assert!(left > 0, "the view that closed left the log");
+        drop(mail);
+
+        let mail = Db::open(&path).unwrap();
+        assert!(log() >= left, "the launch left it too");
+        assert_eq!(mail.read(rows).await.unwrap(), 1);
+
+        mail.write(fill(5_000)).await.unwrap();
+        assert!(log() > LONGEST_LOG_LEFT);
+        mail.release_idle_connections().await.unwrap();
+        assert_eq!(log(), 0, "a long log goes with the last connection");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_001);
+
+        let full = mail.write(|conn| {
+            conn.execute("INSERT INTO log_probe VALUES ('fits')", [])?;
+            // SQLite reports a store at its limit as it does a full device.
+            let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            conn.pragma_update(None, "max_page_count", pages)?;
+            conn.execute("INSERT INTO log_probe VALUES (zeroblob(1 << 20))", [])?;
+            Ok(())
+        });
+        assert!(repair::out_of_room(&full.await.unwrap_err()));
+        assert_eq!(log(), 0, "a full device gets the log's room back");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_002);
     }
 
     #[tokio::test]
@@ -1521,10 +1985,34 @@ mod connection_profile_tests {
         keeper.after_job(&conn);
         assert_eq!(rows_in_statistics(&conn), Some(100));
         assert!(matches!(told.try_recv(), Ok(Command::Release(_))));
+        // The store is growing, so the next look is soon.
+        assert_eq!(keeper.wait, STATISTICS_FIRST_LOOK);
+
+        // Without a change it doesn't look.
+        let looked = keeper.looked;
+        keeper.after_job(&conn);
+        assert_eq!(keeper.looked, looked);
 
         // The statistics still hold: the reader keeps its connection.
+        conn.execute("UPDATE things SET kind = 7 WHERE id = 1", [])
+            .unwrap();
         keeper.after_job(&conn);
+        assert!(keeper.looked > looked);
         assert!(told.try_recv().is_err());
+        assert_eq!(keeper.wait, STATISTICS_FIRST_LOOK * 2);
+
+        // At rest it looks once enough has changed, counting what earlier
+        // connections changed.
+        let looked = keeper.looked;
+        let few = i64::try_from(STATISTICS_LOOK_ROWS).unwrap() - 1;
+        conn.execute("UPDATE things SET kind = 8 WHERE id < ?1", [few])
+            .unwrap();
+        keeper.at_rest(&conn);
+        assert_eq!(keeper.looked, looked);
+        keeper.unseen = 1;
+        keeper.at_rest(&conn);
+        assert!(keeper.looked > looked);
+        assert_eq!(keeper.unseen, 0);
     }
 
     #[tokio::test]
@@ -1660,13 +2148,21 @@ mod damage_tests {
         let path = temp.path().join("mail.db");
         probe_store(&path);
         lose_pages(&path);
-        // A writer that looks at the planner's statistics after each of its
-        // jobs. The look counts the rows of a table that has no statistics.
+        // A writer that looks at the planner's statistics after each job that
+        // changes something. The look counts the rows of a table that has no
+        // statistics.
         let db =
             Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
         let reports = told(&db);
         // No job reads a damaged page.
-        db.write(|_| Ok(())).await.unwrap();
+        db.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TABLE notes(body TEXT);
+                 INSERT INTO notes VALUES ('new');",
+            )?)
+        })
+        .await
+        .unwrap();
         // The writer looks once the job has answered. A second job is behind
         // that look.
         db.write(|_| Ok(())).await.unwrap();
@@ -1715,7 +2211,7 @@ mod damage_tests {
 #[cfg(test)]
 mod startup_preference_tests {
     use super::startup_presentation;
-    use crate::models::{AppIcon, MIN_WORKSPACE_LIST_PANE_WIDTH};
+    use crate::models::{AppIcon, MAX_WORKSPACE_SIDEBAR_WIDTH, MIN_WORKSPACE_LIST_PANE_WIDTH};
     use rusqlite::Connection;
 
     #[test]
@@ -1735,6 +2231,36 @@ mod startup_preference_tests {
             startup_presentation(&path).workspace_list_pane_width,
             Some(672)
         );
+    }
+
+    #[test]
+    fn startup_has_the_sidebar_width_somebody_chose() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (chosen, starts_with) in [
+            (None, None),
+            (Some(344), Some(344)),
+            (Some(9000), Some(MAX_WORKSPACE_SIDEBAR_WIDTH)),
+        ] {
+            let settings = crate::models::Settings {
+                workspace_sidebar_width: chosen,
+                ..Default::default()
+            };
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('settings', ?1)",
+                [serde_json::to_string(&settings).unwrap()],
+            )
+            .unwrap();
+            assert_eq!(
+                startup_presentation(&path).workspace_sidebar_width,
+                starts_with
+            );
+        }
     }
 
     #[test]
@@ -1960,6 +2486,91 @@ mod startup_preference_tests {
                 AppIcon::Orange,
                 "{value}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod search_text_tests {
+    use super::*;
+
+    /// The triggers that index the names of files call `search_text`, so each
+    /// way the app opens a store to write to it has that function.
+    #[tokio::test]
+    async fn every_connection_that_writes_can_store_the_name_of_a_file() {
+        fn add_attachment(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO attachments (message_id, filename)
+                 SELECT MAX(id), '十二月会议安排.pdf' FROM messages",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+        fn add_node(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO nodes (space_id, remote_id, name, node_json)
+                 SELECT 1, 'node-' || count(*), '十二月会议安排.pdf', '{}' FROM nodes",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM nodes_fts WHERE nodes_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mail, files) = (temp.path().join("mail.db"), temp.path().join("files.db"));
+
+        // The thread that writes, of a store opened at once and of one that
+        // its first use opens, and again after its connections were closed.
+        let db = Db::open(&mail).unwrap();
+        let added = db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                testutil::seed_message(conn, "sender@test.dev", "Files", false);
+                Ok(add_attachment(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        db.release_idle_connections().await.unwrap();
+        assert_eq!(db.write(|conn| Ok(add_attachment(conn)?)).await.unwrap(), 2);
+        drop(db);
+        let db = Db::open_files(&files).unwrap();
+        let added = db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO connections (account_id, settings_json, updated_at)
+                     VALUES (1, '{}', 0);
+                     INSERT INTO spaces (id, account_id, remote_id, name, protocol)
+                     VALUES (1, 1, 'space', 'Files', 'dav');",
+                )?;
+                Ok(add_node(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        drop(db);
+        let db = Db::deferred_files(files.clone());
+        assert_eq!(db.write(|conn| Ok(add_node(conn)?)).await.unwrap(), 2);
+        drop(db);
+
+        // Bringing a store's schema up to date and repairing or starting it
+        // over: on connections of their own.
+        type Open = fn(&Path, StoreKind) -> Result<Connection>;
+        for (n, open) in [open_connection as Open, open_existing as Open]
+            .into_iter()
+            .enumerate()
+        {
+            let conn = open(&mail, StoreKind::Mail).unwrap();
+            assert_eq!(add_attachment(&conn).unwrap(), 3 + n as i64);
+            let conn = open(&files, StoreKind::Files).unwrap();
+            assert_eq!(add_node(&conn).unwrap(), 3 + n as i64);
         }
     }
 }

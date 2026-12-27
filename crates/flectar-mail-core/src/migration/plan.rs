@@ -875,6 +875,7 @@ fn draft(
             mail_protocol: mapping.mail_protocol,
             username: mapping.username,
             jmap_url: String::new(),
+            jmap_account_id: None,
             ews_url: String::new(),
             incoming_host: mapping.incoming_host,
             incoming_port: mapping.incoming_port,
@@ -921,15 +922,8 @@ fn clean(value: Option<&str>) -> Option<String> {
 }
 
 fn is_google_host(host: &str) -> bool {
-    matches!(
-        host,
-        "imap.gmail.com"
-            | "imap.googlemail.com"
-            | "pop.gmail.com"
-            | "pop.googlemail.com"
-            | "smtp.gmail.com"
-            | "smtp.googlemail.com"
-    )
+    providers::GMAIL_INCOMING_HOSTS.contains(&host)
+        || matches!(host, "smtp.gmail.com" | "smtp.googlemail.com")
 }
 
 fn is_microsoft_host(host: &str) -> bool {

@@ -1,0 +1,139 @@
+import { Button } from "../../components/button.slint";
+import { StackedAnswers } from "../../components/stacked-answers.slint";
+import { DialogMetrics, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// The two buttons themselves. Slint copies a component into each use that puts
+// children in, so FormAnswers is only what is around them.
+component FormButtons inherits VerticalLayout {
+    in property <string> confirm-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm;
+    in property <bool> can-cancel;
+    in property <bool> has-others;
+    // They fill the row.
+    in property <bool> spread;
+    in property <length> row-height;
+    // How wide the form's row is.
+    in property <length> room;
+    out property <bool> by-pointer;
+    callback confirmed();
+    callback cancelled();
+
+    // What the labels need side by side. Next to other buttons they have
+    // a wide window's room.
+    private property <length> needed: (root.confirm-label != "" ? max(64px, confirm.width + 2 * LayoutMetrics.button-padding) : 0px)
+        + (root.cancel-label != "" ? max(64px, cancel.width + 2 * LayoutMetrics.button-padding) : 0px)
+        + (root.confirm-label != "" && root.cancel-label != "" ? 8px : 0px);
+    out property <bool> stacked: !root.has-others && root.room < root.needed;
+
+    horizontal-stretch: root.stacked || root.spread ? 1 : 0;
+    min-width: root.has-others ? root.needed : 0px;
+
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; }
+    }
+    if !root.stacked : HorizontalLayout {
+        spacing: 8px;
+        if root.cancel-label != "" : Button {
+            horizontal-stretch: root.spread ? 1 : 0;
+            min-width: max(64px, self.content-width);
+            height: root.row-height;
+            text: root.cancel-label;
+            enabled: root.can-cancel;
+            clicked => { root.cancelled(); }
+        }
+        if root.confirm-label != "" : Button {
+            horizontal-stretch: root.spread ? 1 : 0;
+            min-width: max(64px, self.content-width);
+            height: root.row-height;
+            text: root.confirm-label;
+            primary: true;
+            enabled: root.can-confirm;
+            clicked => {
+                root.by-pointer = !self.focus-visible;
+                root.confirmed();
+            }
+        }
+    }
+    if root.stacked : StackedAnswers {
+        button-height: root.row-height;
+        confirm-label: root.confirm-label;
+        can-confirm: root.can-confirm;
+        cancel-label: root.cancel-label;
+        can-cancel: root.can-cancel;
+        answered(answer, by-pointer) => {
+            if answer == 2 {
+                root.by-pointer = by-pointer;
+                root.confirmed();
+            } else {
+                root.cancelled();
+            }
+        }
+    }
+}
+
+// The buttons a form ends with in the Apple-style look
+// (docs/design-system.md, Looks): a sheet's, at the end of their row and the
+// default one last, each as wide as its label. On an iPhone two that fill the
+// row do so here too, and where the row is too narrow for their labels they
+// stand one under another with the default one first, as an alert's do.
+export component FormAnswers inherits HorizontalLayout {
+    // The one that confirms, and the one that leaves the form as it was. A form
+    // with only one of them gives no label for the other.
+    in property <string> confirm-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm: true;
+    in property <bool> can-cancel: true;
+    // The form has other buttons, put in as children. They start the row, or
+    // stand right before these.
+    in property <bool> has-others;
+    in property <bool> others-beside;
+    // The default look's own, but for `fills` on an iPhone.
+    in property <length> cancel-room;
+    in property <length> confirm-room;
+    in property <bool> grows;
+    in property <bool> fills;
+    in property <bool> even;
+    // This look's own, or taller for a finger.
+    in property <length> button-height: LayoutMetrics.medium-control-height;
+    // The room the form leaves above them, what they add to it, and the room
+    // left below them.
+    in property <length> above;
+    in property <length> lead;
+    in property <length> below;
+    // How tall they are, for the other buttons in their row.
+    out property <length> row-height: root.button-height >= LayoutMetrics.touch-target ? root.button-height : DialogMetrics.button-height;
+    // How much of the card's end is a strip of their own (DialogSurface).
+    out property <length> foot: 0px;
+    // A pointer pressed the one that confirms, not the keyboard.
+    out property <bool> by-pointer: answers.by-pointer;
+    callback confirmed();
+    callback cancelled();
+
+    private property <bool> spread: root.fills && root.button-height >= LayoutMetrics.touch-target;
+
+    padding-top: root.lead;
+    spacing: 8px;
+
+    if root.others-beside : Rectangle { horizontal-stretch: 1; }
+    @children
+    if !root.others-beside && !root.spread && !answers.stacked : Rectangle { horizontal-stretch: 1; }
+    answers := FormButtons {
+        confirm-label: root.confirm-label;
+        cancel-label: root.cancel-label;
+        can-confirm: root.can-confirm;
+        can-cancel: root.can-cancel;
+        has-others: root.has-others;
+        spread: root.spread;
+        row-height: root.row-height;
+        // After the empty part and the space next to it.
+        room: root.width - (root.spread ? 0px : 8px);
+        confirmed => { root.confirmed(); }
+        cancelled => { root.cancelled(); }
+    }
+}

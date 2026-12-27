@@ -53,7 +53,7 @@ where
     }
 }
 
-fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+pub(super) fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -117,6 +117,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
             .unwrap();
         let mut selected = String::new();
         let mut inbox_selects = 0;
+        let mut copied = 0;
 
         loop {
             let command = read_line(&mut stream).await;
@@ -135,8 +136,9 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 "STATUS" => {
                     assert!(command.contains("\"Archive\""), "{command:?}");
                     format!(
-                        "* STATUS \"Archive\" (MESSAGES 1 UIDNEXT 89 UNSEEN 1 UIDVALIDITY 7)\r\n\
-                         {tag} OK status\r\n"
+                        "* STATUS \"Archive\" (MESSAGES {copied} UIDNEXT {} UNSEEN {copied} \
+                         UIDVALIDITY 7)\r\n{tag} OK status\r\n",
+                        88 + copied
                     )
                 }
                 "SELECT" => {
@@ -160,7 +162,10 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                          {tag} OK [READ-WRITE] selected\r\n"
                     )
                 }
-                "UID" if fields[2] == "COPY" => format!("{tag} OK copied\r\n"),
+                "UID" if fields[2] == "COPY" => {
+                    copied = 1;
+                    format!("{tag} OK [COPYUID 7 42 88] COPY completed.\r\n")
+                }
                 "UID" if fields[2] == "STORE" => format!("{tag} OK stored\r\n"),
                 "UID" if fields[2] == "EXPUNGE" => {
                     format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n")
@@ -179,7 +184,12 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     };
                     format!("* SEARCH {hits}\r\n{tag} OK searched\r\n")
                 }
+                // The one that moved is gone.
+                "UID" if fields[2] == "FETCH" && fields[3] == "42" => {
+                    format!("{tag} OK fetched\r\n")
+                }
                 "UID" if fields[2] == "FETCH" => {
+                    assert!(command.contains(" LIST-POST "), "{command:?}");
                     let (uid, message_id, subject) = if selected == "INBOX" {
                         assert_eq!(fields[3], "1000042", "unexpected fetch: {command:?}");
                         (1_000_042, "new-1000042@example.test", "Sparse arrival")
@@ -193,6 +203,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                          To: reader@example.test\r\n\
                          Subject: {subject}\r\n\
                          Date: Tue, 22 Sep 2026 12:00:00 +0000\r\n\
+                         List-Post: <mailto:users@lists.example>\r\n\
                          Content-Type: text/plain; charset=utf-8\r\n\r\n"
                     );
                     format!(
@@ -292,6 +303,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     list_unsubscribe: None,
                     list_unsubscribe_post: None,
                     list_id: None,
+                    list_post: None,
                     sender_addr: None,
                     sender_verification: SenderVerification::None,
                     receipt_to: Vec::new(),
@@ -335,6 +347,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -358,6 +371,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
             &mut inbox_baseline,
             &mut listed_now(),
             CycleMode {
+                started: now_ms(),
                 cycle: 1,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -377,7 +391,9 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
     ctx.db
         .read(move |conn| {
             assert_eq!(repo::actions::get(conn, action_id)?.unwrap().state, "done");
-            assert!(repo::messages::by_folder_uid(conn, inbox_id, 1_000_042)?.is_some());
+            let arrived = repo::messages::by_folder_uid(conn, inbox_id, 1_000_042)?.unwrap();
+            let arrived = repo::messages::detail(conn, arrived.id)?;
+            assert_eq!(arrived.list_post.as_deref(), Some("users@lists.example"));
             let archived = repo::messages::get_row(conn, archived_message_id)?.unwrap();
             assert_eq!(archived.uid, Some(88));
             Ok(())
@@ -491,6 +507,7 @@ async fn count_inbox_without_list_status(inbox_uid_next: u32) -> (Vec<String>, O
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -538,7 +555,9 @@ async fn an_inbox_count_taken_after_new_mail_arrived_is_not_kept() {
     assert_eq!((server_only, told), (None, false));
 }
 
-async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
+pub(super) async fn deleted_mail_context(
+    port: u16,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
     let dir = tempfile::tempdir().unwrap();
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
@@ -549,6 +568,12 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         Arc::new(Paths::for_tests(dir.path())),
         credentials,
     );
+    let (config, folder) = account_with_inbox(&ctx, port).await;
+    (dir, ctx, config, folder)
+}
+
+/// An account on the server at `port`, with an Inbox whose history is here.
+async fn account_with_inbox(ctx: &SyncCtx, port: u16) -> (AccountConfig, Folder) {
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -593,6 +618,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -602,7 +628,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
     )
     .await
     .unwrap();
-    (dir, ctx, config, folder)
+    (config, folder)
 }
 
 fn deletion_header(uid: u32, deleted: bool) -> FetchedHeader {
@@ -663,6 +689,7 @@ async fn server_copy_of_a_sent_message_lights_its_paperclip() {
                     list_unsubscribe: None,
                     list_unsubscribe_post: None,
                     list_id: None,
+                    list_post: None,
                     sender_addr: None,
                     sender_verification: SenderVerification::None,
                     receipt_to: Vec::new(),
@@ -1240,6 +1267,7 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: true,
             immediate_follow_up: false,
@@ -1299,6 +1327,7 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 2,
             foreground_only: true,
             immediate_follow_up: false,
@@ -1343,9 +1372,450 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
     server.await.unwrap();
 }
 
+/// The oldest of three messages and the newest, an invitation, are moved on
+/// another device, while the one between them stays. The older one doesn't
+/// show the event of the invitation, and no number is given twice.
+#[tokio::test]
+async fn mail_moved_with_an_invitation_does_not_show_its_event() {
+    // Both to one folder, or each to its own, of which the older one's is
+    // synced first.
+    moved_with_an_invitation(&["older", "invitation"], &[]).await;
+    moved_with_an_invitation(&["older"], &["invitation"]).await;
+}
+
+async fn moved_with_an_invitation(
+    to_archive: &'static [&'static str],
+    to_trash: &'static [&'static str],
+) {
+    // The folders, each with its mail in the order of the UIDs.
+    let all: &[&str] = &["older", "stays", "invitation"];
+    let mailboxes: [(&str, &[&str]); 3] = [("INBOX", all), ("Archive", &[]), ("Trash", &[])];
+    let mailboxes = Arc::new(Mutex::new(mailboxes));
+    let served = mailboxes.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut selected = 0;
+    let server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        let mailboxes = served.lock().unwrap();
+        // Mail that leaves the Inbox doesn't change its UIDNEXT.
+        let uid_next = |index: usize| match index {
+            0 => all.len() + 1,
+            _ => mailboxes[index].1.len() + 1,
+        };
+        // Each message `set` names, as its number, UID and name. Mail that
+        // stays in the Inbox keeps its UID.
+        let held = |set: &str| {
+            let (first, last) = set.split_once(':').unwrap_or((set, set));
+            let first: usize = first.parse().unwrap();
+            let last = last.parse().unwrap_or(usize::MAX);
+            mailboxes[selected]
+                .1
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let place = match selected {
+                        0 => all.iter().position(|there| there == name).unwrap(),
+                        _ => index,
+                    };
+                    (index + 1, place + 1, *name)
+                })
+                .filter(|(_, uid, _)| (first..=last).contains(uid))
+                .collect::<Vec<_>>()
+        };
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => {
+                format!("* CAPABILITY IMAP4rev1 LIST-STATUS\r\n{tag} OK capability\r\n")
+            }
+            ("LIST", _) => {
+                let mut reply = String::new();
+                for (index, (path, mail)) in mailboxes.iter().enumerate() {
+                    let count = mail.len();
+                    reply.push_str(&format!(
+                        "* LIST () \"/\" {path}\r\n* STATUS {path} (MESSAGES {count} UIDNEXT {} \
+                         UNSEEN {count} UIDVALIDITY 7)\r\n",
+                        uid_next(index)
+                    ));
+                }
+                format!("{reply}{tag} OK listed\r\n")
+            }
+            ("SELECT", Some(path)) => {
+                selected = mailboxes
+                    .iter()
+                    .position(|(name, _)| path.contains(name))
+                    .unwrap();
+                format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {}] next\r\n\
+                     {tag} OK [READ-WRITE] selected\r\n",
+                    mailboxes[selected].1.len(),
+                    uid_next(selected)
+                )
+            }
+            ("UID", Some("SEARCH")) => {
+                let found: String = held(if fields[3] == "UID" { fields[4] } else { "1:*" })
+                    .iter()
+                    .map(|(_, uid, _)| format!(" {uid}"))
+                    .collect();
+                format!("* SEARCH{found}\r\n{tag} OK searched\r\n")
+            }
+            ("UID", Some("FETCH")) => {
+                let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                let mut reply = String::new();
+                for (number, uid, name) in fields[3].split(',').flat_map(held) {
+                    if command.contains("HEADER.FIELDS") {
+                        let header = format!(
+                            "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                             To: reader@example.test\r\nSubject: {name}\r\n\r\n"
+                        );
+                        reply.push_str(&format!(
+                            "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
+                             RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] \
+                             {{{}}}\r\n{header})\r\n",
+                            header.len()
+                        ));
+                    } else {
+                        reply.push_str(&format!("* {number} FETCH (UID {uid} FLAGS ())\r\n"));
+                    }
+                }
+                format!("{reply}{tag} OK fetched\r\n")
+            }
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(temp.path()),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            temp.path().join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let ctx = core.sync_ctx();
+    let (config, _) = account_with_inbox(&ctx, port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            for (path, role) in [("Archive", roles::ARCHIVE), ("Trash", roles::TRASH)] {
+                let id = repo::folders::upsert(conn, account_id, path, Some("/"), Some(role))?;
+                repo::folders::set_backfill(conn, id, Some(1), true)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let mut baseline = None;
+    let mut check = async |cycle| {
+        let (hist_tx, _hist_rx) = mpsc::channel(1);
+        let mut immediate_follow_up = false;
+        while run_cycle(
+            &ctx,
+            &config,
+            &mut session,
+            &hist_tx,
+            &mut baseline,
+            &mut listed_now(),
+            CycleMode {
+                started: now_ms(),
+                cycle,
+                foreground_only: false,
+                immediate_follow_up,
+                list_status: true,
+                inbox_pushed: PushedChanges::default(),
+                folders: FolderSync::default(),
+            },
+        )
+        .await
+        .unwrap()
+        {
+            immediate_follow_up = true;
+        }
+    };
+    // Each message's folder, name and number, in the order of the numbers.
+    let shown = async || {
+        core.db
+            .read(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT f.path, m.subject, m.id FROM messages m
+                         JOIN folders f ON f.id = m.folder_id ORDER BY m.id",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String, i64)>>>()?)
+            })
+            .await
+            .unwrap()
+    };
+
+    check(1).await;
+    let before = shown().await;
+    let names: Vec<_> = before.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(names, all);
+    let invitation = before[2].2;
+    crate::sync::ingest::store_calendar_events(
+        &ctx,
+        account_id,
+        vec![(
+            invitation,
+            vec![
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+                 UID:planning@example.test\r\nDTSTART:20270120T090000Z\r\n\
+                 DTEND:20270120T100000Z\r\nSUMMARY:Planning\r\n\
+                 ORGANIZER:mailto:sender@example.test\r\n\
+                 ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:reader@example.test\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    .into(),
+            ],
+        )],
+        crate::sync::ingest::Arrival::Received,
+    )
+    .await
+    .unwrap();
+    assert!(core.invitation_card(invitation).await.unwrap().is_some());
+
+    *mailboxes.lock().unwrap() = [
+        ("INBOX", &["stays"]),
+        ("Archive", to_archive),
+        ("Trash", to_trash),
+    ];
+    check(2).await;
+    let after = shown().await;
+    assert_eq!(after.len(), 3);
+    for (path, name, id) in after {
+        let place = match name.as_str() {
+            "stays" => "INBOX",
+            moved if to_archive.contains(&moved) => "Archive",
+            _ => "Trash",
+        };
+        assert_eq!(path, place, "{name}");
+        if name != "invitation" {
+            assert!(core.invitation_card(id).await.unwrap().is_none(), "{name}");
+        }
+        let given = before.iter().any(|row| row.2 == id);
+        assert_eq!(given, name == "stays", "{name} has the number {id}");
+    }
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A message that is older than the mail history goes into a folder that was
+/// never read. It opens there after the folder's first sync, which brings the
+/// folder's recent mail as ever, and nothing twice. If the folder was made anew
+/// meanwhile, its mail waits to be matched instead. Both also hold when the
+/// check read its list of folders before the move.
+#[tokio::test]
+async fn an_old_message_opens_in_the_new_folder_it_moved_to() {
+    for made_anew in [false, true] {
+        for listed_before in [false, true] {
+            old_message_in_a_new_folder(made_anew, listed_before).await;
+        }
+    }
+}
+
+async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
+    // The UIDVALIDITY of the new folder, and its mail by UID.
+    type NewFolder = (u32, Vec<(u32, &'static str)>);
+    let new_folder: Arc<Mutex<NewFolder>> = Arc::new(Mutex::new((9, Vec::new())));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = new_folder.clone();
+    let mut in_inbox = true;
+    let server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        let (validity, mail) = &mut *served.lock().unwrap();
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => {
+                format!("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n{tag} OK capability\r\n")
+            }
+            ("SELECT", Some(path)) => {
+                in_inbox = path.contains("INBOX");
+                let (count, validity, next) = match in_inbox {
+                    true => (1, 7, 6),
+                    false => (mail.len(), *validity, mail.last().unwrap().0 + 1),
+                };
+                format!(
+                    "* {count} EXISTS\r\n* OK [UIDVALIDITY {validity}] valid\r\n\
+                     * OK [UIDNEXT {next}] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                )
+            }
+            ("UID", Some("MOVE")) => {
+                assert!(in_inbox && fields[3] == "5", "{command:?}");
+                mail.push((1, "old"));
+                format!("* OK [COPYUID {validity} 5 1] moved\r\n* 1 EXPUNGE\r\n{tag} OK moved\r\n")
+            }
+            ("UID", Some("SEARCH")) => {
+                assert!(!in_inbox && fields[3] == "SINCE", "{command:?}");
+                let recent = mail.iter().filter(|(_, name)| *name != "old");
+                let recent: String = recent.map(|(uid, _)| format!(" {uid}")).collect();
+                format!("* SEARCH{recent}\r\n{tag} OK searched\r\n")
+            }
+            ("UID", Some("FETCH")) => {
+                assert!(!in_inbox, "{command:?}");
+                let uid: u32 = fields[3].parse().unwrap();
+                let (_, name) = mail.iter().find(|(there, _)| *there == uid).unwrap();
+                let reply = if command.contains("BODYSTRUCTURE") && !command.contains("FLAGS") {
+                    "BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \
+                     \"7BIT\" 5 1)"
+                        .to_owned()
+                } else if command.contains("BODY.PEEK[TEXT]") {
+                    let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                    format!(
+                        "BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n\
+                         {header} BODY[TEXT] {{5}}\r\nHello",
+                        header.len()
+                    )
+                } else {
+                    let header = format!(
+                        "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                         To: reader@example.test\r\nSubject: {name}\r\n\r\n"
+                    );
+                    let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                    format!(
+                        "FLAGS () INTERNALDATE \"{date}\" RFC822.SIZE 200 \
+                         BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] {{{}}}\r\n{header}",
+                        header.len()
+                    )
+                };
+                format!("* 1 FETCH (UID {uid} {reply})\r\n{tag} OK fetched\r\n")
+            }
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(temp.path()),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            temp.path().join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let ctx = core.sync_ctx();
+    let (config, inbox) = account_with_inbox(&ctx, port).await;
+    let account_id = config.id;
+    store_history(&ctx, account_id, MailHistory::OneMonth).await;
+    let two_years_ago = now_ms() - 2 * 365 * 24 * 60 * 60 * 1000;
+    let old = FetchedHeader {
+        internal_date_ms: Some(two_years_ago),
+        ..deletion_header(5, false)
+    };
+    store_headers(&ctx, &config, &inbox, vec![old], None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let inbox_id = inbox.id;
+    let (old, folder_id) = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(6), None)?;
+            let old = repo::messages::by_uids(conn, inbox_id, &[5])?[&5];
+            let folder = repo::folders::upsert(conn, account_id, "2024", Some("/"), None)?;
+            Ok((old, folder))
+        })
+        .await
+        .unwrap();
+    let folder = || {
+        ctx.db
+            .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap()))
+    };
+    let before = folder().await.unwrap();
+
+    core.perform_action(crate::models::PerformActionArgs {
+        kind: crate::models::ActionKind::Move,
+        target: crate::models::ActionTarget::Messages(vec![old]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(folder_id),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    crate::queue::execute_due(&ctx, &config, &mut session)
+        .await
+        .unwrap();
+    assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
+
+    // Another device puts a recent message there before the folder is read.
+    *new_folder.lock().unwrap() = match made_anew {
+        false => (9, vec![(1, "old"), (2, "recent")]),
+        true => (10, vec![(1, "recent"), (2, "old")]),
+    };
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let listed = match listed_before {
+        true => before,
+        false => folder().await.unwrap(),
+    };
+    sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &listed,
+        NO_CHECK,
+        &hist_tx,
+        &mut None,
+    )
+    .await
+    .unwrap();
+    let synced = folder().await.unwrap();
+    assert_eq!(
+        (synced.last_seen_uid, synced.backfill_cursor),
+        (2, Some(3)),
+        "{made_anew}"
+    );
+    assert!(!synced.backfill_done);
+    bounded_history_backfill(&ctx, &config, &mut session, &synced, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert!(folder().await.unwrap().backfill_done);
+
+    // Somebody opens the old message.
+    let opened = ctx
+        .db
+        .write(move |conn| repo::messages::begin_body_fetch(conn, old));
+    assert!(opened.await.unwrap());
+    let mut session = Some(session);
+    fetch_bodies_batch(&ctx, &config, &mut session, &[old])
+        .await
+        .unwrap();
+    let kept = ctx.db.read(move |conn| {
+        let row = repo::messages::get_row(conn, old)?.unwrap();
+        let (all, waiting) = conn.query_row(
+            "SELECT count(*), sum(relink_pending) FROM messages",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        Ok((row.uid, row.body_state, all, waiting))
+    });
+    let (uid, body, all, waiting) = kept.await.unwrap();
+    assert_eq!(all, 2);
+    if made_anew {
+        assert_eq!((uid, waiting), (None, 1), "{listed_before}");
+        assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
+    } else {
+        assert_eq!((uid, waiting), (Some(1), 0));
+        assert_eq!(body, "cached");
+        assert_eq!(stored_uids(&ctx, folder_id).await, [1, 2]);
+    }
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
 /// A server that turns every search down, as one whose search index broke
 /// does, and opens INBOX with three messages up to UID 44.
 async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
+    server_answering_search("NO [SERVERBUG] Internal error occurred", "").await
+}
+
+/// The same server with this answer to each search, after `found`.
+async fn server_answering_search(
+    answer: &'static str,
+    found: &'static str,
+) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -1363,7 +1833,7 @@ async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
                     "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
                 ),
                 "UID" if fields[2] == "SEARCH" => {
-                    format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                    format!("{found}{tag} {answer}\r\n")
                 }
                 "LOGOUT" => {
                     stream
@@ -1433,6 +1903,77 @@ async fn a_refused_search_removes_no_mail() {
     server.await.unwrap();
 }
 
+/// Another device deletes two drafts, or edits them, which gives them new UIDs.
+/// The one written on here stays, as a draft of this device alone, unless it is
+/// in Trash.
+#[tokio::test]
+async fn a_draft_written_on_here_outlives_its_copy_on_the_server() {
+    for thrown_away in [false, true] {
+        a_draft_loses_its_copy(thrown_away).await;
+    }
+}
+
+async fn a_draft_loses_its_copy(thrown_away: bool) {
+    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n").await;
+    let (_dir, ctx, config, mut folder) = deleted_mail_context(port).await;
+    folder.backfill_cursor = Some(1);
+    let headers = [42, 43, 44].map(|uid| deletion_header(uid, false));
+    let insert = NewHeaders::Insert;
+    store_headers(&ctx, &config, &folder, headers.into(), None, insert)
+        .await
+        .unwrap();
+    let folder_id = folder.id;
+    let written = ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET is_draft = 1", [])?;
+            if thrown_away {
+                conn.execute("UPDATE folders SET role = 'trash'", [])?;
+            }
+            let written = repo::messages::by_folder_uid(conn, folder_id, 42)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [written],
+            )?;
+            // It was in another folder once.
+            let from = serde_json::json!({"srcUid": 7});
+            let id = repo::actions::enqueue(conn, 1, "move", Some(written), None, &from, None)?;
+            repo::actions::set_state(conn, id, "done", None)?;
+            Ok(written)
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+    reconcile_mailbox(&ctx, &config, &mut session, &folder)
+        .await
+        .unwrap();
+    let kept = ctx.db.read(|conn| {
+        let mut stmt =
+            conn.prepare("SELECT id, uid, message_id IS NULL FROM messages ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<(i64, Option<i64>, bool)>>>()?)
+    });
+    let kept = kept.await.unwrap();
+    if thrown_away {
+        assert_eq!(kept.len(), 1, "{kept:?}");
+    } else {
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0], (written, None, true));
+    }
+    assert_eq!(kept.last().unwrap().1, Some(44));
+    assert_eq!(
+        crate::sync::is_local_only_draft(&ctx, written)
+            .await
+            .unwrap(),
+        !thrown_away
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// New mail the server won't search for isn't passed over: the UIDs past
 /// the last one seen wait for a search that answers. Taking the refusal for
 /// "nothing new" skipped them for good (#939).
@@ -1472,6 +2013,7 @@ async fn a_refused_search_for_new_mail_skips_none() {
             removals: false,
             reported: None,
             known: None,
+            highest: None,
         },
         &hist_tx,
         &mut None,
@@ -1555,7 +2097,7 @@ async fn last_seen(ctx: &SyncCtx, folder_id: i64) -> i64 {
 }
 
 /// The UIDs of the folder's stored messages, in order.
-async fn stored_uids(ctx: &SyncCtx, folder_id: i64) -> Vec<i64> {
+pub(super) async fn stored_uids(ctx: &SyncCtx, folder_id: i64) -> Vec<i64> {
     let mut uids: Vec<i64> = ctx
         .db
         .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
@@ -1597,6 +2139,7 @@ const NO_CHECK: FolderCheck = FolderCheck {
     removals: false,
     reported: None,
     known: None,
+    highest: None,
 };
 
 /// A header FETCH the server turns down after sending some of the messages
@@ -1837,6 +2380,8 @@ async fn new_inbox_mail_the_ledger_fetches_again_is_sorted_and_notifies() {
     let mut baseline = Some(InboxBaseline {
         uid_validity: Some(7),
         first_live_uid: 43,
+        removals_due: false,
+        messages: None,
     });
 
     let synced = sync_folder(
@@ -1955,8 +2500,11 @@ async fn new_inbox_mail_in_the_ledger_comes_with_the_next_check() {
     let mut baseline = Some(InboxBaseline {
         uid_validity: Some(7),
         first_live_uid: 43,
+        removals_due: false,
+        messages: None,
     });
     let mode = |cycle| CycleMode {
+        started: now_ms(),
         cycle,
         foreground_only: false,
         immediate_follow_up: false,
@@ -2435,6 +2983,19 @@ async fn history_goes_on_past_a_header_fetch_the_server_turns_down() {
     server.await.unwrap();
 }
 
+async fn store_history(ctx: &SyncCtx, account_id: i64, history: MailHistory) {
+    ctx.db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, account_id)?
+                .unwrap()
+                .settings;
+            settings.mail_history = history;
+            repo::accounts::set_settings(conn, account_id, &settings)
+        })
+        .await
+        .unwrap();
+}
+
 /// A bounded history download leaves the messages the ledger retries to it,
 /// rather than asking for them in every chunk, which kept a chunk the
 /// server wouldn't send from ever finishing (#968).
@@ -2463,6 +3024,21 @@ async fn bounded_history_leaves_ledger_messages_to_the_ledger() {
     let mut session = connect(&ctx, &config).await.unwrap();
     imap::select(&mut session, "INBOX").await.unwrap();
 
+    // The account got a longer history while this step ran for the earlier
+    // one, so the folder isn't complete.
+    let history_done = async || {
+        ctx.db
+            .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().backfill_done))
+            .await
+            .unwrap()
+    };
+    store_history(&ctx, config.id, MailHistory::All).await;
+    bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert!(!history_done().await);
+
+    store_history(&ctx, config.id, MailHistory::OneMonth).await;
     bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
         .await
         .unwrap();
@@ -2887,7 +3463,7 @@ async fn list_status_opens_only_the_folders_that_changed() {
     let mut session = connect(&ctx, &config).await.unwrap();
     let offered = imap::capabilities(&mut session).await.unwrap();
     assert!(offered.list_status);
-    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let (hist_tx, mut hist_rx) = mpsc::channel(1);
     let remaining = run_cycle(
         &ctx,
         &config,
@@ -2896,6 +3472,7 @@ async fn list_status_opens_only_the_folders_that_changed() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -2911,6 +3488,10 @@ async fn list_status_opens_only_the_folders_that_changed() {
     server.await.unwrap();
 
     let commands = commands.lock().unwrap().clone();
+    assert!(
+        hist_rx.try_recv().is_err(),
+        "folders whose older mail is all downloaded do not wake the history worker"
+    );
     assert!(
         !commands.iter().any(|command| command.contains(" STATUS ")),
         "LIST-STATUS answered for every folder: {commands:?}"
@@ -2930,6 +3511,141 @@ async fn list_status_opens_only_the_folders_that_changed() {
         })
         .await
         .unwrap();
+}
+
+/// A folder that reports what it did at its last sync, but with older mail
+/// still on the server, is not opened. The cycle wakes the history worker,
+/// which does not otherwise get a wake-up for that folder.
+#[tokio::test]
+async fn an_unchanged_folder_with_older_mail_to_download_wakes_the_history_worker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+        loop {
+            let command = read_line(&mut stream).await;
+            if command.is_empty() {
+                break;
+            }
+            let fields: Vec<_> = command.split_whitespace().collect();
+            let tag = fields[0];
+            let response = match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => {
+                    format!("* CAPABILITY IMAP4rev1 IDLE LIST-STATUS\r\n{tag} OK capability\r\n")
+                }
+                "LIST" => format!(
+                    "* LIST () \"/\" INBOX\r\n\
+                     * STATUS INBOX (MESSAGES 3 UIDNEXT 10 UNSEEN 1 UIDVALIDITY 7)\r\n\
+                     * LIST () \"/\" Archive\r\n\
+                     * STATUS Archive (MESSAGES 20 UIDNEXT 21 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                     {tag} OK list completed\r\n"
+                ),
+                "SELECT" => {
+                    assert!(!command.contains("Archive"), "unchanged folder opened");
+                    format!(
+                        "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                         * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                    )
+                }
+                "LOGOUT" => {
+                    stream
+                        .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+                other => panic!("unexpected command {other}: {command:?}"),
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let (_dir, ctx, config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    let inbox_id = inbox.id;
+    ctx.db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+            repo::folders::set_server_counts(conn, inbox_id, Some(3), Some(1))?;
+            // The Archive has its new mail, and its older mail is still to
+            // download below UID 5.
+            let archive_id = synced_folder(conn, account_id, "Archive", 21, 20, 0)?;
+            repo::folders::set_backfill(conn, archive_id, Some(5), false)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let offered = imap::capabilities(&mut session).await.unwrap();
+    let (hist_tx, mut hist_rx) = mpsc::channel(1);
+    let remaining = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listed_now(),
+        CycleMode {
+            started: now_ms(),
+            cycle: 1,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!remaining);
+    imap::logout(session).await;
+    server.await.unwrap();
+
+    assert!(
+        hist_rx.try_recv().is_ok(),
+        "the history worker gets a wake-up for the older mail of the Archive"
+    );
+}
+
+/// A cycle that reads what it starts from itself; whether more is left.
+async fn run_cycle(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    hist_tx: &mpsc::Sender<()>,
+    inbox_baseline: &mut Option<InboxBaseline>,
+    listing: &mut FolderListing,
+    mode: CycleMode,
+) -> Result<bool> {
+    let end = super::run_cycle(
+        ctx,
+        config,
+        session,
+        hist_tx,
+        inbox_baseline,
+        listing,
+        mode,
+        None,
+    );
+    Ok(end.await?.more)
+}
+
+/// Does `job` in the store while the code under test waits for its server,
+/// which runs on the test's only thread.
+pub(super) fn meanwhile(
+    db: &Db,
+    job: impl FnOnce(&mut rusqlite::Connection) -> Result<()> + Send + 'static,
+) {
+    let write = db.write(job);
+    std::thread::scope(|threads| {
+        let done = threads.spawn(|| futures::executor::block_on(write));
+        done.join().unwrap().unwrap();
+    });
 }
 
 /// A folder list read just now, so a cycle doesn't read it again.
@@ -2997,6 +3713,7 @@ fn seed_unread(
             list_unsubscribe: None,
             list_unsubscribe_post: None,
             list_id: None,
+            list_post: None,
             sender_addr: None,
             sender_verification: SenderVerification::None,
             receipt_to: Vec::new(),
@@ -3137,6 +3854,7 @@ async fn a_folder_the_server_no_longer_has_does_not_stop_the_cycle() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3256,6 +3974,7 @@ async fn a_refused_folder_the_server_still_lists_is_not_listed_again() {
             &mut None,
             &mut listing,
             CycleMode {
+                started: now_ms(),
                 cycle,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -3381,6 +4100,7 @@ async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
         &mut None,
         &mut listing,
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3405,6 +4125,7 @@ async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
         &mut None,
         &mut listing,
         CycleMode {
+            started: now_ms(),
             cycle: 2,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3596,6 +4317,72 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
         .filter(|command| command.contains(" LOGIN "))
         .count();
     assert_eq!(sign_ins, 1, "{commands:?}");
+}
+
+/// A history worker whose copy of the settings is older than the store uses
+/// the stored mail history. Its step then completes the folder, and the worker
+/// doesn't search the folder again and again.
+#[tokio::test]
+async fn history_backfill_uses_the_stored_mail_history() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server = serve(listener, commands.clone(), |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK capability\r\n"),
+            "SELECT" => format!(
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+
+    let (_dir, ctx, mut config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| repo::folders::set_backfill(conn, inbox.id, Some(10), false))
+        .await
+        .unwrap();
+    store_history(&ctx, account_id, MailHistory::ThreeMonths).await;
+    config.settings.mail_history = MailHistory::OneMonth;
+
+    let (nudge, rx) = mpsc::channel(1);
+    let (pool_tx, _pool_rx) = mpsc::channel(1);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(run_history_backfill(
+        ctx.clone(),
+        config.clone(),
+        rx,
+        pool_tx,
+        settings_rx,
+    ));
+    nudge.send(()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the history worker never signed out")
+        .unwrap();
+    drop(nudge);
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("the history worker didn't stop")
+        .unwrap();
+
+    let commands = commands.lock().unwrap().clone();
+    let searches = commands
+        .iter()
+        .filter(|command| command.contains("UID SEARCH SINCE"))
+        .count();
+    assert_eq!(searches, 1, "{commands:?}");
+    let folder = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, inbox.id)?.unwrap()))
+        .await
+        .unwrap();
+    assert!(folder.backfill_done);
 }
 
 /// Text outside ASCII goes to the server as a literal, as quoted strings
@@ -4109,7 +4896,7 @@ async fn subscribed_folders_only_lists_and_syncs_just_those() {
 
 /// A folder chosen for a role such as Sent keeps it each time the folder
 /// list is read, and is listed with subscribed folders only though not
-/// subscribed (#252).
+/// subscribed (#252). So are the folders of the Archive by date.
 #[tokio::test]
 async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4127,6 +4914,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                  * LIST (\\HasNoChildren) \"/\" Gesendet\r\n\
                  * LIST (\\HasNoChildren) \"/\" Projects\r\n\
                  * LIST (\\HasNoChildren) \"/\" Shared\r\n\
+                 * LIST (\\HasChildren \\Archive) \"/\" Archive\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/2026\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/Projects\r\n\
                  {tag} OK list completed\r\n"
             ),
             other => panic!("unexpected command {other}: {command:?}"),
@@ -4141,7 +4931,15 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                 .settings
                 .folder_roles
                 .insert(roles::SENT.into(), "Gesendet".into());
-            repo::accounts::set_settings(conn, account_id, &config.settings)
+            config.settings.archived_by_date = true;
+            repo::accounts::set_settings(conn, account_id, &config.settings)?;
+            let archive = Some(roles::ARCHIVE);
+            let archive = repo::folders::upsert(conn, account_id, "Archive", Some("/"), archive)?;
+            for path in ["Archive/2026", "Archive/Projects"] {
+                let folder = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
+                repo::folders::set_parent(conn, folder, Some(archive))?;
+            }
+            Ok(())
         })
         .await
         .unwrap();
@@ -4169,7 +4967,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
         .unwrap();
     assert_eq!(sent.as_deref(), Some("Gesendet"));
     paths.sort();
-    assert_eq!(paths, ["Gesendet", "INBOX", "Projects", "Sent"]);
+    let archives = ["Archive", "Archive/2026"];
+    assert_eq!(paths[..2], archives);
+    assert_eq!(paths[2..], ["Gesendet", "INBOX", "Projects", "Sent"]);
 }
 
 /// The folders listed with subscribed folders only from a server that turns
@@ -4247,7 +5047,9 @@ async fn without_subscriptions_on_the_server_every_folder_is_listed() {
 }
 
 /// A server that turns down every sign-in with `reply`, counting them.
-async fn refusing_server(reply: &'static str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+pub(super) async fn refusing_server(
+    reply: &'static str,
+) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let sign_ins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4318,7 +5120,7 @@ async fn throttled(
 }
 
 /// The sync actor of `config`, with channels to it.
-fn spawn_actor(
+pub(super) fn spawn_actor(
     ctx: &SyncCtx,
     config: &AccountConfig,
 ) -> (mpsc::Sender<SyncCmd>, tokio::task::JoinHandle<()>) {
@@ -4338,7 +5140,7 @@ fn spawn_actor(
     (tx, actor)
 }
 
-async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
+pub(super) async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
     let (done, answer) = oneshot::channel();
     tx.send(SyncCmd::SyncNow {
         complete: Some(done),
@@ -4349,6 +5151,41 @@ async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String
         .await
         .expect("the check was never answered")
         .unwrap()
+}
+
+#[tokio::test]
+async fn an_imap_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
+    let (tx, actor) = spawn_actor(&ctx, &config);
+    server
+        .passes(&ctx, config.id, || {
+            tx.try_send(SyncCmd::RunActions).unwrap()
+        })
+        .await;
+    actor.abort();
+}
+
+#[tokio::test]
+async fn an_imap_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
+    let (tx, actor) = spawn_actor(&ctx, &config);
+    server
+        .is_tried_once_the_network_is_back(&ctx.db, || tx.try_send(SyncCmd::NetworkBack).unwrap())
+        .await;
+    actor.abort();
+}
+
+#[tokio::test]
+async fn an_imap_account_checks_as_often_as_it_should_in_an_outage() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
+    config.settings.check_interval = crate::models::CheckInterval::Minutes(1);
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let (_tx, actor) = spawn_actor(&ctx, &config);
+    server.is_tried_each_minute(&ctx.db).await;
+    actor.abort();
 }
 
 /// After the server refused the account's sign-in, work in the background
@@ -4464,6 +5301,170 @@ async fn a_wait_the_server_named_is_kept_when_someone_asks_for_a_check() {
     actor.await.unwrap();
 }
 
+/// A folder synced again can have more new mail than one cycle has time for.
+/// Each cycle asks once which mail is new and reads what it can of it. The
+/// cycles follow each other until it has all of it, also after a restart, and
+/// don't wait for the next check, which some accounts never make.
+#[tokio::test]
+async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
+    let last = 2 * HEADER_CHUNK + 1;
+    for restarted in [false, true] {
+        let commands = Arc::<Mutex<Vec<String>>>::default();
+        // The first answer takes all the time of its cycle.
+        let slow = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (_dir, mut ctx, mut config, inbox) = deleted_mail_context(1).await;
+        let mut server;
+        let (account_id, inbox_id) = (config.id, inbox.id);
+        let lists_id = ctx
+            .db
+            .write(move |conn| {
+                repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+                repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+                synced_folder(conn, account_id, "Lists", 1, 0, 0)
+            })
+            .await
+            .unwrap();
+        let serve_lists = async || {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let slow = slow.clone();
+            let server = serve(listener, commands.clone(), move |command, fields| {
+                let tag = fields[0];
+                match fields[1] {
+                    "LOGIN" => format!("{tag} OK logged in\r\n"),
+                    "CAPABILITY" => {
+                        format!("* CAPABILITY IMAP4rev1 LIST-STATUS\r\n{tag} OK capability\r\n")
+                    }
+                    "LIST" => format!(
+                        "* LIST () \"/\" INBOX\r\n\
+                         * STATUS INBOX (MESSAGES 0 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                         * LIST () \"/\" Lists\r\n\
+                         * STATUS Lists (MESSAGES {last} UIDNEXT {} UNSEEN {last} UIDVALIDITY 7)\r\n\
+                         {tag} OK list completed\r\n",
+                        last + 1
+                    ),
+                    "SELECT" => {
+                        let (exists, uid_next) = if command.contains("INBOX") {
+                            (0, 10)
+                        } else {
+                            (last, last + 1)
+                        };
+                        format!(
+                            "* {exists} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                             * OK [UIDNEXT {uid_next}] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                        )
+                    }
+                    "UID" if fields[2] == "SEARCH" => {
+                        let from: usize = command
+                            .split_once("UID SEARCH UID ")
+                            .and_then(|(_, range)| range.split_once(':'))
+                            .map_or(1, |(from, _)| from.parse().unwrap());
+                        let uids: Vec<_> = (from..=last).map(|uid| uid.to_string()).collect();
+                        format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
+                    }
+                    "UID" if fields[2] == "FETCH" => {
+                        if slow.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(crate::queue::MAX_SLICE_DURATION);
+                        }
+                        let uids = fields[3].split(',').flat_map(|part| {
+                            let (from, to) = part.split_once(':').unwrap_or((part, part));
+                            from.parse::<u32>().unwrap()..=to.parse().unwrap()
+                        });
+                        let replies: String = uids.map(|uid| header_reply(uid, uid)).collect();
+                        format!("{replies}{tag} OK fetched\r\n")
+                    }
+                    other => panic!("unexpected command {other}: {command:?}"),
+                }
+            });
+            (port, server)
+        };
+        (config.incoming_port, server) = serve_lists().await;
+        let mut session = connect(&ctx, &config).await.unwrap();
+        let (hist_tx, _hist_rx) = mpsc::channel(1);
+        let mut remaining = Vec::new();
+        for cycle in 1..=2 {
+            if restarted && cycle == 2 {
+                imap::logout(session).await;
+                server.await.unwrap();
+                ctx.pace = Default::default();
+                (config.incoming_port, server) = serve_lists().await;
+                session = connect(&ctx, &config).await.unwrap();
+            }
+            remaining.push(
+                run_cycle(
+                    &ctx,
+                    &config,
+                    &mut session,
+                    &hist_tx,
+                    &mut None,
+                    &mut listed_now(),
+                    CycleMode {
+                        started: now_ms(),
+                        cycle,
+                        foreground_only: false,
+                        immediate_follow_up: !restarted && cycle > 1,
+                        list_status: true,
+                        inbox_pushed: PushedChanges::default(),
+                        folders: FolderSync::default(),
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        // Each cycle tells the worker if the next one must follow at once.
+        assert_eq!(remaining, [true, false]);
+        assert_eq!(stored_uids(&ctx, lists_id).await.len(), last);
+        let searches = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.contains("UID SEARCH UID "))
+            .count();
+        assert_eq!(searches, 2);
+        imap::logout(session).await;
+        server.await.unwrap();
+    }
+}
+
+/// A folder synced again is checked by a worker whose copy of the settings
+/// still leaves it out.
+#[tokio::test]
+async fn a_cycle_uses_the_stored_choice_of_folders() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (opened, mut lists_opened) = mpsc::unbounded_channel();
+    let _server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LIST" => format!(
+                "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Lists\r\n{tag} OK list completed\r\n"
+            ),
+            "SELECT" => {
+                if command.contains("Lists") {
+                    let _ = opened.send(());
+                }
+                format!(
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                     * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                )
+            }
+            _ => format!("{tag} OK done\r\n"),
+        }
+    });
+    let (_dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    // The store leaves no folder out.
+    config.settings.unsynced_folders.insert("Lists".into());
+    let (_commands, actor) = spawn_actor(&ctx, &config);
+    tokio::time::timeout(std::time::Duration::from_secs(10), lists_opened.recv())
+        .await
+        .expect("the folder was never checked")
+        .unwrap();
+    actor.abort();
+}
+
 /// A folder this device leaves out of its sync isn't opened by a cycle,
 /// though the server reports a change in it, until it's opened in the app,
 /// which checks it in full (#253).
@@ -4548,6 +5549,7 @@ async fn folders_left_out_of_sync_wait_until_they_are_opened() {
             &mut None,
             &mut listed_now(),
             CycleMode {
+                started: now_ms(),
                 cycle,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -4574,4 +5576,1892 @@ async fn folders_left_out_of_sync_wait_until_they_are_opened() {
     server.await.unwrap();
     assert!(selected_folders(&commands.lock().unwrap()).contains(&"Lists"));
     assert!(read(lists_mail).await);
+}
+
+/// A message on [`Shelves`].
+#[derive(Clone)]
+struct Shelved {
+    uid: u32,
+    /// Names the message: its Message-ID and its subject.
+    name: String,
+    /// The name of the message it answers.
+    answers: Option<&'static str>,
+    flags: &'static str,
+    /// The day of December it was sent.
+    sent: u32,
+}
+
+/// What the test does while the server waits with an answer.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
+/// The folders of a server that other programs change between checks, each
+/// with its UIDVALIDITY, its UIDNEXT and its mail.
+#[derive(Default)]
+struct Shelves {
+    folders: Vec<(&'static str, u32, u32, Vec<Shelved>)>,
+    /// Close the connection at a command that holds this, the first or a
+    /// later one.
+    cut_at: Option<(&'static str, usize)>,
+    /// Turn down a command that holds this, the first or a later one.
+    denied: Option<(&'static str, usize)>,
+    /// Turn down opening this folder.
+    refused: Option<&'static str>,
+    /// What happens before the answer to a command that holds this.
+    meanwhile: Option<(&'static str, Meanwhile)>,
+    commands: Vec<String>,
+}
+
+impl Shelves {
+    fn folder(&mut self, path: &str) -> &mut (&'static str, u32, u32, Vec<Shelved>) {
+        self.folders
+            .iter_mut()
+            .find(|folder| folder.0 == path)
+            .unwrap()
+    }
+
+    fn put(&mut self, path: &str, name: &str, flags: &'static str) {
+        let folder = self.folder(path);
+        folder.3.push(Shelved {
+            uid: folder.2,
+            name: name.to_owned(),
+            answers: None,
+            flags,
+            sent: 1,
+        });
+        folder.2 += 1;
+    }
+
+    fn put_answer(&mut self, path: &str, name: &str, answers: &'static str) {
+        self.put(path, name, "");
+        self.folder(path).3.last_mut().unwrap().answers = Some(answers);
+    }
+
+    /// Moves a message, which gets a new UID and keeps the rest.
+    fn shift(&mut self, name: &str, from: &str, to: &str) {
+        let source = &mut self.folder(from).3;
+        let at = source.iter().position(|mail| mail.name == name).unwrap();
+        let mut mail = source.remove(at);
+        let target = self.folder(to);
+        mail.uid = target.2;
+        target.2 += 1;
+        target.3.push(mail);
+    }
+
+    fn remove(&mut self, path: &str, name: &str) {
+        self.folder(path).3.retain(|mail| mail.name != name);
+    }
+
+    /// How often a FETCH asked for headers since the last call.
+    fn header_fetches(&mut self) -> usize {
+        std::mem::take(&mut self.commands)
+            .iter()
+            .filter(|command| command.contains("FETCH") && command.contains("HEADER.FIELDS"))
+            .count()
+    }
+
+    fn answer(&mut self, command: &str, selected: &mut String) -> String {
+        let fields: Vec<_> = command.split_whitespace().collect();
+        let tag = fields[0];
+        let in_set = |set: &str, uid: u32| {
+            set.split(',').any(|range| {
+                let (first, last) = range.split_once(':').unwrap_or((range, range));
+                first.parse::<u32>().unwrap() <= uid
+                    && (last == "*" || uid <= last.parse::<u32>().unwrap())
+            })
+        };
+        if let Some((at, left)) = self.denied
+            && command.contains(at)
+        {
+            self.denied = (left > 1).then_some((at, left - 1));
+            if left == 1 {
+                return format!("{tag} NO not now\r\n");
+            }
+        }
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => {
+                format!(
+                    "* CAPABILITY IMAP4rev1 LIST-STATUS MOVE UIDPLUS\r\n{tag} OK capability\r\n"
+                )
+            }
+            ("LIST", _) => {
+                let mut reply = String::new();
+                for (path, validity, next, mail) in &self.folders {
+                    let unseen = mail
+                        .iter()
+                        .filter(|mail| !mail.flags.contains("Seen"))
+                        .count();
+                    reply.push_str(&format!(
+                        "* LIST () \"/\" {path}\r\n* STATUS {path} (MESSAGES {} UIDNEXT {next} \
+                         UNSEEN {unseen} UIDVALIDITY {validity})\r\n",
+                        mail.len()
+                    ));
+                }
+                format!("{reply}{tag} OK listed\r\n")
+            }
+            ("SELECT", Some(path)) => {
+                let path = path.trim_matches('"').to_owned();
+                if self.refused == Some(path.as_str()) {
+                    return format!("{tag} NO not now\r\n");
+                }
+                let (_, validity, next, mail) = self.folder(&path);
+                let reply = format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY {validity}] valid\r\n\
+                     * OK [UIDNEXT {next}] next\r\n{tag} OK [READ-WRITE] selected\r\n",
+                    mail.len()
+                );
+                *selected = path;
+                reply
+            }
+            ("UID", Some("SEARCH")) => {
+                let set = if fields[3] == "UID" { fields[4] } else { "1:*" };
+                let found: String = self
+                    .folder(selected)
+                    .3
+                    .iter()
+                    .filter(|mail| in_set(set, mail.uid))
+                    .map(|mail| format!(" {}", mail.uid))
+                    .collect();
+                format!("* SEARCH{found}\r\n{tag} OK searched\r\n")
+            }
+            ("UID", Some("FETCH")) => {
+                let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                let mut reply = String::new();
+                for (index, mail) in self.folder(selected).3.iter().enumerate() {
+                    if !in_set(fields[3], mail.uid) {
+                        continue;
+                    }
+                    let Shelved {
+                        uid,
+                        name,
+                        answers,
+                        flags,
+                        sent,
+                    } = mail;
+                    let number = index + 1;
+                    if command.contains("HEADER.FIELDS") {
+                        let answers = answers
+                            .map(|name| format!("In-Reply-To: <{name}@example.test>\r\n"))
+                            .unwrap_or_default();
+                        let header = format!(
+                            "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                             {answers}To: reader@example.test\r\nSubject: {name}\r\n\
+                             Date: {sent} Dec 2026 10:00:00 +0000\r\n\r\n"
+                        );
+                        reply.push_str(&format!(
+                            "* {number} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"{date}\" \
+                             RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT DATE)] \
+                             {{{}}}\r\n{header})\r\n",
+                            header.len()
+                        ));
+                    } else {
+                        reply
+                            .push_str(&format!("* {number} FETCH (UID {uid} FLAGS ({flags}))\r\n"));
+                    }
+                }
+                format!("{reply}{tag} OK fetched\r\n")
+            }
+            // What the app marks as read, one message at a time.
+            ("UID", Some("STORE")) if command.contains(" +FLAGS.SILENT (\\Seen)") => {
+                let uid: u32 = fields[3].parse().unwrap();
+                let mail = &mut self.folder(selected).3;
+                mail.iter_mut().find(|mail| mail.uid == uid).unwrap().flags = "\\Seen";
+                format!("{tag} OK stored\r\n")
+            }
+            // The app's own moves, one message at a time.
+            ("UID", Some("MOVE")) => {
+                let uid: u32 = fields[3].parse().unwrap();
+                let target = fields[4].trim_matches('"').to_owned();
+                let name = self
+                    .folder(selected)
+                    .3
+                    .iter()
+                    .find(|mail| mail.uid == uid)
+                    .unwrap()
+                    .name
+                    .clone();
+                let source = selected.clone();
+                self.shift(&name, &source, &target);
+                let (_, validity, next, _) = self.folder(&target);
+                format!(
+                    "* OK [COPYUID {validity} {uid} {}] moved\r\n{tag} OK done\r\n",
+                    *next - 1
+                )
+            }
+            _ => panic!("unexpected command {command:?}"),
+        }
+    }
+}
+
+/// An account on a server with [`Shelves`], and the app's side of it.
+struct ShelvedAccount {
+    _dir: tempfile::TempDir,
+    ctx: SyncCtx,
+    config: AccountConfig,
+    shelves: Arc<Mutex<Shelves>>,
+    baseline: Option<InboxBaseline>,
+    session: Option<Session>,
+    cycle: u64,
+    unsynced: std::collections::BTreeSet<String>,
+}
+
+impl ShelvedAccount {
+    /// With an Inbox and `folders`, all empty.
+    async fn new(folders: &[(&'static str, Option<&'static str>)]) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shelves = Arc::new(Mutex::new(Shelves::default()));
+        let served = shelves.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+                stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+                let mut selected = String::new();
+                loop {
+                    let mut command = String::new();
+                    if stream.read_line(&mut command).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let reply = {
+                        let mut shelves = served.lock().unwrap();
+                        shelves.commands.push(command.clone());
+                        if let Some((_, happen)) =
+                            shelves.meanwhile.take_if(|(at, _)| command.contains(*at))
+                        {
+                            happen();
+                        }
+                        if let Some((at, left)) = shelves.cut_at
+                            && command.contains(at)
+                        {
+                            shelves.cut_at = (left > 1).then_some((at, left - 1));
+                            if left == 1 {
+                                break;
+                            }
+                        }
+                        shelves.answer(&command, &mut selected)
+                    };
+                    if stream.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let (dir, ctx, config, inbox) = deleted_mail_context(port).await;
+        shelves
+            .lock()
+            .unwrap()
+            .folders
+            .push(("INBOX", 7, 1, Vec::new()));
+        for &(path, role) in folders {
+            shelves
+                .lock()
+                .unwrap()
+                .folders
+                .push((path, 7, 1, Vec::new()));
+            let account_id = inbox.account_id;
+            ctx.db
+                .write(move |conn| {
+                    let id = repo::folders::upsert(conn, account_id, path, Some("/"), role)?;
+                    repo::folders::set_backfill(conn, id, Some(1), true)
+                })
+                .await
+                .unwrap();
+        }
+        Self {
+            _dir: dir,
+            ctx,
+            config,
+            shelves,
+            baseline: None,
+            session: None,
+            cycle: 1,
+            unsynced: Default::default(),
+        }
+    }
+
+    fn server(&self) -> std::sync::MutexGuard<'_, Shelves> {
+        self.shelves.lock().unwrap()
+    }
+
+    /// One check, with the follow-ups it asks for.
+    async fn check(&mut self) -> Result<()> {
+        let mut follow_up = false;
+        for _ in 0..20 {
+            if self.session.is_none() {
+                self.session = Some(connect(&self.ctx, &self.config).await?);
+            }
+            let (hist_tx, _hist_rx) = mpsc::channel(1);
+            let done = run_cycle(
+                &self.ctx,
+                &self.config,
+                self.session.as_mut().unwrap(),
+                &hist_tx,
+                &mut self.baseline,
+                &mut listed_now(),
+                CycleMode {
+                    started: now_ms(),
+                    cycle: self.cycle,
+                    foreground_only: false,
+                    immediate_follow_up: follow_up,
+                    list_status: true,
+                    inbox_pushed: PushedChanges::default(),
+                    folders: FolderSync {
+                        unsynced: self.unsynced.clone(),
+                        checks: HashSet::new(),
+                    },
+                },
+            )
+            .await;
+            match done {
+                Ok(true) => follow_up = true,
+                Ok(false) => {
+                    // Never the fifth, which compares every folder in full.
+                    self.cycle += if self.cycle % 5 == 4 { 2 } else { 1 };
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.session = None;
+                    return Err(error);
+                }
+            }
+        }
+        panic!("the check never ends");
+    }
+
+    /// What calls for another sync before the wait for new mail.
+    async fn difference(&mut self) -> Option<Difference> {
+        let inbox = self
+            .ctx
+            .db
+            .read({
+                let account_id = self.config.id;
+                move |conn| repo::folders::by_role(conn, account_id, roles::INBOX)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let messages = self.baseline.and_then(|baseline| baseline.messages);
+        let session = self.session.as_mut().unwrap();
+        before_waiting(session, &inbox, messages, None)
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// Closes the app and starts it again.
+    fn restart(&mut self) {
+        self.session = None;
+        self.baseline = None;
+    }
+
+    /// Each message the app has, as its folder, UID and name, in order.
+    async fn shown(&self) -> Vec<(String, i64, String)> {
+        self.ctx
+            .db
+            .read(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT f.path, m.uid, m.subject FROM messages m
+                         JOIN folders f ON f.id = m.folder_id
+                         WHERE m.uid IS NOT NULL ORDER BY f.path, m.uid",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The app has exactly what the server has in its synced folders, each
+    /// message once, and counts the same mail as unread.
+    async fn assert_in_step(&self) {
+        let unread: i64 = self
+            .server()
+            .folders
+            .iter()
+            .filter(|(path, ..)| !self.unsynced.contains(*path))
+            .flat_map(|(_, _, _, mail)| mail)
+            .filter(|mail| !mail.flags.contains("Seen") && !mail.flags.contains("Draft"))
+            .count() as i64;
+        let counted: i64 = self
+            .ctx
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COALESCE(SUM(unread_count), 0) FROM threads",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(counted, unread);
+        let mut expected: Vec<(String, i64, String)> = self
+            .server()
+            .folders
+            .iter()
+            .filter(|(path, ..)| !self.unsynced.contains(*path))
+            .flat_map(|(path, _, _, mail)| {
+                mail.iter()
+                    .map(|mail| ((*path).to_owned(), i64::from(mail.uid), mail.name.clone()))
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(self.shown().await, expected);
+    }
+
+    /// The ledger's rows, as id, UID, attempts and last change.
+    async fn ledger(&self) -> Vec<(i64, i64, i64, i64)> {
+        self.ctx
+            .db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT id, uid, attempts, updated_at FROM sync_failures ORDER BY id")?
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The copies still to be fetched, as folder and UID.
+    async fn wanted(&self) -> Vec<(i64, i64)> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| repo::sync_failures::wanted_copies(conn, account_id))
+            .await
+            .unwrap()
+    }
+
+    async fn row(&self, name: &str) -> repo::messages::MessageRow {
+        let (account_id, id) = (self.config.id, format!("{name}@example.test"));
+        self.ctx
+            .db
+            .read(move |conn| Ok(repo::messages::by_message_id(conn, account_id, &id)?.unwrap()))
+            .await
+            .unwrap()
+    }
+}
+
+/// The app takes the message out of the Inbox itself, after the Inbox's sync.
+#[tokio::test]
+async fn mail_the_app_moved_away_makes_no_difference_before_the_wait() {
+    let mut account = ShelvedAccount::new(&[("Junk", Some(roles::SPAM))]).await;
+    account.server().put("INBOX", "first", "");
+    account.check().await.unwrap();
+    assert_eq!(account.difference().await, None);
+
+    account
+        .ctx
+        .db
+        .write(|conn| repo::blocked::block(conn, "sender@example.test", 0))
+        .await
+        .unwrap();
+    account.server().put("INBOX", "second", "");
+    account.check().await.unwrap();
+    assert_eq!(account.server().folder("INBOX").3.len(), 1);
+    assert_eq!(account.difference().await, None);
+}
+
+/// The Inbox has older mail on the server than the app keeps.
+#[tokio::test]
+async fn older_mail_the_app_leaves_out_makes_no_difference_before_the_wait() {
+    let mut account = ShelvedAccount::new(&[]).await;
+    for name in ["first", "second", "third"] {
+        account.server().put("INBOX", name, "");
+    }
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let inbox = repo::folders::by_role(conn, account_id, roles::INBOX)?.unwrap();
+            repo::folders::set_last_seen_uid(conn, inbox.id, 2)?;
+            repo::folders::set_backfill(conn, inbox.id, Some(3), true)
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    let shown = account.shown().await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].2, "third");
+    assert_eq!(account.difference().await, None);
+
+    account.server().remove("INBOX", "first");
+    let difference = account.difference().await.unwrap();
+    assert_eq!((difference.newest, difference.messages), (0, 2));
+}
+
+const TRASH: (&str, Option<&str>) = ("Trash", Some(roles::TRASH));
+const LISTS: (&str, Option<&str>) = ("Lists", None);
+
+/// Mail that another device moved back to the Inbox shows there with the
+/// same check, as the server has it, and isn't announced.
+#[tokio::test]
+async fn mail_another_device_moved_back_shows_with_the_same_check() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "first", "\\Seen");
+    account.server().put("Trash", "back", "");
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+
+    account.server().shift("back", "Trash", "INBOX");
+    account.server().folder("INBOX").3[1].flags = "\\Seen \\Flagged";
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    let after = account.row("back").await;
+    assert!(after.is_read && after.is_starred);
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// What follows the writes to the store, such as the workers that download
+/// older mail, rests through a check that finds nothing new. New mail wakes
+/// it, and so does an account that has to sign in again or did.
+#[tokio::test]
+async fn a_check_without_news_leaves_what_follows_the_writes_at_rest() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "first", "\\Seen");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let (ctx, id) = (account.ctx.clone(), account.config.id);
+    let mut writes = ctx.db.writes();
+    let mut events = ctx.bus.subscribe();
+
+    set_state(&ctx, id, "syncing").await;
+    account.check().await.unwrap();
+    set_state(&ctx, id, "idle").await;
+    assert!(!writes.has_changed().unwrap());
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        told.push(match event {
+            CoreEvent::AccountState { sync_state, .. } => sync_state,
+            CoreEvent::AccountCaughtUp { .. } => "caught up".into(),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(told, ["syncing", "caught up", "idle"]);
+
+    account.server().put("INBOX", "second", "");
+    account.check().await.unwrap();
+    assert!(writes.has_changed().unwrap());
+    for state in ["needs_reauth", "syncing"] {
+        writes.mark_unchanged();
+        set_state(&ctx, id, state).await;
+        assert!(writes.has_changed().unwrap(), "{state}");
+    }
+    writes.mark_unchanged();
+    set_state(&ctx, id, "idle").await;
+    assert!(!writes.has_changed().unwrap());
+}
+
+/// The clock was an hour ahead when syncs last began to count. A complete
+/// check counts for agents again, also one that finds nothing new.
+#[tokio::test]
+async fn a_check_without_news_counts_after_the_clock_was_set_back() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "first", "\\Seen");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let (counts_from, id) = (account.ctx.sync_baseline.clone(), account.config.id);
+    let ahead = now_ms() + 3_600_000;
+    counts_from.set(id, ahead);
+    account.check().await.unwrap();
+    assert!(counts_from.of(id) < ahead);
+}
+
+/// The connection drops at each of the commands that bring new mail. No
+/// count that the folder's mail isn't here for is stored, and the next check
+/// brings everything.
+#[tokio::test]
+async fn a_check_that_was_cut_short_keeps_no_mail_from_the_next() {
+    for command in ["LIST ", "SELECT ", "SEARCH ", "HEADER.FIELDS"] {
+        for time in [1, 2] {
+            let mut account = ShelvedAccount::new(&[LISTS]).await;
+            account.server().put("INBOX", "first", "\\Seen");
+            account.check().await.unwrap();
+            account.check().await.unwrap();
+
+            account.server().put("INBOX", "second", "");
+            account.server().put("Lists", "third", "");
+            account.server().cut_at = Some((command, time));
+            let cut = account.check().await.is_err();
+            assert!(cut || (command, time) == ("LIST ", 2), "{command} {time}");
+            let account_id = account.config.id;
+            let known = account.ctx.db.read(move |conn| {
+                let folders = repo::folders::list(conn, Some(account_id))?;
+                let known = repo::folders::server_statuses(conn, account_id)?;
+                let count = |folder: Folder| (folder.path, known[&folder.id].messages);
+                Ok(folders.into_iter().map(count).collect::<Vec<_>>())
+            });
+            let shown = account.shown().await;
+            for (path, messages) in known.await.unwrap() {
+                let here = shown.iter().filter(|(folder, ..)| *folder == path).count() as i64;
+                assert!(messages.unwrap_or(0) <= here, "{command} {time} {path}");
+            }
+
+            account.server().cut_at = None;
+            account.check().await.unwrap();
+            account.assert_in_step().await;
+        }
+    }
+}
+
+/// The user files a message elsewhere while a check that finds nothing new
+/// is under way. The same check moves it on the server.
+#[tokio::test]
+async fn mail_moved_here_during_a_check_goes_out_with_it() {
+    for during in ["LIST ", "SELECT "] {
+        let mut account = ShelvedAccount::new(&[LISTS]).await;
+        account.server().put("INBOX", "first", "\\Seen");
+        account.server().put("INBOX", "second", "\\Seen");
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+
+        let (db, account_id) = (account.ctx.db.clone(), account.config.id);
+        let row = account.row("first").await;
+        account.server().meanwhile = Some((
+            during,
+            Box::new(move || {
+                meanwhile(&db, move |conn| {
+                    let folders = repo::folders::list(conn, Some(account_id))?;
+                    let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
+                    let (from, to) = (folder("INBOX").id, folder("Lists").id);
+                    repo::messages::set_uid_and_folder(conn, row.id, to, None)?;
+                    let payload = serde_json::json!({
+                        "srcFolderId": from,
+                        "srcUid": row.uid,
+                        "targetFolderId": to,
+                    });
+                    repo::actions::enqueue(
+                        conn,
+                        account_id,
+                        "move",
+                        Some(row.id),
+                        row.thread_id,
+                        &payload,
+                        None,
+                    )?;
+                    Ok(())
+                });
+            }),
+        ));
+        account.check().await.unwrap();
+        assert_eq!(account.server().folder("Lists").3.len(), 1, "{during}");
+        account.assert_in_step().await;
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+    }
+}
+
+/// Three messages leave the Inbox and come back under new UIDs, as after a
+/// delete and Undo on a phone, once while the app watches and once while it
+/// is closed. They stay, with their read state, star and label, and an
+/// answer being written to one of them stays as well.
+#[tokio::test]
+async fn mail_deleted_and_taken_back_on_a_phone_stays() {
+    for closed in [false, true] {
+        let mut account = ShelvedAccount::new(&[TRASH]).await;
+        let account_id = account.config.id;
+        account
+            .ctx
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO labels (id, name, keyword, scope, owner_account_id)
+                     VALUES (900, 'Work', 'work', 'account', ?1)",
+                    [account_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for (name, flags) in [
+            ("stays", ""),
+            ("one", ""),
+            ("two", "\\Seen \\Flagged work"),
+            ("three", "\\Seen"),
+        ] {
+            account.server().put("INBOX", name, flags);
+        }
+        account.check().await.unwrap();
+        let two = account.row("two").await;
+        account
+            .ctx
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages (id, account_id, thread_id, message_id, subject, date, is_draft)
+                     VALUES (901, ?1, ?2, 'answer@example.test', 'answer', 1, 1)",
+                    rusqlite::params![account_id, two.thread_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO drafts_meta (message_id, mode, in_reply_to_message_id)
+                     VALUES (901, 'reply', ?1)",
+                    [two.id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        if closed {
+            account.restart();
+        }
+        for name in ["one", "two", "three"] {
+            account.server().shift(name, "INBOX", "Trash");
+        }
+        for name in ["one", "two", "three"] {
+            account.server().shift(name, "Trash", "INBOX");
+        }
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+        assert!(notified_messages(&account.ctx).await.is_empty());
+        let one = account.row("one").await;
+        assert!(!one.is_read && !one.is_starred);
+        let two = account.row("two").await;
+        assert!(two.is_read && two.is_starred);
+        account
+            .ctx
+            .db
+            .read(move |conn| {
+                let kept: (i64, i64) = conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM message_labels
+                             WHERE message_id = ?1 AND label_id = 900),
+                            (SELECT COUNT(*) FROM drafts_meta WHERE message_id = 901)",
+                    [two.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(kept, (1, 1));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+/// More mail than one step takes leaves the Inbox and comes back.
+#[tokio::test]
+async fn a_whole_inbox_taken_back_on_a_phone_stays() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    let names: Vec<String> = (0..450).map(|number| format!("mail-{number}")).collect();
+    for name in &names {
+        account.server().put("INBOX", name, "");
+    }
+    account.check().await.unwrap();
+    for name in &names {
+        account.server().shift(name, "INBOX", "Trash");
+        account.server().shift(name, "Trash", "INBOX");
+    }
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// A connection lost at any point of the check loses nothing: the next one
+/// gets it right, also after a restart.
+#[tokio::test]
+async fn moved_mail_survives_a_lost_connection() {
+    // The Inbox is opened and the message fetched twice: when the scan finds
+    // it and once it left the other folder.
+    for cut_at in [
+        ("SELECT \"INBOX\"", 1),
+        ("FETCH 2 ", 1),
+        ("SELECT \"Trash\"", 1),
+        ("SEARCH UNDELETED", 1),
+        ("SELECT \"INBOX\"", 2),
+        ("FETCH 2 ", 2),
+    ] {
+        for restart in [false, true] {
+            let mut account = ShelvedAccount::new(&[TRASH]).await;
+            account.server().put("INBOX", "first", "");
+            account.server().put("Trash", "back", "");
+            account.check().await.unwrap();
+            account.server().shift("back", "Trash", "INBOX");
+            account.server().cut_at = Some(cut_at);
+            assert!(account.check().await.is_err(), "{cut_at:?}");
+            if restart {
+                account.restart();
+            }
+            account.check().await.unwrap();
+            account.assert_in_step().await;
+            assert!(notified_messages(&account.ctx).await.is_empty());
+        }
+    }
+}
+
+/// A connection lost while the Inbox is compared, after mail left it and
+/// came back, leaves the comparison to the next check.
+#[tokio::test]
+async fn mail_taken_back_survives_a_lost_connection() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    for name in ["one", "two", "three"] {
+        account.server().put("INBOX", name, "");
+    }
+    account.check().await.unwrap();
+    for name in ["one", "two", "three"] {
+        account.server().shift(name, "INBOX", "Trash");
+        account.server().shift(name, "Trash", "INBOX");
+    }
+    account.server().cut_at = Some(("SEARCH UNDELETED", 1));
+    assert!(account.check().await.is_err());
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// A message in two folders stays where the app shows it without being
+/// fetched over and over, and shows in the other folder once it left the
+/// first.
+#[tokio::test]
+async fn mail_in_two_folders_stays_put_until_one_lets_go() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "both", "");
+    account.server().put("Lists", "both", "");
+    account.check().await.unwrap();
+    let shown = account.shown().await;
+    assert_eq!(shown, [("INBOX".to_owned(), 1, "both".to_owned())]);
+    account.server().header_fetches();
+    let ledger = account.ledger().await;
+    account.check().await.unwrap();
+    let commands = std::mem::take(&mut account.server().commands);
+    assert_eq!(commands.len(), 2, "a check at rest: {commands:?}");
+
+    // Full checks among them.
+    for cycle in 3..12 {
+        account.cycle = cycle;
+        account.check().await.unwrap();
+        assert_eq!(account.shown().await, shown);
+    }
+    assert_eq!(account.server().header_fetches(), 0);
+    assert_eq!(account.ledger().await, ledger);
+    let status = status_for_account(&account.ctx.db, account.config.id)
+        .await
+        .unwrap();
+    assert!(status.background.is_none_or(|work| work.failed == 0));
+
+    account.cycle = 1;
+    account.server().remove("INBOX", "both");
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+
+    // And gone from both, it goes.
+    account.server().remove("Lists", "both");
+    account.check().await.unwrap();
+    assert!(account.shown().await.is_empty());
+}
+
+/// Two messages with one Message-ID, as some programs send, each come as
+/// themselves, with their own date and text.
+#[tokio::test]
+async fn messages_with_one_message_id_come_as_themselves() {
+    let mut account = ShelvedAccount::new(&[LISTS, ("More", None)]).await;
+    account.server().put("INBOX", "report", "");
+    account.server().put("Lists", "report", "\\Seen");
+    account.server().folder("Lists").3[0].sent = 2;
+    account.server().put("More", "report", "");
+    account.check().await.unwrap();
+    let id = account.row("report").await.id;
+    let day = async |account: &ShelvedAccount| {
+        let id = account.row("report").await.id;
+        account
+            .ctx
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT strftime('%d', date / 1000, 'unixepoch') FROM messages WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(day(&account).await, "01");
+    account
+        .ctx
+        .db
+        .write(move |conn| repo::messages::set_body_state(conn, id, "cached"))
+        .await
+        .unwrap();
+
+    account.server().remove("INBOX", "report");
+    account.check().await.unwrap();
+    assert_eq!(
+        account.shown().await,
+        [("Lists".to_owned(), 1, "report".to_owned())]
+    );
+    let row = account.row("report").await;
+    assert_eq!(day(&account).await, "02");
+    assert!(row.is_read);
+    assert_eq!(row.body_state, "none");
+    assert!(account.wanted().await.is_empty());
+}
+
+/// Two local messages with one Message-ID that both left their folders show
+/// once, where the server still has a copy.
+#[tokio::test]
+async fn two_messages_with_one_message_id_that_left_show_once() {
+    let mut account = ShelvedAccount::new(&[LISTS, TRASH]).await;
+    account.server().put("INBOX", "twin", "");
+    account.server().put("Lists", "twin", "");
+    account.check().await.unwrap();
+    account
+        .ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO messages (account_id, thread_id, folder_id, uid, message_id,
+                                       subject, date)
+                 SELECT account_id, thread_id, (SELECT id FROM folders WHERE path = 'Lists'), 1,
+                        message_id, subject, date FROM messages",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.server().remove("Lists", "twin");
+    account.server().shift("twin", "INBOX", "Trash");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert!(account.wanted().await.is_empty());
+}
+
+/// A message in two folders that another device deletes from both shows in
+/// Trash alone, whether Trash is synced before the other folder or after it.
+#[tokio::test]
+async fn mail_deleted_from_two_folders_shows_in_trash() {
+    for folders in [[LISTS, TRASH], [TRASH, LISTS]] {
+        let mut account = ShelvedAccount::new(&folders).await;
+        account.server().put("INBOX", "both", "");
+        account.server().put("Lists", "both", "");
+        account.check().await.unwrap();
+        account.server().header_fetches();
+        account.server().remove("Lists", "both");
+        account.server().shift("both", "INBOX", "Trash");
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+        assert!(account.wanted().await.is_empty());
+        assert_eq!(account.server().header_fetches(), 1);
+    }
+}
+
+/// A copy in a folder left out of sync waits until the folder is synced
+/// again, and keeps no other copy from showing.
+#[tokio::test]
+async fn moved_mail_shows_though_a_copy_is_in_a_folder_left_out() {
+    let mut account = ShelvedAccount::new(&[LISTS, TRASH]).await;
+    for name in ["trashed", "removed"] {
+        account.server().put("INBOX", name, "");
+        account.server().put("Lists", name, "");
+    }
+    account.check().await.unwrap();
+    account.unsynced = ["Lists".to_owned()].into();
+    account.server().shift("trashed", "INBOX", "Trash");
+    account.server().remove("INBOX", "removed");
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+
+    account.unsynced.clear();
+    account.check().await.unwrap();
+    assert_eq!(
+        account.shown().await,
+        [
+            ("Lists".to_owned(), 2, "removed".to_owned()),
+            ("Trash".to_owned(), 1, "trashed".to_owned()),
+        ]
+    );
+}
+
+/// Moved mail in a folder the server won't open, or won't fetch it from,
+/// comes with a later try.
+#[tokio::test]
+async fn moved_mail_waits_for_a_server_that_turns_it_down() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "both", "");
+    account.server().put("Lists", "both", "");
+    account.check().await.unwrap();
+    account.server().refused = Some("Lists");
+    account.server().remove("INBOX", "both");
+    account.check().await.unwrap();
+    assert_eq!(account.wanted().await.len(), 1);
+    account.server().refused = None;
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+
+    account.server().put("INBOX", "other", "");
+    account.server().put("Lists", "other", "");
+    account.check().await.unwrap();
+    account.server().remove("INBOX", "other");
+    account.server().denied = Some(("FETCH 2 ", 1));
+    account.check().await.unwrap();
+    assert_eq!(
+        header_failures(&account.ctx, account.config.id).await.len(),
+        1
+    );
+    account
+        .ctx
+        .db
+        .write(|conn| Ok(conn.execute("UPDATE sync_failures SET next_retry_at = 0", [])?))
+        .await
+        .unwrap();
+    let mut session = account.session.take();
+    retry_one_header_failure(&account.ctx, &account.config, &mut session)
+        .await
+        .unwrap();
+    account.assert_in_step().await;
+}
+
+/// What the app itself has queued for a message comes before where the
+/// server has it.
+#[tokio::test]
+async fn moved_mail_waits_for_queued_work() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("Trash", "back", "");
+    account.check().await.unwrap();
+    let row = account.row("back").await;
+    let account_id = account.config.id;
+    let action = account
+        .ctx
+        .db
+        .write(move |conn| {
+            repo::actions::enqueue(
+                conn,
+                account_id,
+                "star",
+                Some(row.id),
+                row.thread_id,
+                &serde_json::json!({}),
+                Some(now_ms() + 600_000),
+            )
+        })
+        .await
+        .unwrap();
+    account.server().shift("back", "Trash", "INBOX");
+    account.check().await.unwrap();
+    assert_eq!(account.row("back").await.folder_id, row.folder_id);
+
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute("DELETE FROM pending_actions WHERE id = ?1", [action])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.cycle = 5;
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+}
+
+/// The folder a message is in besides gets new UIDs as the message leaves
+/// the other: it comes with the folder's history.
+#[tokio::test]
+async fn moved_mail_comes_with_the_history_of_a_renumbered_folder() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "both", "");
+    account.server().put("Lists", "both", "");
+    account.check().await.unwrap();
+    account.server().remove("INBOX", "both");
+    account.server().folder("Lists").1 = 8;
+    account.check().await.unwrap();
+    assert!(account.wanted().await.is_empty());
+
+    let account_id = account.config.id;
+    let lists = account
+        .ctx
+        .db
+        .read(move |conn| repo::folders::list(conn, Some(account_id)))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.path == "Lists")
+        .unwrap();
+    let session = account.session.as_mut().unwrap();
+    imap::select(session, "Lists").await.unwrap();
+    extend_history(&account.ctx, &account.config, session, &lists)
+        .await
+        .unwrap();
+    account.assert_in_step().await;
+}
+
+/// A draft written anew on another device replaces the one here, though it
+/// has the same Message-ID and size.
+#[tokio::test]
+async fn a_draft_edited_elsewhere_is_replaced() {
+    let mut account = ShelvedAccount::new(&[("Drafts", Some(roles::DRAFTS))]).await;
+    account.server().put("Drafts", "draft", "\\Draft");
+    account.check().await.unwrap();
+    let id = account.row("draft").await.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET internal_date = internal_date - 60000 WHERE id = ?1",
+                [id],
+            )?;
+            repo::messages::set_body_state(conn, id, "cached")
+        })
+        .await
+        .unwrap();
+    account.server().put("Drafts", "draft", "\\Draft");
+    account.server().folder("Drafts").3.remove(0);
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert_eq!(account.row("draft").await.body_state, "none");
+}
+
+/// Mail deleted in the app goes to Trash on the server, and shows in the
+/// Inbox again once another device put it back.
+#[tokio::test]
+async fn mail_deleted_here_and_put_back_elsewhere_shows() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "back", "");
+    account.check().await.unwrap();
+    let row = account.row("back").await;
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let trash = repo::folders::by_role(&tx, account_id, roles::TRASH)?.unwrap();
+            crate::enqueue_move(
+                &tx,
+                account_id,
+                row.thread_id.unwrap(),
+                row.id,
+                row.folder_id,
+                row.uid,
+                trash.id,
+                "trash",
+                MailProtocol::Imap,
+                false,
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    assert_eq!(account.server().folder("Trash").3.len(), 1);
+    account.assert_in_step().await;
+
+    account.server().shift("back", "Trash", "INBOX");
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// A folder the server no longer has takes the copy in it along.
+#[tokio::test]
+async fn moved_mail_goes_with_the_folder_it_was_in() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "both", "");
+    account.server().put("Lists", "both", "");
+    account.check().await.unwrap();
+    account.server().refused = Some("Lists");
+    account.server().remove("INBOX", "both");
+    account.check().await.unwrap();
+    assert_eq!(account.wanted().await.len(), 1);
+
+    account
+        .server()
+        .folders
+        .retain(|folder| folder.0 != "Lists");
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            repo::folders::mark_missing_on_server(conn, account_id, &["INBOX".to_owned()].into())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    account.assert_in_step().await;
+    assert!(account.wanted().await.is_empty());
+}
+
+/// Mail a rule filed stays there, and stays in the Inbox once another device
+/// moved it back: the rule doesn't file it again.
+#[tokio::test]
+async fn a_rule_does_not_file_mail_again_that_was_moved_back() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let lists = repo::folders::upsert(conn, account_id, "Lists", Some("/"), None)?;
+            repo::rules::save(
+                conn,
+                &MailRule {
+                    id: 0,
+                    account_id: Some(account_id),
+                    name: "Lists".into(),
+                    enabled: true,
+                    match_all: true,
+                    conditions: vec![RuleCondition {
+                        field: RuleField::Subject,
+                        header: String::new(),
+                        op: RuleOp::Is,
+                        value: "digest".into(),
+                        negate: false,
+                    }],
+                    actions: vec![RuleAction::Move { folder: lists }],
+                    stop: false,
+                },
+                0,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    account.server().put("INBOX", "digest", "");
+    for _ in 0..3 {
+        account.check().await.unwrap();
+        assert_eq!(account.server().folder("Lists").3.len(), 1);
+        account.assert_in_step().await;
+    }
+
+    account.server().shift("digest", "Lists", "INBOX");
+    for _ in 0..3 {
+        account.check().await.unwrap();
+        assert_eq!(account.server().folder("INBOX").3.len(), 1);
+        account.assert_in_step().await;
+    }
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// Mail from a blocked sender stays out of the Inbox, also a second copy of
+/// it after Spam was emptied elsewhere.
+#[tokio::test]
+async fn a_blocked_senders_other_copy_stays_out_of_the_inbox() {
+    let mut account = ShelvedAccount::new(&[("Spam", Some(roles::SPAM))]).await;
+    account
+        .ctx
+        .db
+        .write(|conn| repo::blocked::block(conn, "sender@example.test", 0))
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    account.server().put("INBOX", "offer", "");
+    account.server().put("INBOX", "offer", "");
+    account.check().await.unwrap();
+    assert_eq!(account.server().folder("Spam").3.len(), 1);
+    let in_spam = [("Spam".to_owned(), 1, "offer".to_owned())];
+    assert_eq!(account.shown().await, in_spam);
+    // The next check takes in Spam's new count.
+    account.check().await.unwrap();
+    assert_eq!(account.shown().await, in_spam);
+
+    account.server().remove("Spam", "offer");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    assert!(account.server().folder("INBOX").3.is_empty());
+    account.assert_in_step().await;
+    assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// Ignore the conversation of `name`.
+async fn ignore(account: &ShelvedAccount, name: &str) {
+    let thread_id = account.row(name).await.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            assert!(crate::ignored_mail::ignore_thread(
+                &tx,
+                thread_id,
+                &mut Default::default()
+            )?);
+            // The server hears of it in another test.
+            tx.execute("DELETE FROM pending_actions", [])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Whether the next answer to `name`, in `path`, is quiet.
+async fn is_quiet(account: &mut ShelvedAccount, path: &str, name: &'static str) -> bool {
+    let answer = format!("answer-{}", now_ms());
+    account.server().put_answer(path, &answer, name);
+    account.check().await.unwrap();
+    let row = account.row(&answer).await;
+    let notified = notified_messages(&account.ctx).await.contains(&row.id);
+    assert!(!(row.is_read && notified));
+    row.is_read
+}
+
+/// A filter on the server can put a list's mail into a folder of its own.
+#[tokio::test]
+async fn ignored_mail_is_quiet_in_every_folder() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.server().put("Lists", "digest", "\\Seen");
+    account.check().await.unwrap();
+    for path in ["INBOX", "Lists"] {
+        assert!(!is_quiet(&mut account, path, "plans").await, "{path}");
+    }
+    ignore(&account, "plans").await;
+    for path in ["INBOX", "Lists"] {
+        assert!(is_quiet(&mut account, path, "plans").await, "{path}");
+        assert!(!is_quiet(&mut account, path, "digest").await, "{path}");
+    }
+}
+
+/// The check that reads the flags in every folder again, which each fifth is.
+async fn check_all(account: &mut ShelvedAccount) {
+    account.cycle = 5;
+    account.check().await.unwrap();
+}
+
+/// Each job wakes the store's thread and the account's worker, and a check
+/// in full opens every folder.
+#[tokio::test]
+async fn a_check_in_full_takes_one_job_of_the_store_for_each_folder() {
+    let mut jobs = Vec::new();
+    for folders in [&[LISTS][..], &[LISTS, TRASH, ("More", None)]] {
+        let mut account = ShelvedAccount::new(folders).await;
+        for (path, _) in folders {
+            account.server().put(path, path, "\\Seen");
+        }
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        let before = account.ctx.db.jobs();
+        check_all(&mut account).await;
+        jobs.push(account.ctx.db.jobs() - before);
+        account.assert_in_step().await;
+    }
+    assert_eq!(jobs[1] - jobs[0], 2, "{jobs:?}");
+}
+
+/// Each answer of a check in full that finds changes may be the one that
+/// never comes.
+#[tokio::test]
+async fn a_check_in_full_that_was_cut_short_leaves_nothing_out() {
+    for (command, time) in [
+        ("(UID FLAGS", 1),
+        ("(UID FLAGS", 2),
+        ("SEARCH UNDELETED", 1),
+        ("SEARCH UNDELETED", 2),
+    ] {
+        let mut account = ShelvedAccount::new(&[LISTS]).await;
+        for path in ["INBOX", "Lists"] {
+            for name in ["stays", "goes"] {
+                account.server().put(path, &format!("{name} in {path}"), "");
+            }
+        }
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        for path in ["INBOX", "Lists"] {
+            account.server().folder(path).3[0].flags = "\\Seen";
+            account.server().remove(path, &format!("goes in {path}"));
+        }
+        account.server().cut_at = Some((command, time));
+        account.cycle = 5;
+        assert!(account.check().await.is_err(), "{command} {time}");
+        account.server().cut_at = None;
+        // An ordinary check, which goes by the counts alone.
+        account.cycle = 6;
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+    }
+}
+
+/// The user reads a message while the server is asked about their folder, and
+/// files another, or an upload has the newest mail read again. The answers are
+/// from before that, so where the newest mail or the folder itself changed,
+/// the server is asked again.
+#[tokio::test]
+async fn what_changed_here_during_a_check_in_full_stays() {
+    for (filed, asked) in [(Some("second"), 1), (Some("third"), 2), (None, 2)] {
+        let mut account = ShelvedAccount::new(&[LISTS]).await;
+        for name in ["first", "second", "third"] {
+            account.server().put("INBOX", name, "");
+        }
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        let (db, account_id) = (account.ctx.db.clone(), account.config.id);
+        let read = account.row("first").await;
+        let moved = match filed {
+            Some(name) => Some(account.row(name).await),
+            None => None,
+        };
+        account.server().commands.clear();
+        account.server().meanwhile = Some((
+            "SEARCH UNDELETED",
+            Box::new(move || {
+                meanwhile(&db, move |conn| {
+                    let folders = repo::folders::list(conn, Some(account_id))?;
+                    let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
+                    let (from, to) = (folder("INBOX").id, folder("Lists").id);
+                    repo::messages::set_flags(conn, read.id, true, false)?;
+                    repo::threads::recompute(conn, read.thread_id.unwrap())?;
+                    let mut changes = vec![("mark_read", &read, serde_json::json!({}))];
+                    if let Some(moved) = &moved {
+                        repo::messages::set_uid_and_folder(conn, moved.id, to, None)?;
+                        let payload = serde_json::json!({
+                            "srcFolderId": from,
+                            "srcUid": moved.uid,
+                            "targetFolderId": to,
+                        });
+                        changes.push(("move", moved, payload));
+                    } else {
+                        repo::folders::lower_last_seen_uid(conn, from, 2)?;
+                    }
+                    for (kind, row, payload) in changes {
+                        let (id, thread) = (Some(row.id), row.thread_id);
+                        repo::actions::enqueue(conn, account_id, kind, id, thread, &payload, None)?;
+                    }
+                    Ok(())
+                });
+            }),
+        ));
+        check_all(&mut account).await;
+        let commands = std::mem::take(&mut account.server().commands);
+        let searches = commands
+            .iter()
+            .skip_while(|command| !command.contains("SEARCH UNDELETED"))
+            .take_while(|command| !command.contains(" SELECT "))
+            .filter(|command| command.contains("SEARCH UNDELETED"))
+            .count();
+        assert_eq!(searches, asked, "{filed:?}: {commands:?}");
+        assert!(account.row("first").await.is_read);
+        assert_eq!(account.server().folder("INBOX").3[0].flags, "\\Seen");
+        let in_lists = account.server().folder("Lists").3.len();
+        assert_eq!(in_lists, usize::from(filed.is_some()));
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+    }
+}
+
+/// What another program does with `$muted` counts here, but not what merely
+/// loses it.
+#[tokio::test]
+async fn muted_on_the_server_is_ignored_here_until_it_is_taken_off() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.check().await.unwrap();
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    check_all(&mut account).await;
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    check_all(&mut account).await;
+    assert!(!is_quiet(&mut account, "Lists", "plans").await);
+
+    // Moved by a program that drops keywords.
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    check_all(&mut account).await;
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    account.server().shift("plans", "INBOX", "Lists");
+    account.check().await.unwrap();
+    check_all(&mut account).await;
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+
+    // Mail that had it before it came here was there when somebody ignored it.
+    for path in ["INBOX", "Lists"] {
+        let name = format!("muted in {path}");
+        account.server().put(path, &name, "$Muted");
+        account.check().await.unwrap();
+        let row = account.row(&name).await;
+        assert!(!row.is_read, "{path}");
+        assert!(!notified_messages(&account.ctx).await.contains(&row.id));
+    }
+}
+
+/// A rule that waits for the body announces the mail later, unless it is
+/// ignored.
+#[tokio::test]
+async fn ignored_mail_that_stays_unread_is_not_announced_after_its_body_came() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            crate::db::testutil::share_account(conn, account_id);
+            let condition = RuleCondition {
+                field: RuleField::Body,
+                header: String::new(),
+                op: RuleOp::Contains,
+                value: "invoice".into(),
+                negate: false,
+            };
+            let rule = MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![condition],
+                actions: vec![RuleAction::Star],
+                stop: false,
+            };
+            repo::rules::save(conn, &rule, 0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let store = |header| {
+        store_headers(
+            &ctx,
+            &config,
+            &folder,
+            vec![header],
+            Some(1),
+            NewHeaders::Arrived,
+        )
+    };
+    let announced = |uid: i64| {
+        let folder_id = folder.id;
+        ctx.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT json_extract(rules_waiting, '$.announce') IS NOT NULL
+                 FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                [folder_id, uid],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+    };
+    let (threads, _) = store(deletion_header(60, false)).await.unwrap();
+    assert!(announced(60).await.unwrap());
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, threads[0], &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut reply = deletion_header(61, false);
+    reply.header_bytes = b"Message-ID: <reply-61@example.test>\r\nFrom: sender@example.test\r\nIn-Reply-To: <deletion-60@example.test>\r\nSubject: Invoice\r\n\r\n".to_vec();
+    store(reply).await.unwrap();
+    assert!(!announced(61).await.unwrap());
+}
+
+/// `$muted` both ways over IMAP with a real server. Opt-in: it needs a
+/// disposable account on loopback that has a folder "Lists" and takes
+/// passwords without TLS, at FLECTAR_IMAP_TEST_PORT with
+/// FLECTAR_CONTACTS_TEST_USER and FLECTAR_CONTACTS_TEST_PASSWORD.
+#[tokio::test]
+#[ignore = "needs a disposable IMAP account on loopback"]
+async fn real_imap_server_keeps_ignored_conversations_muted() {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let port = var("FLECTAR_IMAP_TEST_PORT").parse().unwrap();
+    let password = var("FLECTAR_CONTACTS_TEST_PASSWORD");
+    let (dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    config.username = var("FLECTAR_CONTACTS_TEST_USER");
+    config.settings.connection.incoming_security = ConnectionSecurity::None;
+    let store = ctx.credentials.clone();
+    credentials::store_async(store, config.id, Slot::Password, password)
+        .await
+        .unwrap();
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Lists", Some("/"), None)?;
+            repo::folders::set_backfill(conn, id, Some(1), true)
+        })
+        .await
+        .unwrap();
+    let mut other = connect(&ctx, &config).await.unwrap();
+    let mut account = ShelvedAccount {
+        _dir: dir,
+        ctx,
+        config,
+        shelves: Default::default(),
+        baseline: None,
+        session: None,
+        cycle: 1,
+        unsynced: Default::default(),
+    };
+    // Files mail with another program.
+    async fn put(other: &mut Session, folder: &str, name: &str, answers: &str, seen: bool) {
+        let raw = format!(
+            "Message-ID: <{name}@example.test>\r\nReferences: {answers}\r\n\
+             From: sam@example.test\r\nSubject: {name}\r\n\r\nHello\r\n"
+        );
+        imap::append(other, folder, raw.as_bytes(), seen)
+            .await
+            .unwrap();
+    }
+    async fn marks(other: &mut Session, folder: &str, uid: i64) -> [bool; 2] {
+        imap::select(other, folder).await.unwrap();
+        let flags = imap::fetch_flags(other, &uid.to_string()).await.unwrap();
+        let (_, flags) = flags.first().expect("the message");
+        let muted = |keyword: &String| keyword.eq_ignore_ascii_case("$muted");
+        [flags.keywords.iter().any(muted), flags.seen]
+    }
+
+    put(&mut other, "INBOX", "plans", "", true).await;
+    account.check().await.unwrap();
+    let plans = account.row("plans").await;
+    let thread_id = plans.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, thread_id, &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    let uid = plans.uid.unwrap();
+    assert_eq!(marks(&mut other, "INBOX", uid).await, [true, true]);
+
+    // An answer in another folder, under a new subject.
+    put(&mut other, "Lists", "one", "<plans@example.test>", false).await;
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let one = account.row("one").await;
+    assert!(one.is_read && !notified_messages(&account.ctx).await.contains(&one.id));
+    let one = one.uid.unwrap();
+    assert_eq!(marks(&mut other, "Lists", one).await, [true, true]);
+
+    // Another program takes it off everywhere, and the next one is heard.
+    for (folder, uid) in [("INBOX", uid), ("Lists", one)] {
+        imap::select(&mut other, folder).await.unwrap();
+        let uid = uid.try_into().unwrap();
+        imap::store_flag(&mut other, uid, "$muted", false)
+            .await
+            .unwrap();
+    }
+    check_all(&mut account).await;
+    put(&mut other, "Lists", "two", "<one@example.test>", false).await;
+    account.check().await.unwrap();
+    assert!(!account.row("two").await.is_read);
+}
+
+const POLISH: &str = "Dzień dobry, przesyłam zaległą fakturę za styczeń. Proszę o potwierdzenie, \
+                      że wszystko się zgadza, i życzę miłego dnia.";
+const POLISH_SUBJECT: &str = "Zaległa płatność";
+
+/// The header of a message, whose sender and subject are in Windows-1250
+/// without saying so, and its plan with a text that names `charset`.
+fn polish_header(charset: Option<&str>) -> FetchedHeader {
+    let raw = |text: &str| encoding_rs::WINDOWS_1250.encode(text).0.into_owned();
+    FetchedHeader {
+        header_bytes: [
+            b"Message-ID: <bill@example.test>\r\nFrom: ".as_slice(),
+            &raw("Łucja"),
+            b" <lucja@example.test>\r\nTo: reader@example.test\r\nSubject: ",
+            &raw(POLISH_SUBJECT),
+            b"\r\n\r\n",
+        ]
+        .concat(),
+        mime_plan: Some(crate::mime::MimePlan {
+            text_sections: vec![crate::mime::PlannedTextSection {
+                section: "1".into(),
+                kind: crate::mime::TextSectionKind::Plain,
+                mime_type: "text/plain".into(),
+                transfer_encoding: "8bit".into(),
+                charset: charset.map(str::to_owned),
+                size: 200,
+                message: None,
+                whole_body: false,
+            }],
+            ..Default::default()
+        }),
+        ..deletion_header(7, false)
+    }
+}
+
+/// Store the header of a Polish message that names `charset` as IMAP lists
+/// it, and then its text as IMAP hands it over. Returns its subject, its
+/// sender, and its text.
+async fn polish_message(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    charset: Option<&str>,
+) -> crate::models::MessageDetail {
+    let text = encoding_rs::WINDOWS_1250.encode(POLISH).0;
+    stored_as_imap_does(ctx, config, folder, polish_header(charset), &text).await
+}
+
+/// Store `header` as IMAP lists it, and then its text, `text` as its plan
+/// names it.
+async fn stored_as_imap_does(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    header: FetchedHeader,
+    text: &[u8],
+) -> crate::models::MessageDetail {
+    let plan = header.mime_plan.clone().unwrap();
+    let named = plan.text_sections[0].charset.clone();
+    store_headers(ctx, config, folder, vec![header], None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let folder_id = folder.id;
+    let message_id = ctx
+        .db
+        .write(move |conn| {
+            let id = repo::messages::by_folder_uid(conn, folder_id, 7)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+                [id],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let named = named.map_or(String::new(), |charset| format!("; charset={charset}"));
+    let content = decode_selective_content(
+        PlannedBodyFetch {
+            message_id,
+            uid: 7,
+            plan,
+            country: Some("pl".into()),
+        },
+        vec![imap::FetchedSection {
+            section: "1".into(),
+            mime_header: format!("Content-Type: text/plain{named}\r\n\r\n").into_bytes(),
+            body: text.to_vec(),
+        }],
+    )
+    .unwrap();
+    persist_selective_batch(
+        ctx,
+        config.id,
+        SelectivePersistGuard::Priority { folder_id },
+        vec![content],
+        None,
+    )
+    .await
+    .unwrap();
+    ctx.db
+        .read(move |conn| repo::messages::detail(conn, message_id))
+        .await
+        .unwrap()
+}
+
+/// The header comes before the text, which says what encoding both are in
+/// (#883).
+#[tokio::test]
+async fn a_raw_sender_and_subject_read_as_the_text_that_comes_later() {
+    for charset in [None, Some("windows-1250")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, charset).await;
+        assert_eq!(shown.subject, POLISH_SUBJECT, "{charset:?}");
+        assert_eq!(shown.from.name.as_deref(), Some("Łucja"), "{charset:?}");
+        assert_eq!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+        assert_eq!(shown.text_repair, crate::models::TextRepair::None);
+    }
+}
+
+/// The sender is learned with the header, before the text says how to read
+/// the name.
+#[tokio::test]
+async fn a_learned_contact_takes_the_name_its_message_turns_out_to_have() {
+    for (learned, expected) in [("guessed", "Łucja"), ("Lucy", "Lucy")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, None).await;
+        let id = shown.id;
+        let contact = ctx
+            .db
+            .write(move |conn| {
+                // As the header alone was read.
+                conn.execute(
+                    "UPDATE messages SET from_name = 'guessed' WHERE id = ?1",
+                    [id],
+                )?;
+                conn.execute("DELETE FROM contacts", [])?;
+                conn.execute(
+                    "INSERT INTO contacts (email, name, folded)
+                     VALUES ('lucja@example.test', ?1, 'guessed lucja@example.test')",
+                    [learned],
+                )?;
+                let header = polish_header(None).header_bytes;
+                let encoding = crate::mime::TextEncoding::named("windows-1250");
+                let headers = crate::mime::parse_header_block_with(&header, encoding.as_ref())?;
+                repo::text_readings::store_header(conn, id, &headers)?;
+                Ok(
+                    conn.query_row("SELECT name, folded FROM contacts", [], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(contact.0, expected);
+        assert_eq!(contact.1.starts_with("guessed"), expected != "Łucja");
+    }
+}
+
+/// Text in plain letters says nothing about a subject that names the wrong
+/// encoding, and one that names the right one has nothing to repair.
+#[tokio::test]
+async fn a_wrong_subject_over_a_plain_text_offers_a_repair() {
+    use crate::models::TextRepair;
+    use base64::Engine;
+    let subject = encoding_rs::WINDOWS_1250.encode(POLISH_SUBJECT).0;
+    let subject = base64::engine::general_purpose::STANDARD.encode(subject);
+    for (name, text_repair) in [
+        ("iso-8859-1", TextRepair::Offered),
+        ("windows-1250", TextRepair::None),
+    ] {
+        for charset in [None, Some("us-ascii"), Some("iso-8859-1")] {
+            let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+            let header = FetchedHeader {
+                header_bytes: format!(
+                    "Message-ID: <bill@example.test>\r\nFrom: Ana <ana@example.pl>\r\n\
+                     Subject: =?{name}?B?{subject}?=\r\n\r\n"
+                )
+                .into_bytes(),
+                ..polish_header(charset)
+            };
+            let shown = stored_as_imap_does(&ctx, &config, &folder, header, b"Hello Ana").await;
+            assert_eq!(
+                shown.subject == POLISH_SUBJECT,
+                name == "windows-1250",
+                "{name}"
+            );
+            assert_eq!(shown.text_repair, text_repair, "{name} over {charset:?}");
+        }
+    }
+}
+
+/// A message whose encoding was repaired reads so when the server lists it
+/// anew, as after a move or when its folder is read from the start.
+#[tokio::test]
+async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
+    use crate::models::TextRepair;
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let shown = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(shown.text_repair, TextRepair::Offered);
+    assert_ne!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+    let id = shown.id;
+    ctx.db
+        .write(move |conn| {
+            repo::text_readings::set_repaired(conn, id, true)?;
+            conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let again = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(again.text_repair, TextRepair::Repaired);
+    assert_eq!(again.subject, POLISH_SUBJECT);
+    assert_eq!(again.from.name.as_deref(), Some("Łucja"));
+    assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
 }

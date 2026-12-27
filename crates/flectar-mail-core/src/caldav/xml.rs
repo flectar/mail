@@ -23,7 +23,8 @@ pub struct DavItem {
     pub displayname: Option<String>,
     pub color: Option<String>,
     pub current_user_principal: Option<String>,
-    pub calendar_home_set: Option<String>,
+    /// The collections that hold a principal's calendars (RFC 4791 §6.2.1).
+    pub calendar_home_sets: Vec<String>,
     /// The addresses a principal schedules for (RFC 6638 §2.4.1).
     pub calendar_user_addresses: Vec<String>,
     pub is_calendar: bool,
@@ -52,6 +53,9 @@ pub struct DavItem {
 pub struct Multistatus {
     pub items: Vec<DavItem>,
     pub sync_token: Option<String>,
+    /// The body went on to the end of its multistatus element, so nothing
+    /// was cut off.
+    pub complete: bool,
 }
 
 fn local_name(value: &str) -> std::borrow::Cow<'_, str> {
@@ -206,6 +210,7 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                 path.pop();
                 let value = text.trim();
                 match name.as_ref() {
+                    "multistatus" if path.is_empty() => out.complete = true,
                     "response" => {
                         if let Some(mut item) = cur.take() {
                             if out.items.len() >= MAX_DAV_ITEMS {
@@ -229,7 +234,7 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                                 Some("principal") => {
                                     item.current_user_principal = Some(value.to_owned());
                                 }
-                                Some("home") => item.calendar_home_set = Some(value.to_owned()),
+                                Some("home") => item.calendar_home_sets.push(value.to_owned()),
                                 Some("addresses") => {
                                     item.calendar_user_addresses.push(value.to_owned());
                                 }
@@ -356,7 +361,7 @@ pub fn propfind_scheduling() -> String {
 pub fn propfind_collections() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/">
-<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/></d:prop>
+<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop>
 </d:propfind>"#
         .into()
 }
@@ -371,6 +376,15 @@ pub fn propfind_access() -> String {
         .into()
 }
 
+/// Gives a calendar the color `#rrggbb`, in the property of Apple's Calendar
+/// that other apps and servers took up.
+pub fn proppatch_color(color: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propertyupdate xmlns:d="DAV:" xmlns:a="http://apple.com/ns/ical/"><d:set><d:prop><a:calendar-color>{color}</a:calendar-color></d:prop></d:set></d:propertyupdate>"#
+    )
+}
+
 /// An event's Schedule-Tag (RFC 6638 §3.2.10).
 pub fn propfind_schedule_tag() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
@@ -378,11 +392,12 @@ pub fn propfind_schedule_tag() -> String {
         .into()
 }
 
-/// What a cycle asks of each calendar first: whether it changed, and who
-/// owns it and what the user may do with it now (RFC 3744 §5.1, §5.4).
+/// What a cycle asks of each calendar first: whether it changed, its color,
+/// and who owns it and what the user may do with it now (RFC 3744 §5.1,
+/// §5.4).
 pub fn propfind_ctag() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop></d:propfind>"#
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/"><d:prop><cs:getctag/><d:sync-token/><a:calendar-color/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop></d:propfind>"#
         .into()
 }
 
@@ -466,6 +481,17 @@ pub fn xml_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multistatus_cut_off_anywhere_is_not_complete() {
+        assert!(parse_multistatus(MULTIGET).unwrap().complete);
+        let end = MULTIGET.rfind("</").unwrap();
+        for cut in (0..=end).filter(|&at| MULTIGET.is_char_boundary(at)) {
+            if let Ok(ms) = parse_multistatus(&MULTIGET[..cut]) {
+                assert!(!ms.complete, "{cut}");
+            }
+        }
+    }
 
     #[test]
     fn reads_the_addresses_a_principal_schedules_as() {
@@ -658,6 +684,7 @@ END:VCALENDAR</c:calendar-data>
             report_sync_collection("tok&<>"),
             report_calendar_query(),
             report_multiget(&["/a b.ics".into(), "/c&d.ics".into()]),
+            proppatch_color("#3b87e0"),
         ] {
             let mut reader = Reader::from_str(&body);
             let mut buf = Vec::new();

@@ -36,11 +36,15 @@ impl ImportedDocument {
     /// copies under names they generate instead of trusting the provider's,
     /// and pass the picker's name here. Slashes, backslashes and control
     /// characters, which some cloud providers allow in names, become
-    /// underscores; a name that is still not a valid file name is ignored.
+    /// underscores. The marks that turn the direction of text go, as they can
+    /// make a name show another ending than it has. A long name is cut before
+    /// its ending, and one that is still not a valid file name is ignored.
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
-        let name = name
-            .into()
-            .replace(|c: char| c.is_control() || matches!(c, '/' | '\\'), "_");
+        let name = shortened(
+            name.into()
+                .replace(turns_direction, "")
+                .replace(|c: char| c.is_control() || matches!(c, '/' | '\\'), "_"),
+        );
         if flectar_mail_core::files::validate_name(&name).is_ok() {
             self.picked_name = Some(name);
         }
@@ -58,6 +62,28 @@ impl ImportedDocument {
                 .map(|name| name.to_string_lossy().into_owned())
         })
     }
+}
+/// The marks of the Unicode bidirectional algorithm that show nothing themselves (UAX #9,
+/// section 2). The joiners, which emoji and some scripts need, aren't among them.
+fn turns_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+/// `name` in the 255 bytes a file name may have, with its ending if that is a short one.
+fn shortened(mut name: String) -> String {
+    const MOST: usize = 255;
+    const LONGEST_ENDING: usize = 16;
+    if name.len() > MOST {
+        let ending = match name.rfind('.') {
+            Some(at) if name.len() - at <= LONGEST_ENDING => name.split_off(at),
+            _ => String::new(),
+        };
+        name.truncate(name.floor_char_boundary(MOST - ending.len()));
+        name.push_str(&ending);
+    }
+    name
 }
 impl Drop for ImportedDocument {
     fn drop(&mut self) {
@@ -92,6 +118,10 @@ impl DocumentDialog {
         }
     }
 }
+/// How a host's error starts when more files came at once than were asked for. The number
+/// follows.
+pub(crate) const TOO_MANY_FILES: &str = "Choose at most ";
+
 pub trait DocumentProvider: Send + Sync {
     fn import(&self) -> DocumentFuture<Option<ImportedDocument>>;
     fn export(&self, path: PathBuf, name: String) -> DocumentFuture<bool>;
@@ -117,6 +147,27 @@ pub trait DocumentProvider: Send + Sync {
     ) -> DocumentFuture<Vec<ImportedDocument>> {
         let import = self.import_with(dialog);
         Box::pin(async move { Ok(import.await?.into_iter().collect()) })
+    }
+    /// Copies the files another app shared, by the addresses the host passed
+    /// to [`crate::open_shared`]. The result leaves out those that couldn't
+    /// be read, and more than `limit` files are refused. Hosts that take no
+    /// shared files need not support it.
+    fn copy_shared(
+        &self,
+        _files: Vec<String>,
+        _limit: usize,
+    ) -> DocumentFuture<Vec<ImportedDocument>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether [`Self::pick_folder`] can ask for a folder. Hosts whose
+    /// pickers take one file at a time leave this out.
+    fn picks_folders(&self) -> bool {
+        false
+    }
+    /// Asks for a folder to save several files in. `None` when the user
+    /// picks none.
+    fn pick_folder(&self, _dialog: DocumentDialog) -> DocumentFuture<Option<PathBuf>> {
+        Box::pin(async { Ok(None) })
     }
 }
 /// Runs one document request and hands its result to `on_ready` on the UI
@@ -176,16 +227,15 @@ pub(crate) fn export_bytes(
 pub fn default_provider() -> std::sync::Arc<dyn DocumentProvider> {
     std::sync::Arc::new(DesktopDocuments)
 }
-pub(crate) fn safe_name(name: &str) -> String {
-    // Bidirectional controls would make the saved file read as another, an
-    // `.exe` as `invoice_exe.pdf`.
-    let name = flectar_mail_core::mime::without_bidi_controls(name);
-    if flectar_mail_core::files::validate_name(&name).is_err() {
-        "download".into()
-    } else if cfg!(windows) {
+/// The name to save a file under that a message or a server calls `name`. One
+/// without an extension gets the one of `media`, its type. Every such file that
+/// the user saves is named here.
+pub(crate) fn safe_name(name: &str, media: Option<&str>) -> String {
+    let name = flectar_mail_core::attachment_file_name(name, media);
+    if cfg!(windows) {
         without_shell_type(&name)
     } else {
-        name.into_owned()
+        name
     }
 }
 
@@ -389,6 +439,18 @@ impl DocumentProvider for DesktopDocuments {
             Ok(true)
         })
     }
+    fn picks_folders(&self) -> bool {
+        true
+    }
+    fn pick_folder(&self, dialog: DocumentDialog) -> DocumentFuture<Option<PathBuf>> {
+        Box::pin(async move {
+            Ok(dialog
+                .file_dialog()
+                .pick_folder()
+                .await
+                .map(|folder| folder.path().to_owned()))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -401,11 +463,41 @@ mod tests {
 
     #[test]
     fn saved_names_keep_no_bidirectional_controls() {
+        let safe_name = |name| safe_name(name, None);
         assert_eq!(safe_name("invoice_\u{202E}fdp.exe"), "invoice_fdp.exe");
         assert_eq!(safe_name("\u{2067}report\u{2069}.pdf"), "report.pdf");
-        assert_eq!(safe_name("\u{202E}"), "download");
+        assert_eq!(safe_name("\u{202E}"), "attachment");
         // Joiners belong to the name.
         assert_eq!(safe_name("می\u{200C}خواهم.txt"), "می\u{200C}خواهم.txt");
+    }
+
+    #[test]
+    fn saved_names_sanitize_slashes_control_chars_and_long_names_keeping_extension() {
+        let safe_name = |name: &str| safe_name(name, None);
+        assert_eq!(safe_name("FT 2026/00123.pdf"), "FT 2026_00123.pdf");
+        assert_eq!(safe_name("dir\\sub/invoice.pdf"), "dir_sub_invoice.pdf");
+        assert_eq!(safe_name("report\r\n\t2026.pdf"), "report 2026.pdf");
+        for unusable in ["", ".", "..", "   \t\n  "] {
+            assert_eq!(safe_name(unusable), "attachment", "{unusable:?}");
+        }
+
+        let long = safe_name(&format!("{}.pdf", "a".repeat(300)));
+        assert!(long.ends_with(".pdf"));
+        assert!(flectar_mail_core::files::validate_name(&long).is_ok());
+    }
+
+    /// The check for shell files sees the name that is saved, after the
+    /// characters that hid the type are gone.
+    #[test]
+    fn shell_files_are_found_in_the_final_name() {
+        // What `safe_name` does on Windows.
+        let saved =
+            |name: &str| without_shell_type(&flectar_mail_core::attachment_file_name(name, None));
+        for name in ["a/b.lnk", "b.ln\u{202E}k", "b.lnk\r\n", "b.lnk \u{a0}."] {
+            assert!(saved(name).ends_with("b.lnk.download"), "{name:?}");
+        }
+        let long = saved(&format!("{}.url", "a".repeat(300)));
+        assert!(long.ends_with(".url.download") && long.len() <= 255);
     }
 
     #[test]
@@ -571,8 +663,7 @@ mod tests {
             let document = ImportedDocument::source(path.clone()).with_name(picked);
             assert_eq!(document.name().as_deref(), Some(kept), "{picked:?}");
         }
-        let long = "x".repeat(256);
-        for invalid in ["", ".", "..", long.as_str()] {
+        for invalid in ["", ".", ".."] {
             let document = ImportedDocument::source(path.clone()).with_name(invalid);
             assert_eq!(
                 document.name().as_deref(),
@@ -606,6 +697,34 @@ mod tests {
         drop(sender.send(imported(path.clone(), drops.clone())));
         assert!(!path.exists());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn names_show_the_ending_they_have_and_fit_a_file_name() {
+        let named = |name: &str| {
+            ImportedDocument::source(PathBuf::from("/imports/copy"))
+                .with_name(name)
+                .name()
+                .unwrap()
+        };
+        assert_eq!(named("Plan\u{202E}fdp.exe"), "Planfdp.exe");
+        assert_eq!(named("\u{2067}\u{200F}Plan\u{2069}.pdf"), "Plan.pdf");
+        assert_eq!(named("\u{202E}"), "copy");
+        // The joiners in an emoji and a Persian word stay.
+        for name in [
+            "\u{1F469}\u{200D}\u{1F4BB}.png",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}.txt",
+        ] {
+            assert_eq!(named(name), name);
+        }
+
+        let longest = format!("{}.pdf", "a".repeat(251));
+        assert_eq!(named(&longest), longest);
+        assert_eq!(named(&format!("a{longest}")), longest);
+        // Cut between characters, not inside of one.
+        let cut = named(&format!("{}.pdf", "\u{6587}".repeat(100)));
+        assert_eq!(cut, format!("{}.pdf", "\u{6587}".repeat(83)));
+        assert_eq!(named(&"a".repeat(300)), "a".repeat(255));
     }
 
     #[tokio::test]
@@ -669,7 +788,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: usize::MAX,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert_eq!(documents.len(), 1);
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
         drop(documents);
@@ -684,7 +806,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: 0,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert!(documents.is_empty());
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
     }

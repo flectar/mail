@@ -28,7 +28,7 @@ type WinAscentCache = HashMap<(u64, u32), Option<f32>>;
 ///
 /// This is the ascent browsers use as the top of the "em box" when positioning overlines. It
 /// is typically taller than the hhea ascent Parley exposes via [`parley::layout::run::RunMetrics`].
-/// Returns `None` when the font has no OS/2 table.
+/// Returns `None` when the font doesn't say it.
 fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f32) -> Option<f32> {
     let ratio = *cache
         .entry((font.data.id(), font.index))
@@ -37,13 +37,13 @@ fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f3
 }
 
 /// The unitless `usWinAscent / unitsPerEm` ratio for a font face, or `None` when the font
-/// has no usable head/OS/2 table.
+/// has no usable head/OS/2 table, or a zero there, as Apple Color Emoji has.
 fn win_ascent_ratio(font: &parley::FontData) -> Option<f32> {
     use skrifa::raw::{FontRef, TableProvider as _};
     let font_ref = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
     let units_per_em = font_ref.head().ok()?.units_per_em();
     let win_ascent = font_ref.os2().ok()?.us_win_ascent();
-    Some(win_ascent as f32 / units_per_em as f32)
+    (win_ascent > 0).then(|| win_ascent as f32 / units_per_em as f32)
 }
 
 /// Mirrors Blink's `SelectBestDashGap`: choose the gap length (as close as possible to
@@ -1461,7 +1461,7 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
 /// word wrapped within itself, and after the text when the selection
 /// `continues` beyond it. A wrap after white space needs none, as the
 /// highlighted space shows it.
-pub(crate) fn text_selection_rects(
+pub fn text_selection_rects(
     layout: &Layout<TextBrush>,
     selection_start: usize,
     selection_end: usize,
@@ -1531,14 +1531,20 @@ pub(crate) fn text_selection_rects(
 }
 
 /// The rectangles of a byte range of a layout's text, with the line each is
-/// on, from Parley's selection geometry.
+/// on, from Parley's selection geometry. A letter is marked with all that is
+/// drawn as one with it, also where the range ends before its vowel sign.
 pub(crate) fn text_range_rects(
     layout: &Layout<TextBrush>,
     start: usize,
     end: usize,
 ) -> Vec<(usize, Rect)> {
+    // A cursor inside a cluster goes back to its start.
+    let end = parley::Cluster::from_byte_index(layout, end)
+        .map(|cluster| cluster.text_range())
+        .filter(|cluster| start < end && cluster.start < end)
+        .map_or(end, |cluster| cluster.end);
     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
+    let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
     let mut rects = Vec::new();
     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
         rects.push((
@@ -1550,8 +1556,7 @@ pub(crate) fn text_range_rects(
 }
 
 /// Strokes a line's text, in black where `highlights` cover it, as Blink
-/// paints the text of find-in-page matches. `area` holds all of the line's
-/// ink.
+/// paints the text of find-in-page matches.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stroke_highlighted_text(
     scene: &mut impl PaintScene,
@@ -1563,7 +1568,6 @@ pub(crate) fn stroke_highlighted_text(
     context: &mut DrawTextContext,
     paint: TextPaint<'_>,
     highlights: &[Rect],
-    area: Rect,
 ) {
     if highlights.is_empty() {
         stroke_text(
@@ -1578,6 +1582,17 @@ pub(crate) fn stroke_highlighted_text(
         );
         return;
     }
+    // All of the line's ink. A line that is centered or set to the right
+    // starts further in, and text can be taller than its line.
+    let area = {
+        let metrics = line.metrics();
+        let left = metrics.inline_min_coord + metrics.offset;
+        let right = metrics.inline_max_coord.max(left + metrics.advance);
+        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+        let margin = f64::from(bottom - top) * 2.0;
+        Rect::new(left.into(), top.into(), right.into(), bottom.into()).inflate(margin, margin)
+    };
     let mut outside = BezPath::new();
     let mut inside = BezPath::new();
     outside.extend(area.path_elements(0.1));

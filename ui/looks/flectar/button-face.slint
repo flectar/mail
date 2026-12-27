@@ -22,11 +22,19 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question. This look draws it as any other.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
+    in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // The width that shows the whole label, and the height the label needs at
     // the face's width. The label row moves when pressed, so it does not size
@@ -35,17 +43,18 @@ export component ButtonFace inherits Rectangle {
     public pure function label-height() -> length { label-row.preferred-height }
 
     private property <bool> filled: root.primary || root.destructive;
+    private property <bool> pushed-in: root.selected || root.chosen || root.pressed;
     private property <color> fill-color: root.destructive
         ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
         : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
-        : root.selected || root.pressed ? AppTheme.control-on
+        : root.pushed-in ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
     private property <color> foreground: root.destructive ? white
         : root.primary ? ThemeUtilities.contrasting-foreground(root.fill-color)
         : AppTheme.heading;
 
     background: root.filled ? @linear-gradient(180deg, root.fill-color.brighter(6%) 0%, root.fill-color 100%)
-        : root.selected || root.pressed ? @linear-gradient(180deg, root.fill-color 0%, root.fill-color 100%)
+        : root.pushed-in ? @linear-gradient(180deg, root.fill-color 0%, root.fill-color 100%)
         : root.hovered ? @linear-gradient(180deg, AppTheme.control-hover-top 0%, AppTheme.control-hover-bottom 100%)
         : @linear-gradient(180deg, AppTheme.control-face-top 0%, AppTheme.control-face-bottom 100%);
     border-width: 1px;
@@ -53,7 +62,7 @@ export component ButtonFace inherits Rectangle {
         : root.filled ? root.fill-color.darker(14%) : AppTheme.control-edge;
     drop-shadow-blur: root.filled ? 3px : 2px;
     drop-shadow-offset-y: 1px;
-    drop-shadow-color: !root.enabled || root.selected || root.pressed ? transparent
+    drop-shadow-color: !root.enabled || root.pushed-in ? transparent
         : root.primary ? AppTheme.primary-shadow
         : root.destructive ? AppTheme.destructive-shadow : AppTheme.control-shadow;
     opacity: root.enabled ? 1 : 0.5;

@@ -2,13 +2,14 @@
 
 use crate::{
     AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
-    MessageColors, PAGE_SIZE, SyncUi, ThemeDraft, Updates,
+    MessageColors, PAGE_SIZE, SwipeSettings, SyncUi, ThemeDraft, Updates,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
         calendar_range_millis, calendar_sources, core_calendar_event,
     },
+    list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
@@ -21,8 +22,10 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, Favorite,
+        InTrash, JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights,
+        Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -41,7 +44,8 @@ use tokio::io::AsyncReadExt;
 // Version 6 keeps message dates as timestamps instead of English text.
 // Version 7 records whether the rows are conversations or single messages.
 // Version 8 stores mailbox badges as numbers.
-const WARM_START_FORMAT_VERSION: u32 = 8;
+// Version 9 drops the sender badges that the store has cleared.
+const WARM_START_FORMAT_VERSION: u32 = 9;
 const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
@@ -61,6 +65,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account: String,
     pub(crate) folder: String,
     pub(crate) sender: String,
+    #[serde(default)]
+    pub(crate) to_others: bool,
     pub(crate) address: String,
     pub(crate) domain: String,
     pub(crate) initials: String,
@@ -82,9 +88,24 @@ pub(crate) struct WarmStartMessage {
     pub(crate) sender_verification: String,
     #[serde(default)]
     pub(crate) account_uses_labels: bool,
+    #[serde(default)]
+    pub(crate) rights: RowRights,
+    #[serde(default)]
+    pub(crate) in_trash: InTrash,
+    #[serde(default)]
+    pub(crate) from_trash: bool,
+    #[serde(default)]
+    pub(crate) in_drafts: bool,
+    #[serde(default)]
+    pub(crate) archivable: Archivable,
+    #[serde(default)]
+    pub(crate) archive_list: mail::ArchiveList,
+    #[serde(default)]
+    pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
-    // file, and file chips act on attachment ids that a stored body can
-    // replace; the list shows both once the mail store answers.
+    // file as recipients do, and file chips act on attachment ids that a
+    // stored body can replace; the list shows them once the mail store
+    // answers.
 }
 
 impl From<&mail::MailMessage> for WarmStartMessage {
@@ -97,6 +118,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             account: message.account.clone(),
             folder: message.folder.clone(),
             sender: message.sender.clone(),
+            to_others: message.to_others,
             address: message.address.clone(),
             domain: message.domain.clone(),
             initials: message.initials.clone(),
@@ -113,6 +135,13 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             labels: message.labels.clone(),
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
+            in_drafts: message.in_drafts,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
+            in_scheduled: message.in_scheduled,
         }
     }
 }
@@ -127,6 +156,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account: message.account,
             folder: message.folder,
             sender: message.sender,
+            to_others: message.to_others,
             address: message.address,
             domain: message.domain,
             initials: message.initials,
@@ -138,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
@@ -145,6 +176,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: message.label,
             unread: message.unread,
             starred: message.starred,
@@ -159,18 +191,31 @@ impl From<WarmStartMessage> for mail::MailMessage {
             text: None,
             attachments: Vec::new(),
             body_pending: true,
+            body_failure: String::new(),
             sender_verification: message.sender_verification,
             // The banner waits for the message itself.
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
+            in_drafts: message.in_drafts,
+            in_scheduled: message.in_scheduled,
+            in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
         }
     }
@@ -203,6 +248,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) can_delete: bool,
     #[serde(default)]
     pub(crate) can_hide: bool,
+    #[serde(default)]
+    pub(crate) mail_rights: MailRights,
     pub(crate) label: String,
     /// Absent for account headings, which are not navigation targets.
     #[serde(default)]
@@ -211,6 +258,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) detail: String,
     pub(crate) avatar: String,
     pub(crate) is_account: bool,
+    #[serde(default)]
+    pub(crate) spam_trash_overlap: u32,
     pub(crate) count: u32,
 }
 
@@ -236,12 +285,14 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label.clone(),
             scope: mailbox.scope,
             context: mailbox.context.clone(),
             detail: mailbox.detail.clone(),
             avatar: mailbox.avatar.clone(),
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -261,12 +312,14 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label,
             scope: mailbox.scope,
             context: mailbox.context,
             detail: mailbox.detail,
             avatar: mailbox.avatar,
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -310,6 +363,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The order of the saved rows, which `next_cursor` continues.
     #[serde(default)]
     pub(crate) order: ListOrder,
+    /// The columns of the list, as the store has them.
+    #[serde(default)]
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: Vec<Account>,
     /// The active profile's accounts, which the saved rows show.
@@ -323,6 +379,9 @@ pub(crate) struct WarmStartSnapshot {
     /// they hold mail at once (#665).
     #[serde(default)]
     pub(crate) non_empty_views: Vec<(i64, String)>,
+    /// The folders and labels kept at the top of the sidebar, in their order.
+    #[serde(default)]
+    pub(crate) favorites: Vec<Favorite>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -330,6 +389,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) inbox_count: usize,
     pub(crate) grouping: MailGrouping,
     pub(crate) order: ListOrder,
+    pub(crate) columns: String,
     pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: &'a [Account],
     pub(crate) profile_accounts: Option<&'a [i64]>,
@@ -337,6 +397,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) mailboxes: &'a [mail::MailboxEntry],
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
     pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
+    pub(crate) favorites: &'a [Favorite],
 }
 
 impl WarmStartSnapshot {
@@ -355,6 +416,7 @@ impl WarmStartSnapshot {
             inbox_count: projection.inbox_count,
             grouping: projection.grouping,
             order: projection.order,
+            columns: projection.columns,
             next_cursor: projection.next_cursor,
             accounts: projection
                 .accounts
@@ -392,6 +454,12 @@ impl WarmStartSnapshot {
                 .filter(|(account_id, _)| connected(*account_id))
                 .take(MAX_WARM_START_NON_EMPTY)
                 .collect(),
+            favorites: projection
+                .favorites
+                .iter()
+                .copied()
+                .take(MAX_WARM_START_MAILBOXES)
+                .collect(),
         }
     }
 
@@ -403,6 +471,7 @@ impl WarmStartSnapshot {
             && self.mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
+            && self.favorites.len() <= MAX_WARM_START_MAILBOXES
     }
 }
 
@@ -471,11 +540,19 @@ pub(crate) fn apply_warm_start_snapshot(
             .collect();
         state.non_empty_views =
             crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
+        state.favorites = snapshot.favorites;
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
     // Publishing only the cached rows leaves that entire view uninstantiated.
     apply_connected_account_rows(app, account_rows);
+    let scope = state.borrow().scope;
+    let own_mail = scope.lists_own_mail("");
+    let mut columns = list_columns::Columns::parse(&snapshot.columns);
+    if own_mail {
+        columns = columns.of_own_mail();
+    }
+    list_columns::show_columns(app, &columns, scope, own_mail);
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_startup_hydrated(true);
@@ -599,7 +676,6 @@ pub(crate) struct StartupSnapshot {
     pub(crate) scope: Scope,
     pub(crate) page: Option<mail::MailPage>,
     pub(crate) remote_images_enabled: bool,
-    pub(crate) sender_icons_enabled: bool,
     pub(crate) accounts: Vec<Account>,
     pub(crate) account_configs: Vec<AccountConfig>,
     pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
@@ -616,6 +692,8 @@ pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
+    /// The calendars the filter hides, None where that couldn't be read.
+    pub(crate) hidden_calendars: Option<std::collections::HashSet<i64>>,
 }
 
 pub(crate) enum StartupUpdate {
@@ -650,6 +728,14 @@ pub(crate) struct AccountSyncState {
     pub(crate) retry_at: Option<i64>,
 }
 
+/// Changes to mail that won't be made on the server, with why the last of
+/// them failed. However many there are, one notice tells of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailedChanges {
+    pub(crate) action_ids: HashSet<i64>,
+    pub(crate) why: flectar_mail_core::events::ChangeFailure,
+}
+
 /// Cross-thread core events are collapsed to the latest meaningful state.
 /// A massive backfill can therefore never grow an unbounded UI queue or make
 /// one Slint callback drain thousands of historical notifications.
@@ -660,11 +746,14 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) account_states: HashMap<i64, AccountSyncState>,
     /// When each account's latest check caught its Inbox up.
     pub(crate) caught_up: HashMap<i64, i64>,
-    pub(crate) action_error: Option<String>,
+    pub(crate) failed_changes: Option<FailedChanges>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
+    pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
+    /// The mailboxes no longer shared whose unsent messages moved (#1494).
+    pub(crate) moved_drafts: Option<Vec<flectar_mail_core::unshared_drafts::MovedDrafts>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -672,6 +761,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A sync changed which folders the server turns down, or what it said
     /// of one (#979).
     pub(crate) folder_refusals_changed: bool,
+    /// The device's network came back, or changed for the better.
+    pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
@@ -693,8 +784,9 @@ pub(crate) struct DeviceSyncUpdates {
     pub(crate) accounts_changed: bool,
     /// Another device blocked a sender, or stopped blocking one.
     pub(crate) blocked_changed: bool,
-    /// Events were lost, so the accounts are read again, without saying
-    /// another device changed them.
+    /// Events were lost, or shared mailboxes came or went as their server
+    /// shares them, so the accounts are read again, without saying another
+    /// device changed them.
     pub(crate) accounts_reread: bool,
 }
 
@@ -706,6 +798,16 @@ impl PendingCoreUpdates {
                 self.damaged_stores.push((store, words));
             }
         }
+    }
+
+    pub(crate) fn record_failed_change(
+        &mut self,
+        action_id: i64,
+        why: flectar_mail_core::events::ChangeFailure,
+    ) {
+        let failed = self.failed_changes.get_or_insert_default();
+        failed.action_ids.insert(action_id);
+        failed.why = why;
     }
 
     fn record_threads(&mut self, thread_ids: Vec<i64>) {
@@ -734,7 +836,10 @@ pub(crate) async fn load_startup_snapshot(
     let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
-    let settings = core.load_settings().await.ok();
+    let mut settings = core.load_settings().await.ok();
+    if let Some(settings) = &mut settings {
+        list_columns::give_room_back_at_start(&core, settings).await;
+    }
     // The first page is listed the way the saved preference groups mail.
     let _ = core.set_grouping(
         settings
@@ -772,9 +877,6 @@ pub(crate) async fn load_startup_snapshot(
         remote_images_enabled: settings
             .as_ref()
             .is_some_and(|settings| settings.load_remote_images),
-        sender_icons_enabled: settings
-            .as_ref()
-            .is_some_and(|settings| settings.load_sender_icons),
         accounts,
         account_configs: configs.unwrap_or_default(),
         local_mail: local_mail.ok().flatten(),
@@ -796,7 +898,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
@@ -807,6 +909,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
             }
         },
         core.load_calendars(None),
+        core.hidden_calendars(),
     );
 
     StartupCalendarSnapshot {
@@ -820,12 +923,77 @@ pub(crate) async fn load_startup_calendar_snapshot(
             .collect(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
+        hidden_calendars: hidden
+            .inspect_err(
+                |error| tracing::warn!(%error, "could not read which calendars are hidden"),
+            )
+            .ok(),
     }
 }
 
 /// How long the core must stay quiet after a burst of work before its SQLite
 /// caches and the allocator's free pages go back to the operating system.
 const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How the memory that work of the core freed goes back to the system.
+#[derive(Debug, PartialEq, Eq)]
+enum Release {
+    /// With the page caches, once the core was quiet for a while.
+    WhenQuiet,
+    /// At once, and only the heap: a check ended that brought nothing. It
+    /// reads the same few pages each time, so they can stay.
+    HeapNow,
+    /// Not on account of this event.
+    Not,
+}
+
+/// Follows the checks of the accounts, which come every few minutes and
+/// mostly bring nothing.
+#[derive(Default)]
+struct Checks {
+    /// The accounts syncing now.
+    under_way: std::collections::HashSet<i64>,
+}
+
+impl Checks {
+    /// What to release after `event`. `waits` says that a release is due once
+    /// the core is quiet, and `used` whether the window was used since the
+    /// last one.
+    fn release(&mut self, event: &CoreEvent, waits: bool, used: impl FnOnce() -> bool) -> Release {
+        let ended = match event {
+            CoreEvent::AccountState {
+                account_id,
+                sync_state,
+                ..
+            } => {
+                if sync_state == "syncing" {
+                    self.under_way.insert(*account_id);
+                    false
+                } else {
+                    self.under_way.remove(account_id);
+                    true
+                }
+            }
+            // A pass that doesn't show as a sync tells only of this.
+            CoreEvent::AccountCaughtUp { account_id, .. } => !self.tells_later(*account_id),
+            CoreEvent::NetworkState { online: true } => false,
+            _ => return Release::WhenQuiet,
+        };
+        if waits || (ended && used()) {
+            Release::WhenQuiet
+        } else if ended {
+            Release::HeapNow
+        } else {
+            Release::Not
+        }
+    }
+
+    /// Whether the end of the account's sync is still to come, which shows
+    /// what the check noted meanwhile.
+    fn tells_later(&self, account_id: i64) -> bool {
+        self.under_way.contains(&account_id)
+    }
+}
 
 async fn until(deadline: Option<tokio::time::Instant>) {
     match deadline {
@@ -857,16 +1025,67 @@ pub(crate) fn spawn_core_event_listener(
     runtime.spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
 
+        // Subscribe first, then recover requests from before startup. A burst
+        // of events always collapses to the latest durable list.
+        let permissions = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.waiting_send_permissions().await {
+                    Ok(requests) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .send_permissions = Some(requests)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not load waiting Microsoft submissions")
+                    }
+                }
+            }
+        };
+        permissions().await;
+        // Nothing else tells of a send that the app's end cut off (#1621).
+        if let Some(core) = stores.upgrade() {
+            match core.untold_uncertain_sends().await {
+                Ok(sends) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send_uncertain |= !sends.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
+            }
+        }
+        // So does what a mailbox left that is no longer shared, until the user
+        // has closed the notice of it.
+        let moved_drafts = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.moved_drafts().await {
+                    Ok(moved) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .moved_drafts = Some(moved)
+                    }
+                    Err(error) => tracing::warn!(%error, "could not read which drafts moved"),
+                }
+            }
+        };
+        moved_drafts().await;
+        wake.wake();
+
         // Core events come from database work: sync steps, new and changed
         // mail, actions, calendar and contact pulls. A sync leaves the page
         // caches full and the freed pages with the allocator, so hand both
         // back once no event has arrived for a while.
-        let mut release_at = None;
+        // The launch filled them too.
+        let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+        let mut checks = Checks::default();
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
                 () = until(release_at) => {
                     release_at = None;
+                    crate::memory::take_used();
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
@@ -879,7 +1098,14 @@ pub(crate) fn spawn_core_event_listener(
                     continue;
                 }
             };
-            release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            let release = match &event {
+                Ok(event) => checks.release(event, release_at.is_some(), crate::memory::take_used),
+                // Those missed can have told of the end of a sync.
+                Err(_) => {
+                    checks = Checks::default();
+                    Release::WhenQuiet
+                }
+            };
             let should_wake = match event {
                 Ok(CoreEvent::MailUpdated { thread_ids }) => {
                     pending
@@ -914,18 +1140,13 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .caught_up
                         .insert(account_id, at);
-                    true
+                    !checks.tells_later(account_id)
                 }
-                Ok(CoreEvent::ActionState {
-                    state,
-                    error: Some(error),
-                    ..
-                }) if state == "failed" => {
-                    let mut pending = pending
+                Ok(CoreEvent::ChangeFailed { action_id, why }) => {
+                    pending
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    pending.action_error = Some(error);
-                    pending.send_tried = true;
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_failed_change(action_id, why);
                     true
                 }
                 // A send the mail server may have taken without saying so.
@@ -937,15 +1158,19 @@ pub(crate) fn spawn_core_event_listener(
                     pending.send_tried = true;
                     true
                 }
-                // An action waits to be tried again, as a send after a
-                // sign-in the server refused.
+                // An action failed or waits to be tried again, as a send after
+                // a sign-in the server refused.
                 Ok(CoreEvent::ActionState { state, .. })
-                    if state == "paused" || state == "retrying" =>
+                    if matches!(state.as_str(), "failed" | "paused" | "retrying") =>
                 {
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .send_tried = true;
+                    true
+                }
+                Ok(CoreEvent::SendPermissionsChanged) => {
+                    permissions().await;
                     true
                 }
                 Ok(CoreEvent::TransfersFinished(report)) => {
@@ -982,6 +1207,13 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .folder_refusals_changed = true;
+                    true
+                }
+                Ok(CoreEvent::NetworkBack) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .network_back = true;
                     true
                 }
                 Ok(CoreEvent::DeviceSync(status)) => {
@@ -1021,6 +1253,18 @@ pub(crate) fn spawn_core_event_listener(
                         .blocked_changed = true;
                     true
                 }
+                // Shared mailboxes their server started or stopped sharing:
+                // the accounts and the mail lists are read again, quietly.
+                Ok(CoreEvent::SharedMailboxesChanged) => {
+                    accounts_changed.note();
+                    moved_drafts().await;
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.all_mail_changed = true;
+                    pending.device_sync.accounts_reread = true;
+                    true
+                }
                 Ok(CoreEvent::StoreDamaged { .. }) => {
                     let damaged = stores
                         .upgrade()
@@ -1044,6 +1288,7 @@ pub(crate) fn spawn_core_event_listener(
                     true
                 }
                 Err(RecvError::Lagged(_)) => {
+                    permissions().await;
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
@@ -1071,6 +1316,13 @@ pub(crate) fn spawn_core_event_listener(
             };
             if should_wake {
                 wake.wake();
+            }
+            match release {
+                Release::WhenQuiet => {
+                    release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+                }
+                Release::HeapNow => crate::memory::release_free_heap(),
+                Release::Not => {}
             }
         }
     });
@@ -1173,6 +1425,8 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.global::<crate::SidebarViewsUi>()
+        .set_include_spam_trash(!settings.exclude_spam_trash_from_account_unread);
     app.set_show_tabs(settings.show_tabs);
     app.set_conversation_view(settings.conversation_view);
     app.set_show_account_markers(settings.show_account_badges);
@@ -1217,8 +1471,19 @@ pub(crate) fn apply_settings(
     let closes_kept_messages = app.get_keep_messages_open() && !settings.keep_messages_open;
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
-    let sender_icons = settings.load_sender_icons && cfg!(feature = "remote-content");
-    let sender_icons_changed = app.get_sender_icons_enabled() != sender_icons;
+
+    // Update both parts of the policy before other settings can redraw a
+    // message. The global switch already refreshes every reader on change.
+    crate::remote_images::settings_applied(
+        app,
+        state,
+        runtime,
+        &settings.remote_image_senders,
+        change != SettingsChange::Startup && !remote_images_changed,
+    );
+    if remote_images_changed && change != SettingsChange::Startup {
+        app.invoke_set_remote_images(remote_images);
+    }
 
     apply_presentation(app, settings, change);
     apply_reading(app, settings, change);
@@ -1231,9 +1496,13 @@ pub(crate) fn apply_settings(
     );
     app.global::<InvitationSettings>()
         .set_add(settings.add_invitations.as_str().into());
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left(settings.swipe_left_action.as_str().into());
+    swipes.set_right(settings.swipe_right_action.as_str().into());
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::quick_reply::offer(app, settings.reply_under_message);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -1249,7 +1518,12 @@ pub(crate) fn apply_settings(
         apply_device_settings(app, settings);
     }
 
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
+    crate::sidebar_views::apply(
+        app,
+        state,
+        &settings.sidebar_views,
+        settings.exclude_spam_trash_from_account_unread,
+    );
     state.borrow_mut().mark_read = settings.mark_read;
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
@@ -1270,15 +1544,6 @@ pub(crate) fn apply_settings(
     {
         tracing::warn!(%error, "closing the messages kept open failed");
     }
-    // Startup sets up remote images with the mail store, before the first
-    // message shows.
-    if remote_images_changed && change != SettingsChange::Startup {
-        // Through the toggle's own handler: it also starts or stops loading.
-        app.invoke_set_remote_images(remote_images);
-    }
-    if sender_icons_changed && change != SettingsChange::Startup {
-        app.invoke_set_sender_icons(sender_icons);
-    }
 }
 
 /// The choices that stay on each device: its window and tray, notifications,
@@ -1298,6 +1563,8 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     );
     app.set_download_directory_available(cfg!(desktop));
     app.set_notifications_enabled(settings.notifications_enabled);
+    #[cfg(any(mobile, test))]
+    crate::notifications::ui::settings_applied(app);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
     crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
@@ -1324,6 +1591,16 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::ListColumnsUi>().set_width_before(
+        settings
+            .list_pane_width_before_table
+            .map_or(0, normalized_workspace_list_pane_width) as f32,
+    );
+    app.global::<crate::SidebarPane>().set_chosen(
+        settings
+            .workspace_sidebar_width
+            .map_or(0, normalized_workspace_sidebar_width) as f32,
+    );
 }
 
 /// The light or dark mode, palette and custom colors.
@@ -1359,6 +1636,56 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 
     draft.set_dirty(false);
     saved.apply(&theme);
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::{Checks, CoreEvent, Release};
+
+    fn state(state: &str) -> CoreEvent {
+        CoreEvent::AccountState {
+            account_id: 1,
+            sync_state: state.into(),
+            sync_error: None,
+            sync_retry_at: None,
+        }
+    }
+
+    const CAUGHT_UP: CoreEvent = CoreEvent::AccountCaughtUp {
+        account_id: 1,
+        at: 0,
+    };
+
+    #[test]
+    fn a_check_without_news_gives_only_the_heap_back() {
+        let mut checks = Checks::default();
+        let mut after = |event: &CoreEvent, waits, used| checks.release(event, waits, || used);
+        for end in ["idle", "offline"] {
+            assert_eq!(after(&state("syncing"), false, true), Release::Not);
+            assert_eq!(after(&CAUGHT_UP, false, true), Release::Not);
+            assert_eq!(after(&state(end), false, false), Release::HeapNow);
+        }
+        // A pass that doesn't show as a sync.
+        assert_eq!(after(&CAUGHT_UP, false, false), Release::HeapNow);
+        // The window was used, so the page caches can be full.
+        assert_eq!(after(&state("idle"), false, true), Release::WhenQuiet);
+        // Mail came, and what the check tells after it comes before the
+        // release.
+        let news = CoreEvent::MailUpdated { thread_ids: vec![] };
+        assert_eq!(after(&news, false, false), Release::WhenQuiet);
+        assert_eq!(after(&state("idle"), true, false), Release::WhenQuiet);
+    }
+
+    #[test]
+    fn the_end_of_a_sync_shows_what_it_noted_too() {
+        let mut checks = Checks::default();
+        assert!(!checks.tells_later(1));
+        checks.release(&state("syncing"), false, || false);
+        assert!(checks.tells_later(1));
+        assert!(!checks.tells_later(2));
+        checks.release(&state("idle"), false, || false);
+        assert!(!checks.tells_later(1));
+    }
 }
 
 #[cfg(test)]
@@ -1508,6 +1835,55 @@ mod warm_start_tests {
         }
     }
 
+    #[test]
+    fn collapsed_account_counts_follow_the_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let mut snapshot = single_account_snapshot();
+        for row in &mut snapshot.mailboxes {
+            if let Some(Scope::Account { mailbox, .. }) = row.scope {
+                match mailbox {
+                    // All three Inbox conversations are unread only in Trash.
+                    crate::StandardMailbox::Inbox => row.spam_trash_overlap = 3,
+                    crate::StandardMailbox::Trash => row.count = 3,
+                    crate::StandardMailbox::Spam => row.count = 2,
+                    _ => {}
+                }
+            }
+        }
+        apply_warm_start_snapshot(app, &harness.state, harness.runtime.handle(), snapshot);
+        crate::sidebar_model::toggle_all_accounts(&mut harness.state.borrow_mut());
+        crate::refresh_sidebar(&harness.state);
+        let total = || {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .find(|row| row.kind == crate::SidebarRowKind::Account)
+                .unwrap()
+                .mailbox
+                .count
+        };
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        ui.set_include_spam_trash(false);
+        ui.invoke_choose_spam_trash(false);
+        assert_eq!(total(), "");
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        let restored = Settings {
+            exclude_spam_trash_from_account_unread: true,
+            ..Settings::default()
+        };
+        harness.apply(&restored, SettingsChange::Restored);
+        assert!(!ui.get_include_spam_trash());
+        assert_eq!(total(), "");
+    }
+
     /// One account whose cache was written while the unified inbox was
     /// selected, with every standard mailbox discovered.
     fn single_account_snapshot() -> WarmStartSnapshot {
@@ -1536,6 +1912,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &[account()],
             profile_accounts: None,
@@ -1543,6 +1920,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorites: &[],
         })
     }
 
@@ -1608,6 +1986,131 @@ mod warm_start_tests {
             !app.get_startup_ready(),
             "rendering cached mail must not unlock storage actions"
         );
+    }
+
+    /// The accounts of the last run show before the stored settings are read,
+    /// and the system's question about notifications waits for those (#1647).
+    #[test]
+    fn a_launch_asks_about_notifications_only_once_it_knows_they_are_on() {
+        use crate::notifications::{Alert, AlertId, Availability, Failure, HostFuture};
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Host(AtomicUsize);
+
+        impl crate::notifications::NotificationHost for Host {
+            fn show(&self, alerts: Vec<Alert>) -> HostFuture<Vec<Result<(), Failure>>> {
+                Box::pin(std::future::ready(vec![Ok(()); alerts.len()]))
+            }
+
+            fn withdraw(&self, _ids: Vec<AlertId>) -> HostFuture<()> {
+                Box::pin(std::future::ready(()))
+            }
+
+            fn availability(&self) -> HostFuture<Availability> {
+                // Once asked, the user has answered.
+                let asked = self.0.load(Ordering::Relaxed) > 0;
+                Box::pin(std::future::ready(if asked {
+                    Availability::Allowed
+                } else {
+                    Availability::NotAsked
+                }))
+            }
+
+            fn request_permission(&self) -> HostFuture<Availability> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                self.availability()
+            }
+        }
+
+        let harness = Harness::new();
+        let app = &harness.app;
+        let host = Arc::new(Host::default());
+        let today = chrono::Local::now().date_naive();
+        let calendar = crate::calendar::LocalCalendarState::new(today);
+        crate::notifications::ui::attach(
+            app,
+            &harness.state,
+            &Rc::new(RefCell::new(calendar)),
+            harness.runtime.handle(),
+            Some(host.clone()),
+        );
+        let asked = || {
+            harness.runtime.block_on(async {
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            });
+            host.0.swap(0, Ordering::Relaxed)
+        };
+        let off = Settings {
+            notifications_enabled: false,
+            ..Settings::default()
+        };
+
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "the stored settings aren't read yet");
+        harness.apply(&off, SettingsChange::Startup);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "notifications are off");
+
+        // On, it asks for the accounts that show already.
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 1);
+
+        // Without an account there is nothing to tell of, until the first.
+        apply_connected_account_rows(app, Vec::new());
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 0);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 1);
+
+        // On a new phone, a backup brings an account and the setting.
+        apply_connected_account_rows(app, Vec::new());
+        assert!(app.get_notifications_enabled());
+        let core_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let core = core_runtime
+            .block_on(CoreMailSource::start(
+                Paths::for_tests(&data.path().join("data")),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    data.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let backup = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT,
+            "version": 1,
+            "accounts": [{
+                "email": "person@example.test",
+                "provider": "imap",
+                "authKind": "password",
+                "username": "person",
+                "jmapUrl": "",
+                "imapHost": "mail.example.test",
+                "imapPort": 993,
+                "smtpHost": "mail.example.test",
+                "smtpPort": 587
+            }],
+            "preferences": {"notificationsEnabled": false}
+        });
+        crate::data_controller::restore_account_backup(
+            app,
+            backup.to_string().as_bytes(),
+            &core,
+            &harness.state,
+            core_runtime.handle(),
+        )
+        .unwrap();
+        assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert!(!app.get_notifications_enabled());
+        assert_eq!(asked(), 0, "the backup has notifications off");
     }
 
     /// The mail kept from the last run looks ready while nothing takes a
@@ -1678,6 +2181,25 @@ mod warm_start_tests {
         }
     }
 
+    /// A favorite's row in its account knows it is one while the sidebar is
+    /// searched too, so its menu takes it off.
+    #[test]
+    fn a_favorite_is_marked_in_its_account_while_folders_are_searched() {
+        let harness = Harness::new();
+        harness.apply_single_account_snapshot();
+        let state = &harness.state;
+        state.borrow_mut().favorites = vec![Favorite::Folder(1)];
+        for query in ["", "Inbox"] {
+            state.borrow_mut().folder_filter = query.into();
+            crate::refresh_sidebar(state);
+            let rows = Rc::clone(&state.borrow().sidebar_rows);
+            let inbox = rows.iter().find(|row| {
+                row.kind == crate::SidebarRowKind::Folder && row.mailbox.folder_id == 1
+            });
+            assert!(inbox.unwrap().mailbox.favorite, "searched for {query:?}");
+        }
+    }
+
     #[test]
     fn account_inventory_controls_the_unified_section_and_visible_selection() {
         let harness = Harness::new();
@@ -1734,6 +2256,8 @@ mod warm_start_tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -1746,6 +2270,7 @@ mod warm_start_tests {
             account: "Person".into(),
             folder: "Inbox".into(),
             sender: "Sender".into(),
+            to_others: false,
             address: "sender@example.net".into(),
             domain: "example.net".into(),
             initials: "S".into(),
@@ -1757,6 +2282,7 @@ mod warm_start_tests {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: "secret-recipient@example.com".into(),
@@ -1764,6 +2290,7 @@ mod warm_start_tests {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: "UNREAD".into(),
             unread: true,
             starred: false,
@@ -1778,10 +2305,17 @@ mod warm_start_tests {
             text: Some("Plain body must not enter warm cache".into()),
             attachments: Vec::new(),
             body_pending: false,
+            body_failure: String::new(),
             sender_verification: "domain".into(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
+            in_drafts: false,
+            in_scheduled: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -1798,7 +2332,13 @@ mod warm_start_tests {
                 inside_message: false,
             }),
             attachment_total: 1,
+            details: None,
             detached: false,
+            rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 
@@ -1821,7 +2361,9 @@ mod warm_start_tests {
             detail: "person@example.com".into(),
             avatar: "P".into(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 3,
+            mail_rights: Default::default(),
         }
     }
 
@@ -1837,6 +2379,7 @@ mod warm_start_tests {
             inbox_count: 3,
             grouping: MailGrouping::Messages,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: Some(WarmStartCursor::Message(MessageCursor {
                 date: 123,
                 message_id: 9,
@@ -1847,6 +2390,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorites: &[],
         });
 
         write_warm_start_snapshot(&path, &snapshot).await.unwrap();
@@ -1921,6 +2465,7 @@ mod warm_start_tests {
             inbox_count: messages.len(),
             grouping: MailGrouping::Conversations,
             order: ListOrder::NewestFirst,
+            columns: String::new(),
             next_cursor: None,
             accounts: &accounts,
             profile_accounts: None,
@@ -1928,6 +2473,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorites: &[],
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);
@@ -2029,7 +2575,7 @@ mod warm_start_tests {
     #[test]
     fn a_restore_and_a_reset_show_every_saved_choice() {
         use flectar_mail_core::models::{
-            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion,
+            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion, SwipeAction,
         };
         let harness = Harness::new();
         let app = &harness.app;
@@ -2044,6 +2590,8 @@ mod warm_start_tests {
             undo_send_seconds: 30,
             group_mail_by_date: false,
             add_invitations: AddInvitations::Answered,
+            swipe_left_action: SwipeAction::Trash,
+            swipe_right_action: SwipeAction::None,
             remove_link_tracking: false,
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
@@ -2055,6 +2603,7 @@ mod warm_start_tests {
                 show_tray_icon: false,
                 keep_running_on_close: true,
                 start_in_background: true,
+                hide_dock_icon: true,
             },
             ..Settings::default()
         };
@@ -2071,6 +2620,9 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 30);
         assert!(!app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        let swipes = app.global::<SwipeSettings>();
+        assert_eq!(swipes.get_left(), "trash");
+        assert_eq!(swipes.get_right(), "none");
         assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
@@ -2081,6 +2633,7 @@ mod warm_start_tests {
         assert!(!app.get_show_tray_icon());
         assert_eq!(app.get_keep_running_on_close(), cfg!(desktop));
         assert_eq!(app.get_start_in_background(), cfg!(desktop));
+        assert_eq!(app.get_hide_dock_icon(), cfg!(target_os = "macos"));
 
         // A data reset deletes the saved settings.
         harness.apply(&Settings::default(), SettingsChange::Reset);
@@ -2094,6 +2647,8 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 10);
         assert!(app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert_eq!(swipes.get_left(), "archive");
+        assert_eq!(swipes.get_right(), "toggle_read");
         assert!(app.global::<crate::LinkTracking>().get_remove());
         assert!(app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(
@@ -2107,6 +2662,7 @@ mod warm_start_tests {
         assert!(!app.get_show_tray_icon());
         assert!(!app.get_keep_running_on_close());
         assert!(!app.get_start_in_background());
+        assert!(!app.get_hide_dock_icon());
     }
 
     /// Another device's change shows the choices that sync and leaves those
@@ -2272,6 +2828,40 @@ mod warm_start_tests {
         // Gone from the settings, the change gives way to the defaults.
         harness.apply(&Settings::default(), SettingsChange::Synced);
         assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+    }
+
+    #[test]
+    fn remote_image_exceptions_follow_sync_and_ignore_cached_badges() {
+        use flectar_mail_core::remote_images::RemoteImageRule;
+
+        let harness = Harness::new();
+        let mut settings = Settings::default();
+        let mut mail = message();
+        let sender = RemoteImageRule::parse(&mail.address).unwrap();
+        assert!(
+            settings
+                .remote_image_senders
+                .extend(std::slice::from_ref(&sender))
+        );
+        harness.apply(&settings, SettingsChange::Startup);
+        let allowed = |mail: &MailMessage| harness.state.borrow().allow_remote_images(mail, false);
+        // The warm cache has a badge but no message-level permission.
+        assert!(!allowed(&mail));
+        mail.remote_image_sender = Some(sender);
+        assert_eq!(allowed(&mail), cfg!(feature = "remote-content"));
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail));
+        mail.sender_blocked = false;
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(!allowed(&mail));
+        assert_eq!(
+            harness
+                .app
+                .global::<crate::RemoteImages>()
+                .get_senders()
+                .row_count(),
+            0
+        );
     }
 
     /// Remote images turned off by a restore, a reset or another device stop

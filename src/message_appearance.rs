@@ -10,10 +10,12 @@ use blitz_dom::{
     util::{Color, ToColorColor},
 };
 use blitz_html::HtmlDocument;
-use blitz_traits::shell::ColorScheme;
+use blitz_traits::{node_id::NodeId, shell::ColorScheme};
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use style::{
     color::{AbsoluteColor, ColorSpace},
+    properties::style_structs::InheritedText,
     values::{
         computed::Image,
         generics::{
@@ -65,6 +67,17 @@ impl EmailAppearance {
         }
     }
 
+    /// Tells the look of adapted messages from another one. Whether they show
+    /// adapted at all isn't part of it.
+    pub fn number(self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.dark.hash(&mut hasher);
+        for color in [self.background, self.foreground, self.link] {
+            color.components.map(f32::to_bits).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     pub fn scheme(self) -> ColorScheme {
         if self.dark && !self.original {
             ColorScheme::Dark
@@ -102,32 +115,88 @@ impl EmailAppearance {
         }
     }
 
-    fn foreground(self, color: Color, background: Backdrop) -> Color {
+    /// The color text written in `color` shows in on `background`, which the
+    /// sender drew as `authored`.
+    fn foreground(
+        self,
+        color: Color,
+        background: Backdrop,
+        authored: Backdrop,
+        large: bool,
+    ) -> Color {
         if color.components[3] == 0.0 || background.image {
             return color;
         }
-        let mut candidate = color;
-        // Keep authored white labels on colored buttons and native dark text
-        // over images. Neutral prose on the reading surface uses the palette.
-        if neutral(color)
-            && ((neutral(background.low) && neutral(background.high))
-                || (same_color(background.low, self.canvas())
-                    && same_color(background.high, self.canvas())))
-        {
+        // What the sender's color needs to stay. One that has to change goes
+        // to the contrast of ordinary text, so no heading gets paler.
+        let minimum = if large { READABLE_LARGE } else { READABLE };
+        if neutral(color) {
             let l = luminance(color);
-            if (self.dark && l < 0.45) || (!self.dark && l < 0.18) {
-                candidate = self.foreground.with_alpha(color.components[3]);
+            // Neutral prose on the reading surface uses the palette. So does
+            // text whose background moved past it, such as black on a yellow
+            // that is dark now: no shade the sender chose is left to keep.
+            // Authored white labels on colored buttons still read, and stay.
+            // Text drawn nearly in the color behind it gets no more notice.
+            let darkest_kept = if self.dark { 0.45 } else { 0.18 };
+            let prose = l < darkest_kept
+                && self.reading_surface(background.low)
+                && self.reading_surface(background.high);
+            if prose
+                || (background.contrast(color) < minimum
+                    && authored.contrast(color) >= SEEN
+                    && authored.is_darker_than(color) != background.suits_light_text())
+            {
+                let mut text = self.foreground.with_alpha(color.components[3]);
                 if self.dark && l > 0.08 {
-                    candidate = mix(candidate, background.low, 0.2);
+                    text = mix(text, background.low, 0.2);
                 }
+                return ensure_contrast(text, background, READABLE);
             }
-        } else if same_color(color, Color::from_rgb8(9, 105, 218)) {
-            candidate = self.link.with_alpha(color.components[3]);
         }
-        // Leave a margin above WCAG AA's 4.5:1 threshold for CSS serialization
-        // and the renderer's conversion to eight-bit color channels.
-        ensure_contrast(candidate, background, 4.55)
+        let candidate = if same_color(color, Color::from_rgb8(9, 105, 218)) {
+            self.link.with_alpha(color.components[3])
+        } else if background.contrast(color) >= minimum {
+            return color;
+        } else {
+            color
+        };
+        ensure_contrast(candidate, background, READABLE)
     }
+
+    /// Whether `surface` has no hue of its own. A theme's background may have
+    /// one, and the surfaces adapted to it share it.
+    fn reading_surface(self, surface: Color) -> bool {
+        let canvas = self.canvas();
+        neutral(surface)
+            || (!neutral(canvas) && {
+                let [r, g, b, _] = surface.components;
+                let [canvas_r, canvas_g, canvas_b, _] = canvas.components;
+                neutral(Color::new([r - canvas_r, g - canvas_g, b - canvas_b, 1.0]))
+            })
+    }
+}
+
+/// The contrast WCAG 2.2 asks of text in 1.4.3, 4.5:1 and 3:1 for large text,
+/// with a margin for CSS serialization and the renderer's conversion to
+/// eight-bit color channels.
+const READABLE: f32 = 4.55;
+const READABLE_LARGE: f32 = 3.05;
+/// Text its sender drew with less contrast than this doesn't take the theme's
+/// color where it has to change, only as much gray as it needs to be read. The
+/// number is our own choice, no standard names one.
+const SEEN: f32 = 1.5;
+
+/// Whether WCAG counts text as large, which is from 18 points, or from 14
+/// points in bold. A CSS pixel is three quarters of a point.
+fn large_text(pixels: f32, weight: f32) -> bool {
+    let points = pixels * 0.75;
+    points >= 18.0 || (points >= 14.0 && weight >= 700.0)
+}
+
+/// A color of a gradient, as the sender wrote it and as it shows.
+struct Stop {
+    authored: Color,
+    shown: Color,
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +223,28 @@ impl Backdrop {
         }
     }
 
+    /// This surface under a gradient of `stops`.
+    fn under(self, stops: impl Iterator<Item = Color>) -> Self {
+        let mut stops: Vec<_> = stops.map(|stop| composite(stop, self.low)).collect();
+        stops.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
+        match stops[..] {
+            [] => self,
+            [low, ..] => Self {
+                low,
+                high: stops[stops.len() - 1],
+                ..self
+            },
+        }
+    }
+
+    fn is_darker_than(self, color: Color) -> bool {
+        luminance(color) > (luminance(self.low) + luminance(self.high)) / 2.0
+    }
+
+    fn suits_light_text(self) -> bool {
+        self.contrast(Color::WHITE) >= self.contrast(Color::BLACK)
+    }
+
     fn contrast(self, color: Color) -> f32 {
         let low = luminance(self.low);
         let high = luminance(self.high);
@@ -166,13 +257,37 @@ impl Backdrop {
     }
 }
 
+/// The color of an element's text.
+#[derive(Clone, Copy)]
+struct TextColor {
+    /// The style it's part of. Elements that change nothing about their text
+    /// share their parent's.
+    style: *const InheritedText,
+    /// The color the text is to show in.
+    shown: Color,
+    /// Whether that isn't the sender's color.
+    adapted: bool,
+}
+
+impl TextColor {
+    /// Whether an element inside this one needs a rule to show in `inner`.
+    fn needs_rule(self, inner: TextColor) -> bool {
+        if self.style == inner.style {
+            self.shown != inner.shown
+        } else {
+            // With a text style of its own it shows its sender's color, or
+            // this element's where that style sets none.
+            self.adapted || inner.adapted
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AppearanceDocument {
     pub colors: EmailAppearance,
     base: String,
     base_sheet: Option<UserAgentStylesheet>,
     overrides: Option<UserAgentStylesheet>,
-    indexed: bool,
 }
 
 impl AppearanceDocument {
@@ -206,58 +321,64 @@ impl AppearanceDocument {
             }
             self.base = base;
         }
-        if !self.colors.original && !self.indexed {
-            let mut elements = Vec::new();
-            let mut stack = vec![document.root_node().id];
-            while let Some(id) = stack.pop() {
-                let Some(node) = document.get_node(id) else {
-                    continue;
-                };
-                stack.extend(node.children.iter().copied());
-                if node.element_data().is_some() {
-                    elements.push(id);
-                }
-            }
-            let mut mutation = document.mutate();
-            for id in elements {
-                mutation.set_attribute(
-                    id,
-                    QualName {
-                        prefix: None,
-                        ns: ns!(),
-                        // Stylo buckets attribute selectors by name. A unique
-                        // name keeps matching linear in the message size;
-                        // one shared attribute with unique values is quadratic.
-                        local: format!("data-flectar-appearance-{}", id.as_u64()).into(),
-                    },
-                    "",
-                );
-            }
-            self.indexed = true;
-        }
         document.resolve(0.0);
-        if self.colors.original {
-            return;
-        }
-        let overrides = self.stylesheet(document);
-        if !overrides.is_empty() {
-            let sheet = UserAgentStylesheet::parse(&overrides);
-            document.add_user_agent_stylesheet(sheet.clone());
-            self.overrides = Some(sheet);
+        if !self.colors.original && self.adapt_styles(document) {
             document.resolve(0.0);
         }
     }
 
-    fn stylesheet(&self, document: &HtmlDocument) -> String {
+    /// Adapt the sender's styles, once they are worked out. Returns whether
+    /// that changes any, which shows once they are worked out again.
+    pub fn adapt_styles(&mut self, document: &mut HtmlDocument) -> bool {
         let mut css = String::new();
+        let mut changed = Vec::new();
+        self.adapt(document, |id, _, declarations| {
+            if !declarations.is_empty() {
+                // Stylo buckets attribute selectors by name. A unique name
+                // keeps matching linear in the message size; one shared
+                // attribute with unique values is quadratic.
+                let name = format!("data-flectar-appearance-{}", id.as_u64());
+                let _ = writeln!(css, "[{name}] {{{declarations}}}");
+                changed.push((id, name));
+            }
+        });
+        if changed.is_empty() {
+            return false;
+        }
+        // Set without a mutation, which would lay the message out again. The
+        // sheet has every element styled again, and colors change no layout.
+        for (id, name) in changed {
+            if let Some(element) = document
+                .get_node_mut(id)
+                .and_then(|node| node.element_data_mut())
+            {
+                let name = QualName {
+                    prefix: None,
+                    ns: ns!(),
+                    local: name.into(),
+                };
+                element.attrs.set(name, "");
+            }
+        }
+        let sheet = UserAgentStylesheet::parse(&css);
+        document.add_user_agent_stylesheet(sheet.clone());
+        self.overrides = Some(sheet);
+        true
+    }
+
+    /// Give `each` every element of a message as its sender styled it, with the
+    /// color its text is to show in and the declarations that adapt it, which
+    /// are none for an element that inherits all it needs.
+    fn adapt(&self, document: &HtmlDocument, mut each: impl FnMut(NodeId, Color, String)) {
         let canvas = Backdrop::solid(self.colors.canvas());
-        let mut stack = vec![(document.root_node().id, canvas, canvas)];
-        while let Some((id, inherited, authored_inherited)) = stack.pop() {
+        let mut stack = vec![(document.root_node().id, canvas, canvas, None)];
+        while let Some((id, inherited, authored_inherited, outer)) = stack.pop() {
             let Some(node) = document.get_node(id) else {
                 continue;
             };
             let mut backdrop = inherited;
             let mut authored_backdrop = authored_inherited;
+            let mut text = outer;
             if let Some(style) = node.element_data().and_then(|_| node.primary_styles()) {
                 let foreground = style.clone_color();
                 let background = style.get_background();
@@ -284,15 +405,8 @@ impl AppearanceDocument {
                     backdrop.image = true;
                 }
                 authored_backdrop.image |= url_image || !stops.is_empty();
-                if !stops.is_empty() && !url_image {
-                    let mut composed: Vec<_> = stops
-                        .into_iter()
-                        .map(|c| composite(c, backdrop.low))
-                        .collect();
-                    composed.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
-                    backdrop.low = composed[0];
-                    backdrop.high = *composed.last().unwrap();
-                }
+                authored_backdrop = authored_backdrop.under(stops.iter().map(|stop| stop.authored));
+                backdrop = backdrop.under(stops.iter().map(|stop| stop.shown));
                 let authored_fg = foreground.as_color_color();
                 let mapped_fg = if !authored_backdrop.image
                     && same_color(authored_fg.with_alpha(1.0), authored_backdrop.low)
@@ -302,14 +416,24 @@ impl AppearanceDocument {
                     // colors to conceal their preview padding.
                     backdrop.low.with_alpha(authored_fg.components[3])
                 } else {
-                    self.colors.foreground(authored_fg, backdrop)
+                    let font = style.get_font();
+                    let large = large_text(
+                        font.clone_font_size().computed_size().px(),
+                        font.clone_font_weight().value(),
+                    );
+                    self.colors
+                        .foreground(authored_fg, backdrop, authored_backdrop, large)
                 };
-                let _ = write!(
-                    css,
-                    "[data-flectar-appearance-{}] {{ color: {} !important;",
-                    id.as_u64(),
-                    css_color(mapped_fg)
-                );
+                let color = TextColor {
+                    style: style.get_inherited_text(),
+                    shown: mapped_fg,
+                    adapted: mapped_fg != authored_fg,
+                };
+                let mut css = String::new();
+                if outer.map_or(color.adapted, |outer: TextColor| outer.needs_rule(color)) {
+                    let _ = write!(css, "color: {} !important;", css_color(mapped_fg));
+                }
+                text = Some(color);
                 if mapped_bg != authored_bg || !background.background_color.is_absolute() {
                     let _ = write!(
                         css,
@@ -321,29 +445,34 @@ impl AppearanceDocument {
                     let _ = write!(css, "background-image: {images} !important;");
                 }
                 let border = style.get_border();
-                for (name, color, width) in [
+                for (name, color, width, line) in [
                     (
                         "border-top-color",
                         &border.border_top_color,
                         &border.border_top_width,
+                        border.border_top_style,
                     ),
                     (
                         "border-right-color",
                         &border.border_right_color,
                         &border.border_right_width,
+                        border.border_right_style,
                     ),
                     (
                         "border-bottom-color",
                         &border.border_bottom_color,
                         &border.border_bottom_width,
+                        border.border_bottom_style,
                     ),
                     (
                         "border-left-color",
                         &border.border_left_color,
                         &border.border_left_width,
+                        border.border_left_style,
                     ),
                 ] {
-                    if width.0.to_f32_px() <= 0.0 {
+                    // An element without a border still computes a width.
+                    if line.none_or_hidden() || width.0.to_f32_px() <= 0.0 {
                         continue;
                     }
                     let color = color.resolve_to_absolute(&foreground).as_color_color();
@@ -353,19 +482,30 @@ impl AppearanceDocument {
                         let _ = write!(css, "{name}: {} !important;", css_color(mapped));
                     }
                 }
-                css.push_str("}\n");
+                each(id, mapped_fg, css);
             }
             stack.extend(
                 node.children
                     .iter()
                     .rev()
-                    .map(|id| (*id, backdrop, authored_backdrop)),
+                    .map(|id| (*id, backdrop, authored_backdrop, text)),
             );
         }
-        css
     }
 
-    fn images(&self, images: &[Image], current: &AbsoluteColor) -> (Option<String>, Vec<Color>) {
+    /// The color each element's text is to show in, from the sender's styles.
+    #[cfg(test)]
+    pub fn text_colors(&mut self, document: &mut HtmlDocument) -> Vec<(NodeId, Color)> {
+        if let Some(overrides) = self.overrides.take() {
+            document.remove_user_agent_stylesheet(&overrides);
+        }
+        document.resolve(0.0);
+        let mut colors = Vec::new();
+        self.adapt(document, |id, color, _| colors.push((id, color)));
+        colors
+    }
+
+    fn images(&self, images: &[Image], current: &AbsoluteColor) -> (Option<String>, Vec<Stop>) {
         let mut mapped = images.to_vec();
         let mut changed = false;
         let mut stops = Vec::new();
@@ -401,7 +541,7 @@ impl AppearanceDocument {
         item: &mut GenericGradientItem<GenericColor<style::values::computed::Percentage>, T>,
         current: &AbsoluteColor,
         changed: &mut bool,
-        stops: &mut Vec<Color>,
+        stops: &mut Vec<Stop>,
     ) {
         let color = match item {
             GenericGradientItem::SimpleColorStop(color)
@@ -410,7 +550,10 @@ impl AppearanceDocument {
         };
         let original = color.resolve_to_absolute(current).as_color_color();
         let mapped = self.colors.background(original);
-        stops.push(mapped);
+        stops.push(Stop {
+            authored: original,
+            shown: mapped,
+        });
         if mapped != original || !color.is_absolute() {
             let [r, g, b, a] = mapped.components;
             *color = GenericColor::Absolute(AbsoluteColor::new(ColorSpace::Srgb, r, g, b, a));
@@ -423,7 +566,7 @@ fn has_image(image: &Image) -> bool {
     !matches!(image, GenericImage::None | GenericImage::Gradient(_))
 }
 
-fn neutral(color: Color) -> bool {
+pub(crate) fn neutral(color: Color) -> bool {
     let [r, g, b, _] = color.components;
     r.max(g).max(b) - r.min(g).min(b) < 0.13
 }
@@ -439,7 +582,7 @@ fn luminance(color: Color) -> f32 {
     color.split().0.relative_luminance()
 }
 
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -448,7 +591,7 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
     a.lerp_rect(b.with_alpha(a.components[3]), amount)
 }
 
-fn composite(color: Color, background: Color) -> Color {
+pub(crate) fn composite(color: Color, background: Color) -> Color {
     let alpha = color.components[3];
     let mut result = mix(background, color, alpha);
     result.components[3] = 1.0;

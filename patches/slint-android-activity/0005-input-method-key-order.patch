@@ -1,0 +1,158 @@
+diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+index c46eaf7938..6541a1a697 100644
+--- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -1033,14 +1033,32 @@ impl AndroidWindowAdapter {
+             LayoutKey::Consumed => return None,
+             LayoutKey::Fallback => map_key_code(key_event.key_code())?,
+         };
+-        let repeat = key_event.repeat_count() > 0;
+-        match key_event.action() {
+-            KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+-            KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
+-            KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
+-            KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+-            KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
+-            _ => None,
++        key_window_event(text, key_event.action(), key_event.repeat_count() > 0)
++    }
++
++    /// Dispatches a key that the input method sent through `InputConnection.sendKeyEvent()`.
++    /// `unicode_char` is `KeyEvent.getUnicodeChar()`, which already honors the meta state
++    /// (so Shift+A gives "A"), or 0 if the key produces no character.
++    pub(crate) fn dispatch_input_method_key(
++        &self,
++        key_code: u32,
++        unicode_char: u32,
++        action: u32,
++        repeat: bool,
++    ) {
++        let text = char::from_u32(unicode_char)
++            .filter(|c| *c != '\0' && (!c.is_control() || matches!(c, '\t' | '\n' | '\r')))
++            .map(SharedString::from)
++            .or_else(|| map_key_code(Keycode::from(key_code)));
++        let Some(event) =
++            text.and_then(|text| key_window_event(text, KeyAction::from(action), repeat))
++        else {
++            return;
++        };
++        if let Ok(WindowEventDispatchResult::Accepted) =
++            self.window.dispatch_event_with_result(event)
++        {
++            self.show_cursor_handles.set(false);
+         }
+     }
+
+@@ -1104,6 +1122,17 @@ enum LayoutKey {
+     Fallback,
+ }
+
++fn key_window_event(text: SharedString, action: KeyAction, repeat: bool) -> Option<WindowEvent> {
++    match action {
++        KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
++        KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
++        KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
++        KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
++        KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
++        _ => None,
++    }
++}
++
+ fn map_key_code(code: android_activity::input::Keycode) -> Option<SharedString> {
+     match code {
+         Keycode::Unknown => None,
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index f2ac6a62fa..c16c86c036 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -375,6 +375,21 @@ class SlintInputView extends View {
+             return mBatchEditNestDepth > 0;
+         }
+
++        @Override
++        public boolean sendKeyEvent(android.view.KeyEvent event) {
++            // System keys such as Back don't edit text, so they needn't stay ordered with the text
++            // updates. Android's dispatch lets them reach the activity when Slint ignores them.
++            if (event.isSystem()) {
++                return super.sendKeyEvent(event);
++            }
++            if (!isCurrent()) {
++                return false;
++            }
++            SlintInputView.this.didChangeEditingState(mConnectionEditable);
++            sendKeyToSlint(event);
++            return true;
++        }
++
+         @Override
+         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+             if (mConnectionEditable.getSelectionStart() == -1) {
+@@ -511,6 +526,15 @@ class SlintInputView extends View {
+         return mInputConnection;
+     }
+
++    void sendKeyToSlint(android.view.KeyEvent event) {
++        int unicodeChar = event.getUnicodeChar();
++        if ((unicodeChar & android.view.KeyCharacterMap.COMBINING_ACCENT) != 0) {
++            unicodeChar = 0;
++        }
++        SlintAndroidJavaHelper.inputMethodKeyEvent(event.getKeyCode(), unicodeChar, event.getAction(),
++                event.getRepeatCount());
++    }
++
+     void sendTextToSlint(EditState state, boolean textChanged) {
+         SlintAndroidJavaHelper.updateText(state.text, state.selectionEnd, state.selectionStart,
+                 state.composingStart, state.composingEnd, textChanged);
+@@ -888,6 +912,8 @@ public class SlintAndroidJavaHelper {
+     public static native void updateText(String text, int cursorPosition, int anchorPosition, int preeditStart,
+             int preeditEnd, boolean textChanged);
+
++    public static native void inputMethodKeyEvent(int keyCode, int unicodeChar, int action, int repeatCount);
++
+     public static native void setNightMode(int nightMode);
+
+     public static native void setFontScale(float fontScale);
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index a783d23e03..c322357dc0 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -178,6 +178,10 @@ bind_java_type! {
+             sig = (font_scale: jfloat) -> (),
+             fn = callback_set_font_scale,
+         },
++        pub static fn input_method_key_event {
++            sig = (key_code: jint, unicode_char: jint, action: jint, repeat_count: jint) -> (),
++            fn = callback_input_method_key_event,
++        },
+         pub static fn update_text {
+             sig = (
+                     text: JString,
+@@ -740,6 +744,28 @@ impl JavaHelper {
+     }
+ }
+
++fn callback_input_method_key_event<'local>(
++    _env: &mut Env<'local>,
++    _class: JClass<'local>,
++    key_code: jint,
++    unicode_char: jint,
++    action: jint,
++    repeat_count: jint,
++) -> Result<(), jni::errors::Error> {
++    i_slint_core::api::invoke_from_event_loop(move || {
++        if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
++            adaptor.dispatch_input_method_key(
++                key_code as u32,
++                unicode_char as u32,
++                action as u32,
++                repeat_count > 0,
++            );
++        }
++    })
++    .unwrap();
++    Ok(())
++}
++
+ fn callback_update_text<'local>(
+     _env: &mut Env<'local>,
+     _class: JClass<'local>,

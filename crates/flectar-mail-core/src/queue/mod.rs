@@ -4,19 +4,30 @@
 //! that exists only on this device, the queued change is already the result,
 //! and only deletions have work left to finish.
 
+use crate::archive_by_date;
 use crate::db::repo;
+use crate::db::repo::sent_drafts::ServerDraft;
 use crate::error::{CoreError, Result};
-use crate::events::CoreEvent;
+use crate::events::{ChangeFailure, CoreEvent};
 use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
 use crate::sync::engine::SyncCtx;
+use rusqlite::OptionalExtension;
+use std::collections::HashMap;
 use tokio::time::{Duration, Instant};
 
-const MAX_ATTEMPTS: i64 = 8;
+pub(crate) mod arrived;
+pub(crate) mod batch;
+mod exchange_changes;
+mod imap_changes;
+mod why;
+
+pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
-const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
+/// The wait before a send goes again whose connection opened and then failed.
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
@@ -24,10 +35,10 @@ const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
 /// refused sends as a shared mailbox. Microsoft doesn't say for how long.
 const SEND_AS_THROTTLE_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// The server asked to wait before action `action_id` could run, with
-/// `error`. The action keeps its attempts and runs once the wait is over,
-/// at the time returned.
-pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<i64> {
+/// The server asked to wait before the actions `ids` could run, with `error`.
+/// They keep their attempts and run once the wait is over, at the time
+/// returned.
+pub(crate) async fn defer_limited(ctx: &SyncCtx, ids: &[i64], error: &CoreError) -> Result<i64> {
     let wait = match error {
         CoreError::RateLimited {
             retry_after: Some(wait),
@@ -38,15 +49,79 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreErr
     let retry_at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
     let message = error.to_string();
     let saved = message.clone();
-    ctx.db
-        .write(move |conn| repo::actions::defer_offline(conn, action_id, retry_at, &saved))
-        .await?;
-    ctx.bus.emit(CoreEvent::ActionState {
-        action_id,
-        state: "retrying".into(),
-        error: Some(message),
-    });
+    note_each(ctx, ids, move |conn, id| {
+        // A limit can also come as a gateway's 5xx answer.
+        repo::actions::note_may_have_run(conn, id)?;
+        repo::actions::defer_offline(conn, id, retry_at, &saved)
+    })
+    .await?;
+    // Nothing waits to hear of actions that go out together.
+    if let [action_id] = *ids {
+        ctx.bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "retrying".into(),
+            error: Some(message),
+        });
+    }
     Ok(retry_at)
+}
+
+/// Run `note` on each of the actions `ids`, a transaction for some at a time.
+pub(crate) async fn note_each(
+    ctx: &SyncCtx,
+    ids: &[i64],
+    note: impl Fn(&rusqlite::Connection, i64) -> Result<()> + Clone + Send + 'static,
+) -> Result<()> {
+    for ids in ids.chunks(crate::CHANGES_AT_ONCE) {
+        let (ids, note) = (ids.to_vec(), note.clone());
+        ctx.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                for id in ids {
+                    note(&tx, id)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+/// Whether the server may have made a change whose try ended with `error`. It
+/// can't have when no connection came about, nor when its answer says no to
+/// this very change. Anything else can also be a change that went through and
+/// lost its answer. `Offline` counts as that, as Gmail's timeouts read so too.
+pub(crate) fn may_have_run(error: &CoreError) -> bool {
+    !matches!(
+        error,
+        CoreError::NotConnected(_)
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_)
+            | CoreError::NotFound(_)
+            | CoreError::NotAllowed(_)
+            | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
+            | CoreError::ImapRefused(_)
+            | CoreError::JmapRefused(_)
+            | CoreError::ExchangeRefused(_)
+    )
+}
+
+/// Tell the UI why each Empty Trash in `ended` did not run (see
+/// [`repo::actions::end_empty_trash_for_arrival`]).
+pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
+    for action_id in ended {
+        bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "failed".into(),
+            error: Some(repo::actions::TRASH_GREW.into()),
+        });
+        bus.emit(CoreEvent::ChangeFailed {
+            action_id,
+            why: ChangeFailure::TrashGrew,
+        });
+    }
 }
 
 /// Outcome of one fair pending-action execution slice.
@@ -76,44 +151,52 @@ pub async fn execute_due(
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, config.id, ActionTarget::Imap(config, session)).await
+    imap_changes::execute(ctx, config, session).await
+}
+
+/// Whether [`execute_due`] has anything to do for the account by now.
+pub(crate) fn any_due(conn: &rusqlite::Connection, account_id: i64) -> Result<bool> {
+    Ok(archive_by_date::any_waits(conn, account_id)?
+        || repo::actions::has_due_except_send(conn, account_id, now_ms())?)
 }
 
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
+///
+/// `misplaced` is set, also when this fails, if mail wasn't where it was
+/// looked for, so that only a sync of its folders shows where it is.
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
+    misplaced: &mut bool,
 ) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, config.id, ActionTarget::Exchange(config, client)).await
+    exchange_changes::execute(ctx, config, client, misplaced).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
 /// device. Nothing here contacts a server.
 pub async fn execute_due_on_device(ctx: &SyncCtx, account_id: i64) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, account_id, ActionTarget::Device).await
-}
-
-async fn execute_due_except_send(
-    ctx: &SyncCtx,
-    account_id: i64,
-    target: ActionTarget<'_>,
-) -> Result<ActionSliceResult> {
     let due = ctx
         .db
         .read(move |conn| {
             repo::actions::due_except_send(conn, account_id, now_ms(), MAX_ACTIONS_PER_SLICE)
         })
         .await?;
-    let result = execute_actions(ctx, account_id, target, due).await?;
+    let ends = Instant::now() + MAX_SLICE_DURATION;
+    let ran = execute_actions(ctx, account_id, ActionTarget::Device, due, ends).await?;
+    turn_over(ctx, account_id, ran.processed).await
+}
+
+/// What a turn did that `processed` so many of the account's actions.
+async fn turn_over(ctx: &SyncCtx, account_id: i64, processed: usize) -> Result<ActionSliceResult> {
     let due_remaining = ctx
         .db
         .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
         .await?;
     Ok(ActionSliceResult {
+        processed,
         due_remaining,
-        ..result
     })
 }
 
@@ -128,7 +211,9 @@ pub async fn execute_due_sends(ctx: &SyncCtx, config: &AccountConfig) -> Result<
             repo::actions::due_sends(conn, account_id, now_ms(), MAX_ACTIONS_PER_SLICE)
         })
         .await?;
-    let result = execute_actions(ctx, account_id, ActionTarget::Submission(config), due).await?;
+    let ends = Instant::now() + MAX_SLICE_DURATION;
+    let target = ActionTarget::Submission(config);
+    let result = execute_actions(ctx, account_id, target, due, ends).await?;
     let due_remaining = ctx
         .db
         .read(move |conn| repo::actions::has_due_sends(conn, account_id, now_ms()))
@@ -144,14 +229,14 @@ async fn execute_actions(
     account_id: i64,
     mut target: ActionTarget<'_>,
     due: Vec<repo::actions::PendingAction>,
+    ends: Instant,
 ) -> Result<ActionSliceResult> {
-    let started = Instant::now();
     let mut processed = 0;
 
     for action in due {
         // This is a cooperative budget: never abandon an action midway through
         // an IMAP/SMTP command, but do not start another after the slice expires.
-        if started.elapsed() >= MAX_SLICE_DURATION {
+        if Instant::now() >= ends {
             break;
         }
 
@@ -159,14 +244,23 @@ async fn execute_actions(
         // Atomic claim: if undo/cancel got here first, skip.
         let claimed = ctx
             .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let claimed = repo::actions::claim(&tx, action_id)?;
+                tx.commit()?;
+                Ok(claimed)
+            })
             .await?;
-        if !claimed {
+        let Some(ended) = claimed else {
             continue;
-        }
+        };
+        tell_ended(&ctx.bus, ended);
         processed += 1;
 
         let outcome = execute_one(ctx, &mut target, &action).await;
+        if action.kind == "send" && !matches!(&outcome, Err(e) if e.never_connected()) {
+            ctx.pace.account(account_id).forget_send(action_id);
+        }
         match outcome {
             Ok(()) => {
                 ctx.db
@@ -203,9 +297,12 @@ async fn execute_actions(
                     .await?;
                 return Err(CoreError::NeedsReauth);
             }
+            Err(CoreError::NeedsSendPermission(permission)) => {
+                crate::graph_send::pause(ctx, account_id, action_id, permission).await?;
+            }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
-                let until = defer_limited(ctx, action_id, &e).await?;
+                let until = defer_limited(ctx, &[action_id], &e).await?;
                 // The SMTP worker goes on to the next due send by itself, so
                 // the account's other sends wait as long, or each would meet
                 // the limit in turn.
@@ -223,25 +320,43 @@ async fn execute_actions(
                 ctx.db
                     .write(move |conn| repo::actions::fail_uncertain(conn, action_id, &saved))
                     .await?;
+                // A copy of it may have arrived before this.
+                if arrived::end_sends(ctx, account_id)
+                    .await
+                    .contains(&action_id)
+                {
+                    continue;
+                }
                 ctx.bus.emit(CoreEvent::ActionState {
                     action_id,
                     state: "uncertain".into(),
                     error: Some(message),
                 });
             }
+            // The server saw nothing of it, so it keeps its tries (see
+            // `batch::Turn::failed`).
+            Err(e @ CoreError::NotConnected(_)) if matches!(target, ActionTarget::Exchange(..)) => {
+                batch::wait_again(ctx, &[action_id]).await?;
+                return Err(e);
+            }
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send"
-                    && (matches!(e, CoreError::Offline) || is_connection_failure(&msg))
+                    && !matches!(e, CoreError::ExchangeRefused(_))
+                    && (e.never_connected() || is_connection_failure(&msg))
                 {
                     // SMTP has no shared session whose successful connection
                     // can gate this independent worker. A refused/timed-out
                     // connection means the transport is unavailable, not that
                     // the durable send is invalid, so preserve its full retry
                     // budget while the device or relay is offline.
-                    let retry_at = now_ms().saturating_add(
-                        i64::try_from(OFFLINE_SEND_RETRY_DELAY.as_millis()).unwrap_or(i64::MAX),
-                    );
+                    let wait = if e.never_connected() {
+                        ctx.pace.account(account_id).send_unreached(action_id)
+                    } else {
+                        OFFLINE_SEND_RETRY_DELAY
+                    };
+                    let retry_at = now_ms()
+                        .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
                     let saved = msg.clone();
                     ctx.db
                         .write(move |conn| {
@@ -262,7 +377,7 @@ async fn execute_actions(
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
                     let holds = action.kind == "send" && holds_other_sends(&target, &e);
-                    fail_action(ctx, &action, msg.clone()).await?;
+                    fail_action(ctx, &action, &e).await?;
                     if holds {
                         let until = now_ms().saturating_add(
                             i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
@@ -272,11 +387,23 @@ async fn execute_actions(
                         break;
                     }
                 } else {
-                    // Exponential backoff with jitter.
-                    let delay = (1 << attempts.min(8)) * 1000 + (action_id % 997);
+                    let delay = retry_delay(attempts, action_id);
                     let m = msg.clone();
+                    // An IMAP server may have moved the message, and only its
+                    // answer got lost. Undo tells it then, though this waits.
+                    let on_imap = matches!(target, ActionTarget::Imap(..));
+                    let moved = action
+                        .message_id
+                        .filter(|_| on_imap && is_move_kind(&action.kind));
+                    let unsure = may_have_run(&e);
                     ctx.db
                         .write(move |conn| {
+                            if unsure {
+                                repo::actions::note_may_have_run(conn, action_id)?;
+                            }
+                            if let Some(message_id) = moved {
+                                repo::actions::note_server_moved(conn, message_id)?;
+                            }
                             repo::actions::bump_attempt(conn, action_id, now_ms() + delay, &m)
                         })
                         .await?;
@@ -286,7 +413,9 @@ async fn execute_actions(
                         error: Some(msg.clone()),
                     });
                     // Connection-level errors: bail out, actor reconnects.
-                    if is_connection_failure(&msg) {
+                    let no_answer = matches!(target, ActionTarget::Exchange(..))
+                        && matches!(e, CoreError::Network(_));
+                    if no_answer || is_connection_failure(&msg) {
                         return Err(e);
                     }
                 }
@@ -300,6 +429,12 @@ async fn execute_actions(
     })
 }
 
+/// How many milliseconds action `id` waits after `attempts` tries: each time
+/// twice as long, and a little apart from others.
+pub(crate) fn retry_delay(attempts: i64, id: i64) -> i64 {
+    (1 << attempts.min(8)) * 1000 + (id % 997)
+}
+
 /// Whether a send refused for its sender holds the account's other sends:
 /// a shared mailbox's Send As refusal is the same for all its mail, and a
 /// run of them stops its Outlook account sending, its own mail too.
@@ -310,7 +445,7 @@ fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
 }
 
 /// Leave the account's sends that are due now until `until`, without
-/// counting an attempt, and say why.
+/// counting an attempt, and say why. The network's return doesn't hurry them.
 async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str) -> Result<()> {
     let now = now_ms();
     let saved = reason.to_owned();
@@ -319,6 +454,7 @@ async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str
         .write(move |conn| repo::actions::defer_due_sends(conn, account_id, now, until, &saved))
         .await?;
     for action_id in held {
+        ctx.pace.account(account_id).forget_send(action_id);
         ctx.bus.emit(CoreEvent::ActionState {
             action_id,
             state: "retrying".into(),
@@ -332,13 +468,15 @@ fn is_permanent(error: &CoreError) -> bool {
     match error {
         CoreError::NotFound(_) => true,
         // A tagged NO or BAD turns down the command itself, as an Exchange
-        // refusal does the change.
-        CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_) => true,
+        // refusal does the change, unless the server says it is only for now.
+        CoreError::ImapRefused(reply) => !imap::refused_for_now(reply),
+        CoreError::ExchangeRefused(_) => true,
         CoreError::Imap(message) => message
             .trim()
             .to_ascii_lowercase()
             .starts_with("this imap server does not support safe permanent deletion"),
         // All SMTP 5xx replies are permanent failures of the current request.
+        CoreError::SmtpAuthPolicy { .. } => true,
         CoreError::Smtp(message) => has_permanent_smtp_reply(message),
         _ => false,
     }
@@ -375,14 +513,80 @@ fn is_move_kind(kind: &str) -> bool {
     )
 }
 
+/// Whether an action of this kind deletes a message for good.
+fn deletes(kind: &str) -> bool {
+    matches!(kind, "delete_permanently" | "remove_transferred")
+}
+
+/// Whether `action`, which deletes a message for good, still does so now that
+/// the message is in the folder `id` with `role`. That is the folder it was
+/// deleted from, and Trash, or Junk for a message that was named: a whole
+/// conversation is deleted from Trash alone (#1793), which one that has waited
+/// since an earlier version may not know. What somebody took out of there
+/// since stays.
+fn still_deletes(action: &repo::actions::PendingAction, id: i64, role: Option<&str>) -> bool {
+    let named = action.payload["messageOnly"].as_bool() == Some(true);
+    (role == Some(roles::TRASH) || named && role == Some(roles::SPAM))
+        && action.payload["folderId"].as_i64() == Some(id)
+}
+
+/// Whether `action` still deletes its message for good, by the folder the
+/// message is in here (see [`still_deletes`]). A move made here since counts,
+/// though the server hears of it only after the deletion.
+pub(crate) fn still_deletes_here(
+    conn: &rusqlite::Connection,
+    action: &repo::actions::PendingAction,
+) -> Result<bool> {
+    let Some(message_id) = action.message_id else {
+        return Ok(false);
+    };
+    let folders = repo::messages::filed_in(conn, message_id)?;
+    // Its home comes first: Trash or Junk, for mail that is in either.
+    let home = folders.first();
+    Ok(home.is_some_and(|(id, role)| still_deletes(action, *id, role.as_deref())))
+}
+
+/// Whether a message leaves its folder on the server with an action of this
+/// kind.
+fn takes_away(kind: &str) -> bool {
+    is_move_kind(kind) || deletes(kind)
+}
+
+/// Whether `action` takes a move back.
+fn undoes(action: &repo::actions::PendingAction) -> bool {
+    action.payload["undoes"].as_bool() == Some(true)
+}
+
+/// Whether an action of this kind changes mail in a way the user sees at once,
+/// unlike a send, which tells how it went itself, or a draft's upload.
+fn changes_mail(kind: &str) -> bool {
+    repo::actions::files_mail(kind)
+        || repo::actions::marks_mail(kind)
+        || deletes(kind)
+        || matches!(kind, "mark_folder_read" | "empty_trash")
+}
+
+/// Say that `send`, which ended as [`repo::sent_drafts::end_waiting`] tells, may
+/// have gone out.
+pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
+    let error = CoreError::SendUncertain(crate::error::SENT_ALREADY.into());
+    ctx.bus.emit(CoreEvent::ActionState {
+        action_id: send,
+        state: "uncertain".into(),
+        error: Some(error.to_string()),
+    });
+}
+
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
-/// visible location and must not be overwritten by an older failure.
-async fn fail_action(
+/// visible location and must not be overwritten by an older failure. So it is
+/// with a mark on Exchange (see [`put_mark_back`]).
+pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
-    message: String,
+    error: &CoreError,
 ) -> Result<()> {
+    let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
     let changed_thread = ctx
@@ -400,6 +604,13 @@ async fn fail_action(
         state: "failed".into(),
         error: Some(message),
     });
+    let automatic = action.payload["automatic"].as_bool() == Some(true);
+    if changes_mail(&action.kind) && !automatic {
+        ctx.bus.emit(CoreEvent::ChangeFailed {
+            action_id: action.id,
+            why: why::failed(error, undoes(action)),
+        });
+    }
     Ok(())
 }
 
@@ -442,8 +653,9 @@ fn mark_failed_and_rollback(
         return Ok(failed.thread_id);
     }
     if !is_move_kind(&failed.kind) {
+        let changed = put_mark_back(&tx, failed)?;
         tx.commit()?;
-        return Ok(None);
+        return Ok(changed);
     }
 
     let (Some(message_id), Some(source_folder), target_folder) = (
@@ -474,30 +686,90 @@ fn mark_failed_and_rollback(
         return Ok(None);
     }
 
-    let source_uid = failed.payload["srcUid"].as_i64();
-    repo::messages::set_uid_and_folder(&tx, message_id, source_folder, source_uid)?;
+    let before = repo::messages::filed_before(&tx, message_id, &failed.payload)?;
+    let home = before.first().copied().unwrap_or(source_folder);
+    // It can have become known only when the move went out.
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.srcUid') FROM pending_actions WHERE id=?1",
+        rusqlite::params![failed.id],
+        |row| row.get::<_, Option<i64>>(0),
+    )?;
+    let source_uid = noted.or(failed.payload["srcUid"].as_i64());
+    repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
         rusqlite::params![failed.account_id],
         |row| row.get(0),
     )?;
     if protocol.has_multi_mailbox_messages() {
-        if let Some(target_folder) = target_folder {
-            tx.execute(
-                "DELETE FROM message_folders WHERE message_id=?1 AND folder_id=?2",
-                rusqlite::params![message_id, target_folder],
-            )?;
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
-            rusqlite::params![message_id, source_folder],
-        )?;
+        repo::gmail::set_message_folders(&tx, message_id, &before)?;
     }
     if let Some(thread_id) = failed.thread_id {
         repo::threads::recompute(&tx, thread_id)?;
     }
     tx.commit()?;
     Ok(failed.thread_id)
+}
+
+/// Puts the mark that `failed` gave a message on Exchange back to what the
+/// server has. Its sync reads only what changed there, so nothing else would.
+/// Returns the conversation if that changed it. A later mark of the message
+/// that still waits stays, and learns what the server has should it fail too.
+fn put_mark_back(
+    tx: &rusqlite::Transaction,
+    failed: &repo::actions::PendingAction,
+) -> Result<Option<i64>> {
+    let (marked, both) = match failed.kind.as_str() {
+        "mark_read" => (true, "('mark_read', 'mark_unread')"),
+        "mark_unread" => (false, "('mark_read', 'mark_unread')"),
+        "star" => (true, "('star', 'unstar')"),
+        "unstar" => (false, "('star', 'unstar')"),
+        _ => return Ok(None),
+    };
+    let (Some(message_id), Some(thread_id)) = (failed.message_id, failed.thread_id) else {
+        return Ok(None);
+    };
+    if !matches!(
+        repo::accounts::protocol(tx, failed.account_id)?,
+        Some(MailProtocol::Exchange | MailProtocol::Graph)
+    ) {
+        return Ok(None);
+    }
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.onServer') FROM pending_actions WHERE id = ?1",
+        [failed.id],
+        |row| row.get::<_, Option<bool>>(0),
+    )?;
+    let on_server = noted.unwrap_or(!marked);
+    let later = tx
+        .query_row(
+            &format!(
+                "SELECT id, state = 'done' FROM pending_actions
+                 WHERE message_id = ?1 AND id > ?2 AND kind IN {both}
+                   AND state IN ('pending', 'inflight', 'done')
+                 ORDER BY id LIMIT 1"
+            ),
+            [message_id, failed.id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((later, done)) = later {
+        if !done {
+            tx.execute(
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.onServer', json(?2)) WHERE id = ?1",
+                rusqlite::params![later, on_server.to_string()],
+            )?;
+        }
+        return Ok(None);
+    }
+    if both.contains("star") {
+        repo::messages::set_starred(tx, message_id, on_server)?;
+    } else {
+        repo::messages::set_read(tx, message_id, on_server)?;
+    }
+    repo::threads::recompute(tx, thread_id)?;
+    Ok(Some(thread_id))
 }
 
 async fn execute_one(
@@ -545,9 +817,12 @@ async fn complete_on_device(ctx: &SyncCtx, action: &repo::actions::PendingAction
         }
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "mark_read"
         | "mark_unread" | "mark_folder_read" | "star" | "unstar" | "add_label" | "remove_label"
-        | "snooze" | "unsnooze" | "show_in" => Ok(()),
+        | "set_keyword" | "clear_keyword" | "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("action kind {other} has nothing to do on this device");
+            tracing::warn!(
+                kind = other,
+                "an action of this kind has nothing to do on this device"
+            );
             Ok(())
         }
     }
@@ -595,32 +870,31 @@ async fn execute_on_imap(
             let Some(row) = row else {
                 return Ok(());
             };
-            let (Some(folder_id), Some(uid)) = (row.folder_id, row.uid) else {
-                return Err(CoreError::Other(
-                    "message is waiting for its Trash UID".into(),
-                ));
-            };
-            let uid = u32::try_from(uid)
-                .ok()
-                .filter(|uid| *uid > 0)
-                .ok_or_else(|| CoreError::NotFound("valid Trash UID".into()))?;
             let folder = ctx
                 .db
-                .read(move |conn| repo::folders::get(conn, folder_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("Trash folder".into()))?;
-            if folder.account_id != config.id
-                || folder.role.as_deref() != Some(crate::models::roles::TRASH)
-            {
-                return Err(CoreError::NotFound("message is no longer in Trash".into()));
-            }
+                .read(move |conn| match row.folder_id {
+                    Some(folder_id) => repo::folders::get(conn, folder_id),
+                    None => Ok(None),
+                })
+                .await?;
+            let still = folder.filter(|folder| {
+                folder.account_id == config.id
+                    && still_deletes(action, folder.id, folder.role.as_deref())
+            });
+            // Either somebody took it out of there and sees where it is, or
+            // the folder is no longer Trash or Junk and the mail stays in it.
+            // Neither is told, as with JMAP.
+            let Some(folder) = still else {
+                return Ok(());
+            };
+            let uid = valid_uid(row.uid)
+                .ok_or_else(|| CoreError::Other("message is waiting for its UID".into()))?;
             let selected = imap::select(session, &folder.path).await?;
             match (folder.uidvalidity, selected.uid_validity) {
                 (Some(stored), Some(remote)) if stored == remote => {}
                 _ => {
                     return Err(CoreError::Imap(
-                        "Trash UIDVALIDITY changed or is unavailable; waiting for mailbox sync"
-                            .into(),
+                        "UIDVALIDITY changed or is unavailable; waiting for mailbox sync".into(),
                     ));
                 }
             }
@@ -637,14 +911,17 @@ async fn execute_on_imap(
         }
         "add_label" => keyword_action(ctx, session, action, true).await,
         "remove_label" => keyword_action(ctx, session, action, false).await,
+        "set_keyword" => keyword_action(ctx, session, action, true).await,
+        "clear_keyword" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
+        "delete_draft" => delete_sent_draft(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
         // Local-only kinds recorded for undo history.
         // Tabs are this device's alone.
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("unknown action kind {other}");
+            tracing::warn!(kind = other, "unknown action kind");
             Ok(())
         }
     }
@@ -686,11 +963,20 @@ async fn resolve_remote_selected(
         return Ok(None);
     };
     let selected = imap::select(session, &folder.path).await?;
-    let uid = match valid_uid(known_uid) {
+    let uid = match valid_uid(known_uid).filter(|_| uids_hold(&folder, &selected)) {
         Some(uid) => Some(uid),
-        None => uid_by_message_id(session, row.message_id.as_deref()).await?,
+        None => {
+            let there = (folder.id, &selected);
+            uid_in_folder(&ctx.newest_mail, session, there, row.message_id.as_deref()).await?
+        }
     };
     Ok(uid.map(|uid| (folder, uid, selected)))
+}
+
+/// Whether the UIDs known here still name the messages of `folder`. They do
+/// until its UIDVALIDITY changes (RFC 9051 section 2.3.1.1).
+fn uids_hold(folder: &repo::folders::Folder, selected: &imap::SelectedFolder) -> bool {
+    folder.uidvalidity == selected.uid_validity
 }
 
 /// As [`resolve_remote_selected`], without what the SELECT reported.
@@ -706,7 +992,8 @@ async fn resolve_remote(
 }
 
 /// For moves the local row already points at the *target* folder; the remote
-/// source location is stored in the payload.
+/// source location is stored in the payload. The folder has the UIDVALIDITY
+/// that the returned UID is good for.
 async fn resolve_source(
     ctx: &SyncCtx,
     session: &mut Session,
@@ -720,23 +1007,28 @@ async fn resolve_source(
         .db
         .read(move |conn| repo::folders::get(conn, fid))
         .await?;
-    let folder = folder.ok_or_else(|| CoreError::NotFound("source folder".into()))?;
+    let mut folder = folder.ok_or_else(|| CoreError::NotFound("source folder".into()))?;
     if folder.account_id != action.account_id {
         return Err(CoreError::Other(
             "queued move source belongs to another account".into(),
         ));
     }
-    imap::select(session, &folder.path).await?;
-    if let Some(uid) = valid_uid(action.payload["srcUid"].as_i64()) {
+    let selected = imap::select(session, &folder.path).await?;
+    if let Some(uid) = valid_uid(action.payload["srcUid"].as_i64())
+        && uids_hold(&folder, &selected)
+    {
         return Ok((folder, uid));
     }
     let row = ctx
         .db
         .read(move |conn| repo::messages::get_row(conn, message_id))
         .await?;
-    let uid = uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref())
+    let name = row.and_then(|row| row.message_id);
+    let there = (folder.id, &selected);
+    let uid = uid_in_folder(&ctx.newest_mail, session, there, name.as_deref())
         .await?
-        .ok_or_else(|| CoreError::NotFound("message in the source mailbox".into()))?;
+        .ok_or_else(|| CoreError::NotFound(why::NOT_IN_SOURCE.into()))?;
+    folder.uidvalidity = selected.uid_validity;
     Ok((folder, uid))
 }
 
@@ -750,7 +1042,7 @@ async fn local_draft_copy(
     session: &mut Session,
     action: &repo::actions::PendingAction,
     message_id: i64,
-) -> Result<Option<u32>> {
+) -> Result<Option<(repo::folders::Folder, u32)>> {
     let source = action.payload["srcFolderId"].as_i64();
     let (has_message_id, path) = ctx
         .db
@@ -768,7 +1060,7 @@ async fn local_draft_copy(
         return Ok(None);
     }
     match resolve_source(ctx, session, action, message_id).await {
-        Ok((_, uid)) => Ok(Some(uid)),
+        Ok(source) => Ok(Some(source)),
         Err(CoreError::NotFound(_)) => Ok(None),
         Err(CoreError::ImapRefused(reply)) => {
             let listed = imap::list_folders(session).await?;
@@ -792,6 +1084,73 @@ fn valid_uid(uid: Option<i64>) -> Option<u32> {
         .filter(|uid| *uid > 0)
 }
 
+/// The Message-IDs of the newest mail of folders whose server didn't find a
+/// message by its ID. They are read once, until new mail comes to the folder,
+/// however many messages are looked for.
+#[derive(Default)]
+pub(crate) struct NewestMail(std::sync::Mutex<HashMap<i64, Newest>>);
+
+struct Newest {
+    /// The UIDVALIDITY and next UID that the folder had.
+    state: (Option<i64>, i64),
+    /// A hash of each Message-ID, with the message's UID.
+    names: Vec<(u64, u32)>,
+}
+
+impl NewestMail {
+    /// How many messages of a folder are looked through. A server that limits
+    /// how many a command names shouldn't take fewer (RFC 9738).
+    const MOST: u32 = 1_000;
+    /// How many folders are kept.
+    const FOLDERS: usize = 8;
+
+    /// The messages of the folder `folder_id`, just `selected`, that may have
+    /// the Message-ID `bare`. A server that doesn't say its next UID, which
+    /// tells whether there is new mail, isn't asked.
+    async fn named(
+        &self,
+        session: &mut Session,
+        folder_id: i64,
+        selected: &imap::SelectedFolder,
+        bare: &str,
+    ) -> Result<Vec<u32>> {
+        let hash = |name: &str| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            hasher.finish()
+        };
+        let wanted = hash(bare);
+        let among = |names: &[(u64, u32)]| {
+            let named = names.iter().filter(|(name, _)| *name == wanted);
+            named.map(|(_, uid)| *uid).collect::<Vec<_>>()
+        };
+        let Some(next) = selected.uid_next.filter(|_| selected.exists > 0) else {
+            return Ok(Vec::new());
+        };
+        let state = (selected.uid_validity, next);
+        {
+            let folders = self.0.lock().unwrap_or_else(|lock| lock.into_inner());
+            if let Some(kept) = folders.get(&folder_id).filter(|kept| kept.state == state) {
+                return Ok(among(&kept.names));
+            }
+        }
+        let mail = imap::uid_fetch_newest_message_ids(session, selected.exists, Self::MOST).await?;
+        let names = mail.into_iter().filter_map(|message| {
+            let name = message.message_id?;
+            Some((hash(&name), message.uid))
+        });
+        let names = names.collect::<Vec<_>>();
+        let found = among(&names);
+        let mut folders = self.0.lock().unwrap_or_else(|lock| lock.into_inner());
+        if folders.len() >= Self::FOLDERS {
+            folders.clear();
+        }
+        folders.insert(folder_id, Newest { state, names });
+        Ok(found)
+    }
+}
+
 /// The newest copy of a message in the selected mailbox, by Message-ID. A
 /// move that already ran leaves the message's UID unknown until its new
 /// mailbox syncs, and an undo or a flag change can come first. SEARCH HEADER
@@ -801,13 +1160,50 @@ pub(crate) async fn uid_by_message_id(
     session: &mut Session,
     message_id: Option<&str>,
 ) -> Result<Option<u32>> {
-    let Some(bare) = message_id
-        .map(|id| id.trim_matches(['<', '>']))
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(bare) = bare_message_id(message_id) else {
         return Ok(None);
     };
-    let candidates = imap::uid_search_header(session, "Message-ID", &format!("<{bare}>")).await?;
+    let candidates = search_message_id(session, bare).await?;
+    newest_named(session, bare, &candidates).await
+}
+
+/// As [`uid_by_message_id`] in the folder `folder_id`, just `selected`, also on
+/// a server whose search doesn't look at Message-IDs, as Stalwart's doesn't
+/// unless it is set up to. If the search finds nothing, the folder's newest
+/// mail is looked through.
+pub(crate) async fn uid_in_folder(
+    newest: &NewestMail,
+    session: &mut Session,
+    (folder_id, selected): (i64, &imap::SelectedFolder),
+    message_id: Option<&str>,
+) -> Result<Option<u32>> {
+    let Some(bare) = bare_message_id(message_id) else {
+        return Ok(None);
+    };
+    let mut candidates = search_message_id(session, bare).await?;
+    if candidates.is_empty() {
+        candidates = newest.named(session, folder_id, selected, bare).await?;
+    }
+    newest_named(session, bare, &candidates).await
+}
+
+fn bare_message_id(message_id: Option<&str>) -> Option<&str> {
+    message_id
+        .map(|id| id.trim_matches(['<', '>']))
+        .filter(|id| !id.is_empty())
+}
+
+async fn search_message_id(session: &mut Session, bare: &str) -> Result<Vec<u32>> {
+    imap::uid_search_header(session, "Message-ID", &format!("<{bare}>")).await
+}
+
+/// The newest of `candidates` in the selected mailbox that has the Message-ID
+/// `bare` and doesn't await expunge.
+async fn newest_named(
+    session: &mut Session,
+    bare: &str,
+    candidates: &[u32],
+) -> Result<Option<u32>> {
     let mut newest = None;
     for chunk in candidates.chunks(100) {
         let uids = chunk
@@ -942,8 +1338,9 @@ async fn keyword_action(
     let Some(keyword) = action.payload["keyword"].as_str() else {
         return Ok(());
     };
-    match resolve_remote(ctx, session, action, message_id).await? {
-        Some((_folder, uid)) => imap::store_flag(session, uid, keyword, add).await,
+    match resolve_remote_selected(ctx, session, action, message_id).await? {
+        Some((_, _, selected)) if !imap_changes::takes_keyword(&selected, keyword) => Ok(()),
+        Some((_, uid, _)) => imap::store_flag(session, uid, keyword, add).await,
         None => Ok(()), // deleted remotely; label intent is moot
     }
 }
@@ -959,13 +1356,13 @@ async fn move_action(
         .ok_or_else(|| CoreError::NotFound("message for queued move".into()))?;
     // The server has no copy of a draft written here, nor always its mailbox:
     // the local move is all.
-    let uid = if crate::sync::is_local_only_draft(ctx, message_id).await? {
+    let draft = if crate::sync::is_local_only_draft(ctx, message_id).await? {
         match local_draft_copy(ctx, session, action, message_id).await? {
-            Some(uid) => uid,
+            Some(source) => Some(source),
             None => return Ok(()),
         }
     } else {
-        resolve_source(ctx, session, action, message_id).await?.1
+        None
     };
     let tfid = action.payload["targetFolderId"]
         .as_i64()
@@ -981,15 +1378,54 @@ async fn move_action(
         ));
     }
 
-    imap::uid_move(session, uid, &target.path).await?;
-
-    // The message's new UID in the target is unknown (COPYUID not parsed in
-    // v1); clear it so the next target-folder sync re-links by Message-ID.
-    // Actions that run before then look it up the same way.
+    let source = match draft {
+        Some(source) => Ok(source),
+        None => resolve_source(ctx, session, action, message_id).await,
+    };
+    let (uid, uid_validity) = match source {
+        Ok((folder, uid)) => {
+            let (from, uid_validity) = (folder.id, folder.uidvalidity);
+            let source = (folder, uid);
+            let moved = imap_changes::move_alone(ctx, config, session, action, source, &target);
+            let moved = moved.await;
+            if let Err(CoreError::ImapRefused(_)) = &moved {
+                let id = action.id;
+                ctx.db
+                    .write(move |conn| {
+                        repo::actions::note_source_uid(conn, id, from, uid_validity, uid)
+                    })
+                    .await?;
+            }
+            return moved;
+        }
+        // It can be there already, as when the server didn't get to a move
+        // that is taken back.
+        Err(error @ CoreError::NotFound(_)) => {
+            let selected = imap::select(session, &target.path).await?;
+            let row = ctx
+                .db
+                .read(move |conn| repo::messages::get_row(conn, message_id))
+                .await?;
+            let message_id = row.and_then(|row| row.message_id);
+            let there = (target.id, &selected);
+            let found = uid_in_folder(&ctx.newest_mail, session, there, message_id.as_deref());
+            match found.await? {
+                Some(uid) => (i64::from(uid), selected.uid_validity),
+                None => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let moved = action.clone();
     ctx.db
-        .write(move |conn| repo::messages::set_uid_and_folder(conn, message_id, tfid, None))
-        .await?;
-    Ok(())
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let known = repo::folders::takes_uids_of(&tx, tfid, uid_validity)?;
+            repo::actions::note_moved(&tx, &moved, tfid, known.then_some(uid))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
 }
 
 /// Removes the original of a message moved to another account, whose copy
@@ -1013,7 +1449,7 @@ async fn remove_transferred(
         // Gone already.
         return Ok(());
     };
-    let folder = ctx
+    let mut folder = ctx
         .db
         .read(move |conn| repo::folders::get(conn, folder_id))
         .await?
@@ -1024,15 +1460,17 @@ async fn remove_transferred(
         ));
     }
     let selected = imap::select(session, &folder.path).await?;
-    // A UID stands for the message only while the folder's UIDVALIDITY is
-    // the one it was learned under.
     let known = row
         .as_ref()
         .and_then(|row| row.uid)
-        .filter(|_| folder.uidvalidity.is_some() && folder.uidvalidity == selected.uid_validity);
+        .filter(|_| folder.uidvalidity.is_some() && uids_hold(&folder, &selected));
     let uid = match valid_uid(known) {
         Some(uid) => Some(uid),
-        None => uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref()).await?,
+        None => {
+            let name = row.and_then(|row| row.message_id);
+            let there = (folder.id, &selected);
+            uid_in_folder(&ctx.newest_mail, session, there, name.as_deref()).await?
+        }
     };
     if let Some(uid) = uid {
         let uidplus = session
@@ -1050,13 +1488,126 @@ async fn remove_transferred(
             .filter(|trash| trash.id != folder_id);
         match (uidplus, trash) {
             (true, _) => imap::uid_delete_permanently(session, uid).await?,
-            (false, Some(trash)) => imap::uid_move(session, uid, &trash.path).await?,
+            (false, Some(trash)) => {
+                folder.uidvalidity = selected.uid_validity;
+                let source = (folder, uid);
+                imap_changes::move_alone(ctx, config, session, action, source, &trash).await?;
+            }
             // Flagged deleted, as Thunderbird leaves it until a client
             // expunges the folder.
             (false, None) => imap::store_flag(session, uid, "\\Deleted", true).await?,
         }
     }
     crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
+}
+
+/// Where the IMAP server may have a copy of the draft about to be sent, for
+/// [`delete_sent_draft`]. None for a draft that was only ever here, or that
+/// stands for its copy in Sent since an earlier try. The copy keeps its
+/// Message-ID when the text here gets one of its own, as the send notes.
+fn draft_on_imap(
+    conn: &rusqlite::Connection,
+    draft_id: i64,
+    action_id: i64,
+) -> Result<Option<serde_json::Value>> {
+    let Some(row) = repo::messages::get_row(conn, draft_id)? else {
+        return Ok(None);
+    };
+    if repo::messages::is_in_sent(conn, draft_id)? {
+        return Ok(None);
+    }
+    // Until a move is over, the server has the draft where it was.
+    let moving = repo::actions::next_move_source(conn, draft_id, 0)?;
+    let known = moving.map_or(row.uid, |(_, uid)| uid);
+    if known.is_none() && row.size.is_none() {
+        return Ok(None);
+    }
+    let here = row.folder_id.map(|folder| (folder, row.uid));
+    let mut places = Vec::new();
+    for (folder_id, uid) in moving.into_iter().chain(here) {
+        if let Some(folder) = repo::folders::get(conn, folder_id)? {
+            places.push(serde_json::json!({
+                "folderId": folder_id,
+                "uid": uid,
+                "uidValidity": folder.uidvalidity,
+            }));
+        }
+    }
+    let message_id = repo::sent_drafts::imap_version_id(conn, action_id)?.or(row.message_id);
+    Ok(Some(serde_json::json!({
+        "places": places,
+        "messageId": message_id,
+        "size": row.size,
+    })))
+}
+
+/// Remove the server's copy of a draft that was sent from here, which it would
+/// list as one still to be sent. A UID stands for one text for good (RFC 9051
+/// section 2.3.1.1), so a version that another device saved since has another
+/// one, and stays. Where the UID isn't known, as after a move, the copy has the
+/// draft's Message-ID and size. A draft whose send may have gone out can stand
+/// for the copy in Sent by now, which stays when it is sent again.
+async fn delete_sent_draft(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let places = action.payload["places"].as_array();
+    for place in places.into_iter().flatten() {
+        let Some(folder_id) = place["folderId"].as_i64() else {
+            continue;
+        };
+        let folder = ctx
+            .db
+            .read(move |conn| repo::folders::get(conn, folder_id))
+            .await?;
+        let Some(folder) = folder.filter(|folder| folder.account_id == config.id) else {
+            continue;
+        };
+        let selected = imap::select(session, &folder.path).await?;
+        let validity = place["uidValidity"].as_i64();
+        let known = valid_uid(place["uid"].as_i64())
+            .filter(|_| validity.is_some() && validity == selected.uid_validity);
+        let uid = match known {
+            Some(uid) => Some(uid),
+            None => {
+                let name = action.payload["messageId"].as_str();
+                let there = (folder.id, &selected);
+                uid_in_folder(&ctx.newest_mail, session, there, name).await?
+            }
+        };
+        let Some(uid) = uid else {
+            continue;
+        };
+        let size = action.payload["size"].as_i64();
+        let in_drafts = folder.role.as_deref() == Some(roles::DRAFTS);
+        let is_there = imap::fetch_headers(session, &uid.to_string())
+            .await?
+            .iter()
+            .any(|copy| {
+                copy.uid == uid
+                    && !copy.flags.deleted
+                    && (copy.flags.draft || in_drafts)
+                    && (known.is_some() || size.is_some() && copy.size.map(i64::from) == size)
+            });
+        if !is_there {
+            continue;
+        }
+        let uidplus = session
+            .capabilities()
+            .await
+            .map_err(imap::command_error)?
+            .has_str("UIDPLUS");
+        // Without UIDPLUS, only a mailbox-wide EXPUNGE could remove it, and that
+        // takes along what other apps marked. Marked itself, no app sends it.
+        return if uidplus {
+            imap::uid_delete_permanently(session, uid).await
+        } else {
+            imap::store_flag(session, uid, "\\Deleted", true).await
+        };
+    }
+    Ok(())
 }
 
 async fn append_sent_action(
@@ -1113,7 +1664,7 @@ async fn append_sent_action(
             // there: a first APPEND goes ahead, and one interrupted before
             // stays held back below.
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id = config.id, "Sent copy search refused: {reply}");
+                tracing::warn!(account_id = config.id, %reply, "Sent copy search refused");
                 None
             }
             Err(error) => return Err(error),
@@ -1257,7 +1808,7 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
         // A server that won't search its Sent folder can't show whether it
         // went out.
         Err(CoreError::ImapRefused(reply)) => {
-            tracing::warn!(account_id, "Sent search refused: {reply}");
+            tracing::warn!(account_id, %reply, "Sent search refused");
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -1347,7 +1898,9 @@ pub(crate) async fn build_outgoing(
     let (detail, references, graph) = db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
-            let graph = repo::accounts::protocol(conn, account_id)? == Some(MailProtocol::Graph);
+            let graph = repo::accounts::get_config(conn, account_id)?.is_some_and(|config| {
+                config.mail_protocol == MailProtocol::Graph || crate::graph_send::applies(&config)
+            });
             Ok((
                 detail,
                 repo::messages::draft_reply_headers(conn, draft_id)?,
@@ -1542,54 +2095,6 @@ async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> 
     })
 }
 
-/// Keep the in-progress server draft out of normal sync. A crash before
-/// the send boundary can leave an incomplete upload. Retrying starts with
-/// a clean draft and never deletes anything outside the Drafts folder.
-async fn send_graph_upload(
-    ctx: &SyncCtx,
-    action: &repo::actions::PendingAction,
-    mail: &crate::graph::mail::Mail,
-    raw: &[u8],
-    upload: &crate::graph::mail::Upload,
-    before: crate::exchange::BeforeSend<'_>,
-) -> Result<String> {
-    if let Some(previous) = action.payload["graphDraftId"].as_str() {
-        mail.delete_draft(previous).await?;
-    }
-    let id = mail.create_upload_draft(raw, upload).await?;
-    let saved = id.clone();
-    let action_id = action.id;
-    let sent = async {
-        ctx.db
-            .write_durable(move |tx| {
-                let changed = tx.execute(
-                    "UPDATE pending_actions SET payload = json_set(payload, '$.graphDraftId', ?2)
-                 WHERE id = ?1 AND state = 'inflight' AND kind = 'send'",
-                    rusqlite::params![action_id, saved],
-                )?;
-                if changed != 1 {
-                    return Err(CoreError::NotFound("queued Graph submission".into()));
-                }
-                Ok(())
-            })
-            .await?;
-        mail.upload_and_send(&id, upload, before).await
-    }
-    .await;
-    if let Err(error) = sent {
-        // An ambiguous send may still be using this draft. Leave throttled
-        // sessions alone, too. The next attempt handles their cleanup.
-        if !matches!(
-            error,
-            CoreError::SendUncertain(_) | CoreError::RateLimited { .. }
-        ) {
-            let _ = mail.delete_draft(&id).await;
-        }
-        return Err(error);
-    }
-    Ok(id)
-}
-
 async fn send_action(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -1657,13 +2162,14 @@ async fn send_action(
     let raw_path_string = raw_path.to_string_lossy().into_owned();
     let stable_id = msg_id_bare.clone();
     let snapshot_path = raw_path_string.clone();
+    let action_id = action.id;
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
                 rusqlite::params![draft_id, stable_id, snapshot_path],
             )?;
-            Ok(())
+            repo::sent_drafts::note_handed(conn, action_id, &stable_id)
         })
         .await?;
     tracing::debug!(
@@ -1681,21 +2187,21 @@ async fn send_action(
         config.mail_protocol,
         MailProtocol::Exchange | MailProtocol::Graph
     );
-    let auth = if exchange {
-        None
-    } else {
-        Some(smtp::account_auth(ctx, config).await?)
-    };
     // A draft the Exchange server has, as one written in Outlook, is a
     // message of its own there, which goes once this one is sent.
     let server_draft = if exchange {
         ctx.db
-            .read(move |conn| {
-                Ok(conn.query_row(
-                    "SELECT ews_id FROM messages WHERE id = ?1",
-                    rusqlite::params![draft_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )?)
+            .read(move |conn| repo::sent_drafts::server_draft(conn, action_id, draft_id))
+            .await?
+    } else {
+        ServerDraft::default()
+    };
+    // So is a draft that the IMAP server has, as one another device wrote.
+    let imap_draft = if config.mail_protocol == MailProtocol::Imap {
+        ctx.db
+            .write(move |conn| {
+                let draft = draft_on_imap(conn, draft_id, action_id)?;
+                repo::sent_drafts::note_imap_draft(conn, action_id, draft)
             })
             .await?
     } else {
@@ -1740,58 +2246,29 @@ async fn send_action(
         already_sent,
         "send: dispatching",
     );
+    let message = crate::graph_send::Message {
+        from: &from,
+        recipients: &recipients,
+        raw: &raw,
+        deadline,
+        action,
+        upload: graph_upload.as_ref(),
+    };
     let mut uploaded = None;
+    let mut through_graph = config.mail_protocol == MailProtocol::Graph;
     let submitted = if already_sent {
         Ok(())
-    } else if let Some(auth) = &auth {
-        match smtp::send_raw_before(
-            config,
-            auth,
-            &from,
-            &recipients,
-            &raw,
-            deadline,
-            end_of_data(),
-        )
-        .await
-        {
-            Err(CoreError::Auth(_)) if config.auth_kind == AuthKind::Oauth2 => {
-                // AUTH rejection happens before MAIL FROM/DATA, so it is safe
-                // to invalidate an unexpectedly stale provider token and retry
-                // the connection once without risking a duplicate delivery.
-                tracing::info!(
-                    account_id = config.id,
-                    provider = ?config.provider,
-                    "SMTP rejected cached OAuth token; refreshing once"
-                );
-                if let smtp::SmtpAuth::XOAuth2(rejected) = auth {
-                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
-                }
-                let retry_auth =
-                    smtp::SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?);
-                smtp::send_raw_before(
-                    config,
-                    &retry_auth,
-                    &from,
-                    &recipients,
-                    &raw,
-                    deadline,
-                    end_of_data(),
-                )
-                .await
+    } else if !exchange {
+        match crate::graph_send::submit(ctx, config, &message, &end_of_data).await? {
+            crate::graph_send::Submission::Smtp(result) => result,
+            crate::graph_send::Submission::Graph => {
+                through_graph = true;
+                Ok(())
             }
-            result => result,
         }
-    } else if config.mail_protocol == MailProtocol::Graph {
-        // Graph determines Bcc from the original MIME. A generic refusal
-        // does not imply anything about the identity's Send As rights.
+    } else if through_graph {
         let mail = crate::sync::exchange::graph_mail(ctx, config).await?;
-        if let Some(upload) = graph_upload {
-            uploaded =
-                Some(send_graph_upload(ctx, action, &mail, &raw, &upload, &end_of_data).await?);
-        } else {
-            mail.send(&raw, &end_of_data).await?;
-        }
+        uploaded = message.graph(ctx, mail, &end_of_data).await?;
         Ok(())
     } else {
         // A sender the server refused shows next to the identity, as over
@@ -1867,21 +2344,68 @@ async fn send_action(
     if let Some((_, error)) = error {
         return Err(error);
     }
+    let transport = if through_graph { "graph" } else { transport };
     tracing::info!(account_id, transport, "send: accepted by server");
 
-    // Once Graph accepts a send, a local failure must never cause redelivery.
+    let taken = Taken {
+        action_id: action.id,
+        draft_id,
+        message_id: msg_id_bare,
+        raw,
+        raw_path: raw_path_string,
+        appends_copy: !already_sent && !through_graph,
+        server_draft,
+        imap_draft,
+        uploaded,
+        transport,
+        sent_at: now_ms(),
+    };
+    file_taken(ctx, account_id, taken).await
+}
+
+/// A message its mail server took, with what the send knows of it.
+struct Taken {
+    action_id: i64,
+    draft_id: i64,
+    /// Without its angle brackets.
+    message_id: String,
+    raw: Vec<u8>,
+    raw_path: String,
+    /// Whether this device files the copy in Sent where the server doesn't.
+    appends_copy: bool,
+    /// The draft the Exchange server has, which goes.
+    server_draft: ServerDraft,
+    /// Where the IMAP server has the draft, which goes too.
+    imap_draft: Option<serde_json::Value>,
+    /// The draft Graph sent, which is the copy in Sent Items.
+    uploaded: Option<String>,
+    transport: &'static str,
+    sent_at: i64,
+}
+
+/// Makes the draft of a message its mail server took a sent message, and ends
+/// the send.
+async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> {
+    let Taken {
+        action_id: send_action_id,
+        draft_id,
+        message_id: msg_id_bare,
+        raw,
+        raw_path: raw_path_string,
+        appends_copy,
+        server_draft,
+        imap_draft,
+        uploaded,
+        transport,
+        sent_at,
+    } = taken;
+    // Once the server has the message, a failure here must never send it again.
     let filing_error = |error: CoreError| {
-        if config.mail_protocol == MailProtocol::Graph {
-            tracing::warn!(account_id, %error, "could not file the accepted Graph submission");
-            CoreError::SendUncertain("Microsoft Graph accepted this message but the local copy could not be saved. Check Sent Items before sending again.".into())
-        } else {
-            error
-        }
+        tracing::warn!(account_id, transport, %error, "could not file the accepted message");
+        CoreError::SendUncertain("the mail server accepted this message but the local copy could not be saved; check Sent before sending again".into())
     };
     // mail-parser strips angle brackets from Message-IDs; store the same form
     // so the Sent-folder sync dedupes against this row instead of duplicating.
-    let sent_at = now_ms();
-    let send_action_id = action.id;
     // The files of what was sent, and its body as mail that comes in shows
     // it when it carries a message: that message below what was written
     // (#257).
@@ -1919,7 +2443,7 @@ async fn send_action(
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => current.appends_sent_copies(),
+                MailProtocol::Imap => appends_copy && current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.
@@ -1961,6 +2485,13 @@ async fn send_action(
                 })
                 .collect();
             repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
+            // It has left the folders that a move still waiting is between.
+            tx.execute(
+                "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                 WHERE message_id = ?1 AND state = 'pending'
+                   AND kind IN ('archive','unarchive','trash','spam','not_spam','move')",
+                rusqlite::params![draft_id, sent_at],
+            )?;
             if let Some((text, html, snippet, written)) = &sent_body {
                 repo::messages::store_body(
                     &tx,
@@ -2000,24 +2531,30 @@ async fn send_action(
                 )?;
             }
             // The Exchange server's draft goes, and its sync then meets the
-            // copy it filed in Sent Items as this message. A sync since that
-            // found the draft gone, or elsewhere, leaves it.
-            if let Some(server_draft) = &server_draft {
-                let cleared = tx.execute(
+            // copy it filed in Sent Items as this message, if it hasn't yet.
+            if let Some(ews_id) = &server_draft.id {
+                tx.execute(
                     "UPDATE messages SET ews_id = NULL WHERE id = ?1 AND ews_id = ?2",
-                    rusqlite::params![draft_id, server_draft],
+                    rusqlite::params![draft_id, ews_id],
                 )?;
-                if cleared == 1 {
-                    repo::actions::enqueue(
-                        &tx,
-                        account_id,
-                        "delete_permanently",
-                        None,
-                        None,
-                        &serde_json::json!({ "ewsId": server_draft }),
-                        None,
-                    )?;
-                }
+                repo::actions::enqueue(
+                    &tx,
+                    account_id,
+                    "delete_permanently",
+                    None,
+                    None,
+                    &serde_json::json!({
+                        "ewsId": ews_id,
+                        "version": server_draft.version,
+                        "size": server_draft.size,
+                    }),
+                    None,
+                )?;
+            }
+            if let Some(draft) = &imap_draft
+                && current.mail_protocol == MailProtocol::Imap
+            {
+                repo::actions::enqueue(&tx, account_id, "delete_draft", None, None, draft, None)?;
             }
             // A Graph upload draft keeps its immutable ID in Sent Items,
             // even if Exchange rewrites the Internet Message-ID.
@@ -2046,7 +2583,7 @@ async fn send_action(
         });
     }
     tracing::info!(
-        account_id = config.id,
+        account_id,
         draft_id,
         thread_id = ?thread_id,
         transport,
@@ -2089,6 +2626,79 @@ pub(crate) fn mime_guess_from_name(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn paragraph_direction_survives_local_drafts_sanitizers_and_mime() {
+        use crate::{Core, config::Paths, db::testutil, models::SaveDraftArgs};
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let text = "می\u{200c}روم\nשלום 👩\u{200d}💻\nAda موعد";
+        let draft = concat!(
+            "<div dir=\"auto\">می\u{200c}روم</div>",
+            "<div dir=\"ltr\">שלום 👩\u{200d}💻</div>",
+            "<div dir=\"rtl\">Ada موعد</div>"
+        );
+        let sent = draft.replace("dir=\"auto\"", "dir=\"rtl\"");
+        let mut id = None;
+        // A saved draft, its send revision, and the same message in plain-only mode.
+        for html in [Some(draft), Some(sent.as_str()), None] {
+            let saved = core
+                .save_draft(SaveDraftArgs {
+                    draft_id: id,
+                    account_id: 1,
+                    from: None,
+                    to: vec![Address {
+                        name: None,
+                        email: "alice@test.dev".into(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Paragraph direction".into(),
+                    body_text: text.into(),
+                    body_html: html.map(str::to_owned),
+                    mode: "new".into(),
+                    in_reply_to_message_id: None,
+                    in_reply_to_header: None,
+                    attachments: vec![],
+                    request_read_receipt: false,
+                    importance: Default::default(),
+                })
+                .await
+                .unwrap();
+            id = Some(saved);
+            let reopened = core.get_draft(saved).await.unwrap();
+            assert_eq!(reopened.body_text, text);
+            assert_eq!(reopened.body_html.as_deref(), html);
+            let outgoing = build_outgoing(&core.db, &core.paths, 1, saved)
+                .await
+                .unwrap();
+            let message = mail_parser::MessageParser::default()
+                .parse(&outgoing.raw)
+                .unwrap();
+            let decoded = crate::mime::parse_message(&outgoing.raw).unwrap();
+            let logical = decoded.text.unwrap().replace("\r\n", "\n");
+            assert_eq!(logical.trim_end_matches('\n'), text);
+            let rich = message.parts.iter().find_map(|part| match &part.body {
+                mail_parser::PartType::Html(body) => Some(body.trim_end_matches(['\r', '\n'])),
+                _ => None,
+            });
+            assert_eq!(rich, html);
+            if let Some(expected) = html {
+                assert!(decoded.html.unwrap().contains(expected));
+                assert_eq!(crate::signatures::sanitize_html(expected), expected);
+            }
+        }
+    }
+
     #[test]
     fn timed_out_action_forces_a_fresh_session() {
         assert!(is_connection_failure("UID MOVE timed out after 30s"));
@@ -2104,6 +2714,12 @@ mod tests {
         assert!(is_permanent(&CoreError::ImapRefused(
             "BAD invalid command".into()
         )));
+        for busy in [
+            "NO [UNAVAILABLE] Storage is down",
+            "NO [INUSE] Mailbox is locked",
+        ] {
+            assert!(!is_permanent(&CoreError::ImapRefused(busy.into())));
+        }
         // Only the server's own NO or BAD says so, not words of ours.
         assert!(!is_permanent(&CoreError::Imap("no IMAP session".into())));
         assert!(is_permanent(&CoreError::Smtp(
@@ -2266,7 +2882,13 @@ mod tests {
 pub(crate) mod sent_tests;
 
 #[cfg(test)]
+mod archive_folder_tests;
+
+#[cfg(test)]
 mod move_tests;
+
+#[cfg(test)]
+mod stand_in;
 
 #[cfg(test)]
 mod mark_folder_read_tests;

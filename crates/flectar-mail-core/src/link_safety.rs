@@ -84,6 +84,119 @@ pub fn shown_address(url: &str) -> String {
     )
 }
 
+/// `address` as the reader shows it: its domain in the letters it was
+/// registered in unless a label could pass for another, which shows in
+/// ASCII (xn--…) using the same UTS #39 checks as `site_name`. Addresses
+/// without a domain, or with a numeric literal or a domain IDNA rejects,
+/// show as trimmed.
+pub fn shown_email(address: &str) -> String {
+    let trimmed = address.trim();
+    let Some((local, domain)) = trimmed.rsplit_once('@') else {
+        return trimmed.to_owned();
+    };
+    if local.is_empty() || domain.is_empty() || domain.starts_with('[') {
+        return trimmed.to_owned();
+    }
+    let (domain_body, trailing_dot) = match domain.strip_suffix('.') {
+        Some(rest) if !rest.is_empty() => (rest, "."),
+        _ => (domain, ""),
+    };
+    let (shown, result) = Uts46::new().to_user_interface(
+        domain_body.as_bytes(),
+        AsciiDenyList::URL,
+        Hyphens::Allow,
+        |label, tld, _| reads_as_itself(label, tld),
+    );
+    if result.is_err() {
+        return trimmed.to_owned();
+    }
+    format!("{local}@{shown}{trailing_dot}")
+}
+
+/// Whether `name`, as it was written, stands for a person. One that shows
+/// nothing doesn't, and neither does one that reads as an email address: an
+/// "@" inside it, in any of its widths, unless an ordinary space is on both
+/// sides and the word after it has no dot. "Doe, Jane @ Berlin" is a name.
+pub fn names_a_person(name: &str) -> bool {
+    let shows_nothing = |text: &str| {
+        text.chars().all(|c| {
+            c.is_control()
+                || crate::is_blank(c)
+                || crate::shapes_words(c)
+                || crate::mailto::is_invisible_format(c)
+        })
+    };
+    let has_dot = |word: &str| word.contains(['.', '。', '．', '｡']);
+    !shows_nothing(name)
+        && name.match_indices(['@', '＠', '﹫']).all(|(start, sign)| {
+            let (before, after) = (&name[..start], &name[start + sign.len()..]);
+            before.is_empty()
+                || after.is_empty()
+                || (before.ends_with(' ')
+                    && after.starts_with(' ')
+                    && !after
+                        .split(' ')
+                        .find(|word| !shows_nothing(word))
+                        .is_some_and(has_dot))
+        })
+}
+
+/// `shown_email` for a line with little room, such as a menu's, which cuts a
+/// text at its end. An address that takes more than `room` loses the end of
+/// the part before the @ and then the start of its domain, so that the
+/// registrable domain, which says where mail to it goes, always stays.
+/// `room` counts as `letter_room` does.
+pub fn shown_email_within(address: &str, room: usize) -> String {
+    let shown = shown_email(address);
+    let taken = |text: &str| text.chars().map(letter_room).sum::<usize>();
+    if taken(&shown) <= room {
+        return shown;
+    }
+    let Some((local, domain)) = shown.rsplit_once('@') else {
+        return shown;
+    };
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    let ascii = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.to_owned());
+    let site = registrable(domain, &ascii);
+    let cut = letter_room('…');
+    let mut left = room.saturating_sub(cut + letter_room('@'));
+
+    let mut domain = domain;
+    let mut dots = "";
+    if domain.len() > site.len() && taken(domain) > left {
+        left = left.saturating_sub(cut);
+        dots = "…";
+        while domain.len() > site.len() && taken(domain) > left {
+            domain = domain.split_once('.').map_or(site, |(_, rest)| rest);
+        }
+    }
+    left = left.saturating_sub(taken(domain));
+    let mut start = String::new();
+    for letter in local.chars() {
+        let Some(rest) = left.checked_sub(letter_room(letter)) else {
+            break;
+        };
+        left = rest;
+        start.push(letter);
+    }
+    if start.len() < local.len() {
+        start.push('…');
+    }
+    format!("{start}@{dots}{domain}")
+}
+
+/// How much of a line a letter takes, at most: 3 for a common one, 2 for a
+/// thin one, and 5 for a broad one and for any that isn't ASCII. One of them
+/// is up to 0.22 of the text's size in the app's own font.
+fn letter_room(letter: char) -> usize {
+    match letter {
+        'f' | 'i' | 'j' | 'l' | 'r' | 't' | '1' | '.' | '-' => 2,
+        'm' | 'w' | '@' | 'A'..='Z' => 5,
+        letter if letter.is_ascii() => 3,
+        _ => 5,
+    }
+}
+
 /// The longest site name shown whole, in characters. A longer one loses
 /// its start, so that the end, which says whose site it is, stays in view
 /// in a tooltip or a dialog, as the WHATWG URL Standard's rendering
@@ -108,17 +221,19 @@ fn site_name(url: &Url) -> String {
         return name.into_owned();
     }
     // The registrable domain stays whole, however long.
-    let site = psl::domain_str(domain).unwrap_or(domain);
-    let site_labels = site.split('.').count();
-    let site_length = name
-        .rsplit('.')
-        .take(site_labels)
-        .map(|label| label.chars().count() + 1)
-        .sum::<usize>()
-        - 1;
+    let site_length = registrable(&name, domain).chars().count();
     let kept = (LONGEST_SHOWN_SITE - 1).max(site_length);
     let tail = name.chars().skip(length.saturating_sub(kept));
     std::iter::once('…').chain(tail).collect()
+}
+
+/// The end of `name` that is its registrable domain. `domain` is the same
+/// name in ASCII.
+fn registrable<'a>(name: &'a str, domain: &str) -> &'a str {
+    let site = psl::domain_str(domain).unwrap_or(domain);
+    name.rmatch_indices('.')
+        .nth(site.split('.').count() - 1)
+        .map_or(name, |(dot, _)| &name[dot + 1..])
 }
 
 /// Whether a site's name has a label whose letters could pass for others,
@@ -657,5 +772,136 @@ mod tests {
             shown_address(&format!("https://www.{site}/")),
             format!("https://…{site}/")
         );
+    }
+
+    #[test]
+    fn a_name_stands_for_a_person_unless_it_reads_as_an_address() {
+        for (name, what) in [
+            ("ada@example.com", "an address"),
+            ("Support <ada＠example.com>", "a wide at sign"),
+            ("ada﹫example", "a small at sign"),
+            (
+                "ada\u{200a}@\u{200a}example",
+                "an at sign between other spaces",
+            ),
+            ("ada\u{a0}@\u{a0}example", "between no-break spaces"),
+            ("Ada @Berlin", "a space before it only"),
+            ("Ada@ Berlin", "a space after it only"),
+            ("ada \u{200e}@ example", "a direction mark beside it"),
+            ("ada @ example.com", "a dot in the word after it"),
+            ("ada @  example.com", "two spaces before that word"),
+            (
+                "ada @ \u{200a}example.com",
+                "another space before that word",
+            ),
+            (
+                "ada @ \u{200b} example.com",
+                "nothing to see before that word",
+            ),
+            ("ada @ example。com", "a wide dot in the word after it"),
+            ("Ada @ Berlin ada@example.com", "a second at sign"),
+            (
+                "דנה dana@example.com",
+                "a right-to-left name with an address",
+            ),
+            ("", "no name"),
+            ("\u{200b} \u{2060}", "nothing to see"),
+            ("\n\t\u{1b}", "controls alone"),
+            ("\u{3164}\u{fe0f}", "blank letters"),
+        ] {
+            assert!(!names_a_person(name), "{what}: {name:?}");
+        }
+        for name in [
+            "Ada",
+            "@",
+            "@ada",
+            "Ada@",
+            "Doe, Jane @ Berlin",
+            "Jane @ Acme GmbH",
+            "Dr. Jane @ Acme Inc.",
+            "דנה @ חיפה",
+        ] {
+            assert!(names_a_person(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn shown_emails_use_ascii_for_lookalike_domains() {
+        // Cyrillic letters that read as Latin show in ASCII (xn--...).
+        assert_eq!(
+            shown_email("security@аррӏе.com"),
+            "security@xn--80ak6aa92e.com"
+        );
+        assert_eq!(
+            shown_email("security@xn--80ak6aa92e.com"),
+            "security@xn--80ak6aa92e.com"
+        );
+        // Mixed Latin and Cyrillic label.
+        assert_eq!(
+            shown_email("billing@xn--pypal-4ve.com"),
+            "billing@xn--pypal-4ve.com"
+        );
+        // Under a Cyrillic country's domain, or in one script, it stays readable.
+        assert_eq!(shown_email("hi@xn--80ak6aa92e.ru"), "hi@аррӏе.ru");
+        assert_eq!(shown_email("info@xn--bcher-kva.de"), "info@bücher.de");
+        assert_eq!(shown_email("info@xn--r8jz45g.jp"), "info@例え.jp");
+        assert_eq!(shown_email("info@пример.рф"), "info@пример.рф");
+        // Trailing dot and surrounding whitespace are kept/trimmed properly.
+        assert_eq!(
+            shown_email("  help@аррӏе.com. "),
+            "help@xn--80ak6aa92e.com."
+        );
+        // Local part casing is preserved; ASCII domains pass through.
+        assert_eq!(shown_email("Alice@Example.com"), "Alice@example.com");
+        // Non-domain forms stay as trimmed.
+        assert_eq!(shown_email("not-an-email"), "not-an-email");
+        assert_eq!(shown_email("alice@[203.0.113.7]"), "alice@[203.0.113.7]");
+        assert_eq!(shown_email("alice@"), "alice@");
+        assert_eq!(shown_email("@аррӏе.com"), "@аррӏе.com");
+        // IDNA-invalid domains fall back without losing the address.
+        assert_eq!(
+            shown_email("alice@bad host.example"),
+            "alice@bad host.example"
+        );
+        // Empty labels still keep lookalike labels in ASCII.
+        let got = shown_email("help@аррӏе..com");
+        assert_eq!(got, "help@xn--80ak6aa92e..com");
+    }
+
+    #[test]
+    fn a_shortened_email_keeps_its_registrable_domain() {
+        let long = "discussion-and-announcements";
+        let cases: [(&str, usize, &str); 11] = [
+            ("users@lists.example", 55, "users@lists.example"),
+            ("users@lists.example", 54, "us…@lists.example"),
+            ("help@аррӏе.com", 75, "help@xn--80ak6aa92e.com"),
+            (&format!("{long}@аррӏе.com"), 75, "disc…@xn--80ak6aa92e.com"),
+            (
+                &format!("{long}@lists.example.co.uk"),
+                75,
+                "disc…@lists.example.co.uk",
+            ),
+            (
+                "users@bank.example.com.login.community.lists.example.co.uk",
+                75,
+                "us…@…lists.example.co.uk",
+            ),
+            (
+                &format!("{long}@www.{}.com", "y".repeat(40)),
+                61,
+                &format!("…@…{}.com", "y".repeat(40)),
+            ),
+            (&format!("{long}@example.com."), 61, "discu…@example.com"),
+            (
+                &format!("{long}@قائمة.مثال.إختبار"),
+                80,
+                "disc…@…مثال.إختبار",
+            ),
+            ("قائمة@example.com", 52, "ق…@example.com"),
+            ("not-an-email", 3, "not-an-email"),
+        ];
+        for (address, room, shown) in cases {
+            assert_eq!(shown_email_within(address, room), shown, "{address}");
+        }
     }
 }

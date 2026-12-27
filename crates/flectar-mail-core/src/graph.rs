@@ -24,6 +24,8 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
 }
 
+pub(crate) mod contacts;
+pub mod directory;
 pub(crate) mod mail;
 
 /// Requests always validate the destination before a test can substitute
@@ -85,6 +87,10 @@ pub struct GraphEvent<'a> {
     /// Omitted keeps the existing pattern; JSON null removes it.
     pub recurrence: Option<serde_json::Value>,
     pub time_zone: Option<String>,
+    /// What tells a new event from every other one made here, the same each
+    /// time it is sent. Outlook then makes it once, also when its answer got
+    /// lost.
+    pub made: Option<String>,
 }
 
 /// When an event takes place, sent in UTC.
@@ -236,6 +242,26 @@ fn graph_resource_url(segments: &[&str]) -> Result<url::Url> {
         }
     }
     Ok(url)
+}
+
+/// Graph can express a resource key as /collection/id or /collection('id').
+/// Split before decoding so encoded slashes stay part of the key.
+fn resource_key<'a>(path: &'a [&str], collection: &str) -> Option<(String, &'a [&'a str])> {
+    use percent_encoding::percent_decode_str;
+    let (segment, rest) = path.split_first()?;
+    let segment = percent_decode_str(segment).decode_utf8().ok()?;
+    if segment.eq_ignore_ascii_case(collection) {
+        let (key, rest) = rest.split_first()?;
+        return Some((
+            percent_decode_str(key).decode_utf8().ok()?.into_owned(),
+            rest,
+        ));
+    }
+    let (name, key) = segment.split_once("('")?;
+    if !name.eq_ignore_ascii_case(collection) {
+        return None;
+    }
+    Some((key.strip_suffix("')")?.replace("''", "'"), rest))
 }
 
 fn response_excerpt(body: &str) -> String {
@@ -520,8 +546,10 @@ async fn reminder_action(
         200..=299 => Ok(true),
         400..=499 => {
             tracing::info!(
-                "graph {action} turned down ({status}): {}",
-                response_excerpt(&text)
+                operation = action,
+                status,
+                reply = %response_excerpt(&text),
+                "graph turned a change down"
             );
             Ok(false)
         }
@@ -596,6 +624,27 @@ fn owned_calendar(calendar: &serde_json::Value, default: Option<&serde_json::Val
         && owner(calendar).is_some_and(|address| default.and_then(owner) == Some(address))
 }
 
+/// An id for a request made of `parts`, in the form of a GUID as Microsoft's
+/// examples have it. The content belongs in it: Outlook refuses another event
+/// under an id it knows.
+fn transaction_id(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part);
+        digest.update("\n");
+    }
+    let hex = format!("{:x}", digest.finalize());
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32],
+    ]
+    .join("-")
+}
+
 /// Create an event in a Microsoft 365 calendar (the default one when
 /// `calendar_id` is None). Times are sent in UTC (`timeZone: "UTC"`);
 /// Outlook/Teams render them in the viewer's own timezone. Returns the Graph
@@ -610,7 +659,11 @@ pub async fn create_calendar_event(
         Some(id) => graph_resource_url(&["me", "calendars", id, "events"])?.to_string(),
         None => "/me/events".to_string(),
     };
-    let created = post(owner, access_token, &path, &event_payload(ev)?).await?;
+    let mut payload = event_payload(ev)?;
+    if let Some(made) = &ev.made {
+        payload["transactionId"] = transaction_id(&[&path, made, &payload.to_string()]).into();
+    }
+    let created = post(owner, access_token, &path, &payload).await?;
     Ok(created
         .get("id")
         .and_then(|v| v.as_str())
@@ -970,7 +1023,7 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
         access_token,
         url,
         None,
-        Some(r#"outlook.body-content-type="html""#),
+        Some(r#"outlook.body-content-type="html", odata.maxpagesize=50"#),
     )
     .await?;
     if status == 410 {
@@ -1336,11 +1389,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_offline() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
         let error = crate::net::tls::client_builder()
             .no_proxy()
             .build()

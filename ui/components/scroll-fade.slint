@@ -1,14 +1,34 @@
-import { MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 
 // A shared, non-interactive overlay for scrollable list surfaces. Consumers
 // decide when each edge is active from their viewport position, while this
-// component keeps the visual treatment identical across workspaces.
+// component keeps the visual treatment identical across workspaces. A look may
+// do without the fades (`ControlMetrics.list-fades`) and draw a line under a
+// list's head instead (`list-head-line`).
 export component ScrollFade inherits Rectangle {
     in property <color> surface-color;
     in property <length> content-y: 0px;
     in property <length> content-height: 0px;
     in property <length> visible-height: root.height;
     in property <length> fade-height: 48px;
+    // Near the end of a message just a few pixels can be out of view.
+    // A full fade there would cover the sender or the reply buttons.
+    in property <bool> limit-to-overflow: false;
+    // Controls float over the ends of the list, which fades under them in
+    // every look.
+    in property <bool> under-controls: false;
+    // How wide the pane around it is, for a list under a head with its title.
+    // The line there goes from one edge of the pane to the other.
+    in property <length> pane-width: 0px;
+    private property <bool> fades: ControlMetrics.list-fades || root.under-controls;
+    private property <bool> lined: ControlMetrics.list-head-line && !root.fades && root.pane-width > 0px;
+    pure function edge-height(overflow: length) -> length {
+        let height = root.fades ? min(root.fade-height, root.height / 2) : 0px;
+        return root.limit-to-overflow ? max(0px, min(height, overflow)) : height;
+    }
+    // A fade that grows with the overflow comes gradually by itself. It is
+    // there at once with a message that opens.
+    private property <bool> eased: MotionSettings.enabled && !root.limit-to-overflow;
     private property <bool> show-top: root.content-y < -1px;
     private property <bool> show-bottom: root.content-height + root.content-y
         > root.visible-height + 1px;
@@ -16,25 +36,25 @@ export component ScrollFade inherits Rectangle {
     background: transparent;
 
     Rectangle {
-        x: 0px;
+        x: root.lined ? -root.x : 0px;
         y: 0px;
-        width: parent.width;
-        height: min(root.fade-height, parent.height / 2);
-        background: @linear-gradient(
+        width: root.lined ? root.pane-width : parent.width;
+        height: root.lined ? LayoutMetrics.divider-width : root.edge-height(-root.content-y);
+        background: root.lined ? AppTheme.border : @linear-gradient(
             180deg,
             root.surface-color 0%,
             root.surface-color.with-alpha(0.82) 38%,
             root.surface-color.with-alpha(0) 100%
         );
         opacity: root.show-top ? 1 : 0;
-        animate opacity { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased; }
     }
 
     Rectangle {
         x: 0px;
         y: parent.height - self.height;
         width: parent.width;
-        height: min(root.fade-height, parent.height / 2);
+        height: root.edge-height(root.content-height + root.content-y - root.visible-height);
         background: @linear-gradient(
             180deg,
             root.surface-color.with-alpha(0) 0%,
@@ -42,6 +62,6 @@ export component ScrollFade inherits Rectangle {
             root.surface-color 100%
         );
         opacity: root.show-bottom ? 1 : 0;
-        animate opacity { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased; }
     }
 }

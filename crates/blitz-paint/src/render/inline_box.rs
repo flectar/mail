@@ -352,7 +352,9 @@ pub(crate) fn inline_fragments(
                     match brush.generated {
                         GeneratedText::StartEdge => extent.start = Some((x0, x1)),
                         GeneratedText::EndEdge => extent.end = Some((x0, x1)),
-                        GeneratedText::None | GeneratedText::LineBreakOpportunity => {}
+                        GeneratedText::None
+                        | GeneratedText::LineBreakOpportunity
+                        | GeneratedText::BidiControl => {}
                     }
                     extent.own_metrics.get_or_insert(metrics);
                 } else {

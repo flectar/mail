@@ -1,0 +1,63 @@
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index d906e6396..c5fbbbd36 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -17,6 +17,8 @@ use winit::event_loop::ActiveEventLoop;
+ 
+ use super::WinitCompatibleRenderer;
+ 
++mod opaque_blend;
++
+ pub struct WinitSoftwareRenderer {
+     renderer: SoftwareRenderer,
+     _context: RefCell<Option<softbuffer::Context<Arc<winit::window::Window>>>>,
+@@ -72,6 +74,23 @@ impl TargetPixel for SoftBufferPixel {
+         *self = x.into();
+     }
+ 
++    fn blend_slice(slice: &mut [Self], color: PremultipliedRgbaColor) {
++        const OPAQUE: u32 = 0xff << 24;
++        if color.alpha == u8::MAX {
++            slice.fill(Self::from_rgb(color.red, color.green, color.blue));
++        } else if slice.iter().fold(OPAQUE, |all, pixel| all & pixel.0) == OPAQUE {
++            opaque_blend::blend_over_opaque(
++                bytemuck::cast_slice_mut(slice),
++                Self::from(color).0.to_ne_bytes(),
++                color.alpha,
++            );
++        } else {
++            for pixel in slice {
++                pixel.blend(color);
++            }
++        }
++    }
++
+     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+         Self(0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+     }
+diff --git a/crates/i-slint-backend-winit/renderer/sw/opaque_blend.rs b/crates/i-slint-backend-winit/renderer/sw/opaque_blend.rs
+new file mode 100644
+index 000000000..b326c9e1c
+--- /dev/null
++++ b/crates/i-slint-backend-winit/renderer/sw/opaque_blend.rs
+@@ -0,0 +1,20 @@
++//! Blends a color into the opaque pixels of a window byte by byte, which the compiler turns
++//! into vector instructions. It does so less well for pixels that are taken apart and put
++//! together again one by one.
++
++/// Draws `color`, premultiplied with its `alpha`, over `pixels` that are opaque. Each byte ends
++/// up as with `PremultipliedRgbaColor::blend`.
++pub(crate) fn blend_over_opaque(pixels: &mut [[u8; 4]], color: [u8; 4], alpha: u8) {
++    let kept = (u8::MAX - alpha) as u16;
++    let blend = |byte: &mut u8, color: u8| *byte = (*byte as u16 * kept / 255) as u8 + color;
++    let color = [color; 4];
++    let (fours, rest) = pixels.as_chunks_mut::<4>();
++    for four in fours {
++        for (byte, color) in four.as_flattened_mut().iter_mut().zip(color.as_flattened()) {
++            blend(byte, *color);
++        }
++    }
++    for (byte, color) in rest.as_flattened_mut().iter_mut().zip(color.as_flattened()) {
++        blend(byte, *color);
++    }
++}

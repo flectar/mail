@@ -12,23 +12,40 @@ use crate::exchange::mail::MAX_MESSAGE_BYTES;
 use crate::http_body;
 use crate::net::{proxy::Owner, timeouts};
 use crate::oauth::tokens::TokenProvider;
+use crate::sync::progress;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
 use url::Url;
 
+mod batch;
 mod changes;
 mod delta;
 mod upload;
 
+pub(crate) use batch::BATCH_MOST;
+pub(crate) use changes::Marked;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.
 const MAX_MIME: usize = 3 * 1024 * 1024;
 
+/// What each request asks for. Immutable IDs stay the same when messages move,
+/// and a request without this gets the other kind.
+const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=50"#;
+
+/// The same while a folder is listed, which can hold many years of mail.
+const PREFER_LARGE: &str = r#"IdType="ImmutableId", odata.maxpagesize=200"#;
+
+/// The same for a change to a message, which would answer with all of it.
+const PREFER_MINIMAL: &str = r#"IdType="ImmutableId", return=minimal"#;
+
 enum Payload<'a> {
     Json(Value),
+    /// A change to a message.
+    Change(Value),
     Mime(&'a [u8]),
 }
 
@@ -49,6 +66,15 @@ pub(crate) struct Mail {
     route: Owner,
     shared: Option<String>,
     tokens: TokenProvider,
+    submission: Option<crate::SendPermission>,
+    deadline: Option<i64>,
+    /// How long a small request may take, and a download may stand still.
+    /// Tests shorten it.
+    wait: std::time::Duration,
+    /// Whether a message was seen to be marked read only without a change to
+    /// `isReadReceiptRequested`, as on personal accounts. That saves the first
+    /// try for the next ones, and says nothing certain about them.
+    keeps_receipts: AtomicBool,
 }
 
 fn invalid(what: &str) -> CoreError {
@@ -57,6 +83,7 @@ fn invalid(what: &str) -> CoreError {
 
 async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
     let bytes = http_body::bytes(response, MAX_GRAPH_RESPONSE_BODY_BYTES, "Graph mail").await?;
+    progress::moved();
     serde_json::from_slice(&bytes).map_err(|_| invalid("mail response"))
 }
 
@@ -71,7 +98,29 @@ fn refused(status: StatusCode) -> CoreError {
         status if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
             CoreError::ExchangeRefused(format!("Microsoft Graph refused the request ({status})"))
         }
-        status => CoreError::Exchange(format!("Microsoft Graph request failed ({status})")),
+        status => CoreError::Network(format!("{ANSWERED}{status})")),
+    }
+}
+
+const ANSWERED: &str = "Microsoft Graph request failed (";
+
+/// Whether a network error is an answer of the server, which has its status,
+/// and not a request that got none.
+pub(crate) fn is_answer(reason: &str) -> bool {
+    reason.starts_with(ANSWERED)
+}
+
+/// What to log of a failure that is only about what was asked for, so the check
+/// can go on. None for one that ends it: no answer, a refused sign-in, or a
+/// server that asks to wait.
+pub(crate) fn only_this_failed(error: &CoreError) -> Option<&'static str> {
+    match error {
+        CoreError::Exchange(_) => Some("an answer the app can't use"),
+        CoreError::ExchangeRefused(_) => Some("a refusal"),
+        CoreError::ResponseTooLarge { .. } => Some("an answer that is too large"),
+        CoreError::NotFound(_) => Some("not found"),
+        CoreError::Network(reason) if is_answer(reason) => Some("a fault of the server"),
+        _ => None,
     }
 }
 
@@ -82,6 +131,10 @@ impl Mail {
             route: Owner::Account(account_id),
             tokens,
             shared: None,
+            submission: None,
+            deadline: None,
+            wait: timeouts::STANDARD,
+            keeps_receipts: AtomicBool::new(false),
         }
     }
 
@@ -97,16 +150,66 @@ impl Mail {
             owner,
             route,
             shared: Some(address),
+            submission: None,
+            deadline: None,
+            wait: timeouts::STANDARD,
+            keeps_receipts: AtomicBool::new(false),
             tokens,
         })
     }
 
-    async fn token(&self) -> Result<String> {
-        if self.shared.is_some() {
-            self.tokens.shared_graph_token(self.owner).await
-        } else {
-            self.tokens.graph_mail_token(self.owner).await
+    /// Only for a queued submission by a Microsoft IMAP account. Its primary
+    /// token is for Exchange protocols and must never be sent to Graph.
+    pub(crate) fn for_submission(
+        account_id: i64,
+        tokens: TokenProvider,
+        permission: crate::SendPermission,
+    ) -> Self {
+        Self {
+            submission: Some(permission),
+            ..Self::new(account_id, tokens)
         }
+    }
+
+    pub(crate) fn with_deadline(mut self, deadline: Option<i64>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    async fn token(&self) -> Result<String> {
+        if let Some(permission) = self.submission {
+            self.tokens
+                .graph_submission_token(self.owner, permission)
+                .await
+                .map_err(|error| match error {
+                    CoreError::NeedsReauth => CoreError::NeedsSendPermission(permission),
+                    // A rejected optional grant must not suspend IMAP sync.
+                    CoreError::Auth(_) => CoreError::ExchangeRefused(
+                        "Microsoft rejected Graph authorization. Check the app registration and your organization's permissions.".into(),
+                    ),
+                    CoreError::Offline => CoreError::NotConnected(Box::new(CoreError::Network(
+                        "could not connect to Microsoft's sign-in".into(),
+                    ))),
+                    other => other,
+                })
+        } else {
+            let token = if self.shared.is_some() {
+                self.tokens.shared_graph_token(self.owner).await
+            } else {
+                self.tokens.graph_mail_token(self.owner).await
+            };
+            // Graph saw nothing of a request that got no token.
+            token.map_err(|error| match error {
+                CoreError::Offline => CoreError::NotConnected(Box::new(error)),
+                other => other,
+            })
+        }
+    }
+
+    /// Makes sure of a sign-in for the next request. That can mean waiting for
+    /// the device's store of sign-ins, which has no time limit.
+    pub(crate) async fn signed_in(&self) -> Result<()> {
+        self.token().await.map(drop)
     }
 
     fn endpoint(&self, segments: &[&str]) -> Result<Url> {
@@ -122,9 +225,8 @@ impl Mail {
     }
 
     /// The URL builder and the pagination validator are the only sources of
-    /// request URLs. Immutable IDs must be requested on *every* call, even
-    /// when following a nextLink. A 401 is a definitive refusal, so one
-    /// fresh token can be tried without reapplying a successful change.
+    /// request URLs. A 401 is a definitive refusal, so one fresh token can be
+    /// tried without reapplying a successful change.
     async fn response(
         &self,
         method: Method,
@@ -132,38 +234,102 @@ impl Mail {
         body: Option<Payload<'_>>,
         before: Option<BeforeSend<'_>>,
     ) -> Result<Response> {
+        let prefer = match body {
+            Some(Payload::Change(_)) => PREFER_MINIMAL,
+            _ => PREFER,
+        };
+        self.response_as(prefer, method, url, body, before).await
+    }
+
+    async fn response_as(
+        &self,
+        prefer: &str,
+        method: Method,
+        url: Url,
+        body: Option<Payload<'_>>,
+        before: Option<BeforeSend<'_>>,
+    ) -> Result<Response> {
+        self.answer(prefer, method, url, body, before, false).await
+    }
+
+    /// [`Self::response_as`], or with `download`, one whose body may take as
+    /// long as it needs. Its answer has to start in time, and whoever reads
+    /// the body limits the pauses in it.
+    async fn answer(
+        &self,
+        prefer: &str,
+        method: Method,
+        url: Url,
+        body: Option<Payload<'_>>,
+        before: Option<BeforeSend<'_>>,
+        download: bool,
+    ) -> Result<Response> {
         let url = validated_graph_url(url.as_str())?;
         for attempt in 0..2 {
             let token = self.token().await?;
             let (target, http) = transport(self.route, url.clone(), &token)?;
             let mut request = http
                 .request(method.clone(), target)
-                .timeout(timeouts::scaled(timeouts::STANDARD))
                 .bearer_auth(&token)
-                .header("Prefer", r#"IdType="ImmutableId", odata.maxpagesize=50"#);
+                .header("Prefer", prefer);
             request = match &body {
-                Some(Payload::Json(value)) => request.json(value),
+                Some(Payload::Json(value) | Payload::Change(value)) => request.json(value),
                 Some(Payload::Mime(raw)) => request
                     .header("Content-Type", "text/plain")
                     .body(STANDARD.encode(raw)),
                 None => request,
             };
-            let request = request.build().map_err(transport_error)?;
+            let mut request = request.build().map_err(transport_error)?;
+            let size = request.body().and_then(|body| body.as_bytes());
+            let wait = timeouts::for_size(
+                timeouts::scaled(self.wait),
+                size.map_or(0, |bytes| bytes.len() as u64),
+            );
+            let (start, whole) = if download {
+                (wait, std::time::Duration::MAX)
+            } else {
+                (std::time::Duration::MAX, wait)
+            };
+            // The client has a timeout too, which this one replaces.
+            *request.timeout_mut() = Some(whole);
             if attempt == 0
                 && let Some(before) = before
             {
                 before().await?;
             }
-            let response = match http.execute(request).await {
+            // The durable write and a 401 refresh can outlast this device's
+            // claim. Recheck immediately before *each* submission, and bound
+            // the HTTP exchange itself by the time left on the claim.
+            if before.is_some()
+                && let Some(until) = self.deadline
+            {
+                let left = until.saturating_sub(crate::models::now_ms());
+                if left <= 0 {
+                    return Err(CoreError::Network("scheduled send claim expired".into()));
+                }
+                let remaining = std::time::Duration::from_millis(left as u64);
+                *request.timeout_mut() = Some(remaining.min(whole));
+            }
+            let Ok(answer) = tokio::time::timeout(start, http.execute(request)).await else {
+                return Err(CoreError::Offline);
+            };
+            let response = match answer {
                 Ok(response) => response,
                 Err(error) if before.is_some() && !error.is_connect() => return Err(uncertain()),
+                Err(error) if error.is_connect() => {
+                    return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
+                }
                 Err(error) => return Err(transport_error(error)),
             };
+            progress::moved();
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 self.tokens.invalidate_rejected(self.owner, &token).await;
                 if attempt == 0 {
                     continue;
+                }
+                if self.submission.is_some() {
+                    return Err(CoreError::ExchangeRefused("Microsoft rejected the Graph sign-in. Check the account's sending permissions.".into()));
                 }
                 return Err(CoreError::NeedsReauth);
             }
@@ -200,7 +366,34 @@ impl Mail {
         decode(response).await
     }
 
+    /// Tests don't wait as long as an account does.
+    #[cfg(test)]
+    pub(crate) fn set_wait(&mut self, wait: std::time::Duration) {
+        self.wait = wait;
+    }
+
+    /// The message `id` whole, which may take as long as it needs while it
+    /// keeps coming.
     pub(crate) async fn mime(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        let url = self.endpoint(&["messages", id, "$value"])?;
+        let response = self
+            .answer(PREFER, Method::GET, url, None, None, true)
+            .await?;
+        if response.status() != StatusCode::OK {
+            return Err(refused(response.status()));
+        }
+        http_body::bytes_within(
+            response,
+            MAX_MESSAGE_BYTES.min(limit),
+            "Graph MIME message",
+            timeouts::scaled(self.wait),
+        )
+        .await
+    }
+
+    /// [`Self::mime`] for a download ahead of time. The mailbox's sync waits
+    /// for it, so it gets no longer than any other request.
+    pub(crate) async fn mime_ahead(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         let url = self.endpoint(&["messages", id, "$value"])?;
         let response = self.request(Method::GET, url, None).await?;
         if response.status() != StatusCode::OK {

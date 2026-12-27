@@ -8,6 +8,7 @@
 //! scheduled message.
 
 use super::*;
+use crate::mail::NotSent;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Weekday};
 
 fn at_hour(date: NaiveDate, hour: u32) -> Option<chrono::DateTime<Local>> {
@@ -216,6 +217,24 @@ pub(super) fn ask(
     open(ui, picker, Picking::Composer(asking), presets, droppable);
 }
 
+/// Whether the picker `ui` shows asks when the message of `session` goes out.
+pub(super) fn schedules(
+    ui: &WhenUi<'_>,
+    picker: &PickerState,
+    session: &composer::ComposeSession,
+) -> bool {
+    ui.get_open()
+        && matches!(&picker.borrow().picking, Picking::Composer(asking) if asking.schedules(session))
+}
+
+/// The picker closed without a time.
+fn dismissed(picker: &RefCell<Picker>) {
+    let Picker { picking, .. } = std::mem::take(&mut *picker.borrow_mut());
+    if let Picking::Composer(asking) = picking {
+        composer::dismissed(&asking);
+    }
+}
+
 /// Whether the preset at `index` is a time the clock passed while the
 /// picker was open, as "Later today" can.
 fn passed(picker: &RefCell<Picker>, index: i32, now: chrono::DateTime<Local>) -> bool {
@@ -278,6 +297,8 @@ pub(super) fn attach(window: &ComposerWindow) -> PickerState {
             Err(error) => ui.set_error(error.into()),
         }
     });
+    let dismissed_picker = Rc::clone(&picker);
+    ui.on_dismissed(move || dismissed(&dismissed_picker));
     picker
 }
 
@@ -345,13 +366,13 @@ pub(super) fn attach_reader(
         let Some(reader) = host.upgrade() else {
             return;
         };
-        let Some(row) = crate::reader_host::row(&change_state, key) else {
+        let Some(draft) = crate::reader_host::shown_draft(&change_state, key) else {
             return;
         };
         open(
             &reader.global::<WhenUi>(),
             &change_picker,
-            Picking::Reschedule(row),
+            Picking::Reschedule(draft),
             send_presets(Local::now()),
             false,
         );
@@ -397,14 +418,17 @@ pub(super) fn attach_reader(
         let Some(reader) = host.upgrade() else {
             return;
         };
-        let Some((core, row)) = open_row(&now_state, key) else {
+        let Some(draft) = crate::reader_host::shown_draft(&now_state, key) else {
+            return;
+        };
+        let Some(core) = now_state.borrow().core.clone() else {
             return;
         };
         change_send(
             &reader.app().as_weak(),
             &now_state,
             &now_runtime,
-            Box::pin(async move { core.send_scheduled_row_now(&row).await }),
+            Box::pin(async move { core.send_scheduled_row_now(&draft).await }),
             |app, sent| {
                 app.set_render_status(match sent {
                     Ok(true) => UiMessage::plain("Sending message…"),
@@ -424,6 +448,9 @@ pub(super) fn attach_reader(
             reader.compose_message_action("edit_draft".into());
         }
     });
+
+    let dismissed_picker = picker.clone();
+    when_ui.on_dismissed(move || dismissed(&dismissed_picker));
 
     let host = reader.host();
     let choose_state = state.clone();
@@ -502,6 +529,7 @@ fn change_send<T: Send + 'static>(
         let changed = result.is_ok();
         done(&app, result);
         if changed {
+            crate::undo::sends_changed();
             refresh(&app, &state, &list_runtime);
         }
     });
@@ -598,15 +626,17 @@ fn picked_for(
                 &app.as_weak(),
                 state,
                 runtime,
-                Box::pin(async move { core.reschedule_row(&row, at.timestamp_millis()).await }),
+                // A schedule that ended with a question changed too, so the list is read again.
+                Box::pin(async move { Ok(core.reschedule_row(&row, at.timestamp_millis()).await) }),
                 move |app, moved| {
+                    let moved = moved.unwrap_or_else(|error| Err(NotSent::Failed(error)));
                     app.set_render_status(match moved {
                         Ok(()) => {
                             UiMessage::detail("Scheduled to send {}", when_label(at, Local::now()))
                         }
-                        Err(error) => {
+                        Err(error) => error.not_queued(|error| {
                             UiMessage::detail("Could not schedule the message: {}", error)
-                        }
+                        }),
                     })
                 },
             );

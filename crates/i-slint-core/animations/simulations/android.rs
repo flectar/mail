@@ -63,6 +63,7 @@ pub struct AndroidFlick {
     traveled: f32,
     wheel: bool,
     finished: bool,
+    cut_short: Option<Instant>,
 }
 
 impl AndroidFlick {
@@ -105,6 +106,7 @@ impl AndroidFlick {
             traveled: 0.,
             wheel: false,
             finished: false,
+            cut_short: None,
         }
     }
 
@@ -165,6 +167,9 @@ impl AndroidFlick {
             Direction::Decreasing => *current <= limit,
         };
         if clamped {
+            if *current != limit {
+                self.cut_short = Some(new_tick);
+            }
             *current = limit;
         }
         self.finished = clamped || elapsed >= self.duration;
@@ -185,6 +190,10 @@ impl PositionSimulation for AndroidFlick {
 
     fn remaining_velocity(&self, now: Instant) -> f32 {
         self.sample(now.duration_since(self.start_time)).1
+    }
+
+    fn cut_short(&self) -> Option<Instant> {
+        self.cut_short
     }
 }
 

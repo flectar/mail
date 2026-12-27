@@ -36,6 +36,12 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
+    /// The server doesn't let this account make the change, or can't take it
+    /// as it is (RFC 8620 section 5.3, such as `forbidden` and `overQuota`).
+    /// Asking again mostly gets the same answer, though Stalwart also gives
+    /// it to a change that meets another one.
+    #[error("jmap error: {0}")]
+    JmapRefused(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
     /// Exchange Web Services turned a request down or answered in a way
@@ -47,8 +53,21 @@ pub enum CoreError {
     /// again gets the same answer.
     #[error("exchange error: {0}")]
     ExchangeRefused(String),
+    /// Only an explicit rejection of AUTH, before MAIL FROM, is eligible.
+    #[error("smtp error: {detail}")]
+    SmtpAuthPolicy { detail: String, refresh: bool },
+    #[error("Microsoft needs permission to {0}")]
+    NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
+    /// The server holds the draft to send it, as another app asked. Nothing
+    /// went out, and trying again gets no further until that is called off.
+    #[error("Another app has scheduled this message. Cancel it there to send it from here.")]
+    ScheduledElsewhere,
+    /// The send ended and nothing went out, as the server has another version
+    /// of the draft. Trying again gets no further. It holds the whole sentence.
+    #[error("{0}")]
+    NotSent(&'static str),
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
@@ -58,6 +77,10 @@ pub enum CoreError {
     /// for this server. Its owner may accept it (#891).
     #[error("tls error: {0}")]
     CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
+    /// A server and the app agreed on no key exchange, or the server offers
+    /// only DHE, which the app uses only for servers the user allows (#721).
+    #[error("tls error: {0}")]
+    KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -72,10 +95,55 @@ pub enum CoreError {
     CalDav(String),
     #[error("carddav error: {0}")]
     CardDav(String),
+    /// The address of a calendar subscription leads to something else, such
+    /// as a web page.
+    #[error("the address doesn't lead to a calendar")]
+    NotACalendar,
+    /// The file of a calendar subscription, or what it leaves here, is larger
+    /// than the app takes.
+    #[error("the calendar is too large")]
+    CalendarTooLarge,
+    /// The file of a calendar subscription ends in the middle.
+    #[error("the calendar breaks off")]
+    CalendarBreaksOff,
+    /// The server of a calendar subscription answered, but not with a
+    /// calendar.
+    #[error("the calendar's server sent no calendar: {detail}")]
+    CalendarNotSent {
+        /// How long it asked to be left alone, if it did.
+        retry_after: Option<std::time::Duration>,
+        detail: String,
+    },
+    /// An address that may only lead to the public internet leads into a
+    /// local network.
+    #[error("the address isn't on the public internet")]
+    NotPublic,
+    /// The server of a calendar subscription takes no https, or its
+    /// certificate isn't one this device trusts.
+    #[error("the calendar can't be reached over a secure connection")]
+    NoSecureConnection,
+    /// This device subscribes to the calendar at that address already.
+    #[error("this device subscribes to the calendar already")]
+    AlreadySubscribed,
+    /// The credential store has no address for a calendar subscription, as
+    /// after the data of another device was put here.
+    #[error("the address of the calendar isn't on this device")]
+    NoStoredAddress,
     #[error("not found: {0}")]
     NotFound(String),
+    /// The account with this address has no folder that archived mail goes to.
+    #[error("not found: no archive folder")]
+    NoArchive(String),
+    /// The folders the mail is in, or was to go to, don't allow the action
+    /// (see [`crate::repo::rights`]). Nothing changed.
+    #[error("{}", .0.not_allowed())]
+    NotAllowed(crate::models::ActionKind),
     #[error("offline")]
     Offline,
+    /// No connection to the server came about, through a proxy or without
+    /// one, so it saw nothing of the request. Reads like the error inside.
+    #[error("{0}")]
+    NotConnected(Box<CoreError>),
     /// The server asked to slow down or wait: a rate limit or quota for now,
     /// too many open connections, or a delay between sign-ins. Sync waits
     /// before it asks again, as long as the server said if it said.
@@ -97,6 +165,24 @@ pub enum CoreError {
     Other(String),
 }
 
+/// Why a send that checks first ended: the draft isn't on the server any more
+/// as this device knew it.
+pub(crate) const CHANGED_ELSEWHERE: &str = "This message was changed or deleted on another device \
+     or in another app, so it wasn't sent. Look at it again before you send it.";
+
+/// Why a send ended that would have put another version of the draft aside.
+pub(crate) const VERSION_NOT_KEPT: &str = "Gmail has another version of this draft and didn't \
+     keep it as a draft of its own, so nothing was sent. Copy what you need from the version in \
+     Gmail, delete it there, and send this one again.";
+
+/// Why a send of another device's draft waits.
+pub(crate) const NEWER_VERSION: &str =
+    "the draft changed after it was scheduled; it waits for its new version";
+
+/// What a send ends with when an older text of the draft went out already.
+pub(crate) const SENT_ALREADY: &str =
+    "a copy of this message went out already; check Sent before you send it again";
+
 impl CoreError {
     /// Stable, language-agnostic token identifying the error variant. A UI may
     /// map this to localized copy; the human-readable display string remains a
@@ -108,12 +194,17 @@ impl CoreError {
             CoreError::Io(_) => "io",
             CoreError::Network(_) | CoreError::ResponseTooLarge { .. } => "network",
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
-            CoreError::Jmap(_) => "jmap",
+            CoreError::Jmap(_) | CoreError::JmapRefused(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
+            CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
-            CoreError::Smtp(_) => "smtp",
-            CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
+            CoreError::ScheduledElsewhere => "scheduled_elsewhere",
+            CoreError::NotSent(_) => "not_sent",
+            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
+            CoreError::Tls(_)
+            | CoreError::CertificateNameMismatch(_)
+            | CoreError::KeyExchange(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
@@ -121,8 +212,18 @@ impl CoreError {
             CoreError::Mime(_) => "mime",
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
-            CoreError::NotFound(_) => "not_found",
+            CoreError::NotACalendar => "not_a_calendar",
+            CoreError::CalendarTooLarge => "calendar_too_large",
+            CoreError::CalendarBreaksOff => "calendar_breaks_off",
+            CoreError::CalendarNotSent { .. } => "calendar_not_sent",
+            CoreError::NotPublic => "not_public",
+            CoreError::NoSecureConnection => "no_secure_connection",
+            CoreError::AlreadySubscribed => "already_subscribed",
+            CoreError::NoStoredAddress => "no_stored_address",
+            CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
+            CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
+            CoreError::NotConnected(error) => error.code(),
             CoreError::RateLimited { .. } => "rate_limited",
             CoreError::AiNotConfigured => "ai_not_configured",
             CoreError::Translation(_) => "translation",
@@ -136,6 +237,12 @@ impl CoreError {
             CoreError::StoreDamaged { store, .. } => Some(*store),
             _ => None,
         }
+    }
+
+    /// Whether the server was never reached. A connection that opened and then
+    /// failed, or a server that turned the app down, is another matter.
+    pub(crate) fn never_connected(&self) -> bool {
+        matches!(self, CoreError::NotConnected(_) | CoreError::Offline)
     }
 
     /// Serialize the stable code and fallback message for a UI-facing result.

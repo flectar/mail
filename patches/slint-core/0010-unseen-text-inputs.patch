@@ -1,0 +1,121 @@
+diff --git a/crates/i-slint-core/item_rendering.rs b/crates/i-slint-core/item_rendering.rs
+index 9760c50a6..2f316aa80 100644
+--- a/crates/i-slint-core/item_rendering.rs
++++ b/crates/i-slint-core/item_rendering.rs
+@@ -312,6 +312,23 @@ pub fn render_component_items(
+     renderer.restore_state();
+ }
+ 
++/// The bounding rect to render an item with. Rendering the item tracks what the rect depends on.
++/// An item of which nothing shows isn't rendered, so for one that is tracked here.
++pub(crate) fn rendered_bounding_rect(
++    item_rc: &ItemRc,
++    geometry: &LogicalRect,
++    window_adapter: &WindowAdapterRc,
++) -> LogicalRect {
++    let bounding_rect = crate::properties::evaluate_no_tracking(|| {
++        item_rc.bounding_rect(geometry, window_adapter)
++    });
++    if bounding_rect.is_empty() && !geometry.is_empty() {
++        item_rc.bounding_rect(geometry, window_adapter)
++    } else {
++        bounding_rect
++    }
++}
++
+ /// Compute the bounding rect of all children. This does /not/ include item's own bounding rect. Remember to run this
+ /// via `evaluate_no_tracking`.
+ pub fn item_children_bounding_rect(
+@@ -853,11 +870,7 @@ pub trait ItemRenderer {
+         window_adapter: &WindowAdapterRc,
+     ) -> (bool, LogicalPoint, Option<LogicalSize>) {
+         let item_geometry = item.geometry();
+-        // Query bounding rect untracked, as properties that affect the bounding rect are already tracked
+-        // when rendering the item.
+-        let bounding_rect = crate::properties::evaluate_no_tracking(|| {
+-            item.bounding_rect(&item_geometry, window_adapter)
+-        });
++        let bounding_rect = rendered_bounding_rect(item, &item_geometry, window_adapter);
+         (
+             self.get_current_clip().intersects(&bounding_rect),
+             item_geometry.origin,
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 9e9762026..424ec55f6 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1674,6 +1674,9 @@ impl Item for TextInput {
+         _self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
++        if self.shows_nothing() {
++            return LogicalRect::new(geometry.origin, Default::default());
++        }
+         geometry
+     }
+ 
+@@ -1903,9 +1906,13 @@ fn cursor_uses_selection_color() -> bool {
+ }
+ 
+ impl TextInput {
+-    fn show_cursor(&self, window_adapter: &Rc<dyn WindowAdapter>) {
+-        WindowInner::from_pub(window_adapter.window())
+-            .set_cursor_blink_binding(&self.cursor_visible);
++    /// Shows the cursor and lets it blink. Only the input with the focus has one, also when the
++    /// application moves the cursor of another.
++    fn show_cursor(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) {
++        if self.has_focus() {
++            WindowInner::from_pub(window_adapter.window())
++                .set_cursor_blink_binding(&self.cursor_visible);
++        }
+     }
+ 
+     fn hide_cursor(&self) {
+@@ -2145,6 +2152,21 @@ impl TextInput {
+         }
+     }
+ 
++    /// Whether the blinking cursor is drawn now.
++    fn draws_cursor(self: Pin<&Self>) -> bool {
++        // Checked before `cursor_visible`, so the blink doesn't redraw an input without a cursor.
++        self.text_cursor_width().get() > 0 as Coord && self.cursor_visible() && self.enabled()
++    }
++
++    /// Whether nothing of the input shows, as when the application draws the text and the cursor
++    /// itself and keeps an input over them for typing and the input method.
++    fn shows_nothing(self: Pin<&Self>) -> bool {
++        self.color().is_transparent()
++            && self.selection_foreground_color().alpha() == 0
++            && self.selection_background_color().alpha() == 0
++            && self.text_cursor_width().get() <= 0 as Coord
++    }
++
+     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
+         // The Android backend places the selection handles and the text menu from these
+         // updates, which read-only text needs as well. It never asks for the keyboard.
+@@ -2555,7 +2577,7 @@ impl TextInput {
+             let (selection_anchor_pos, selection_cursor_pos) = self.selection_anchor_and_cursor();
+             let selection_range = selection_anchor_pos..selection_cursor_pos;
+             let cursor_position = self.cursor_position(&text);
+-            let cursor_visible = self.cursor_visible() && self.enabled();
++            let cursor_visible = self.draws_cursor();
+             let cursor_position = if cursor_visible && selection_range.is_empty() {
+                 Some(cursor_position)
+             } else {
+diff --git a/crates/i-slint-core/partial_renderer.rs b/crates/i-slint-core/partial_renderer.rs
+index 8c76f1ae4..f663f28cb 100644
+--- a/crates/i-slint-core/partial_renderer.rs
++++ b/crates/i-slint-core/partial_renderer.rs
+@@ -170,11 +170,8 @@ impl CachedItemBoundingBoxAndTransform {
+             return Self::ClipItem { geometry, sibling_index };
+         }
+ 
+-        // Evaluate the bounding rect untracked, as properties that affect the bounding rect are already tracked
+-        // at rendering time.
+-        let bounding_rect = crate::properties::evaluate_no_tracking(|| {
+-            item_rc.bounding_rect(&geometry, window_adapter)
+-        });
++        let bounding_rect =
++            crate::item_rendering::rendered_bounding_rect(item_rc, &geometry, window_adapter);
+ 
+         if let Some(complex_child_transform) = (T::SUPPORTS_TRANSFORMATIONS
+             && window_adapter.renderer().supports_transformations())

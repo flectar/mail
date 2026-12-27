@@ -21,7 +21,7 @@ pub(super) enum TabName {
 
 /// The fields the editor lists, in its order. Those that need the whole
 /// message come last.
-pub(super) const FIELDS: [RuleField; 10] = [
+pub(crate) const FIELDS: [RuleField; 10] = [
     RuleField::From,
     RuleField::To,
     RuleField::Cc,
@@ -48,7 +48,7 @@ pub(super) const TEXT_OPS: [(RuleOp, bool); 8] = [
 ];
 
 /// How `field` compares, in the editor's order.
-pub(super) fn ops(field: RuleField) -> Vec<(RuleOp, bool)> {
+pub(crate) fn ops(field: RuleField) -> Vec<(RuleOp, bool)> {
     match field {
         RuleField::Size => vec![(RuleOp::Over, false), (RuleOp::Under, false)],
         RuleField::MailingList | RuleField::Header => {
@@ -387,6 +387,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -644,6 +646,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         };
         let folder = |id, account_id, parent_id, name: &str, role: Option<&str>| FolderInfo {
             id,
@@ -658,6 +662,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let label = |id, name: &str, owner: Option<i64>, is_auto| Label {
             id,

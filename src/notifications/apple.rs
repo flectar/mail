@@ -91,10 +91,16 @@ fn note_refusal(error: Option<&NSError>) {
 const BUNDLE_ID: &str = "com.flectar.mail";
 /// Where a notification keeps what a click on it opens.
 const ROUTE_KEY: &str = "route";
-/// The button sets of mail notifications: the second button archives where
-/// the account can, and deletes otherwise.
-const ARCHIVE_CATEGORY: &str = "mail-archive";
-const DELETE_CATEGORY: &str = "mail-delete";
+/// The button sets of mail notifications, which the system knows by name:
+/// what the message's folders allow, archiving where the account can and
+/// deleting otherwise.
+const MAIL_CATEGORIES: [(&str, &[Act]); 5] = [
+    ("mail-archive", &[Act::MarkRead, Act::Archive]),
+    ("mail-delete", &[Act::MarkRead, Act::Delete]),
+    ("mail-read", &[Act::MarkRead]),
+    ("mail-archive-only", &[Act::Archive]),
+    ("mail-delete-only", &[Act::Delete]),
+];
 /// The button sets of reminders: Join leads where the event has a meeting
 /// link.
 const REMINDER_CATEGORY: &str = "reminder";
@@ -340,18 +346,10 @@ impl NotificationHost for Host {
                 options,
             )
         };
-        let category = |identifier: &str, second: Retained<UNNotificationAction>| {
-            let actions = NSArray::from_retained_slice(&[
-                action(
-                    Act::MarkRead,
-                    &words.mark_read,
-                    UNNotificationActionOptions::empty(),
-                ),
-                second,
-            ]);
+        let category = |identifier: &str, actions: &[Retained<UNNotificationAction>]| {
             UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
                 &NSString::from_str(identifier),
-                &actions,
+                &NSArray::from_retained_slice(actions),
                 &NSArray::new(),
                 UNNotificationCategoryOptions::empty(),
             )
@@ -368,6 +366,21 @@ impl NotificationHost for Host {
         let joins = UNNotificationActionOptions::empty();
         #[cfg(not(target_os = "macos"))]
         let joins = UNNotificationActionOptions::Foreground;
+        let mail = MAIL_CATEGORIES.iter().map(|(identifier, acts)| {
+            let actions = acts
+                .iter()
+                .map(|act| match act {
+                    Act::Archive => action(*act, &words.archive, moves),
+                    Act::Delete => action(
+                        *act,
+                        &words.delete,
+                        UNNotificationActionOptions::Destructive | moves,
+                    ),
+                    _ => action(*act, &words.mark_read, UNNotificationActionOptions::empty()),
+                })
+                .collect::<Vec<_>>();
+            category(identifier, &actions)
+        });
         let reminder = |identifier: &str, join: bool| {
             let none = UNNotificationActionOptions::empty();
             let mut actions = Vec::with_capacity(3);
@@ -376,29 +389,15 @@ impl NotificationHost for Host {
             }
             actions.push(action(Act::Snooze, &words.snooze, none));
             actions.push(action(Act::Dismiss, &words.dismiss, none));
-            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
-                &NSString::from_str(identifier),
-                &NSArray::from_retained_slice(&actions),
-                &NSArray::new(),
-                UNNotificationCategoryOptions::empty(),
-            )
+            category(identifier, &actions)
         };
-        let categories = NSSet::from_retained_slice(&[
-            category(
-                ARCHIVE_CATEGORY,
-                action(Act::Archive, &words.archive, moves),
-            ),
-            category(
-                DELETE_CATEGORY,
-                action(
-                    Act::Delete,
-                    &words.delete,
-                    UNNotificationActionOptions::Destructive | moves,
-                ),
-            ),
-            reminder(REMINDER_CATEGORY, false),
-            reminder(REMINDER_JOIN_CATEGORY, true),
-        ]);
+        let categories = mail
+            .chain([
+                reminder(REMINDER_CATEGORY, false),
+                reminder(REMINDER_JOIN_CATEGORY, true),
+            ])
+            .collect::<Vec<_>>();
+        let categories = NSSet::from_retained_slice(&categories);
         // Replaces what was registered: the categories of notifications from
         // an earlier run keep their buttons, in the new language.
         UNUserNotificationCenter::currentNotificationCenter()
@@ -480,13 +479,10 @@ fn content(alert: &Alert) -> Retained<UNMutableNotificationContent> {
         ),
         AlertId::Message { account_id, .. } | AlertId::Summary { account_id } => (
             format!("account-{account_id}"),
-            if alert.actions.iter().any(|(act, _)| *act == Act::Archive) {
-                Some(ARCHIVE_CATEGORY)
-            } else if !alert.actions.is_empty() {
-                Some(DELETE_CATEGORY)
-            } else {
-                None
-            },
+            MAIL_CATEGORIES
+                .iter()
+                .find(|(_, acts)| alert.actions.iter().map(|(act, _)| act).eq(acts.iter()))
+                .map(|(identifier, _)| *identifier),
         ),
     };
     content.setThreadIdentifier(&NSString::from_str(&thread));

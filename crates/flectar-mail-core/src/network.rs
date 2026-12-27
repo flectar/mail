@@ -84,6 +84,7 @@ impl Core {
         proxy: ProxySettings,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = checked_settings(proxy)?;
         self.store_proxy_password(APP, &proxy.manual, password)
             .await?;
@@ -135,6 +136,7 @@ impl Core {
         proxy: AccountProxy,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = match proxy {
             AccountProxy::Own(manual) => AccountProxy::Own(checked_manual(manual)?),
             other => other,

@@ -13,13 +13,16 @@ is the master itself and is not generated. Outputs:
 - platform/ios/Assets.xcassets/AppIcon<Name>.appiconset: opaque 1024 px
   alternate icons;
 - platform/android/.../res: adaptive launcher icons for the launcher aliases;
+- platform/ohos/shell/.../base/media: the layered icons HarmonyOS masks
+  itself and AppGallery insists on, a background and an envelope of 1024 px
+  each, and the finished icon the start window and the consent page show;
 - platform/windows/msix/Assets: the master icon's logos for the Store package;
 - fastlane/metadata/android/en-US/images/icon.png: the Google Play listing's
   512 px icon, full bleed because Play rounds its corners.
 
 Rasterizing needs the resvg command-line tool (`cargo install resvg`); --check
-only reads files, and also checks that the Android manifest and the iOS
-project declare every icon.
+only reads files, and also checks that the Android manifest, the iOS
+project and OpenHarmony's app.json5 declare every icon.
 """
 
 import argparse
@@ -40,6 +43,9 @@ IOS_PROJECT = PROJECT / "platform/ios/project.yml"
 ANDROID_MAIN = PROJECT / "platform/android/gradle/app/src/main"
 ANDROID_RES = ANDROID_MAIN / "res"
 WINDOWS_ASSETS = PROJECT / "platform/windows/msix/Assets"
+OHOS_APP = PROJECT / "platform/ohos/shell/AppScope/app.json5"
+OHOS_MEDIA = PROJECT / "platform/ohos/shell/AppScope/resources/base/media"
+OHOS_START_ICON = PROJECT / "platform/ohos/shell/entry/src/main/resources/base/media/start_icon.png"
 PLAY_ICON = PROJECT / "fastlane/metadata/android/en-US/images/icon.png"
 
 # Background gradients run from the bottom stop to the top stop, like the
@@ -165,6 +171,38 @@ def variant_svg(master, colors, source):
         if count != 2:
             raise ValueError(f"Expected two white envelope paths in {source}, found {count}")
     return svg
+
+
+BACKGROUND_RECT = '<rect width="1024" height="1024" fill="url(#background)"/>'
+GLYPH_GROUP = re.compile(r'<g transform="[^"]*">.*?</g>', re.DOTALL)
+
+
+def layer_svgs(svg, source):
+    """The full-bleed drawing's background and its envelope, apart."""
+    foreground = replace_once(svg, BACKGROUND_RECT, "", source)
+    background, count = GLYPH_GROUP.subn("", svg)
+    if count != 1:
+        raise ValueError(f"Expected one group with the envelope in {source}, found {count}")
+    return background, foreground
+
+
+def ohos_icons():
+    """Each HarmonyOS icon's resource name, with the names of its two layers.
+    The envelope is the same white one unless a variant colors it."""
+    icons = {"app_icon": ("app_icon_background", "app_icon_foreground")}
+    for name, colors in VARIANTS.items():
+        glyph = f"app_icon_{name}_foreground" if "glyph" in colors else "app_icon_foreground"
+        icons[f"app_icon_{name}"] = (f"app_icon_{name}_background", glyph)
+    return icons
+
+
+OHOS_LAYERED = """{
+  "layered-image": {
+    "background": "$media:%s",
+    "foreground": "$media:%s"
+  }
+}
+"""
 
 
 def android_files():
@@ -343,6 +381,7 @@ def expected_text():
     files.update({IOS_ASSETS / f"AppIcon{title(name)}.appiconset/Contents.json": IOS_CONTENTS
                   for name in VARIANTS})
     files.update({ANDROID_RES / relative: text for relative, text in android_files().items()})
+    files.update({OHOS_MEDIA / f"{icon}.json": OHOS_LAYERED % layers for icon, layers in ohos_icons().items()})
     return files
 
 
@@ -356,6 +395,10 @@ def expected_rasters():
                     for name in VARIANTS})
     rasters.update({WINDOWS_ASSETS / name: (size, 6) for name, (size, _) in windows_logos().items()})
     rasters[PLAY_ICON] = (512, 6)
+    for background, foreground in ohos_icons().values():
+        rasters[OHOS_MEDIA / f"{background}.png"] = (1024, 2)
+        rasters[OHOS_MEDIA / f"{foreground}.png"] = (1024, 6)
+    rasters[OHOS_START_ICON] = (512, 6)
     return rasters
 
 
@@ -454,6 +497,11 @@ def check_declarations():
     expected = " ".join(f"AppIcon{title(name)}" for name in VARIANTS)
     if not declared or declared.group(1) != expected:
         raise ValueError(f"project.yml must list the alternate icons as \"{expected}\"")
+    app = OHOS_APP.read_text(encoding="utf-8")
+    alternates = re.findall(r"\{\s*name:\s*['\"](\w+)['\"],\s*icon:\s*['\"]\$media:(\w+)['\"]\s*\}", app)
+    if alternates != [(name, f"app_icon_{name}") for name in VARIANTS]:
+        raise ValueError(f"app.json5 declares the alternate icons {alternates}, expected "
+                         + ", ".join(f"{name} as $media:app_icon_{name}" for name in VARIANTS))
 
 
 def main():
@@ -465,7 +513,7 @@ def main():
         texts = expected_text()
         rasters = expected_rasters()
         icons = expected_icons()
-        for directory in (VARIANTS_DIR, MACOS_ICONSET, WINDOWS_ASSETS):
+        for directory in (VARIANTS_DIR, MACOS_ICONSET, WINDOWS_ASSETS, OHOS_MEDIA):
             unexpected = {path.name for path in directory.glob("*")} - {
                 path.name for path in [*texts, *rasters, *icons] if path.parent == directory}
             if unexpected:
@@ -515,6 +563,17 @@ def main():
                 png = IOS_ASSETS / f"AppIcon{title(name)}.appiconset/AppIcon-1024.png"
                 rasterize(svg, png, 1024)
                 opaque_rgb(png)
+            OHOS_MEDIA.mkdir(parents=True, exist_ok=True)
+            for icon, names in ohos_icons().items():
+                colors = VARIANTS.get(icon.removeprefix("app_icon_"))
+                drawing = variant_svg(full_bleed, colors, "flectar-mail-nonmasked.svg") if colors else full_bleed
+                for layer, name in zip(layer_svgs(drawing, "flectar-mail-nonmasked.svg"), names):
+                    svg = Path(directory) / f"{name}.svg"
+                    svg.write_text(layer, encoding="utf-8")
+                    rasterize(svg, OHOS_MEDIA / f"{name}.png", 1024)
+                opaque_rgb(OHOS_MEDIA / f"{names[0]}.png")
+            OHOS_START_ICON.parent.mkdir(parents=True, exist_ok=True)
+            rasterize(ROOT / "flectar-mail-masked.svg", OHOS_START_ICON, 512)
             masked = (ROOT / "flectar-mail-masked.svg").read_text(encoding="utf-8")
             macos = {MACOS_ICONSET / file: (masked, size, "flectar-mail-masked.svg", False)
                      for file, size in ICONSET_FILES.items()}

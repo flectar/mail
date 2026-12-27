@@ -1,4 +1,10 @@
+#[path = "rich_compose/find.rs"]
+mod find;
+#[path = "rich_compose/paragraph.rs"]
+pub(crate) mod paragraph;
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
+pub(crate) use paragraph::{Alignment, HtmlPurpose, ParagraphDirection, ParagraphStyle};
+use paragraph::{HtmlParagraph, valid_offset};
 use std::{
     borrow::Cow,
     cell::RefCell,
@@ -42,6 +48,11 @@ const MAX_IMAGE_SIDE: u32 = 16_384;
 /// The narrowest an image can be made to show, in CSS pixels.
 const MIN_IMAGE_WIDTH: u32 = 16;
 
+fn next_image_id() -> u64 {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// An image in the text, as the file it goes out as.
 #[derive(Clone, Debug)]
 pub(crate) struct InlineImage {
@@ -56,12 +67,41 @@ pub(crate) struct InlineImage {
     pub(crate) shown_width: Option<u32>,
     /// What it shows, for readers who can't see it.
     pub(crate) alt: Arc<str>,
+    /// Where it is, for a picture on the web in a draft another app wrote. The composer never
+    /// loads it: a box shows in its place, and its address goes out as it was.
+    pub(crate) on_the_web: Option<Arc<WebPicture>>,
+}
+
+/// A picture on the web, with the size its HTML gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WebPicture {
+    src: String,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// The file a `data:` URI holds in base64, which may be broken into lines, as browsers read it.
+pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let (start, encoded) = uri.split_once(',')?;
+    let start = start.to_ascii_lowercase();
+    if !start.starts_with("data:") || !start.ends_with(";base64") {
+        return None;
+    }
+    let mut encoded = std::borrow::Cow::from(encoded);
+    if encoded.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        encoded
+            .to_mut()
+            .retain(|character| !character.is_ascii_whitespace());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .ok()
 }
 
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
     pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         use image::{ImageDecoder, metadata::Orientation};
         let (mime_type, width, height) = {
             let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
@@ -91,24 +131,60 @@ impl InlineImage {
             return None;
         }
         Some(Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_image_id(),
             data: data.into(),
             mime_type,
             width,
             height,
             shown_width: None,
             alt: alt.into(),
+            on_the_web: None,
         })
+    }
+
+    /// A picture on the web at `src`, which its HTML shows at a size it may give. `None` for
+    /// any other address, and for one too small to see.
+    pub(crate) fn on_the_web(
+        src: &str,
+        alt: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Option<Self> {
+        let src = crate::compose_paste::web_picture(src)?;
+        if width.is_some_and(|width| width <= 2) || height.is_some_and(|height| height <= 2) {
+            return None;
+        }
+        let (box_width, box_height) = Self::box_size(width, height);
+        Some(Self {
+            id: next_image_id(),
+            data: Arc::from([]),
+            mime_type: "",
+            width: box_width,
+            height: box_height,
+            shown_width: None,
+            alt: alt.into(),
+            on_the_web: Some(Arc::new(WebPicture {
+                src: src.to_owned(),
+                width,
+                height,
+            })),
+        })
+    }
+
+    /// The size of the box for a picture on the web, whose HTML may leave out a side.
+    pub(crate) fn box_size(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
+        let (width, height) = match (width, height) {
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, (width / 2).clamp(24, 240)),
+            (None, Some(height)) => (height.saturating_mul(3) / 2, height),
+            (None, None) => (160, 80),
+        };
+        (width.clamp(1, 4096), height.clamp(1, 4096))
     }
 
     /// The image a `data:` URI holds, as the composer writes them.
     pub(crate) fn from_data_uri(uri: &str, alt: &str) -> Option<Self> {
-        use base64::Engine;
-        let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .ok()?;
-        Self::from_file_bytes(data, alt)
+        Self::from_file_bytes(data_uri_file(uri)?, alt)
     }
 
     /// Its size as shown, in CSS pixels.
@@ -208,9 +284,24 @@ impl LayoutBlock {
     /// made here, so none holds HTML that wasn't cleaned, wherever it came from: the
     /// clipboard, a signature, a draft, or a translation service.
     pub(crate) fn new(html: &str) -> Option<Self> {
+        Self::cleaned(flectar_mail_core::signatures::sanitize_html(html))
+    }
+
+    /// [`Self::new`] for a part of a draft, whose pictures on the web keep their addresses.
+    pub(crate) fn of_draft(html: &str) -> Option<Self> {
+        Self::cleaned(flectar_mail_core::signatures::sanitize_draft_html(html))
+    }
+
+    fn cleaned(html: String) -> Option<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let html = flectar_mail_core::signatures::sanitize_html(html);
-        crate::compose_paste::styled_text(&html, &CharacterStyle::default())?;
+        // A horizontal line shows, though it holds no text, and so does the box of a picture
+        // on the web.
+        if crate::compose_paste::styled_text(&html, &CharacterStyle::default()).is_none()
+            && !html.contains("<hr")
+            && !html.contains("<img")
+        {
+            return None;
+        }
         Some(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             html: html.into(),
@@ -224,6 +315,29 @@ impl LayoutBlock {
         base: &CharacterStyle,
     ) -> Option<(String, Vec<ComposeStyleRun>)> {
         crate::compose_paste::styled_text(&self.html, base)
+    }
+
+    /// Whether `other` holds the same words, links and pictures, though its HTML may have been
+    /// written anew on its way.
+    fn reads_as(&self, other: &Self) -> bool {
+        if self.html == other.html {
+            return true;
+        }
+        let document = |block: &Self| {
+            let (text, styles) = block.styled_text(&CharacterStyle::default())?;
+            Some(RichComposeDocument {
+                text,
+                styles,
+                ..RichComposeDocument::default()
+            })
+        };
+        document(self)
+            .zip(document(other))
+            .is_some_and(|(own, other)| {
+                let end = own.text.trim_end().len();
+                own.reads_as_before(end, &other)
+                    .is_some_and(|start| own.text[..start].trim().is_empty())
+            })
     }
 
     /// Its HTML to edit by hand, with each picture it holds referred to as `cid:pictureN` in
@@ -352,6 +466,8 @@ const MAX_TYPING_GROUP_BYTES: usize = 64;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CharacterStyle {
     pub(crate) marks: u8,
+    /// An isolated span in pasted HTML, such as a time in a different script.
+    pub(crate) inline_direction: Option<ParagraphDirection>,
     pub(crate) link: Option<Arc<str>>,
     /// The link was made from a web address typed in the text, and follows it as it's edited.
     pub(crate) link_is_auto: bool,
@@ -361,11 +477,27 @@ pub(crate) struct CharacterStyle {
     pub(crate) highlight: Option<Rgb>,
     pub(crate) size: TextSize,
     pub(crate) family: FontFamily,
-    /// The alignment of the paragraph the character is in, which all of its characters share:
-    /// that of its first character after any list or quote marker.
-    pub(crate) align: Alignment,
+    /// Shared by every run of a paragraph, including its marker and separator.
+    pub(crate) paragraph: ParagraphStyle,
     /// The image or layout block an object placeholder holds.
     pub(crate) embed: Option<Embed>,
+    /// The heading level of the paragraph the character is in, 1 to 3, or 0 for body text,
+    /// which all of its characters share, as they share its alignment. List items are body
+    /// text.
+    pub(crate) heading: u8,
+}
+
+/// The heading levels the composer offers.
+pub(crate) const MAX_HEADING: u8 = 3;
+
+/// The size a heading's text shows at against normal text, as readers show `<h1>` to `<h3>`.
+pub(crate) fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 2.0,
+        2 => 1.5,
+        3 => 1.17,
+        _ => 1.0,
+    }
 }
 
 impl CharacterStyle {
@@ -636,31 +768,6 @@ impl FontFamily {
     }
 }
 
-/// How a paragraph lines up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Alignment {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-impl Alignment {
-    pub(crate) const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Center => "center",
-            Self::Right => "right",
-        }
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|align| align.name() == name)
-    }
-}
-
 /// `#rrggbb` as a color.
 fn parse_rgb(value: &str) -> Option<Rgb> {
     let hex = value.strip_prefix('#')?;
@@ -684,6 +791,7 @@ pub(crate) struct ComposeStyleRun {
 struct Snapshot {
     text: String,
     styles: Vec<ComposeStyleRun>,
+    empty_paragraph: Option<ParagraphStyle>,
     typing_style: CharacterStyle,
     typing_override: Option<usize>,
     selection: (i32, i32),
@@ -693,6 +801,7 @@ struct Snapshot {
 struct EditFragment {
     text: Arc<str>,
     span_len: usize,
+    empty_paragraph: Option<ParagraphStyle>,
     styles: Vec<ComposeStyleRun>,
 }
 
@@ -781,8 +890,18 @@ pub struct ActiveMarks {
     /// The size all of the selection has, or none when it has several.
     pub(crate) size: Option<TextSize>,
     pub(crate) family: Option<FontFamily>,
-    /// The alignment of the paragraph the selection starts in.
+    /// Paragraph choices at the start of the selection.
     pub(crate) align: Alignment,
+    pub(crate) direction: ParagraphDirection,
+    /// The physical edge shown by the toolbar when alignment follows the text.
+    pub(crate) auto_align_right: bool,
+    /// Whether the selection starts in an item of a bulleted or numbered list, where Tab
+    /// and Shift+Tab move it in and out.
+    pub(crate) list: bool,
+    /// How many steps in the paragraph the selection starts in is.
+    pub(crate) indent: usize,
+    /// The heading level of the paragraph the selection starts in, or 0.
+    pub(crate) heading: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -801,6 +920,9 @@ pub struct ComposeSelection {
 pub struct RichComposeDocument {
     text: String,
     styles: Vec<ComposeStyleRun>,
+    /// An empty final paragraph follows the preceding separator until formatted.
+    /// Its own choice must outlive the caret, even though it has no style runs.
+    empty_paragraph: Option<ParagraphStyle>,
     typing_style: CharacterStyle,
     typing_override: Option<usize>,
     /// The font and size of the default text style from Settings, which an empty message starts
@@ -817,6 +939,9 @@ pub struct RichComposeDocument {
     text_changes_since: u64,
     /// The revision when it was last opened or saved, to tell whether it changed since.
     saved_revision: u64,
+    /// The addresses of the pictures on the web that it opened with. Only these come back when
+    /// its text is moved about or translated.
+    web_pictures: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -836,6 +961,49 @@ impl RichComposeDocument {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The text and its formatting as they are now, without what undoing takes, for work off
+    /// the window's thread.
+    pub(crate) fn contents(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            styles: self.styles.clone(),
+            empty_paragraph: self.empty_paragraph,
+            typing_style: self.typing_style.clone(),
+            typing_override: self.typing_override,
+            base: self.base.clone(),
+            selection: self.selection,
+            revision: self.revision,
+            text_changes_since: self.revision,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the text and its formatting are `other`'s, with the same pictures and layout
+    /// blocks in it.
+    pub(crate) fn is_as(&self, other: &Self) -> bool {
+        // An empty last line has its direction and alignment without a style.
+        let last = |document: &Self| document.paragraph_style(document.text.len());
+        self.text == other.text && self.styles == other.styles && last(self) == last(other)
+    }
+
+    /// The same text with `html` as the HTML of each layout block, or `None` when it has none.
+    pub(crate) fn with_layouts(
+        &self,
+        mut html: impl FnMut(&LayoutBlock) -> Arc<str>,
+    ) -> Option<Self> {
+        self.layouts().next()?;
+        let mut document = self.contents();
+        for run in &mut document.styles {
+            if let Some(block) = run.style.layout() {
+                run.style.embed = Some(Embed::Layout(Arc::new(LayoutBlock {
+                    id: block.id,
+                    html: html(block),
+                })));
+            }
+        }
+        Some(document)
     }
 
     /// Forgets the edits so far, for text the message starts with, which undo
@@ -860,7 +1028,7 @@ impl RichComposeDocument {
     /// the formatting pasting keeps, with nothing to undo.
     pub(crate) fn load_signature_html(&mut self, html: &str) -> ComposeSelection {
         let selection = match signature_runs(html, &self.base) {
-            Some((text, styles)) => self.reopen(text, styles),
+            Some((text, styles)) => self.reopen(text, styles, None),
             None => self.load("", 0, 0),
         };
         self.mark_saved();
@@ -877,7 +1045,7 @@ impl RichComposeDocument {
         };
         if self.text.is_empty() {
             self.typing_style = CharacterStyle {
-                align: self.typing_style.align,
+                paragraph: self.empty_paragraph.unwrap_or_default(),
                 ..self.base.clone()
             };
         }
@@ -1007,6 +1175,8 @@ impl RichComposeDocument {
 
     /// `key_text` must come from the immediately preceding ordinary key event.
     /// Callers pass an empty string for paste, IME, and unclassified edits.
+    /// The line breaks of `new_text` become LF, which moves `anchor` and `cursor`
+    /// after them: the returned selection is where they are in the text.
     pub fn synchronize_key_edit(
         &mut self,
         new_text: &str,
@@ -1014,19 +1184,33 @@ impl RichComposeDocument {
         cursor: i32,
         key_text: &str,
     ) -> ComposeSelection {
-        let continuation = continue_list_edit(&self.text, new_text);
+        // Text pasted from Windows ends its lines with CRLF, and text from elsewhere can have
+        // other line breaks.
+        let mut positions = [
+            valid_offset(new_text, anchor),
+            valid_offset(new_text, cursor),
+        ];
+        let normalized = with_lf_line_breaks_at(new_text, &mut positions);
+        let new_text: &str = &normalized;
+        let (anchor, cursor) = (to_i32(positions[0]), to_i32(positions[1]));
+        let continuation = continue_list_edit(&self.text, new_text, valid_offset(new_text, cursor));
+        let continued = continuation.is_some();
         let (effective_text, anchor, cursor) = match continuation {
             Some((text, position)) => (Cow::Owned(text), position, position),
             None => (Cow::Borrowed(new_text), anchor, cursor),
         };
 
         if effective_text.as_ref() != self.text {
-            let (start, old_end, new_end) = text_change_ranges(&self.text, &effective_text);
+            let (start, old_end, new_end) = text_change_ranges(&self.text, &effective_text, cursor);
+            let replaced = start..old_end;
             let inserted_len = new_end - start;
             let inserted = ComposeStyleRun {
                 range: 0..inserted_len,
                 style: if inserted_len > 0 {
-                    self.typing_style.clone()
+                    CharacterStyle {
+                        paragraph: self.paragraph_style(start),
+                        ..self.typing_style.clone()
+                    }
                 } else {
                     CharacterStyle::default()
                 },
@@ -1046,11 +1230,46 @@ impl RichComposeDocument {
                 // usual text, as markers the toolbar adds come in.
                 let marker_end = valid_offset(&self.text, cursor);
                 self.edit_styles(marker_end - marker_len, marker_end, |style| {
-                    *style = CharacterStyle::default();
+                    *style = CharacterStyle {
+                        paragraph: style.paragraph,
+                        ..CharacterStyle::default()
+                    };
                 });
             }
+            // A line end typed on its own is Enter, also from an on-screen keyboard that
+            // types it without a key event, as Android's can.
+            if (key_text.is_empty() || key_text == "\n")
+                && (if continued {
+                    self.text[start..new_end].starts_with('\n')
+                } else {
+                    &self.text[start..new_end] == "\n"
+                })
+            {
+                // Enter at the end of a heading goes on in body text.
+                let next = start + 1;
+                let next_line = self.line_at(next);
+                if line_prefix_len(next_line) == next_line.len()
+                    && next + next_line.len() < self.text.len()
+                {
+                    let end = next + next_line.len() + 1;
+                    self.edit_styles(next, end, |style| style.heading = 0);
+                }
+                self.typing_style.heading = self.paragraph_heading(next);
+            }
+            let (mut anchor, mut cursor) = (anchor, cursor);
+            let (mut start, mut new_end) = (start, new_end);
+            if continued {
+                // An item Enter adds or moves out within a list shifts the numbers below it,
+                // and in a list joined from two, those above it too, which moves the edit.
+                let caret = valid_offset(&self.text, cursor);
+                let renumbering = list_renumbering(&self.text, caret..caret);
+                let mut offsets = [valid_offset(&self.text, anchor), caret, start, new_end];
+                splice_plain(&mut self.text, &mut self.styles, &renumbering, &mut offsets);
+                (anchor, cursor) = (to_i32(offsets[0]), to_i32(offsets[1]));
+                (start, new_end) = (offsets[2], offsets[3]);
+            }
             self.auto_link_urls();
-            self.normalize_alignment(start..new_end);
+            self.normalize_paragraphs(start..new_end, Some((&before, replaced)));
             self.bump_revision();
             let selection = self.update_selection_internal(anchor, cursor, false);
             self.commit_edit_with_key(before, key_text);
@@ -1080,6 +1299,7 @@ impl RichComposeDocument {
             self.typing_style = self.typing_style_at(cursor);
             self.typing_override = None;
         } else if anchor != cursor {
+            self.typing_style.paragraph = self.paragraph_style(anchor.min(cursor));
             self.typing_override = None;
         }
 
@@ -1090,25 +1310,29 @@ impl RichComposeDocument {
     }
 
     /// The style of what's typed at `cursor`: that of the text before it, or at the start of a
-    /// line, list item or quote, of the text after it, past the marker. An empty last line goes
-    /// on in the style and alignment of the line above it, as pressing Enter does in a word
-    /// processor, but not in its link, and an empty message starts in the default text style.
+    /// line, list item or quote, of the text after it, past the marker. An empty last line
+    /// inherits the preceding inline style without its link, and has its own paragraph style.
     fn typing_style_at(&self, cursor: usize) -> CharacterStyle {
+        let mut style = self.typing_style_near(cursor);
+        // Only typing inside the span should extend it.
+        if style.inline_direction.is_some()
+            && self.style_at(cursor).and_then(|next| next.inline_direction)
+                != style.inline_direction
+        {
+            style.inline_direction = None;
+        }
         // What's typed next to an image or a layout block is text.
         CharacterStyle {
             embed: None,
-            ..self.typing_style_near(cursor)
+            paragraph: self.paragraph_style(cursor),
+            ..style
         }
     }
 
     /// The style of the text around `cursor`, which typing there follows.
     fn typing_style_near(&self, cursor: usize) -> CharacterStyle {
-        let line_start = self.text[..cursor].rfind('\n').map_or(0, |index| index + 1);
-        let line_end = self.text[cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |index| cursor + index);
-        let content_start = line_start
-            + block_prefix_text(&self.text[line_start..line_end]).map_or(0, |(_, bytes)| bytes);
+        let line_start = paragraph::start(&self.text, cursor);
+        let content_start = line_start + line_prefix_len(self.line_at(line_start));
         if cursor > content_start {
             return self
                 .style_at(cursor - 1)
@@ -1123,15 +1347,34 @@ impl RichComposeDocument {
             .and_then(|line_end_above| self.style_at(line_end_above))
             .map_or_else(
                 || self.base.clone(),
+                // A new line after the last starts as body text, also below a heading.
                 |style| CharacterStyle {
                     link: None,
                     link_is_auto: false,
+                    heading: 0,
                     ..style.clone()
                 },
             )
     }
 
+    /// Backspace, or Delete unless `backward`. Keep the original caret and the
+    /// removed styles in the same undo step.
+    pub(crate) fn delete_beside_caret(&mut self, backward: bool) -> ComposeSelection {
+        let (start, end) = ordered(
+            valid_offset(&self.text, self.selection.0),
+            valid_offset(&self.text, self.selection.1),
+        );
+        let range = paragraph::deletion(&self.text, start..end, backward);
+        if range.is_empty() {
+            return self.selection();
+        }
+        let caret = range.start;
+        self.replace_runs(range, "", &[], None, caret)
+    }
+
     pub fn insert_text(&mut self, value: &str) -> ComposeSelection {
+        let normalized = with_lf_line_breaks(value);
+        let value: &str = &normalized;
         let anchor = valid_offset(&self.text, self.selection.0);
         let cursor = valid_offset(&self.text, self.selection.1);
         let (start, end) = ordered(anchor, cursor);
@@ -1154,7 +1397,7 @@ impl RichComposeDocument {
         self.styles = styles;
         self.text = text;
         self.auto_link_urls();
-        self.normalize_alignment(start..start + value.len());
+        self.normalize_paragraphs(start..start + value.len(), Some((&before, start..end)));
         self.bump_revision();
         let caret = start.saturating_add(value.len());
         let selection = self.update_selection(to_i32(caret), to_i32(caret));
@@ -1173,6 +1416,8 @@ impl RichComposeDocument {
         revised: &str,
         select: bool,
     ) -> Option<ComposeSelection> {
+        let normalized = with_lf_line_breaks(revised);
+        let revised: &str = &normalized;
         let range = valid_offset(&self.text, to_i32(range.start))
             ..valid_offset(&self.text, to_i32(range.end));
         let mut pieces: Vec<(Range<usize>, String)> = Vec::new();
@@ -1203,36 +1448,58 @@ impl RichComposeDocument {
         if pieces.is_empty() {
             return None;
         }
-        let styled: Vec<_> = pieces
-            .into_iter()
-            .map(|(range, text)| {
-                let style = self.revised_style(range.clone());
-                (range, text, style)
-            })
-            .collect();
-        let mut text = self.text.clone();
-        let mut styles = self.styles.clone();
-        let mut end = range.end;
-        for (range, inserted, style) in styled.iter().rev() {
-            let run = ComposeStyleRun {
-                range: 0..inserted.len(),
-                style: style.clone(),
-            };
-            styles = replaced_style_runs(&styles, range.start, range.end, &[run]);
-            text.replace_range(range.clone(), inserted);
-            end = end - range.len() + inserted.len();
+        Some(self.replace_pieces(range, pieces, select))
+    }
+
+    /// Puts the text of each of `pieces`, which stand in `range` in order, in its place, as one
+    /// undoable edit, as [`Self::revise`] says.
+    fn replace_pieces(
+        &mut self,
+        range: Range<usize>,
+        pieces: Vec<(Range<usize>, String)>,
+        select: bool,
+    ) -> ComposeSelection {
+        // From start to end in one go, as thousands of places can change at once.
+        let mut text = String::with_capacity(self.text.len());
+        let mut styles = Vec::with_capacity(self.styles.len());
+        let keep = |text: &mut String, styles: &mut Vec<_>, kept: Range<usize>| {
+            let at = text.len();
+            text.push_str(&self.text[kept.clone()]);
+            let first = self
+                .styles
+                .partition_point(|run| run.range.end <= kept.start);
+            for run in &self.styles[first..] {
+                if run.range.start >= kept.end {
+                    break;
+                }
+                let start = at + run.range.start.max(kept.start) - kept.start;
+                let end = at + run.range.end.min(kept.end) - kept.start;
+                push_style_run(styles, start..end, run.style.clone());
+            }
+        };
+        let mut from = 0;
+        for (piece, inserted) in pieces {
+            keep(&mut text, &mut styles, from..piece.start);
+            from = piece.end;
+            let at = text.len();
+            text.push_str(&inserted);
+            push_style_run(&mut styles, at..text.len(), self.revised_style(piece));
         }
+        let end = text.len() + range.end - from;
+        keep(&mut text, &mut styles, from..self.text.len());
         let before = self.take_snapshot();
         self.typing_override = None;
         self.styles = styles;
         self.text = text;
         self.auto_link_urls();
-        self.normalize_alignment(range.start..end);
+        // Every paragraph of a revision is one the message had, unless none are left.
+        let replaced = (range.start == end).then(|| (&before, range.clone()));
+        self.normalize_paragraphs(range.start..end, replaced);
         self.bump_revision();
         let anchor = if select { range.start } else { end };
         let selection = self.update_selection(to_i32(anchor), to_i32(end));
         self.commit_edit(before);
-        Some(selection)
+        selection
     }
 
     /// The style of text that takes the place of `range` in a revision: that of the text it
@@ -1285,22 +1552,25 @@ impl RichComposeDocument {
                 .and_then(|layout| LayoutBlock::new(&layout))
                 .map(layout_runs)
         };
-        let (mut text, mut runs) = if html.contains(COPIED_MARK) {
-            import_body_html(html)
-        } else if let Some(kept) = (layout == PastedLayout::Keep).then(kept).flatten() {
-            Some(kept)
+        let (mut text, mut runs, empty_paragraph) = if html.contains(COPIED_MARK) {
+            let mut body = import_body_html(html)?;
+            body.leave_out_web_pictures(&|src| self.web_pictures.iter().any(|own| **own == *src));
+            (body.text, body.styles, body.empty_paragraph)
         } else {
-            crate::compose_paste::styled_text(html, &self.base)
-        }
-        .filter(|(text, _)| !text.trim().is_empty())?;
+            let (text, runs) = (layout == PastedLayout::Keep)
+                .then(kept)
+                .flatten()
+                .or_else(|| crate::compose_paste::styled_text(html, &self.base))
+                .filter(|(text, _)| !text.trim().is_empty())?;
+            (text, runs, None)
+        };
         let anchor = valid_offset(&self.text, self.selection.0);
         let cursor = valid_offset(&self.text, self.selection.1);
         let (start, end) = ordered(anchor, cursor);
         // A list or quote marker belongs at the start of a line.
-        let line_start = self.text[..start].rfind('\n').map_or(0, |index| index + 1);
-        let first_line = &text[..text.find('\n').unwrap_or(text.len())];
+        let line_start = paragraph::start(&self.text, start);
         if start != line_start
-            && let Some((_, marker)) = block_prefix_text(first_line)
+            && let Some((_, marker)) = block_prefix_text(&text)
         {
             text.drain(..marker);
             runs.retain_mut(|run| {
@@ -1313,7 +1583,7 @@ impl RichComposeDocument {
             return None;
         }
         let caret = start + text.len();
-        Some(self.replace_runs(start..end, &text, &runs, caret))
+        Some(self.replace_runs(start..end, &text, &runs, empty_paragraph, caret))
     }
 
     /// Swaps the signature block `old`, which the text holds once, for the signature `html`
@@ -1330,14 +1600,17 @@ impl RichComposeDocument {
         plain: bool,
         separator: bool,
     ) -> (ComposeSelection, Option<String>) {
-        let range =
-            match old.and_then(|old| self.text.find(old).map(|start| start..start + old.len())) {
-                Some(range) => range,
-                None => {
-                    let at = valid_offset(&self.text, to_i32(at));
-                    at..at
-                }
-            };
+        let range = match old.and_then(|old| {
+            crate::account_mail_preferences::managed_signature(&self.text, old)
+                .or_else(|| self.text.find(old))
+                .map(|start| start..start + old.len())
+        }) {
+            Some(range) => range,
+            None => {
+                let at = valid_offset(&self.text, to_i32(at));
+                at..at
+            }
+        };
         let signature =
             html.and_then(|html| signature_runs(html, &self.base))
                 .map(|(text, runs)| {
@@ -1392,6 +1665,11 @@ impl RichComposeDocument {
         if range.is_empty() && block.is_empty() {
             return (self.selection(), None);
         }
+        // Its line breaks become LF here, not only in the text, as the next swap finds the
+        // signature by the block.
+        if let Some((text, styled)) = with_lf_line_breaks_styled(&block, &runs, &mut []) {
+            (block, runs) = (text, styled);
+        }
         let anchor = valid_offset(&self.text, self.selection.0);
         let cursor = valid_offset(&self.text, self.selection.1);
         let follow = |offset: usize| {
@@ -1404,13 +1682,110 @@ impl RichComposeDocument {
             }
         };
         let (anchor, cursor) = (follow(anchor), follow(cursor));
-        let selection = self.replace_runs(range, &block, &runs, cursor);
+        let selection = self.replace_runs(range, &block, &runs, None, cursor);
         let selection = if anchor == cursor {
             selection
         } else {
             self.update_selection(to_i32(anchor), to_i32(cursor))
         };
         (selection, (!block.is_empty()).then_some(block))
+    }
+
+    /// The block of the signature `html` that the text before `end` ends with, as the composer
+    /// put it in: with the same words, links and pictures, under its `-- ` line or without one.
+    /// It also counts without its pictures, which a draft can come back without, and as the text
+    /// the signature turns into in plain text.
+    pub(crate) fn signature_before(&self, end: usize, html: &str) -> Option<Range<usize>> {
+        let empty = || Self {
+            base: self.base.clone(),
+            ..Self::default()
+        };
+        let mut formatted = empty();
+        formatted
+            .replace_signature(None, 0, Some(html), false, false)
+            .1?;
+        let texts = [false, true]
+            .map(|described| formatted.plain_text_range(0..formatted.text.len(), described));
+        let mut forms = vec![formatted];
+        if html.contains("<img") {
+            let bare = crate::compose_paste::with_picture_sources(html, |_| Some(String::new()));
+            let mut form = empty();
+            let block = form.replace_signature(None, 0, Some(&bare), false, false).1;
+            if block.is_some() && !form.plain_text().trim().is_empty() {
+                forms.push(form);
+            }
+        }
+        for text in texts {
+            let mut form = empty();
+            form.load(&text, 0, 0);
+            forms.push(form);
+        }
+        let end = self.text.get(..end)?.trim_end().len();
+        forms
+            .iter()
+            .filter_map(|form| {
+                let start = self.reads_as_before(end, form)?;
+                self.signature_opening(start, has_separator_line(&form.text))
+            })
+            .min()
+            .map(|start| start..end)
+    }
+
+    /// Where the text before `end` starts to read as the whole of `other`: the same words with
+    /// the same links, pictures and layout blocks, however they are formatted. The spaces that
+    /// end a line don't count, as mail on its way loses them, nor what kind a space is.
+    fn reads_as_before(&self, end: usize, other: &Self) -> Option<usize> {
+        let blank = |character: char| character != '\n' && character.is_whitespace();
+        let read = other.text.trim();
+        let before = other.text.len() - other.text.trim_start().len();
+        let mut own = self.text[..end].char_indices().rev().peekable();
+        let mut others = read.char_indices().rev().peekable();
+        let (mut start, mut line_end) = (end, true);
+        loop {
+            if line_end {
+                while own.next_if(|(_, character)| blank(*character)).is_some() {}
+                while others.next_if(|(_, character)| blank(*character)).is_some() {}
+            }
+            let Some((other_at, expected)) = others.next() else {
+                return Some(start);
+            };
+            let (at, character) = own.next()?;
+            let same = if blank(expected) {
+                blank(character)
+            } else {
+                character == expected
+                    && same_content(self.style_at(at), other.style_at(before + other_at))
+            };
+            if !same {
+                return None;
+            }
+            start = at;
+            line_end = expected == '\n';
+        }
+    }
+
+    /// Where the block of the signature whose text starts at `start` does: at its `-- ` line,
+    /// unless it `has_line` of its own, and at the blank line above. `None` when it isn't set
+    /// off from the text above it, as only a signature the composer put in is.
+    fn signature_opening(&self, start: usize, has_line: bool) -> Option<usize> {
+        let above = &self.text[..start];
+        if !above.is_empty() && !above.ends_with('\n') {
+            return None;
+        }
+        let line = above
+            .strip_suffix('\n')
+            .map(|above| above.rfind('\n').map_or(0, |at| at + 1))
+            .filter(|line| !has_line && above[*line..].trim_end() == "--");
+        let above = &above[..line.unwrap_or(start)];
+        let written = above.trim_end().len();
+        let mut breaks = above[written..]
+            .rmatch_indices('\n')
+            .map(|(at, _)| written + at);
+        let (last, blank) = (breaks.next(), breaks.next());
+        if line.is_none() && written > 0 && blank.is_none() {
+            return None;
+        }
+        Some(blank.or(last).unwrap_or(above.len()))
     }
 
     /// Puts `image` in place of the selection, as one undoable edit with the caret after it,
@@ -1457,18 +1832,24 @@ impl RichComposeDocument {
     /// selection holds no layout block alone, or when nothing in `html` shows.
     pub(crate) fn replace_selected_layout(&mut self, html: &str) -> Option<ComposeSelection> {
         self.selected_layout()?;
-        let block = LayoutBlock::new(html)?;
+        // One of a draft keeps the pictures on the web that it had.
+        let block = if html.contains("<img") && self.selected_layout()?.html.contains("src=\"http")
+        {
+            LayoutBlock::of_draft(html)?
+        } else {
+            LayoutBlock::new(html)?
+        };
         let anchor = valid_offset(&self.text, self.selection.0);
         let cursor = valid_offset(&self.text, self.selection.1);
         let (start, end) = ordered(anchor, cursor);
         let (text, mut runs) = layout_runs(block);
         // It lines up as the block it replaces did.
-        let align = self.style_at(start).map(|style| style.align);
+        let paragraph = self.paragraph_style(start);
         for run in &mut runs {
-            run.style.align = align.unwrap_or_default();
+            run.style.paragraph = paragraph;
         }
         let caret = start + text.len();
-        self.replace_runs(start..end, &text, &runs, caret);
+        self.replace_runs(start..end, &text, &runs, None, caret);
         Some(self.update_selection(to_i32(start), to_i32(caret)))
     }
 
@@ -1479,7 +1860,7 @@ impl RichComposeDocument {
         let block = Arc::clone(self.selected_layout()?);
         let (text, runs) = block.styled_text(&self.base)?;
         let caret = start + text.len();
-        Some(self.replace_runs(start..end, &text, &runs, caret))
+        Some(self.replace_runs(start..end, &text, &runs, None, caret))
     }
 
     /// The images in the text, in order.
@@ -1542,6 +1923,9 @@ impl RichComposeDocument {
             .any(|line| line.starts_with(QUOTE_MARKER));
         if !quotes
             && self
+                .empty_paragraph
+                .is_none_or(|style| style == ParagraphStyle::default())
+            && self
                 .styles
                 .iter()
                 .all(|run| is_plain_style(&run.style, &self.base))
@@ -1573,6 +1957,9 @@ impl RichComposeDocument {
         }
         let part = RichComposeDocument {
             text: self.text[start..end].to_owned(),
+            empty_paragraph: (end == self.text.len())
+                .then_some(self.empty_paragraph)
+                .flatten(),
             styles: self
                 .styles
                 .iter()
@@ -1612,18 +1999,30 @@ impl RichComposeDocument {
             range: 0..text.len(),
             style,
         };
-        self.replace_runs(range, text, std::slice::from_ref(&inserted), caret)
+        self.replace_runs(range, text, std::slice::from_ref(&inserted), None, caret)
     }
 
     /// Replaces `range` with `text` in the styles of `runs`, which cover it, as one undoable
-    /// edit, and puts the caret at `caret`.
+    /// edit, and puts the caret at `caret`. Line breaks in `text` become LF, which moves a
+    /// caret after them.
     fn replace_runs(
         &mut self,
         range: Range<usize>,
         text: &str,
         runs: &[ComposeStyleRun],
+        empty_paragraph: Option<ParagraphStyle>,
         caret: usize,
     ) -> ComposeSelection {
+        let mut moved = [caret.saturating_sub(range.start)];
+        let normalized = with_lf_line_breaks_styled(text, runs, &mut moved);
+        let (text, runs) = normalized.as_ref().map_or((text, runs), |(text, runs)| {
+            (text.as_str(), runs.as_slice())
+        });
+        let caret = if caret < range.start {
+            caret
+        } else {
+            range.start + moved[0]
+        };
         let styles = replaced_style_runs(&self.styles, range.start, range.end, runs);
         let mut replaced = String::with_capacity(self.text.len() - range.len() + text.len());
         replaced.push_str(&self.text[..range.start]);
@@ -1634,7 +2033,15 @@ impl RichComposeDocument {
         self.styles = styles;
         self.text = replaced;
         self.auto_link_urls();
-        self.normalize_alignment(range.start..range.start + text.len());
+        self.normalize_paragraphs(
+            range.start..range.start + text.len(),
+            Some((&before, range.clone())),
+        );
+        // A final empty paragraph has no style run. In the middle of the
+        // document, the following text already owns that paragraph.
+        if range.end == before.text.len() && empty_paragraph.is_some() {
+            self.empty_paragraph = empty_paragraph;
+        }
         self.bump_revision();
         let selection = self.update_selection(to_i32(caret), to_i32(caret));
         self.commit_edit(before);
@@ -1649,14 +2056,14 @@ impl RichComposeDocument {
         cursor: i32,
     ) -> ComposeSelection {
         self.typing_group_active = false;
-        if source != self.text {
-            self.synchronize(source, anchor, cursor);
+        let selection = if source != self.text {
+            self.synchronize(source, anchor, cursor)
         } else {
-            self.update_selection(anchor, cursor);
-        }
+            self.update_selection(anchor, cursor)
+        };
 
-        let anchor = valid_offset(&self.text, anchor);
-        let cursor = valid_offset(&self.text, cursor);
+        let anchor = valid_offset(&self.text, selection.start);
+        let cursor = valid_offset(&self.text, selection.end);
         let (start, end) = ordered(anchor, cursor);
 
         match kind.split_once(':') {
@@ -1680,7 +2087,17 @@ impl RichComposeDocument {
             }
             Some(("align", value)) => {
                 if let Some(align) = Alignment::from_name(value) {
-                    self.set_alignment(start, end, align);
+                    self.format_paragraphs(start..end, |style| style.align = align);
+                }
+            }
+            Some(("direction", value)) => {
+                if let Some(direction) = ParagraphDirection::from_name(value) {
+                    self.format_paragraphs(start..end, |style| style.direction = direction);
+                }
+            }
+            Some(("heading", value)) => {
+                if let Ok(level) = value.trim().parse::<u8>() {
+                    self.set_heading(start, end, level);
                 }
             }
             Some(("image-size", value)) => {
@@ -1716,15 +2133,17 @@ impl RichComposeDocument {
                 "strike" => self.toggle_mark(STRIKE, start, end),
                 "code" => self.toggle_mark(CODE, start, end),
                 // Back to the default text style, as Remove formatting leaves text in other
-                // composers: links and paragraphs' alignment stay.
+                // composers: links and paragraph formatting stay.
                 "clear" => {
                     let base = self.base.clone();
                     self.set_text_style(start, end, |style| {
                         *style = CharacterStyle {
                             link: style.link.clone(),
                             link_is_auto: style.link_is_auto,
-                            align: style.align,
+                            inline_direction: style.inline_direction,
+                            paragraph: style.paragraph,
                             embed: style.embed.clone(),
+                            heading: style.heading,
                             ..base.clone()
                         };
                     });
@@ -1740,15 +2159,16 @@ impl RichComposeDocument {
                 "bullet" => return self.toggle_block(BlockKind::Bullet, start, end),
                 "number" => return self.toggle_block(BlockKind::Number, start, end),
                 "quote" => return self.toggle_block(BlockKind::Quote, start, end),
+                "indent" => return self.indent_lines(start, end, false),
+                "rule" => return self.insert_rule(start, end),
+                "outdent" => return self.indent_lines(start, end, true),
                 _ => {}
             },
         }
 
-        self.selection = (to_i32(start), to_i32(end));
-        ComposeSelection {
-            start: to_i32(start),
-            end: to_i32(end),
-        }
+        // The edit uses the ordered range. Keep the anchor and the moving
+        // end in the order reported by the editor, including after a drag.
+        self.selection()
     }
 
     /// Mark the edit just made, to follow it through undo and redo.
@@ -1832,7 +2252,19 @@ impl RichComposeDocument {
                 .all(|style| value(style) == first)
                 .then_some(first)
         }
-        let line_start = self.text[..start].rfind('\n').map_or(0, |index| index + 1);
+        let paragraph = self.paragraph_style(start);
+        let line_start = paragraph::start(&self.text, start);
+        let auto_align_right = paragraph.align == Alignment::Auto && {
+            // An empty line is on the side of the paragraph above, as the editor shows it.
+            let mut from = line_start;
+            while from > 0
+                && self.line_at(from).is_empty()
+                && self.paragraph_style(from).direction == ParagraphDirection::Auto
+            {
+                from = paragraph::start(&self.text, from - 1);
+            }
+            self.line_is_rtl(from)
+        };
         ActiveMarks {
             bold: marks & BOLD != 0,
             italic: marks & ITALIC != 0,
@@ -1843,23 +2275,57 @@ impl RichComposeDocument {
             highlight: shared(&selected, |style| style.highlight),
             size: shared(&selected, |style| style.size),
             family: shared(&selected, |style| style.family.clone()),
-            align: if start == end && line_start == self.text.len() {
-                self.typing_style.align
+            align: paragraph.align,
+            direction: paragraph.direction,
+            auto_align_right,
+            list: is_list_line(self.line_at(line_start)),
+            indent: indent_of(self.line_at(line_start)),
+            heading: if start == end && line_start == self.text.len() {
+                self.typing_style.heading
             } else {
-                self.paragraph_alignment(line_start)
+                self.paragraph_heading(line_start)
             },
         }
     }
 
-    /// The alignment of the paragraph starting at `line_start`: that of its first character
-    /// after any list or quote marker, or of its line end when it holds nothing else.
-    pub(crate) fn paragraph_alignment(&self, line_start: usize) -> Alignment {
+    /// The separator belongs to the paragraph before it. At EOF the last
+    /// paragraph can have no runs at all, even after moving the caret away.
+    pub(crate) fn paragraph_style(&self, byte: usize) -> ParagraphStyle {
+        paragraph_style_at(&self.text, &self.styles, self.empty_paragraph, byte)
+    }
+
+    /// The line that starts at `line_start`, without its line end.
+    fn line_at(&self, line_start: usize) -> &str {
         let line = &self.text[line_start..];
-        let line = &line[..line.find('\n').unwrap_or(line.len())];
-        let marker = block_prefix_text(line).map_or(0, |(_, bytes)| bytes);
+        &line[..line.find('\n').unwrap_or(line.len())]
+    }
+
+    /// Whether the line that starts at `line_start` goes from right to left, by its direction
+    /// or else its first letter.
+    pub(crate) fn line_is_rtl(&self, line_start: usize) -> bool {
+        let line = line_start..line_start + self.line_at(line_start).len();
+        self.paragraph_style(line_start)
+            .direction
+            .rtl(&direction_text(&self.text, &self.styles, line))
+    }
+
+    /// The heading level of the paragraph starting at `line_start`, or 0 for body text, as
+    /// list items always are.
+    pub(crate) fn paragraph_heading(&self, line_start: usize) -> u8 {
+        if is_list_line(self.line_at(line_start)) {
+            return 0;
+        }
+        self.paragraph_content_style(line_start)
+            .map_or(0, |style| style.heading.min(MAX_HEADING))
+    }
+
+    /// The style a paragraph's own settings are read from: that of its first character after
+    /// any indent and list or quote marker, or of its line end when it holds nothing else.
+    fn paragraph_content_style(&self, line_start: usize) -> Option<&CharacterStyle> {
+        let line = self.line_at(line_start);
+        let marker = line_prefix_len(line);
         self.style_at(line_start + marker)
             .or_else(|| self.style_at(line_start))
-            .map_or_else(Alignment::default, |style| style.align)
     }
 
     pub fn active_link(&self) -> Option<&str> {
@@ -1892,14 +2358,14 @@ impl RichComposeDocument {
         cursor: i32,
     ) -> ComposeSelection {
         self.typing_group_active = false;
-        if source != self.text {
-            self.synchronize(source, anchor, cursor);
+        let selection = if source != self.text {
+            self.synchronize(source, anchor, cursor)
         } else {
-            self.update_selection(anchor, cursor);
-        }
+            self.update_selection(anchor, cursor)
+        };
 
-        let anchor = valid_offset(&self.text, anchor);
-        let cursor = valid_offset(&self.text, cursor);
+        let anchor = valid_offset(&self.text, selection.start);
+        let cursor = valid_offset(&self.text, selection.end);
         let (start_byte, end_byte) = ordered(anchor, cursor);
         if start_byte == end_byte {
             return ComposeSelection {
@@ -1927,8 +2393,10 @@ impl RichComposeDocument {
         }
     }
 
+    /// Editable HTML for drafts, signatures and the clipboard. The outgoing
+    /// message resolves automatic direction when it builds the MIME parts.
     pub fn body_html(&self) -> Option<String> {
-        self.html_for(&self.text, &self.styles, None)
+        self.html_for(&self.text, &self.styles, None, HtmlPurpose::Editable)
     }
 
     /// [`Self::body_html`], or the HTML for what the user wrote above the original a reply
@@ -1938,6 +2406,7 @@ impl RichComposeDocument {
     /// it, as the block of files shared by link goes in above the signature.
     pub(crate) fn body_html_with(
         &self,
+        purpose: HtmlPurpose,
         above_quote: bool,
         block: Option<(usize, &str)>,
         file: impl Fn(&InlineImage) -> Option<Arc<[u8]>>,
@@ -1959,11 +2428,11 @@ impl RichComposeDocument {
             })
             .collect::<Vec<_>>();
         let text = if above_quote {
-            self.text.trim_end_matches(['\r', '\n'])
+            self.text.trim_end_matches('\n')
         } else {
             &self.text
         };
-        self.html_for(text, &styles, block)
+        self.html_for(text, &styles, block, purpose)
     }
 
     /// The HTML for `text`, the document's text or the start of it, in `styles`, with the HTML
@@ -1973,73 +2442,69 @@ impl RichComposeDocument {
         text: &str,
         styles: &[ComposeStyleRun],
         mut inserted: Option<(usize, &str)>,
+        purpose: HtmlPurpose,
     ) -> Option<String> {
         if text.trim().is_empty() {
-            return None;
+            let styled = self
+                .empty_paragraph
+                .is_some_and(|style| style != ParagraphStyle::default())
+                || styles
+                    .iter()
+                    .any(|run| run.style.paragraph != ParagraphStyle::default());
+            if purpose == HtmlPurpose::Outgoing || !styled {
+                return None;
+            }
         }
 
         let mut html = String::with_capacity(text.len());
-        let mut open = None;
-        let mut line_start = 0;
-
-        for line in text.split('\n') {
+        let mut open = OpenHtmlBlocks::default();
+        for (range, _) in paragraph::lines(text) {
+            let line_start = range.start;
+            let line = &text[range.clone()];
             if let Some((_, extra)) = inserted.filter(|(at, _)| line_start >= *at) {
-                close_html_block(&mut html, &mut open);
+                open.close(&mut html);
                 html.push_str(extra);
                 inserted = None;
             }
             let block = html_line_block(line);
-            let skip = block.map_or(0, |(_, bytes)| bytes);
-            // Text pasted from Windows ends its lines with CRLF.
-            let end = line_start + line.strip_suffix('\r').unwrap_or(line).len();
-            let content = (line_start + skip).min(end)..end;
-            let align = self.paragraph_alignment(line_start);
+            let indent = indent_of(line);
+            let skip = block.map_or(indent, |(_, bytes)| bytes);
+            // Tab and Indent go no further in, though pasted text can.
+            let indent = indent.min(MAX_INDENT);
+            let content = (line_start + skip).min(range.end)..range.end;
+            let paragraph = self.paragraph_style(line_start);
             match block.map(|(block, _)| block) {
-                Some(LineBlock::Bullet) => {
-                    if open != Some(OpenHtmlBlock::Bullets) {
-                        close_html_block(&mut html, &mut open);
-                        html.push_str("<ul>");
-                        open = Some(OpenHtmlBlock::Bullets);
-                    }
-                    append_list_item_start(&mut html, align);
-                    append_inline_html(&mut html, &self.text, styles, content);
-                    html.push_str("</li>");
-                }
-                Some(LineBlock::Number(number)) => {
-                    // Recipients see the numbers shown in the composer: a
-                    // number that does not continue the list starts a new one.
-                    let number = u64::from(number);
-                    if open != Some(OpenHtmlBlock::Numbers { next: number }) {
-                        close_html_block(&mut html, &mut open);
-                        if number == 1 {
-                            html.push_str("<ol>");
-                        } else {
-                            use std::fmt::Write;
-                            write!(html, "<ol start=\"{number}\">")
-                                .expect("writing to a String cannot fail");
-                        }
-                    }
-                    open = Some(OpenHtmlBlock::Numbers { next: number + 1 });
-                    append_list_item_start(&mut html, align);
-                    append_inline_html(&mut html, &self.text, styles, content);
-                    html.push_str("</li>");
+                Some(LineBlock::List { number }) => {
+                    let visible = direction_text(&self.text, styles, content.clone());
+                    open.list_item(&mut html, indent, number, &visible, paragraph, purpose);
+                    append_inline_html(&mut html, &self.text, styles, content, false);
+                    continue;
                 }
                 Some(LineBlock::Quote) => {
-                    if open != Some(OpenHtmlBlock::Quote) {
-                        close_html_block(&mut html, &mut open);
+                    open.close_lists(&mut html, 0);
+                    if !open.quote {
                         html.push_str("<blockquote>");
-                        open = Some(OpenHtmlBlock::Quote);
+                        open.quote = true;
                     }
-                    append_line_html(&mut html, &self.text, styles, content, align);
                 }
                 None => {
-                    close_html_block(&mut html, &mut open);
-                    append_line_html(&mut html, &self.text, styles, content, align);
+                    open.close(&mut html);
                 }
             }
-            line_start += line.len() + 1;
+            append_line_html(
+                &mut html,
+                &self.text,
+                styles,
+                content,
+                HtmlLine {
+                    paragraph,
+                    purpose,
+                    indent,
+                    heading: self.paragraph_heading(line_start),
+                },
+            );
         }
-        close_html_block(&mut html, &mut open);
+        open.close(&mut html);
         if let Some((_, extra)) = inserted {
             html.push_str(extra);
         }
@@ -2054,23 +2519,38 @@ impl RichComposeDocument {
     /// versions that kept neither list numbers nor spacing. Callers then load
     /// the plain text.
     pub fn load_html(&mut self, html: &str, text: &str) -> Option<ComposeSelection> {
-        let (text, styles) = match saved_styles(html, text, true) {
-            Some((_, styles)) => with_whole_quote_markers(text, styles),
-            None => {
-                let (written, styles, _) = sent_document(html, text, true)?;
-                (written, styles)
-            }
-        };
-        Some(self.reopen(text, styles))
+        self.reopen_html(html, text, true, WebPictures::LeftOut)?;
+        Some(self.selection())
     }
 
-    /// Reopens HTML that another mail app wrote, for a message edited as new, with the
-    /// formatting and images pasting keeps. Returns `None`, leaving the document untouched,
-    /// when it holds no text.
+    /// [`Self::load_html`] for a draft, whose pictures on the web keep their place.
+    pub(crate) fn load_draft_html(&mut self, html: &str, text: &str) -> Option<ComposeSelection> {
+        self.reopen_html(html, text, true, WebPictures::Kept)?;
+        Some(self.selection())
+    }
+
+    /// Loads what [`crate::compose_paste::draft::read`] read of a draft another app wrote,
+    /// into a document with the default text style it was read for.
+    pub(crate) fn load_read(
+        &mut self,
+        text: String,
+        styles: Vec<ComposeStyleRun>,
+    ) -> ComposeSelection {
+        self.reopen(text, styles, None)
+    }
+
+    /// The default text style.
+    pub(crate) fn base_style(&self) -> &CharacterStyle {
+        &self.base
+    }
+
+    /// Reopens HTML that another app wrote, for a message edited as new or the description
+    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the
+    /// document untouched, when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
-        let (text, styles) = crate::compose_paste::styled_text(html, &self.base)
+        let (text, styles) = crate::compose_paste::message_text(html, &self.base)
             .filter(|(text, _)| !text.trim().is_empty())?;
-        Some(self.reopen(text, styles))
+        Some(self.reopen(text, styles, None))
     }
 
     /// Reopens the start of `text` that `html` holds, up to a line break:
@@ -2078,20 +2558,57 @@ impl RichComposeDocument {
     /// how much of `text` that is, or `None`, leaving the document
     /// untouched, when the HTML holds other text.
     pub fn load_html_start(&mut self, html: &str, text: &str) -> Option<usize> {
-        if let Some((end, styles)) = saved_styles(html, text, false) {
-            let (start, styles) = with_whole_quote_markers(&text[..end], styles);
-            self.reopen(start, styles);
-            return Some(end);
+        self.reopen_html(html, text, false, WebPictures::LeftOut)
+    }
+
+    /// [`Self::load_html_start`] for a draft, whose pictures on the web keep their place.
+    pub(crate) fn load_draft_html_start(&mut self, html: &str, text: &str) -> Option<usize> {
+        self.reopen_html(html, text, false, WebPictures::Kept)
+    }
+
+    fn reopen_html(
+        &mut self,
+        html: &str,
+        text: &str,
+        whole: bool,
+        web_pictures: WebPictures,
+    ) -> Option<usize> {
+        let mut body = import_body_html(html)?;
+        if !whole && body.text.trim().is_empty() {
+            // Nothing is written above the quote yet, so the plain text is all the quote's
+            // (`ComposeQuote::below`). The alignment and direction may already be chosen.
+            let chosen = paragraph_style_at(&body.text, &body.styles, body.empty_paragraph, 0);
+            self.reopen(String::new(), Vec::new(), Some(chosen));
+            return Some(0);
         }
-        let (written, styles, end) = sent_document(html, text, false)?;
-        self.reopen(written, styles);
+        let end = if let Some(end) = saved_styles(&mut body, text, whole) {
+            (body.text, body.styles) = with_whole_quote_markers(&text[..end], body.styles);
+            end
+        } else {
+            sent_document(&body, text, whole)?
+        };
+        if web_pictures == WebPictures::LeftOut {
+            body.leave_out_web_pictures(&|_| false);
+        }
+        self.reopen(body.text, body.styles, body.empty_paragraph);
         Some(end)
     }
 
     /// Loads `text` formatted with `styles` as a reopened message: nothing
     /// to undo, and the caret at its end. What's written next keeps the
     /// default text style.
-    fn reopen(&mut self, text: String, styles: Vec<ComposeStyleRun>) -> ComposeSelection {
+    fn reopen(
+        &mut self,
+        text: String,
+        styles: Vec<ComposeStyleRun>,
+        empty_paragraph: Option<ParagraphStyle>,
+    ) -> ComposeSelection {
+        // A draft's plain text, which its formatting is matched to, can end its lines with
+        // CRLF, as mail does on its way.
+        let (text, styles) = match with_lf_line_breaks_styled(&text, &styles, &mut []) {
+            Some(normalized) => normalized,
+            None => (text, styles),
+        };
         let revision = self.revision.wrapping_add(1);
         *self = Self {
             text,
@@ -2101,8 +2618,10 @@ impl RichComposeDocument {
             base: std::mem::take(&mut self.base),
             ..Self::default()
         };
+        self.web_pictures = web_addresses(&self.styles);
         self.auto_link_urls();
-        self.normalize_alignment(0..self.text.len());
+        self.normalize_paragraphs(0..self.text.len(), None);
+        self.empty_paragraph = empty_paragraph;
         let end = to_i32(self.text.len());
         self.update_selection(end, end)
     }
@@ -2191,13 +2710,29 @@ impl RichComposeDocument {
         self.commit_style_edit(start_byte, before);
     }
 
-    /// Aligns every paragraph from `start_byte` to `end_byte`, or the caret's, as one undoable
-    /// edit. An empty last line has nothing to hold it, so what's typed there takes it.
-    fn set_alignment(&mut self, start_byte: usize, end_byte: usize, align: Alignment) {
+    /// One edit for all touched paragraphs. Each retains the property the command
+    /// leaves alone, even when the selection contains a mix of directions or alignments.
+    fn format_paragraphs(&mut self, selection: Range<usize>, edit: impl Fn(&mut ParagraphStyle)) {
+        let range = paragraph::selected(&self.text, selection);
+        let before = self.begin_style_edit(range.clone());
+        if range.is_empty() {
+            let mut paragraph = self.paragraph_style(range.start);
+            edit(&mut paragraph);
+            self.empty_paragraph = Some(paragraph);
+        } else {
+            self.edit_styles(range.start, range.end, |style| edit(&mut style.paragraph));
+        }
+        self.typing_style.paragraph = self.paragraph_style(range.start);
+        self.bump_revision();
+        self.commit_style_edit(range.start, before);
+    }
+
+    /// Makes the paragraphs from `start_byte` to `end_byte` headings at `level`, or body text
+    /// at 0 or when all of them are already at that level. List items stay body text.
+    fn set_heading(&mut self, start_byte: usize, end_byte: usize, level: u8) {
         let first = self.text[..start_byte]
             .rfind('\n')
             .map_or(0, |index| index + 1);
-        // A selection that ends where a paragraph starts leaves that paragraph alone.
         let end_probe = if end_byte > start_byte && self.text[..end_byte].ends_with('\n') {
             end_byte - 1
         } else {
@@ -2206,50 +2741,140 @@ impl RichComposeDocument {
         let last = self.text[end_probe..]
             .find('\n')
             .map_or(self.text.len(), |index| end_probe + index + 1);
-        self.typing_style.align = align;
+        let mut lines = Vec::new();
+        let mut line_start = first;
+        loop {
+            let line_end = self.text[line_start..]
+                .find('\n')
+                .map_or(self.text.len(), |index| line_start + index + 1);
+            if !is_list_line(self.line_at(line_start)) {
+                lines.push(line_start..line_end);
+            }
+            if line_end >= last || line_end <= line_start {
+                break;
+            }
+            line_start = line_end;
+        }
+        let at_end = first == self.text.len();
+        let current = |document: &Self, line: &Range<usize>| {
+            if line.is_empty() && at_end {
+                document.typing_style.heading
+            } else {
+                document.paragraph_heading(line.start)
+            }
+        };
+        let level = level.min(MAX_HEADING);
+        let level = if level > 0 && lines.iter().all(|line| current(self, line) == level) {
+            0
+        } else {
+            level
+        };
+        self.typing_style.heading = level;
         if first == last {
             self.typing_override = Some(start_byte);
             self.bump_revision();
             return;
         }
+        // Nothing changes, as in a list item, so there's nothing to undo or save.
+        if lines.iter().all(|line| current(self, line) == level) {
+            return;
+        }
         let before = self.begin_style_edit(first..last);
-        self.edit_styles(first, last, |style| style.align = align);
+        for line in lines {
+            self.edit_styles(line.start, line.end, |style| style.heading = level);
+        }
         self.bump_revision();
         self.commit_style_edit(first, before);
     }
 
-    /// Gives every character of the paragraphs from `range.start` to `range.end` its
-    /// paragraph's alignment, after an edit that may have joined or split them.
-    fn normalize_alignment(&mut self, range: Range<usize>) {
-        let mut line_start = self.text[..range.start.min(self.text.len())]
-            .rfind('\n')
-            .map_or(0, |index| index + 1);
-        let mut changes = Vec::new();
-        while line_start < self.text.len() {
-            let line_end = self.text[line_start..]
-                .find('\n')
-                .map_or(self.text.len(), |index| line_start + index + 1);
-            let align = self.paragraph_alignment(line_start);
-            let first = self
-                .styles
-                .partition_point(|run| run.range.end <= line_start);
-            if self.styles[first..]
-                .iter()
-                .take_while(|run| run.range.start < line_end)
-                .any(|run| run.style.align != align)
-            {
-                changes.push((line_start..line_end, align));
+    /// Reconcile just the paragraphs touched by a text edit. When a deletion
+    /// joins two, the first keeps its settings. An empty first paragraph goes
+    /// with its line end instead, and the text below it keeps its own.
+    /// Inserted text brings its settings, but the text after it keeps those it
+    /// had. An empty line that it fills or ends lends it its settings.
+    ///
+    /// `before` is the document before the edit, with the range that the text
+    /// in `range` replaced.
+    fn normalize_paragraphs(
+        &mut self,
+        range: Range<usize>,
+        before: Option<(&Snapshot, Range<usize>)>,
+    ) {
+        let start = paragraph::start(&self.text, range.start);
+        let whole_line = start == range.start;
+        let mut deletion = None;
+        let mut insertion = None;
+        if let Some((old, replaced)) = before {
+            let style = |at| paragraph_style_at(&old.text, &old.styles, old.empty_paragraph, at);
+            let first = style(replaced.start);
+            // The settings of the text after the edit, if its line has any.
+            let kept = if whole_line {
+                style(replaced.end)
+            } else {
+                first
+            };
+            if !range.is_empty() {
+                let more = old.text[replaced.end..].starts_with(|c| !paragraph::is_break(c));
+                // A line with nothing in it yet lends its settings to what goes in.
+                let lends = whole_line && !more && replaced.is_empty();
+                insertion = Some((first, more.then_some(kept), lends));
+            } else if replaced.start < old.text.len() {
+                let joins = old.text[replaced.start..].starts_with(paragraph::is_break);
+                deletion = Some((if joins { kept } else { first }, joins));
             }
-            if line_end > range.end {
+        }
+        let starts_line = self.text[range.start..].starts_with(paragraph::is_break);
+        if range.end == self.text.len() {
+            self.empty_paragraph = deletion
+                .filter(|_| start == self.text.len())
+                .map(|(style, _)| style);
+        }
+        let joined = deletion.filter(|(_, joins)| *joins).map(|(style, _)| style);
+        let mut changes = Vec::new();
+        for (line, after) in paragraph::lines(&self.text[start..]) {
+            let from = start + line.start;
+            if from == self.text.len() {
                 break;
             }
-            line_start = line_end;
+            let end = start + after;
+            let own = self
+                .paragraph_content_style(from)
+                .map_or_else(|| self.paragraph_style(from), |style| style.paragraph);
+            let paragraph = match (joined, insertion) {
+                (Some(style), _) => style,
+                (None, Some((_, Some(rest), _))) if start + line.end >= range.end => rest,
+                (None, Some((first, _, lends)))
+                    if (lends && !starts_line) || (whole_line && starts_line && from == start) =>
+                {
+                    own.or(first)
+                }
+                _ => own,
+            };
+            let first = self.styles.partition_point(|run| run.range.end <= from);
+            let heading = self.paragraph_heading(from);
+            if self.styles[first..]
+                .iter()
+                .take_while(|run| run.range.start < end)
+                .any(|run| run.style.paragraph != paragraph || run.style.heading != heading)
+            {
+                changes.push((from..end, paragraph, heading));
+            }
+            if end > range.end {
+                break;
+            }
         }
-        for (line, align) in changes {
-            self.edit_styles(line.start, line.end, |style| style.align = align);
+        for (line, paragraph, heading) in changes {
+            self.edit_styles(line.start, line.end, |style| {
+                style.paragraph = paragraph;
+                style.heading = heading;
+            });
         }
     }
 
+    /// Makes the lines from `start_byte` to `end_byte` list items or quotes, or plain lines
+    /// again when all of them are of that `kind`. The caret and the ends of a selection stay at
+    /// the text they're at. One in a line's indent or marker goes behind the new marker, where
+    /// the item's text starts.
     fn toggle_block(
         &mut self,
         kind: BlockKind,
@@ -2275,6 +2900,10 @@ impl RichComposeDocument {
             .skip(start_line)
             .take(end_line - start_line + 1)
             .all(|line| block_prefix_text(line).is_some_and(|(current, _)| current == kind));
+        let selection =
+            [self.selection.0, self.selection.1].map(|offset| valid_offset(&self.text, offset));
+        let caret = start_byte == end_byte;
+        let last = self.paragraph_style(self.text.len());
         let before = self.take_snapshot();
         self.typing_override = None;
         let text_capacity = before
@@ -2297,6 +2926,7 @@ impl RichComposeDocument {
         let mut source_start = 0;
         let mut start = 0;
         let mut end = 0;
+        let [mut anchor, mut cursor] = selection;
         for (index, line) in before.text.split('\n').enumerate() {
             if index > 0 {
                 // A line end keeps its style, which holds an empty paragraph's alignment.
@@ -2311,19 +2941,30 @@ impl RichComposeDocument {
                 start = text.len();
             }
             let selected = (start_line..=end_line).contains(&index);
-            let skip = if selected {
-                block_prefix_text(line).map_or(0, |(_, bytes)| bytes)
-            } else {
-                0
-            };
-            if selected && !all_target {
-                let byte = text.len();
-                append_block_marker(&mut text, kind, index - start_line + 1);
-                push_style_run(&mut styles, byte..text.len(), CharacterStyle::default());
-            }
+            let skip = if selected { line_prefix_len(line) } else { 0 };
             let content_start = source_start + skip;
             let content_end = source_start + line.len();
+            if selected {
+                // The line keeps its indent.
+                let byte = text.len();
+                text.extend(std::iter::repeat_n(INDENT, indent_of(line)));
+                if !all_target {
+                    append_block_marker(&mut text, kind, index - start_line + 1);
+                }
+                let mut style = CharacterStyle::default();
+                if caret && content_start == content_end {
+                    // An empty item holds the paragraph settings of what's typed in it.
+                    style.paragraph = before.typing_style.paragraph;
+                    style.heading = before.typing_style.heading;
+                }
+                push_style_run(&mut styles, byte..text.len(), style);
+            }
             let destination_start = text.len();
+            for (offset, original) in [&mut anchor, &mut cursor].into_iter().zip(selection) {
+                if (source_start..=content_end).contains(&original) {
+                    *offset = destination_start + original.saturating_sub(content_start);
+                }
+            }
             text.push_str(&before.text[content_start..content_end]);
             let first = before
                 .styles
@@ -2342,17 +2983,128 @@ impl RichComposeDocument {
             }
             source_start += line.len() + 1;
         }
+        // Numbered items count on from those above them at their indent.
+        let renumbering = list_renumbering(&text, start..end);
+        let mut offsets = [start, end, anchor, cursor];
+        splice_plain(&mut text, &mut styles, &renumbering, &mut offsets);
+        let [start, end, anchor, cursor] = offsets;
         self.text = text;
         self.styles = styles;
-        // Markers come in plain, and take their paragraphs' alignment.
-        self.normalize_alignment(start..end);
-        self.bump_revision();
-        self.selection = (to_i32(start), to_i32(end));
-        self.commit_edit(before);
-        ComposeSelection {
-            start: to_i32(start),
-            end: to_i32(end),
+        self.normalize_paragraphs(start..end, None);
+        // Removing the final marker may leave its paragraph with no runs.
+        if end == self.text.len() && (self.text.is_empty() || self.text.ends_with('\n')) {
+            self.empty_paragraph = Some(last);
         }
+        self.bump_revision();
+        self.selection = (to_i32(anchor), to_i32(cursor));
+        // Formatting chosen at the caret is for what's typed there next.
+        self.typing_override = before.typing_override.filter(|_| caret).map(|_| cursor);
+        self.commit_edit(before);
+        self.selection()
+    }
+
+    /// Moves the paragraphs from `start_byte` to `end_byte` a step in, or out when `outward`, as
+    /// Indent and Outdent do. A list item goes in as an item of a list nested in the one
+    /// above it, and its list's numbers follow.
+    fn indent_lines(
+        &mut self,
+        start_byte: usize,
+        end_byte: usize,
+        outward: bool,
+    ) -> ComposeSelection {
+        let first = self.text[..start_byte]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        // A selection that ends where a paragraph starts leaves that paragraph alone.
+        let end_probe = if end_byte > start_byte && self.text[..end_byte].ends_with('\n') {
+            end_byte - 1
+        } else {
+            end_byte
+        };
+        let mut edits = Vec::new();
+        let mut line_start = first;
+        loop {
+            let line_end = self.text[line_start..]
+                .find('\n')
+                .map_or(self.text.len(), |index| line_start + index);
+            let indent = indent_of(&self.text[line_start..line_end]);
+            if outward && indent > 0 {
+                edits.push((line_start..line_start + 1, String::new()));
+            } else if !outward && indent < MAX_INDENT {
+                edits.push((line_start..line_start, INDENT.to_string()));
+            }
+            if line_end >= end_probe || line_end == self.text.len() {
+                break;
+            }
+            line_start = line_end + 1;
+        }
+        let selection = (
+            valid_offset(&self.text, self.selection.0),
+            valid_offset(&self.text, self.selection.1),
+        );
+        if edits.is_empty() {
+            return self.selection();
+        }
+        let before = self.take_snapshot();
+        let mut text = before.text.clone();
+        let mut styles = before.styles.clone();
+        let mut offsets = [start_byte, end_byte, selection.0, selection.1];
+        // Lines that a selection starts at go in whole.
+        splice_plain(&mut text, &mut styles, &edits, &mut offsets);
+        for (offset, original) in offsets.iter_mut().zip([start_byte, end_byte]) {
+            if original == first {
+                *offset = first;
+            }
+        }
+        let renumbering = list_renumbering(&text, offsets[0]..offsets[1]);
+        splice_plain(&mut text, &mut styles, &renumbering, &mut offsets);
+        let [start, end, _, cursor] = offsets;
+        self.text = text;
+        self.styles = styles;
+        self.typing_override = None;
+        self.normalize_paragraphs(start..end, None);
+        self.bump_revision();
+        let (anchor, cursor) = if start_byte == end_byte {
+            (cursor, cursor)
+        } else if selection.0 <= selection.1 {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        self.selection = (to_i32(anchor), to_i32(cursor));
+        self.commit_edit(before);
+        self.selection()
+    }
+
+    /// Puts a horizontal line in place of the selection, on a line of its own, and the caret
+    /// on the line after it.
+    fn insert_rule(&mut self, start: usize, end: usize) -> ComposeSelection {
+        let Some(block) = LayoutBlock::new(RULE_HTML) else {
+            return self.selection();
+        };
+        let mut text = String::new();
+        let mut runs = Vec::new();
+        if start > 0 && !self.text[..start].ends_with('\n') {
+            text.push('\n');
+        }
+        let placeholder = text.len();
+        text.push(OBJECT_PLACEHOLDER);
+        runs.push(ComposeStyleRun {
+            range: 0..placeholder,
+            style: CharacterStyle::default(),
+        });
+        runs.push(ComposeStyleRun {
+            range: placeholder..text.len(),
+            style: layout_style(block),
+        });
+        text.push('\n');
+        runs.push(ComposeStyleRun {
+            range: text.len() - 1..text.len(),
+            style: CharacterStyle::default(),
+        });
+        runs.retain(|run| !run.range.is_empty());
+        let caret = start + text.len();
+        self.replace_runs(start..end, &text, &runs, None, caret)
     }
 
     fn auto_link_urls(&mut self) {
@@ -2410,6 +3162,7 @@ impl RichComposeDocument {
         Snapshot {
             text: std::mem::take(&mut self.text),
             styles: std::mem::take(&mut self.styles),
+            empty_paragraph: self.empty_paragraph,
             typing_style: self.typing_style.clone(),
             typing_override: self.typing_override,
             selection: self.selection,
@@ -2421,6 +3174,7 @@ impl RichComposeDocument {
             fragment: EditFragment {
                 text: Arc::from(""),
                 span_len: range.end - range.start,
+                empty_paragraph: self.empty_paragraph,
                 styles: style_fragment(&self.styles, range),
             },
             typing_style: self.typing_style.clone(),
@@ -2434,6 +3188,7 @@ impl RichComposeDocument {
         let after = EditFragment {
             text: before.fragment.text.clone(),
             span_len: before.fragment.span_len,
+            empty_paragraph: self.empty_paragraph,
             styles: style_fragment(&self.styles, start..end),
         };
         let retained_bytes = transaction_bytes(&before.fragment, &after);
@@ -2457,14 +3212,25 @@ impl RichComposeDocument {
     }
 
     fn commit_edit_with_key(&mut self, before: Snapshot, key_text: &str) {
-        let (start, old_end, new_end) = text_change_ranges(&before.text, &self.text);
+        let (start, old_end, new_end) =
+            text_change_ranges(&before.text, &self.text, self.selection.1);
         if old_end > start || new_end > start {
             self.record_text_change(start, old_end, new_end);
         }
         let (start, before_end, after_end) =
             changed_ranges(&before.text, &before.styles, &self.text, &self.styles);
-        let before_fragment = edit_fragment(&before.text, &before.styles, start..before_end);
-        let after_fragment = edit_fragment(&self.text, &self.styles, start..after_end);
+        let before_fragment = edit_fragment(
+            &before.text,
+            &before.styles,
+            start..before_end,
+            before.empty_paragraph,
+        );
+        let after_fragment = edit_fragment(
+            &self.text,
+            &self.styles,
+            start..after_end,
+            self.empty_paragraph,
+        );
         let retained_bytes = transaction_bytes(&before_fragment, &after_fragment);
         self.push_key_transaction(
             EditTransaction {
@@ -2505,6 +3271,7 @@ impl RichComposeDocument {
             text.push_str(&transaction.after.text);
             previous.after.text = Arc::from(text);
             previous.after.span_len += transaction.after.span_len;
+            previous.after.empty_paragraph = transaction.after.empty_paragraph;
             previous.after.styles[0].range.end = previous.after.span_len;
             previous.after_typing_style = transaction.after_typing_style;
             previous.after_typing_override = transaction.after_typing_override;
@@ -2551,6 +3318,7 @@ impl RichComposeDocument {
         } else {
             debug_assert_eq!(transaction.before.span_len, transaction.after.span_len);
         }
+        self.empty_paragraph = inserted.empty_paragraph;
         self.typing_style = typing_style.clone();
         self.typing_override = typing_override;
         self.selection = selection;
@@ -2582,8 +3350,29 @@ impl RichComposeDocument {
     }
 
     fn bump_revision(&mut self) {
+        // The editor lays out and counts lines by LF alone.
+        debug_assert!(
+            !self.text.contains(is_other_line_break),
+            "a line break other than LF got into the text"
+        );
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+/// The settings of the paragraph at `byte`. No run holds those of an empty last paragraph: it
+/// has its own in `empty`, or else goes on with those of the paragraph above it.
+fn paragraph_style_at(
+    text: &str,
+    runs: &[ComposeStyleRun],
+    empty: Option<ParagraphStyle>,
+    byte: usize,
+) -> ParagraphStyle {
+    if byte == text.len() {
+        return empty
+            .or_else(|| runs.last().map(|run| run.style.paragraph))
+            .unwrap_or_default();
+    }
+    style_at_runs(runs, byte).map_or_else(ParagraphStyle::default, |style| style.paragraph)
 }
 
 fn style_at_runs(runs: &[ComposeStyleRun], byte: usize) -> Option<&CharacterStyle> {
@@ -2632,7 +3421,41 @@ fn replaced_style_runs(
     styles
 }
 
-fn text_change_ranges(before: &str, after: &str) -> (usize, usize, usize) {
+/// Replaces each range of `text` in `edits`, which come in order and don't overlap, with its
+/// text in the default style, as markers and indents are, and moves `offsets` with the text
+/// around them. An offset in a replaced range stays at most as far into it as what goes in.
+fn splice_plain(
+    text: &mut String,
+    styles: &mut Vec<ComposeStyleRun>,
+    edits: &[(Range<usize>, String)],
+    offsets: &mut [usize],
+) {
+    for (range, inserted) in edits.iter().rev() {
+        let runs = [ComposeStyleRun {
+            range: 0..inserted.len(),
+            style: CharacterStyle::default(),
+        }];
+        let runs = if inserted.is_empty() {
+            &runs[..0]
+        } else {
+            &runs[..]
+        };
+        *styles = replaced_style_runs(styles, range.start, range.end, runs);
+        text.replace_range(range.clone(), inserted);
+        for offset in offsets.iter_mut() {
+            if *offset >= range.end {
+                *offset = *offset - range.len() + inserted.len();
+            } else if *offset > range.start {
+                *offset = range.start + (*offset - range.start).min(inserted.len());
+            }
+        }
+    }
+}
+
+fn text_change_ranges(before: &str, after: &str, caret: i32) -> (usize, usize, usize) {
+    if let Some(edit) = paragraph::edit_at_caret(before, after, caret) {
+        return edit;
+    }
     let before_bytes = before.as_bytes();
     let after_bytes = after.as_bytes();
     let mut start = before_bytes
@@ -2726,10 +3549,16 @@ fn changed_ranges(
     )
 }
 
-fn edit_fragment(text: &str, styles: &[ComposeStyleRun], range: Range<usize>) -> EditFragment {
+fn edit_fragment(
+    text: &str,
+    styles: &[ComposeStyleRun],
+    range: Range<usize>,
+    empty_paragraph: Option<ParagraphStyle>,
+) -> EditFragment {
     EditFragment {
         text: Arc::from(&text[range.clone()]),
         span_len: range.end - range.start,
+        empty_paragraph,
         styles: style_fragment(styles, range),
     }
 }
@@ -2862,16 +3691,14 @@ fn normalize_link(value: &str) -> Option<String> {
 /// Extends a block marker when the only edit is pressing Enter at the end of
 /// a list/quote line. Enter on an empty item exits the block, matching common
 /// mail editors.
-fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
+/// `caret` is where the caret is in `new_text`, after the line end Enter typed.
+fn continue_list_edit(old_text: &str, new_text: &str, caret: usize) -> Option<(String, i32)> {
     if new_text.len() != old_text.len() + 1 {
         return None;
     }
-    let insertion = old_text
-        .as_bytes()
-        .iter()
-        .zip(new_text.as_bytes())
-        .take_while(|(old, new)| old == new)
-        .count();
+    // Enter at the end of a line before another reads as a line end after that line's own,
+    // so the caret says which line it ended.
+    let (insertion, _, _) = text_change_ranges(old_text, new_text, to_i32(caret));
     if !old_text.is_char_boundary(insertion)
         || new_text.as_bytes().get(insertion) != Some(&b'\n')
         || old_text[insertion..] != new_text[insertion + 1..]
@@ -2879,10 +3706,34 @@ fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
         return None;
     }
 
-    let line_start = old_text[..insertion].rfind('\n').map_or(0, |byte| byte + 1);
+    let line_start = paragraph::start(old_text, insertion);
     let line = &old_text[line_start..insertion];
-    let (kind, prefix_len) = block_prefix_text(line)?;
+    let indent = indent_of(line);
+    let Some((kind, prefix_len)) = block_prefix_text(line) else {
+        // An indented paragraph's next line starts as far in.
+        if indent == 0 || insertion == line_start {
+            return None;
+        }
+        let mut text = String::with_capacity(new_text.len() + indent);
+        text.push_str(&new_text[..insertion + 1]);
+        text.extend(std::iter::repeat_n(INDENT, indent));
+        text.push_str(&new_text[insertion + 1..]);
+        return Some((text, to_i32(insertion + 1 + indent)));
+    };
     let content_is_empty = line[prefix_len..].chars().all(char::is_whitespace);
+    if content_is_empty && indent > 0 && kind != BlockKind::Quote {
+        // Enter in an empty item of a nested list moves it out a step, as the next item of the
+        // list around it.
+        let (kind, number) =
+            outer_item(&old_text[..line_start.saturating_sub(1)], indent - 1).unwrap_or((kind, 1));
+        let mut text = String::with_capacity(new_text.len());
+        text.push_str(&new_text[..line_start]);
+        text.extend(std::iter::repeat_n(INDENT, indent - 1));
+        append_block_marker(&mut text, kind, number as usize);
+        let caret = text.len();
+        text.push_str(&new_text[insertion + 1..]);
+        return Some((text, to_i32(caret)));
+    }
     if content_is_empty {
         let mut text = String::with_capacity(new_text.len() - (insertion + 1 - line_start));
         text.push_str(&new_text[..line_start]);
@@ -2891,19 +3742,34 @@ fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
     }
 
     let number = if kind == BlockKind::Number {
-        line[..prefix_len.saturating_sub(2)]
-            .parse::<usize>()
-            .unwrap_or(1)
-            .saturating_add(1)
+        item_number(line).map_or(1, |(number, _)| number.saturating_add(1)) as usize
     } else {
         1
     };
-    let marker_len = block_marker_len(kind, number);
+    let marker_len = indent + block_marker_len(kind, number);
     let mut text = String::with_capacity(new_text.len() + marker_len);
     text.push_str(&new_text[..insertion + 1]);
+    text.extend(std::iter::repeat_n(INDENT, indent));
     append_block_marker(&mut text, kind, number);
     text.push_str(&new_text[insertion + 1..]);
     Some((text, to_i32(insertion + 1 + marker_len)))
+}
+
+/// The kind and number of an item that goes at `indent` below `above`, in the list above:
+/// that of the last item at that indent, one on if it's numbered, or `None` when the list has
+/// none there.
+fn outer_item(above: &str, indent: usize) -> Option<(BlockKind, u64)> {
+    for line in above.split('\n').rev() {
+        if !is_list_line(line) || indent_of(line) < indent {
+            break;
+        }
+        if indent_of(line) == indent {
+            let (kind, _) = block_prefix_text(line)?;
+            let number = item_number(line).map_or(1, |(number, _)| number.saturating_add(1));
+            return Some((kind, number));
+        }
+    }
+    None
 }
 
 fn block_marker_len(kind: BlockKind, number: usize) -> usize {
@@ -2925,8 +3791,37 @@ fn append_block_marker(text: &mut String, kind: BlockKind, number: usize) {
     }
 }
 
-// Prefix lengths are UTF-8 byte offsets into the borrowed line.
+/// The HTML of the horizontal line Insert horizontal line puts in, as a layout block.
+/// It draws its own thin line, without margins, as the room around it comes from the
+/// paragraphs it ends and starts: a layout block shows on the reader's page color.
+const RULE_HTML: &str = "<hr style=\"border:0;border-top:1px solid #b4b4b4;margin:0\">";
+
+/// A line starts with one tab for each step it's indented, before any list or quote marker.
+pub(crate) const INDENT: char = '\t';
+/// How far in Tab and Indent take a line, in steps.
+pub(crate) const MAX_INDENT: usize = 8;
+/// How far one step of indent takes a line in the HTML that goes out.
+const INDENT_PX: usize = 40;
+
+/// How many steps `line` is indented: the tabs it starts with, a byte each.
+fn indent_of(line: &str) -> usize {
+    line.bytes().take_while(|&byte| byte == b'\t').count()
+}
+
+/// The bytes a line's indent and its list or quote marker take, before what it says.
+fn line_prefix_len(line: &str) -> usize {
+    block_prefix_text(line).map_or_else(|| indent_of(line), |(_, bytes)| bytes)
+}
+
+/// The marker a line has after its indent, and the bytes both take. Prefix lengths are UTF-8
+/// byte offsets into the borrowed line.
 fn block_prefix_text(text: &str) -> Option<(BlockKind, usize)> {
+    let indent = indent_of(text);
+    let (kind, bytes) = marker_text(&text[indent..])?;
+    Some((kind, indent + bytes))
+}
+
+fn marker_text(text: &str) -> Option<(BlockKind, usize)> {
     if text.starts_with("• ") {
         return Some((BlockKind::Bullet, "• ".len()));
     }
@@ -2940,18 +3835,201 @@ fn block_prefix_text(text: &str) -> Option<(BlockKind, usize)> {
     None
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LineBlock {
-    Bullet,
-    Number(u32),
-    Quote,
+/// The number a numbered line shows, and where its digits are in it.
+fn item_number(line: &str) -> Option<(u64, Range<usize>)> {
+    let indent = indent_of(line);
+    let (kind, bytes) = marker_text(&line[indent..])?;
+    if kind != BlockKind::Number {
+        return None;
+    }
+    let digits = indent..indent + bytes - 2;
+    // A number too long to read continues as 2, as typed lists always have.
+    Some((line[digits.clone()].parse().unwrap_or(1), digits))
+}
+
+/// Whether `line` is an item of a bulleted or numbered list.
+fn is_list_line(line: &str) -> bool {
+    matches!(
+        block_prefix_text(line),
+        Some((BlockKind::Bullet | BlockKind::Number, _))
+    )
+}
+
+/// The numbers the numbered items of the list around `range` should show, where they show
+/// others: each counts on from the item above it at its indent, in the same list, and the
+/// first one of a nested list is 1. The first number of the list itself stays. Returns the
+/// digits to replace, in order.
+fn list_renumbering(text: &str, range: Range<usize>) -> Vec<(Range<usize>, String)> {
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        lines.push((offset, line));
+        offset += line.len() + 1;
+    }
+    let line_of = |byte: usize| {
+        lines
+            .partition_point(|(start, _)| *start <= byte)
+            .saturating_sub(1)
+    };
+    let mut first = line_of(range.start);
+    let mut last = line_of(range.end);
+    while first > 0 && is_list_line(lines[first - 1].1) {
+        first -= 1;
+    }
+    while last + 1 < lines.len() && is_list_line(lines[last + 1].1) {
+        last += 1;
+    }
+    let mut counters: Vec<Option<u64>> = Vec::new();
+    let mut changes = Vec::new();
+    for &(start, line) in &lines[first..=last] {
+        if !is_list_line(line) {
+            counters.clear();
+            continue;
+        }
+        let indent = indent_of(line);
+        counters.truncate(indent + 1);
+        counters.resize(indent + 1, None);
+        match item_number(line) {
+            Some((number, digits)) => {
+                let wanted = match counters[indent] {
+                    Some(previous) => previous.saturating_add(1),
+                    None if indent == 0 => number,
+                    None => 1,
+                };
+                if wanted != number {
+                    changes.push((start + digits.start..start + digits.end, wanted.to_string()));
+                }
+                counters[indent] = Some(wanted);
+            }
+            None => counters[indent] = None,
+        }
+    }
+    changes
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenHtmlBlock {
-    Bullets,
-    Numbers { next: u64 },
+enum LineBlock {
+    List { number: Option<u64> },
     Quote,
+}
+
+/// A list open in the HTML being written, with an item open in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenList {
+    /// The number its next item shows, or none for bullets.
+    next: Option<u64>,
+    /// The list reserves room for markers on its own start edge.
+    rtl: bool,
+    /// Nested lists inherit the current item's direction.
+    item_rtl: bool,
+    /// They inherit the side it's aligned to as well.
+    item_aligned: bool,
+}
+
+/// The lists, each nested in an item of the one before it, and the quote open in the HTML
+/// being written.
+#[derive(Default)]
+struct OpenHtmlBlocks {
+    lists: Vec<OpenList>,
+    quote: bool,
+}
+
+impl OpenHtmlBlocks {
+    /// Closes the lists nested deeper than `depth`.
+    fn close_lists(&mut self, html: &mut String, depth: usize) {
+        while self.lists.len() > depth {
+            let list = self.lists.pop().expect("a list is open");
+            html.push_str("</li>");
+            html.push_str(if list.next.is_some() {
+                "</ol>"
+            } else {
+                "</ul>"
+            });
+        }
+    }
+
+    fn close(&mut self, html: &mut String) {
+        self.close_lists(html, 0);
+        if std::mem::take(&mut self.quote) {
+            html.push_str("</blockquote>");
+        }
+    }
+
+    /// Opens an item `indent` steps in with the text `content`, numbered `number` or with a
+    /// bullet, and the list it's in, nested in the item above it, once the item before it at
+    /// that indent is closed. A list skipped over between them is opened with an item that
+    /// shows no marker.
+    fn list_item(
+        &mut self,
+        html: &mut String,
+        indent: usize,
+        number: Option<u64>,
+        content: &str,
+        paragraph: ParagraphStyle,
+        purpose: HtmlPurpose,
+    ) {
+        if std::mem::take(&mut self.quote) {
+            html.push_str("</blockquote>");
+        }
+        self.close_lists(html, indent + 1);
+        if let Some(open) = self.lists.last()
+            && self.lists.len() == indent + 1
+        {
+            if open.next.is_some() == number.is_some()
+                && open.next.is_none_or(|next| Some(next) == number)
+            {
+                html.push_str("</li>");
+            } else {
+                self.close_lists(html, indent);
+            }
+        }
+        // A list follows its first item when sending. Drafts leave automatic
+        // direction editable on each item.
+        let item_rtl = paragraph.direction.rtl(content);
+        let rtl = purpose == HtmlPurpose::Outgoing && item_rtl;
+        while self.lists.len() <= indent {
+            let placeholder = self.lists.len() < indent;
+            let parent = self.lists.last();
+            let number = if placeholder { None } else { number };
+            html.push_str(if number.is_some() { "<ol" } else { "<ul" });
+            if let Some(start) = number.filter(|&n| n != 1) {
+                use std::fmt::Write;
+                write!(html, " start=\"{start}\"").expect("writing to a String cannot fail");
+            }
+            if rtl {
+                html.push_str(r#" dir="rtl""#);
+            } else if parent.is_some_and(|parent| parent.item_rtl) {
+                html.push_str(match purpose {
+                    HtmlPurpose::Editable => r#" dir="auto""#,
+                    HtmlPurpose::Outgoing => r#" dir="ltr""#,
+                });
+            }
+            // The nested items keep to their own side, as in the composer. A draft goes without
+            // this, as it reads every nested list that way.
+            if purpose == HtmlPurpose::Outgoing && parent.is_some_and(|parent| parent.item_aligned)
+            {
+                html.push_str(if rtl {
+                    r#" style="text-align:right""#
+                } else {
+                    r#" style="text-align:left""#
+                });
+            }
+            html.push('>');
+            if placeholder {
+                html.push_str("<li style=\"list-style-type:none\">");
+            }
+            self.lists.push(OpenList {
+                next: None,
+                rtl,
+                item_rtl: rtl,
+                item_aligned: false,
+            });
+        }
+        let open = self.lists.last_mut().expect("an item has a list");
+        open.next = number.map(|number| number.saturating_add(1));
+        open.item_rtl = item_rtl;
+        open.item_aligned = append_list_item_start(html, open.rtl, content, paragraph, purpose);
+    }
 }
 
 /// A numbered line stays a paragraph when an HTML list would show another
@@ -2959,54 +4037,102 @@ enum OpenHtmlBlock {
 fn html_line_block(line: &str) -> Option<(LineBlock, usize)> {
     let (kind, bytes) = block_prefix_text(line)?;
     let block = match kind {
-        BlockKind::Bullet => LineBlock::Bullet,
+        BlockKind::Bullet => LineBlock::List { number: None },
         BlockKind::Quote => LineBlock::Quote,
         BlockKind::Number => {
-            let digits = &line[..bytes - 2];
+            let digits = &line[indent_of(line)..bytes - 2];
             if digits.len() > 1 && digits.starts_with('0') {
                 return None;
             }
             let number = digits.parse::<i32>().ok()?;
-            LineBlock::Number(u32::try_from(number).ok()?)
+            LineBlock::List {
+                number: Some(u64::try_from(number).ok()?),
+            }
         }
     };
     Some((block, bytes))
 }
 
-fn close_html_block(html: &mut String, open: &mut Option<OpenHtmlBlock>) {
-    match open.take() {
-        Some(OpenHtmlBlock::Bullets) => html.push_str("</ul>"),
-        Some(OpenHtmlBlock::Numbers { .. }) => html.push_str("</ol>"),
-        Some(OpenHtmlBlock::Quote) => html.push_str("</blockquote>"),
-        None => {}
-    }
+const HEADING_MARGIN_CSS: &str = "margin:0";
+
+fn direction_text<'a>(
+    text: &'a str,
+    styles: &[ComposeStyleRun],
+    range: Range<usize>,
+) -> Cow<'a, str> {
+    let first = styles.partition_point(|run| run.range.end <= range.start);
+    let isolates = styles[first..]
+        .iter()
+        .take_while(move |run| run.range.start < range.end)
+        .filter(|run| run.style.inline_direction.is_some())
+        .map(|run| run.range.clone());
+    paragraph::outside_isolates(text, range, isolates)
 }
 
-/// A centered or right-aligned paragraph is written with both the `align` attribute and
-/// `text-align`, as Outlook writes it: readers that drop one keep the other.
+struct HtmlLine {
+    paragraph: ParagraphStyle,
+    purpose: HtmlPurpose,
+    indent: usize,
+    heading: u8,
+}
+
+/// Write physical alignment in both HTML and CSS for readers that drop one.
 fn append_line_html(
     output: &mut String,
     text: &str,
     styles: &[ComposeStyleRun],
     range: Range<usize>,
-    align: Alignment,
+    line: HtmlLine,
 ) {
-    match align {
-        Alignment::Left => output.push_str("<div>"),
-        align => {
-            output.push_str("<div align=\"");
-            output.push_str(align.name());
-            output.push_str("\" style=\"text-align:");
-            output.push_str(align.name());
-            output.push_str("\">");
-        }
+    use std::fmt::Write;
+    let HtmlLine {
+        paragraph,
+        purpose,
+        indent,
+        heading,
+    } = line;
+    let ParagraphStyle { align, direction } = paragraph;
+    let visible = direction_text(text, styles, range.clone());
+    let mut css = Vec::new();
+    // A heading has no margins of its own, as a line of the composer has none.
+    if heading > 0 {
+        css.push(HEADING_MARGIN_CSS.to_owned());
     }
+    if align != Alignment::Auto {
+        css.push(format!("text-align:{}", align.name()));
+    }
+    if indent > 0 {
+        let side = if direction.rtl(&visible) {
+            "right"
+        } else {
+            "left"
+        };
+        css.push(format!("margin-{side}:{}px", indent * INDENT_PX));
+    }
+    let tag = match heading {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        _ => "div",
+    };
+    output.push('<');
+    output.push_str(tag);
+    output.push_str(direction.html(&visible, purpose));
+    if align != Alignment::Auto {
+        let _ = write!(output, " align=\"{}\"", align.name());
+    }
+    if !css.is_empty() {
+        let _ = write!(output, " style=\"{}\"", css.join(";"));
+    }
+    output.push('>');
     if range.is_empty() {
         output.push_str("<br>");
     } else {
-        append_inline_html(output, text, styles, range);
+        append_inline_html(output, text, styles, range, heading > 0);
     }
-    output.push_str("</div>");
+    output.push_str("</");
+    output.push_str(tag);
+    output.push('>');
 }
 
 /// An image as `<img>`, with its file in a `data:` URI, which goes out as an inline part. Its
@@ -3015,6 +4141,10 @@ fn append_line_html(
 fn append_image_html(output: &mut String, image: &InlineImage) {
     use base64::Engine;
     use std::fmt::Write;
+    if let Some(picture) = &image.on_the_web {
+        append_web_picture_html(output, image, picture);
+        return;
+    }
     let (width, height) = image.shown_size();
     output.push_str("<img src=\"data:");
     output.push_str(image.mime_type);
@@ -3031,6 +4161,34 @@ fn append_image_html(output: &mut String, image: &InlineImage) {
     );
 }
 
+/// A picture on the web as `<img>` with its address, at the size its HTML gave it or the one
+/// chosen for it since.
+fn append_web_picture_html(output: &mut String, image: &InlineImage, picture: &WebPicture) {
+    use std::fmt::Write;
+    for (start, value) in [
+        ("<img src=\"", picture.src.as_str()),
+        ("\" alt=\"", &image.alt),
+    ] {
+        output.push_str(start);
+        for character in value.chars() {
+            append_html_char(output, character);
+        }
+    }
+    output.push('"');
+    let width = image.shown_width.or(picture.width);
+    if let Some(width) = width {
+        let _ = write!(output, " width=\"{width}\"");
+    }
+    if picture.height.is_some() {
+        let _ = write!(output, " height=\"{}\"", image.shown_size().1);
+    }
+    let css = width.map_or_else(|| FITTING_CSS.to_owned(), image_css);
+    let _ = write!(output, " style=\"{css}\">");
+}
+
+/// The CSS for a picture whose own size nobody knows.
+const FITTING_CSS: &str = "max-width:100%";
+
 /// A layout block as it goes out: its HTML as it was kept, in a `<div>` that marks it, so a
 /// draft reopens with it as a block again.
 fn append_layout_html(output: &mut String, block: &LayoutBlock) {
@@ -3046,15 +4204,45 @@ fn image_css(width: u32) -> String {
     format!("width:{width}px;max-width:100%;height:auto")
 }
 
-fn append_list_item_start(output: &mut String, align: Alignment) {
-    match align {
-        Alignment::Left => output.push_str("<li>"),
-        align => {
-            output.push_str("<li style=\"text-align:");
-            output.push_str(align.name());
-            output.push_str("\">");
-        }
+const LEFT_MARKER_MARGIN: &str = ";margin-left:2.5em";
+const RIGHT_MARKER_MARGIN: &str = ";margin-right:2.5em";
+
+/// Returns whether the item names the side it's aligned to.
+fn append_list_item_start(
+    output: &mut String,
+    list_rtl: bool,
+    content: &str,
+    paragraph: ParagraphStyle,
+    purpose: HtmlPurpose,
+) -> bool {
+    let rtl = purpose == HtmlPurpose::Outgoing && paragraph.direction.rtl(content);
+    output.push_str("<li");
+    if list_rtl && !rtl {
+        output.push_str(r#" dir="ltr""#);
+    } else {
+        output.push_str(paragraph.direction.html(content, purpose));
     }
+    // A reversed item needs room for its marker on the opposite edge.
+    // Readers can also inherit the list's physical alignment on <li>.
+    let align = match (paragraph.align, list_rtl, rtl) {
+        (Alignment::Auto, false, true) => Alignment::Right,
+        (Alignment::Auto, true, false) => Alignment::Left,
+        (align, _, _) => align,
+    };
+    if align != Alignment::Auto {
+        output.push_str(" style=\"text-align:");
+        output.push_str(align.name());
+        if rtl != list_rtl {
+            output.push_str(if rtl {
+                RIGHT_MARKER_MARGIN
+            } else {
+                LEFT_MARKER_MARGIN
+            });
+        }
+        output.push('"');
+    }
+    output.push('>');
+    align != Alignment::Auto
 }
 
 /// The CSS for a run's color, highlight, size and font, if it has any: what goes in the
@@ -3084,30 +4272,52 @@ fn run_css(style: &CharacterStyle) -> Option<String> {
     (!css.is_empty()).then_some(css)
 }
 
+/// The HTML for the text in `range`. A heading's text takes the heading's size, and none
+/// of its own.
 fn append_inline_html(
     output: &mut String,
     text: &str,
     styles: &[ComposeStyleRun],
     range: Range<usize>,
+    heading: bool,
 ) {
     let first = styles.partition_point(|run| run.range.end <= range.start);
     // HTML collapses repeated spaces and drops them at either end of a line,
     // so those spaces are written as no-break spaces.
     let mut after_space = true;
+    let mut inline_direction = None;
     for run in styles[first..]
         .iter()
         .take_while(|run| run.range.start < range.end)
     {
         let start = run.range.start.max(range.start);
         let end = run.range.end.min(range.end);
-        append_html_run(
-            output,
-            text,
-            start..end,
-            range.end,
-            &run.style,
-            &mut after_space,
-        );
+        // Keep one isolate across changes of emphasis, font or link.
+        if run.style.inline_direction != inline_direction {
+            if inline_direction.is_some() {
+                output.push_str("</span>");
+            }
+            inline_direction = run.style.inline_direction;
+            if let Some(direction) = inline_direction {
+                output.push_str("<span dir=\"");
+                output.push_str(direction.name());
+                output.push_str("\">");
+            }
+        }
+        let sized;
+        let style = if heading && run.style.size != TextSize::Normal {
+            sized = CharacterStyle {
+                size: TextSize::Normal,
+                ..run.style.clone()
+            };
+            &sized
+        } else {
+            &run.style
+        };
+        append_html_run(output, text, start..end, range.end, style, &mut after_space);
+    }
+    if inline_direction.is_some() {
+        output.push_str("</span>");
     }
 }
 
@@ -3217,10 +4427,12 @@ enum HtmlToken {
         href: Option<String>,
         start: Option<String>,
         style: Option<String>,
+        dir: Option<String>,
         align: Option<String>,
         src: Option<String>,
-        alt: Option<String>,
-        width: Option<String>,
+        alt: Option<Box<str>>,
+        width: Option<Box<str>>,
+        height: Option<Box<str>>,
     },
     End(String),
     Text(String),
@@ -3312,10 +4524,12 @@ impl TokenSink for HtmlTokenSink {
                     href: attribute("href"),
                     start: attribute("start"),
                     style: attribute("style"),
+                    dir: attribute("dir"),
                     align: attribute("align"),
                     src: attribute("src"),
-                    alt: attribute("alt"),
-                    width: attribute("width"),
+                    alt: attribute("alt").map(Into::into),
+                    width: attribute("width").map(Into::into),
+                    height: attribute("height").map(Into::into),
                 }
             }
             Token::CharacterTokens(text) => HtmlToken::Text(text.to_string()),
@@ -3354,23 +4568,28 @@ struct HtmlImport {
     styles: Vec<ComposeStyleRun>,
     marks: [u32; 5],
     links: Vec<Option<Arc<str>>>,
-    /// The styles of the spans the text is in, innermost last: none for a span without one.
-    spans: Vec<Option<SpanStyle>>,
-    list: Option<ImportedList>,
+    /// The styles of the spans the text is in, innermost last.
+    spans: Vec<SpanStyle>,
+    lists: Vec<ImportedList>,
     in_item: bool,
     in_quote: bool,
-    lines: usize,
+    /// How many steps in the paragraph being read is.
+    indent: usize,
+    /// The heading level of the paragraph being read, and of each line read so far.
+    heading: u8,
     line_open: bool,
     line_has_text: bool,
     pending_space: Option<CharacterStyle>,
-    /// The alignment of the paragraph being read, and of each line read so far.
-    align: Alignment,
-    line_aligns: Vec<Alignment>,
+    /// Block properties inherit until the matching end tag. Inline spans do
+    /// not set the base direction of the surrounding paragraph.
+    blocks: Vec<(String, HtmlParagraph)>,
+    line_paragraphs: Vec<(HtmlParagraph, u8)>,
 }
 
-/// The color, highlight, size and font a span gives the text in it.
+/// The direction, color, highlight, size and font a span gives the text in it.
 #[derive(Clone, Default)]
 struct SpanStyle {
+    direction: Option<ParagraphDirection>,
     color: Option<Rgb>,
     highlight: Option<Rgb>,
     size: Option<TextSize>,
@@ -3396,23 +4615,59 @@ impl SpanStyle {
     }
 }
 
-/// The alignment `append_line_html` writes for a paragraph, from its `align` attribute and
-/// `style`, or `None` for anything else.
-fn saved_alignment(align: Option<&str>, style: Option<&str>) -> Option<Alignment> {
-    let from_style = match style.map(str::trim) {
-        None => None,
-        Some(style) => {
-            let value = style.strip_prefix("text-align:")?.trim();
-            Some(Alignment::from_name(value).filter(|align| *align != Alignment::Left)?)
+/// Remove only the final indent declaration emitted by `append_line_html`.
+/// All other declarations go through the paragraph CSS validator.
+fn saved_indent(css: &str) -> Option<(&str, usize)> {
+    // A server can write the declarations its own way, with spaces between
+    // them or a semicolon after the last.
+    let css = css.trim_end_matches(|c: char| c == ';' || c.is_ascii_whitespace());
+    let (rest, last) = css.rsplit_once(';').unwrap_or(("", css));
+    let Some(value) = last
+        .split_once(':')
+        .filter(|(name, _)| matches!(name.trim(), "margin-left" | "margin-right"))
+        .map(|(_, value)| value.trim())
+    else {
+        return Some((css, 0));
+    };
+    let px = value.strip_suffix("px")?.parse::<usize>().ok()?;
+    (px > 0 && px.is_multiple_of(INDENT_PX) && px / INDENT_PX <= MAX_INDENT)
+        .then_some((rest, px / INDENT_PX))
+}
+
+struct ImportedBody {
+    text: String,
+    styles: Vec<ComposeStyleRun>,
+    empty_paragraph: Option<ParagraphStyle>,
+}
+
+impl ImportedBody {
+    /// Takes out the pictures on the web, apart from those whose address `keeps` takes.
+    fn leave_out_web_pictures(&mut self, keeps: &dyn Fn(&str) -> bool) {
+        let mut text = String::with_capacity(self.text.len());
+        let mut styles = Vec::with_capacity(self.styles.len());
+        let mut copied = 0;
+        for mut run in std::mem::take(&mut self.styles) {
+            text.push_str(&self.text[copied..run.range.start]);
+            copied = run.range.end;
+            let addresses = web_addresses(std::slice::from_ref(&run));
+            if addresses.iter().any(|src| !keeps(src)) {
+                // The rest of a table stays without them.
+                let block = run.style.layout();
+                let Some(block) = block.and_then(|block| LayoutBlock::new(&block.html)) else {
+                    continue;
+                };
+                run.style.embed = Some(Embed::Layout(Arc::new(block)));
+            }
+            let start = text.len();
+            text.push_str(&self.text[run.range]);
+            styles.push(ComposeStyleRun {
+                range: start..text.len(),
+                style: run.style,
+            });
         }
-    };
-    let from_attribute = match align {
-        None => None,
-        Some(value) => Some(Alignment::from_name(value.trim())?),
-    };
-    match (from_attribute, from_style) {
-        (Some(attribute), Some(style)) if attribute != style => None,
-        (attribute, style) => Some(style.or(attribute).unwrap_or_default()),
+        text.push_str(&self.text[copied..]);
+        self.text = text;
+        self.styles = styles;
     }
 }
 
@@ -3423,11 +4678,10 @@ impl HtmlImport {
             .zip(self.marks)
             .filter(|(_, depth)| *depth > 0)
             .fold(0, |marks, (mark, _)| marks | mark);
-        let span = |value: fn(&SpanStyle) -> bool| {
-            self.spans.iter().rev().flatten().find(|span| value(span))
-        };
+        let span = |value: fn(&SpanStyle) -> bool| self.spans.iter().rev().find(|span| value(span));
         CharacterStyle {
             marks,
+            inline_direction: self.spans.iter().rev().find_map(|span| span.direction),
             link: self.links.last().cloned().flatten(),
             link_is_auto: false,
             color: span(|span| span.color.is_some()).and_then(|span| span.color),
@@ -3438,8 +4692,9 @@ impl HtmlImport {
             family: span(|span| span.family.is_some())
                 .and_then(|span| span.family.clone())
                 .unwrap_or_default(),
-            align: Alignment::default(),
+            paragraph: ParagraphStyle::default(),
             embed: None,
+            heading: 0,
         }
     }
 
@@ -3449,21 +4704,31 @@ impl HtmlImport {
         src: &str,
         alt: Option<&str>,
         width: Option<&str>,
+        height: Option<&str>,
         style: Option<&str>,
     ) -> Option<()> {
-        let mut image = InlineImage::from_data_uri(src, alt.unwrap_or_default())?;
-        let shown_width = match width {
-            Some(width) => width
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|width| *width > 0)?,
-            None => image.width,
+        let alt = alt.unwrap_or_default();
+        let side = |side: &str| side.trim().parse::<u32>().ok().filter(|side| *side > 0);
+        let width = match width {
+            Some(width) => Some(side(width)?),
+            None => None,
         };
-        if style.is_some_and(|style| style.trim() != image_css(shown_width)) {
-            return None;
-        }
-        image.shown_width = (shown_width != image.width).then_some(shown_width);
+        let on_the_web = InlineImage::on_the_web(src, alt, width, height.and_then(side));
+        let image = if let Some(image) = on_the_web {
+            let css = width.map_or_else(|| FITTING_CSS.to_owned(), image_css);
+            if style.is_some_and(|style| style.trim() != css) {
+                return None;
+            }
+            image
+        } else {
+            let mut image = InlineImage::from_data_uri(src, alt)?;
+            let shown_width = width.unwrap_or(image.width);
+            if style.is_some_and(|style| style.trim() != image_css(shown_width)) {
+                return None;
+            }
+            image.shown_width = (shown_width != image.width).then_some(shown_width);
+            image
+        };
         if !self.line_open {
             self.start_line();
         }
@@ -3482,7 +4747,7 @@ impl HtmlImport {
     /// A layout block as `append_layout_html` writes it, cleaned again. One with nothing left
     /// to show leaves no place in the text.
     fn layout(&mut self, html: &str) {
-        let Some(block) = LayoutBlock::new(html) else {
+        let Some(block) = LayoutBlock::of_draft(html) else {
             return;
         };
         if !self.line_open {
@@ -3504,15 +4769,25 @@ impl HtmlImport {
         push_style_run(&mut self.styles, start..self.text.len(), style);
     }
 
+    fn paragraph(&self) -> HtmlParagraph {
+        self.blocks
+            .last()
+            .map(|(_, style)| *style)
+            .unwrap_or_default()
+    }
+
     fn start_line(&mut self) {
-        if self.lines > 0 {
+        if !self.line_paragraphs.is_empty() {
             self.push("\n", CharacterStyle::default());
         }
-        self.lines += 1;
-        self.line_aligns.push(self.align);
+        self.line_paragraphs.push((self.paragraph(), self.heading));
         self.line_open = true;
         self.line_has_text = false;
         self.pending_space = None;
+        if self.indent > 0 {
+            let indent = INDENT.to_string().repeat(self.indent);
+            self.push(&indent, CharacterStyle::default());
+        }
         if self.in_quote {
             self.push(QUOTE_MARKER, CharacterStyle::default());
         }
@@ -3551,6 +4826,64 @@ impl HtmlImport {
     }
 
     fn token(&mut self, token: HtmlToken) -> Option<()> {
+        let block = |name: &str| {
+            matches!(
+                name,
+                "html" | "body" | "div" | "h1" | "h2" | "h3" | "blockquote" | "ol" | "ul" | "li"
+            )
+        };
+        match &token {
+            HtmlToken::Start {
+                name,
+                dir,
+                align,
+                style,
+                ..
+            } if block(name) => {
+                // Undo Send can reopen outgoing HTML. The marker margin is
+                // derived from the list and gets recomputed on the next send.
+                let css = match (name.as_str(), dir.as_deref(), style.as_deref()) {
+                    ("li", Some("ltr"), Some(css)) => {
+                        Some(css.strip_suffix(LEFT_MARKER_MARGIN).unwrap_or(css))
+                    }
+                    ("li", Some("rtl"), Some(css)) => {
+                        Some(css.strip_suffix(RIGHT_MARKER_MARGIN).unwrap_or(css))
+                    }
+                    ("li", _, Some("list-style-type:none")) => None,
+                    ("div" | "h1" | "h2" | "h3", _, css) => {
+                        let css = if name == "div" {
+                            css.unwrap_or_default()
+                        } else {
+                            let rest = css?.strip_prefix(HEADING_MARGIN_CSS)?;
+                            if rest.is_empty() {
+                                rest
+                            } else {
+                                rest.strip_prefix(';')?
+                            }
+                        };
+                        let (css, indent) = saved_indent(css)?;
+                        self.indent = indent;
+                        Some(css)
+                    }
+                    (_, _, css) => css,
+                };
+                let mut paragraph =
+                    self.paragraph()
+                        .saved(dir.as_deref(), align.as_deref(), css)?;
+                // The items of a nested list name what's chosen for them, and are automatic
+                // otherwise, whatever the item above them is.
+                if matches!(name.as_str(), "ul" | "ol") && self.in_item {
+                    paragraph = HtmlParagraph::default();
+                }
+                self.blocks.push((name.clone(), paragraph));
+            }
+            HtmlToken::End(name) if block(name) => {
+                if let Some(index) = self.blocks.iter().rposition(|(tag, _)| tag == name) {
+                    self.blocks.truncate(index);
+                }
+            }
+            _ => {}
+        }
         match token {
             HtmlToken::Text(text) => self.characters(&text),
             HtmlToken::Layout(html) => self.layout(&html),
@@ -3559,6 +4892,7 @@ impl HtmlImport {
                 src,
                 alt,
                 width,
+                height,
                 style,
                 align,
                 ..
@@ -3566,14 +4900,29 @@ impl HtmlImport {
                 if align.is_some() {
                     return None;
                 }
-                self.image(&src?, alt.as_deref(), width.as_deref(), style.as_deref())?;
+                self.image(
+                    &src?,
+                    alt.as_deref(),
+                    width.as_deref(),
+                    height.as_deref(),
+                    style.as_deref(),
+                )?;
             }
             HtmlToken::Start {
                 name, style, align, ..
-            } if (style.is_some() || align.is_some())
-                && !matches!(name.as_str(), "span" | "div" | "li") =>
-            {
+            } if (style.is_some() || align.is_some()) && name != "span" && !block(&name) => {
                 return None;
+            }
+            // The item that holds a list nested more than a step in the one around it.
+            HtmlToken::Start {
+                name, style, align, ..
+            } if name == "li"
+                && align.is_none()
+                && style.as_deref() == Some("list-style-type:none") =>
+            {
+                self.lists.last()?;
+                self.end_line();
+                self.in_item = true;
             }
             HtmlToken::Start {
                 name,
@@ -3581,56 +4930,70 @@ impl HtmlImport {
                 start,
                 style,
                 align,
+                dir,
                 ..
             } => match name.as_str() {
                 "html" | "head" | "body" | "meta" => {}
                 "span" => {
-                    let span = match style {
-                        Some(css) => Some(SpanStyle::from_saved_css(&css)?),
-                        None => None,
+                    let mut span = match style {
+                        Some(css) => SpanStyle::from_saved_css(&css)?,
+                        None => SpanStyle::default(),
                     };
+                    span.direction = dir.as_deref().and_then(ParagraphDirection::from_attribute);
                     self.spans.push(span);
                 }
                 "div" if !self.in_item => {
                     self.end_line();
-                    self.align = saved_alignment(align.as_deref(), style.as_deref())?;
                 }
                 "div" if style.is_some() || align.is_some() => return None,
+                // A heading, as `append_line_html` writes it.
+                "h1" | "h2" | "h3" if !self.in_item && self.heading == 0 => {
+                    self.end_line();
+                    self.heading = name[1..].parse().ok()?;
+                }
                 "br" if !self.in_item => {
                     if !self.line_open {
                         self.start_line();
                     }
                     self.end_line();
                 }
-                "ul" | "ol" if self.list.is_none() && !self.in_quote => {
+                // A list, or one nested in an item of the list around it.
+                "ul" | "ol"
+                    if !self.in_quote
+                        && (self.lists.is_empty() || self.in_item)
+                        && self.lists.len() <= MAX_INDENT =>
+                {
                     self.end_line();
-                    self.list = Some(ImportedList {
+                    self.lists.push(ImportedList {
                         ordered: name == "ol",
                         next: start
                             .and_then(|start| start.trim().parse().ok())
                             .unwrap_or(1),
                     });
+                    self.in_item = false;
                 }
                 "li" => {
-                    let list = self.list?;
-                    if align.is_some() {
+                    let list = *self.lists.last()?;
+                    if self.in_item {
                         return None;
                     }
                     self.end_line();
-                    self.align = saved_alignment(None, style.as_deref())?;
                     self.start_line();
+                    let indent = INDENT.to_string().repeat(self.lists.len() - 1);
                     if list.ordered {
-                        self.push(&format!("{}. ", list.next), CharacterStyle::default());
-                        self.list = Some(ImportedList {
-                            next: list.next.saturating_add(1),
-                            ..list
-                        });
+                        self.push(
+                            &format!("{indent}{}. ", list.next),
+                            CharacterStyle::default(),
+                        );
+                        if let Some(list) = self.lists.last_mut() {
+                            list.next = list.next.saturating_add(1);
+                        }
                     } else {
-                        self.push("• ", CharacterStyle::default());
+                        self.push(&format!("{indent}• "), CharacterStyle::default());
                     }
                     self.in_item = true;
                 }
-                "blockquote" if !self.in_quote && self.list.is_none() => {
+                "blockquote" if !self.in_quote && self.lists.is_empty() => {
                     self.end_line();
                     self.in_quote = true;
                 }
@@ -3653,18 +5016,19 @@ impl HtmlImport {
                 "span" => {
                     self.spans.pop();
                 }
-                "div" => {
+                "div" | "h1" | "h2" | "h3" => {
                     self.end_line();
-                    self.align = Alignment::default();
+                    self.indent = 0;
+                    self.heading = 0;
                 }
                 "li" => {
                     self.in_item = false;
                     self.end_line();
-                    self.align = Alignment::default();
                 }
                 "ul" | "ol" => {
-                    self.list = None;
-                    self.in_item = false;
+                    self.lists.pop();
+                    // Back in the item that holds it, if it's nested.
+                    self.in_item = !self.lists.is_empty();
                     self.end_line();
                 }
                 "blockquote" => {
@@ -3683,35 +5047,45 @@ impl HtmlImport {
         Some(())
     }
 
-    fn finish(mut self) -> Option<(String, Vec<ComposeStyleRun>)> {
-        if self.lines == 0 {
+    fn finish(mut self) -> Option<ImportedBody> {
+        if self.line_paragraphs.is_empty() {
             return None;
         }
-        // Each line, with the line end after it, takes its paragraph's alignment.
-        let mut line_start = 0;
-        for align in std::mem::take(&mut self.line_aligns) {
-            let line_end = self.text[line_start..]
-                .find('\n')
-                .map_or(self.text.len(), |index| line_start + index + 1);
-            if align != Alignment::default() {
-                split_style_run_at(&mut self.styles, line_start);
-                split_style_run_at(&mut self.styles, line_end);
-                for run in &mut self.styles {
-                    if run.range.start >= line_start && run.range.end <= line_end {
-                        run.style.align = align;
-                    }
+        // A formatting run may cross a break. Walk both sets of boundaries
+        // once, including each separator with the preceding paragraph.
+        let mut start = 0;
+        let mut first = 0;
+        let mut empty_paragraph = None;
+        let original = std::mem::take(&mut self.styles);
+        for (source, heading) in self.line_paragraphs {
+            let rest = &self.text[start..];
+            let line = rest.split_once('\n').map_or(rest, |(line, _)| line);
+            let paragraph = source.resolve(&direction_text(
+                &self.text,
+                &original,
+                start..start + line.len(),
+            ));
+            if start == self.text.len() {
+                empty_paragraph = Some(paragraph);
+                break;
+            }
+            let end = (start + line.len() + 1).min(self.text.len());
+            while let Some(run) = original.get(first).filter(|run| run.range.start < end) {
+                let mut style = run.style.clone();
+                style.paragraph = paragraph;
+                style.heading = heading;
+                push_style_run(
+                    &mut self.styles,
+                    run.range.start.max(start)..run.range.end.min(end),
+                    style,
+                );
+                if run.range.end > end {
+                    break;
                 }
+                first += 1;
             }
-            line_start = line_end;
+            start = end;
         }
-        self.styles.dedup_by(|next, previous| {
-            if previous.range.end == next.range.start && previous.style == next.style {
-                previous.range.end = next.range.end;
-                true
-            } else {
-                false
-            }
-        });
         // A link written over its own address was found by `auto_link_urls`
         // where it would link that address again; anywhere else the user
         // set it by hand.
@@ -3736,7 +5110,11 @@ impl HtmlImport {
             }
             index = end_index;
         }
-        Some((self.text, self.styles))
+        Some(ImportedBody {
+            text: self.text,
+            styles: self.styles,
+            empty_paragraph,
+        })
     }
 }
 
@@ -3746,6 +5124,10 @@ impl HtmlImport {
 /// holds no text.
 fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     import_body_html(html)
+        .map(|mut body| {
+            body.leave_out_web_pictures(&|_| false);
+            (body.text, body.styles)
+        })
         .or_else(|| {
             crate::compose_paste::layout_html(html)
                 .and_then(|layout| LayoutBlock::new(&layout))
@@ -3756,8 +5138,24 @@ fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<Comp
         .filter(|(text, _)| !text.is_empty())
 }
 
+/// Whether characters in these styles link to the same address, and hold the same picture or
+/// layout block.
+fn same_content(one: Option<&CharacterStyle>, other: Option<&CharacterStyle>) -> bool {
+    let link = |style: Option<&CharacterStyle>| style.and_then(|style| style.link.clone());
+    let embed = |style: Option<&CharacterStyle>| style.and_then(|style| style.embed.clone());
+    link(one) == link(other)
+        && match (embed(one), embed(other)) {
+            (None, None) => true,
+            (Some(Embed::Image(one)), Some(Embed::Image(other))) => {
+                one.data == other.data && one.on_the_web == other.on_the_web
+            }
+            (Some(Embed::Layout(one)), Some(Embed::Layout(other))) => one.reads_as(&other),
+            _ => false,
+        }
+}
+
 /// Whether a signature's `text` has a `-- ` line, or the dashes without their space.
-fn has_separator_line(text: &str) -> bool {
+pub(crate) fn has_separator_line(text: &str) -> bool {
     text.lines().any(|line| line.trim_end() == "--")
 }
 
@@ -3807,7 +5205,8 @@ fn is_plain_style(style: &CharacterStyle, base: &CharacterStyle) -> bool {
         && style.highlight.is_none()
         && style.size == base.size
         && style.family == base.family
-        && style.align == Alignment::Left
+        && style.paragraph == ParagraphStyle::default()
+        && style.heading == 0
         && style.embed.is_none()
         && (style.link.is_none() || style.link_is_auto)
 }
@@ -3931,7 +5330,37 @@ fn trimmed_runs(text: String, runs: Vec<ComposeStyleRun>) -> (String, Vec<Compos
     (text[start..end].to_owned(), runs)
 }
 
-fn import_body_html(html: &str) -> Option<(String, Vec<ComposeStyleRun>)> {
+/// The addresses of the pictures on the web in `styles`, those in layout blocks too.
+fn web_addresses(styles: &[ComposeStyleRun]) -> Vec<Arc<str>> {
+    let mut addresses = Vec::new();
+    for style in styles.iter().map(|run| &run.style) {
+        if let Some(picture) = style.image().and_then(|image| image.on_the_web.as_deref()) {
+            addresses.push(picture.src.as_str().into());
+        }
+        if let Some(block) = style.layout() {
+            crate::compose_paste::with_picture_sources(&block.html, |src| {
+                addresses.extend(crate::compose_paste::web_picture(src).map(Arc::from));
+                None
+            });
+        }
+    }
+    addresses
+}
+
+/// What reading HTML does with the pictures on the web in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebPictures {
+    /// They keep their place and address, and are never loaded: in a draft.
+    Kept,
+    LeftOut,
+}
+
+/// The plain text of a draft's quote, whose lines are `text` in `runs`.
+pub(crate) fn quoted_plain_text(text: &str, runs: &[ComposeStyleRun]) -> String {
+    with_plain_text_quotes(&plain_text_of(text, runs, true, 0).0)
+}
+
+fn import_body_html(html: &str) -> Option<ImportedBody> {
     let tokenizer = Tokenizer::new(HtmlTokenSink::default(), Default::default());
     let input = BufferQueue::default();
     input.push_back(html.into());
@@ -3965,9 +5394,14 @@ fn typed_urls(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// What `html` holds, its text and formatting, when `text` is the plain-text
-/// part sending writes for it, all of it when `whole` or else a start of it
-/// that ends at a line break, and where in `text` that ends. A message taken
+/// A saved reply can have a separate quote after the imported body.
+fn matches_draft_text(expected: &str, imported: &str, whole: bool) -> bool {
+    expected
+        .strip_prefix(imported)
+        .is_some_and(|rest| rest.is_empty() || !whole && rest.starts_with('\n'))
+}
+
+/// How far the outgoing plain-text part matches the imported body. A message taken
 /// back with Undo, or one that couldn't be sent, stays a draft as it was
 /// sent: its plain text writes out each link's address, names each picture,
 /// reads a layout block as its text and turns quote blocks into plain-text
@@ -3975,50 +5409,66 @@ fn typed_urls(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 /// writes from that HTML, word for word, the two hold the same message, and
 /// the HTML reopens as it is. The same differences match as in
 /// [`saved_styles`].
-fn sent_document(
-    html: &str,
-    text: &str,
-    whole: bool,
-) -> Option<(String, Vec<ComposeStyleRun>, usize)> {
-    let (written, styles) = import_body_html(html)?;
-    let sent = with_plain_text_quotes(&plain_text_of(&written, &styles, true, 0).0);
-    let (sent, _) = text_as_html_reads_it(&sent);
-    let (expected, offsets) = text_as_html_reads_it(text);
-    let (sent_kept, _, _) = without_line_end_spaces(&sent);
-    let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
-    let rest = expected_kept.strip_prefix(sent_kept.as_str())?;
-    if !(rest.is_empty() || !whole && rest.starts_with('\n')) {
-        return None;
-    }
-    Some((written, styles, offsets[expected_from[sent_kept.len()]]))
+fn sent_document(body: &ImportedBody, text: &str, whole: bool) -> Option<usize> {
+    let sent = with_plain_text_quotes(&plain_text_of(&body.text, &body.styles, true, 0).0);
+    [Indents::Kept, Indents::Spaced]
+        .into_iter()
+        .find_map(|indents| {
+            let (sent, _) = text_as_html_reads_it(&sent, indents);
+            let (expected, offsets) = text_as_html_reads_it(text, indents);
+            let (sent_kept, _, _) = without_line_end_spaces(&sent);
+            let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
+            if !matches_draft_text(&expected_kept, &sent_kept, whole) {
+                return None;
+            }
+            Some(offsets[expected_from[sent_kept.len()]])
+        })
 }
 
-/// The formatting `html` gives `text`, when the HTML holds that text, all
-/// of it when `whole` or else a start of it that ends at a line break, and
-/// where in `text` that ends. HTML keeps a tab only as a run of spaces, a
+/// How [`text_as_html_reads_it`] reads the tabs a line starts with.
+#[derive(Clone, Copy)]
+enum Indents {
+    /// As the indent the HTML keeps them as.
+    Kept,
+    /// As four spaces each, as HTML written before indents were kept reads them: a draft saved
+    /// then with a line starting with a tab, as pasted text has, still reopens with its
+    /// formatting.
+    Spaced,
+}
+
+/// Match the draft text or the part before a quote. Only after a match,
+/// map the HTML styles to the original bytes. HTML keeps tabs as spaces, a
 /// no-break space as a plain one and a CRLF line end as LF, so those
 /// differences still match, as do spaces that end a line: text sent as
 /// format=flowed comes back without them (RFC 3676 section 4.2). Any other
 /// difference means the HTML belongs to other text.
-fn saved_styles(html: &str, text: &str, whole: bool) -> Option<(usize, Vec<ComposeStyleRun>)> {
-    let (imported, styles) = import_body_html(html)?;
-    let (expected, offsets) = text_as_html_reads_it(text);
-    let (imported_kept, imported_at, _) = without_line_end_spaces(&imported);
-    let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
-    let rest = expected_kept.strip_prefix(imported_kept.as_str())?;
-    if !(rest.is_empty() || !whole && rest.starts_with('\n')) {
-        return None;
-    }
-    let in_text = |imported_offset: usize| offsets[expected_from[imported_at[imported_offset]]];
-    let styles = styles
+fn saved_styles(body: &mut ImportedBody, text: &str, whole: bool) -> Option<usize> {
+    [Indents::Kept, Indents::Spaced]
         .into_iter()
-        .map(|run| ComposeStyleRun {
-            range: in_text(run.range.start)..in_text(run.range.end),
-            style: run.style,
+        .find_map(|indents| {
+            let (expected, offsets) = text_as_html_reads_it(text, indents);
+            // Keep exact positions when possible. A line of spaces can be the
+            // only run holding its paragraph's formatting.
+            let flowed = if matches_draft_text(&expected, &body.text, whole) {
+                None
+            } else {
+                let (imported_kept, imported_at, _) = without_line_end_spaces(&body.text);
+                let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
+                if !matches_draft_text(&expected_kept, &imported_kept, whole) {
+                    return None;
+                }
+                Some((imported_at, expected_from))
+            };
+            let in_text = |byte: usize| {
+                let expected_byte = flowed.as_ref().map_or(byte, |(at, from)| from[at[byte]]);
+                offsets[expected_byte]
+            };
+            body.styles.retain_mut(|run| {
+                run.range = in_text(run.range.start)..in_text(run.range.end);
+                !run.range.is_empty()
+            });
+            Some(in_text(body.text.len()))
         })
-        .filter(|run| !run.range.is_empty())
-        .collect();
-    Some((in_text(imported.len()), styles))
 }
 
 /// `text`, with `styles` on it, where each line that is a quote marker
@@ -4031,13 +5481,10 @@ fn with_whole_quote_markers(
 ) -> (String, Vec<ComposeStyleRun>) {
     let bare = QUOTE_MARKER.trim_end();
     let mut spaces = Vec::new();
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let content = line.strip_suffix('\n').unwrap_or(line);
-        if content.strip_suffix('\r').unwrap_or(content) == bare {
-            spaces.push(offset + bare.len());
+    for (line, _) in paragraph::lines(text) {
+        if &text[line.clone()] == bare {
+            spaces.push(line.end);
         }
-        offset += line.len();
     }
     if spaces.is_empty() {
         return (text.to_owned(), styles);
@@ -4094,14 +5541,24 @@ fn without_line_end_spaces(text: &str) -> (String, Vec<usize>, Vec<usize>) {
     (kept, at, from)
 }
 
-/// `text` as its HTML imports back, with the byte offset in `text` where
-/// each byte of the result comes from, plus one for the end.
-fn text_as_html_reads_it(text: &str) -> (String, Vec<usize>) {
+/// `text` as its HTML imports back, reading the tabs lines start with as `indents` says, with
+/// the byte offset in `text` where each byte of the result comes from, plus one for the end.
+fn text_as_html_reads_it(text: &str, indents: Indents) -> (String, Vec<usize>) {
     let mut read = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len() + 1);
     let mut characters = text.char_indices().peekable();
+    // The tabs a line starts with are its indent, which the HTML keeps as such, as far in as
+    // it goes.
+    let mut line_start = true;
+    let mut steps = 0;
     while let Some((offset, character)) = characters.next() {
+        let indent = character == '\t' && line_start && matches!(indents, Indents::Kept);
+        // A CR only ends a line before an LF, which goes with it.
+        line_start = indent || matches!(character, '\n' | '\r');
+        steps = if indent { steps + 1 } else { 0 };
         match character {
+            '\t' if indent && steps > MAX_INDENT => {}
+            '\t' if indent => read.push('\t'),
             '\t' => read.push_str("    "),
             '\u{a0}' => read.push(' '),
             // The LF of a CRLF stands at the CR, so formatting that ends
@@ -4110,6 +5567,7 @@ fn text_as_html_reads_it(text: &str) -> (String, Vec<usize>) {
                 characters.next();
                 read.push('\n');
             }
+            other if paragraph::is_break(other) => read.push('\n'),
             other => read.push(other),
         }
         offsets.resize(read.len(), offset);
@@ -4122,17 +5580,108 @@ fn ordered(a: usize, b: usize) -> (usize, usize) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-fn valid_offset(text: &str, offset: i32) -> usize {
-    let mut offset = usize::try_from(offset).unwrap_or_default().min(text.len());
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
 fn to_i32(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
+
+/// Whether `character` is a line break that ends a line wherever it is: one Unicode makes
+/// mandatory (VT, FF, NEL, LS and PS), which CSS breaks a line at whatever the white space
+/// style, or a separator from U+001C to U+001E, which starts a paragraph as PS does.
+pub(crate) fn is_forced_line_break(character: char) -> bool {
+    matches!(
+        character,
+        '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Whether `character` ends a line other than as LF, the only line break the text holds: a
+/// CR, also before an LF, as text from Windows ends its lines, or a forced line break. In text
+/// that isn't plain ASCII, cosmic-text starts a paragraph at a CR, NEL, PS or separator, where
+/// the editor counts no line.
+fn is_other_line_break(character: char) -> bool {
+    character == '\r' || is_forced_line_break(character)
+}
+
+/// `text` with LF for each line break, as the composer's text has them: one for a CRLF, and
+/// one for each other line break [`is_other_line_break`] lists.
+fn with_lf_line_breaks(text: &str) -> Cow<'_, str> {
+    with_lf_line_breaks_at(text, &mut [])
+}
+
+/// [`with_lf_line_breaks`], with each of `offsets` in `text` moved to the same place in the
+/// result. One inside a CRLF goes before its LF, at the end of the line the CRLF ends.
+fn with_lf_line_breaks_at<'a>(text: &'a str, offsets: &mut [usize]) -> Cow<'a, str> {
+    if !text.contains(is_other_line_break) {
+        return Cow::Borrowed(text);
+    }
+    let mut written = String::with_capacity(text.len());
+    // Where each line break that changes starts and ends, and the bytes taken out up to its end.
+    let mut breaks: Vec<(usize, usize, usize)> = Vec::new();
+    let mut removed = 0;
+    let mut copied = 0;
+    let mut characters = text.char_indices().peekable();
+    while let Some((start, character)) = characters.next() {
+        if !is_other_line_break(character) {
+            continue;
+        }
+        let mut end = start + character.len_utf8();
+        if character == '\r' && characters.next_if(|&(_, next)| next == '\n').is_some() {
+            end += 1;
+        }
+        written.push_str(&text[copied..start]);
+        written.push('\n');
+        copied = end;
+        removed += end - start - 1;
+        breaks.push((start, end, removed));
+    }
+    written.push_str(&text[copied..]);
+    for offset in offsets {
+        let before = breaks.partition_point(|&(start, _, _)| start < *offset);
+        if let Some(&(_, end, removed_by_end)) = before.checked_sub(1).map(|index| &breaks[index]) {
+            *offset = if *offset < end {
+                end - 1 - removed_by_end
+            } else {
+                *offset - removed_by_end
+            };
+        }
+    }
+    Cow::Owned(written)
+}
+
+/// `text`, styled by `runs`, with [`with_lf_line_breaks`]'s line breaks, and the runs and each
+/// of `offsets` moved along. `None` when it has no other line breaks. A run that held only the
+/// CR of a CRLF goes.
+fn with_lf_line_breaks_styled(
+    text: &str,
+    runs: &[ComposeStyleRun],
+    offsets: &mut [usize],
+) -> Option<(String, Vec<ComposeStyleRun>)> {
+    if !text.contains(is_other_line_break) {
+        return None;
+    }
+    let mut moved: Vec<usize> = runs
+        .iter()
+        .flat_map(|run| [run.range.start, run.range.end])
+        .chain(offsets.iter().copied())
+        .collect();
+    let text = with_lf_line_breaks_at(text, &mut moved).into_owned();
+    let (bounds, moved_offsets) = moved.split_at(runs.len() * 2);
+    offsets.copy_from_slice(moved_offsets);
+    let runs = runs
+        .iter()
+        .zip(bounds.as_chunks::<2>().0)
+        .filter(|(_, [start, end])| start < end)
+        .map(|(run, &[start, end])| ComposeStyleRun {
+            range: start..end,
+            style: run.style.clone(),
+        })
+        .collect();
+    Some((text, runs))
+}
+
+#[cfg(test)]
+#[path = "rich_compose/outgoing_tests.rs"]
+mod outgoing_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4377,13 +5926,15 @@ mod tests {
     fn long_list_continuation_preserves_unicode_and_number_overflow() {
         let old = format!("• {}", "界".repeat(350_000));
         let entered = format!("{old}\n");
-        let (continued, cursor) = continue_list_edit(&old, &entered).unwrap();
+        let (continued, cursor) = continue_list_edit(&old, &entered, entered.len()).unwrap();
         assert_eq!(continued, format!("{old}\n• "));
         assert_eq!(cursor as usize, continued.len());
         let old = format!("{}. é👩‍🚀", usize::MAX);
-        let (continued, _) = continue_list_edit(&old, &format!("{old}\n")).unwrap();
+        let entered = format!("{old}\n");
+        let (continued, _) = continue_list_edit(&old, &entered, entered.len()).unwrap();
         assert_eq!(continued, format!("{old}\n{}. ", usize::MAX));
-        let (empty, cursor) = continue_list_edit("│ \u{2003}", "│ \u{2003}\n").unwrap();
+        let (empty, cursor) =
+            continue_list_edit("│ \u{2003}", "│ \u{2003}\n", "│ \u{2003}\n".len()).unwrap();
         assert!(empty.is_empty());
         assert_eq!(cursor, 0);
     }
@@ -4781,11 +6332,13 @@ mod tests {
         let before = EditFragment {
             text: text.clone(),
             span_len: 2,
+            empty_paragraph: None,
             styles: styles.clone(),
         };
         let after = EditFragment {
             text,
             span_len: 2,
+            empty_paragraph: None,
             styles,
         };
         assert_eq!(
@@ -4908,11 +6461,12 @@ mod tests {
         let mut document = RichComposeDocument::default();
         let initial = "אבג e\u{301} 👩‍🚀\nمرحبا";
         let appended = format!("{initial}!");
-        let plain_html = "<div>אבג e\u{301} 👩‍🚀</div><div>مرحبا</div>";
-        let bold_html = "<div><strong>אבג</strong> e\u{301} 👩‍🚀</div><div>مرحبا</div>";
-        let link_html = "<div><strong>אבג</strong> e\u{301} <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div>مرحبا</div>";
-        let italic_html = "<div><strong>אבג</strong> <em>e\u{301}</em> <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div>مرحبا</div>";
-        let appended_html = "<div><strong>אבג</strong> <em>e\u{301}</em> <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div>مرحبا!</div>";
+        let plain_html = "<div dir=\"auto\">אבג e\u{301} 👩‍🚀</div><div dir=\"auto\">مرحبا</div>";
+        let bold_html =
+            "<div dir=\"auto\"><strong>אבג</strong> e\u{301} 👩‍🚀</div><div dir=\"auto\">مرحبا</div>";
+        let link_html = "<div dir=\"auto\"><strong>אבג</strong> e\u{301} <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div dir=\"auto\">مرحبا</div>";
+        let italic_html = "<div dir=\"auto\"><strong>אבג</strong> <em>e\u{301}</em> <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div dir=\"auto\">مرحبا</div>";
+        let appended_html = "<div dir=\"auto\"><strong>אבג</strong> <em>e\u{301}</em> <a href=\"https://example.org/a?b=1&amp;c=2\">👩‍🚀</a></div><div dir=\"auto\">مرحبا!</div>";
         let href = "https://example.org/a?b=1&c=2";
         let plain_runs = [(0..33, 0, None)];
         let bold_runs = [(0..6, BOLD, None), (6..33, 0, None)];
@@ -4990,16 +6544,18 @@ mod tests {
         let continued = "• שלום\n• مرحبا\n• Cafe\u{301}\n• ";
         let numbered = "1. שלום\n2. مرحبا\n3. Cafe\u{301}\n4. ";
         let quoted = "│ שלום\n│ مرحبا\n│ Cafe\u{301}\n│ ";
-        let plain_html = "<div>שלום</div><div>مرحبا</div><div>Cafe\u{301}</div>";
-        let bullet_html = "<ul><li>שלום</li><li>مرحبا</li><li>Cafe\u{301}</li></ul>";
-        let continued_html = "<ul><li>שלום</li><li>مرحبا</li><li>Cafe\u{301}</li><li></li></ul>";
-        let numbered_html = "<ol><li>שלום</li><li>مرحبا</li><li>Cafe\u{301}</li><li></li></ol>";
-        let quoted_html = "<blockquote><div>שלום</div><div>مرحبا</div><div>Cafe\u{301}</div><div><br></div></blockquote>";
+        let plain_html =
+            "<div dir=\"auto\">שלום</div><div dir=\"auto\">مرحبا</div><div>Cafe\u{301}</div>";
+        let bullet_html =
+            "<ul><li dir=\"auto\">שלום</li><li dir=\"auto\">مرحبا</li><li>Cafe\u{301}</li></ul>";
+        let continued_html = "<ul><li dir=\"auto\">שלום</li><li dir=\"auto\">مرحبا</li><li>Cafe\u{301}</li><li></li></ul>";
+        let numbered_html = "<ol><li dir=\"auto\">שלום</li><li dir=\"auto\">مرحبا</li><li>Cafe\u{301}</li><li></li></ol>";
+        let quoted_html = "<blockquote><div dir=\"auto\">שלום</div><div dir=\"auto\">مرحبا</div><div>Cafe\u{301}</div><div><br></div></blockquote>";
 
         document.synchronize(plain, 0, 26);
         assert_fixture_state(&document, plain, plain_html, (0, 26), &[(0..26, 0, None)]);
         document.format("bullet", plain, 0, 26);
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         let entered = format!("{bullet}\n");
         document.synchronize(&entered, entered.len() as i32, entered.len() as i32);
         assert_fixture_state(
@@ -5010,11 +6566,11 @@ mod tests {
             &[(0..43, 0, None)],
         );
         document.history("undo").unwrap();
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         document.history("undo").unwrap();
         assert_fixture_state(&document, plain, plain_html, (0, 26), &[(0..26, 0, None)]);
         document.history("redo").unwrap();
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         document.history("redo").unwrap();
         assert_fixture_state(
             &document,
@@ -5029,11 +6585,11 @@ mod tests {
             &document,
             numbered,
             numbered_html,
-            (0, 39),
+            (3, 39),
             &[(0..39, 0, None)],
         );
         document.format("quote", numbered, 0, 39);
-        assert_fixture_state(&document, quoted, quoted_html, (0, 43), &[(0..43, 0, None)]);
+        assert_fixture_state(&document, quoted, quoted_html, (4, 43), &[(0..43, 0, None)]);
         document.history("undo").unwrap();
         assert_fixture_state(
             &document,
@@ -5059,7 +6615,7 @@ mod tests {
             &[(0..39, 0, None)],
         );
         document.history("redo").unwrap();
-        assert_fixture_state(&document, quoted, quoted_html, (0, 43), &[(0..43, 0, None)]);
+        assert_fixture_state(&document, quoted, quoted_html, (4, 43), &[(0..43, 0, None)]);
     }
 
     #[test]
@@ -5099,6 +6655,127 @@ mod tests {
         let mut document = RichComposeDocument::default();
         document.load(text, 0, 0);
         document.body_html().unwrap()
+    }
+
+    #[test]
+    fn outgoing_lists_keep_markers_on_each_items_start_edge() {
+        let text = "3. موعد\n4. Review\n5. غداً\n8. Next\n• Ada\n• שלום";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let sent = document
+            .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+            .unwrap();
+        assert_eq!(
+            sent,
+            concat!(
+                r#"<ol start="3" dir="rtl"><li dir="rtl">موعد</li>"#,
+                r#"<li dir="ltr" style="text-align:left;margin-left:2.5em">Review</li>"#,
+                r#"<li dir="rtl">غداً</li></ol><ol start="8"><li>Next</li></ol>"#,
+                r#"<ul><li>Ada</li><li dir="rtl" style="text-align:right;margin-right:2.5em">שלום</li></ul>"#,
+            )
+        );
+        assert_eq!(document.plain_text(), text);
+        let draft = document.body_html().unwrap();
+        assert!(draft.starts_with(r#"<ol start="3"><li dir="auto">موعد</li><li>Review</li>"#));
+        assert!(!draft.contains("margin-"));
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&draft, text).unwrap();
+        assert_eq!(reopened.style_runs(), document.style_runs());
+        let sanitized = flectar_mail_core::mime::sanitize_html(&sent);
+        reopened.load_html(&sanitized, text).unwrap();
+        assert_eq!(
+            reopened.body_html_with(HtmlPurpose::Outgoing, false, None, |_| None),
+            Some(sent)
+        );
+    }
+
+    #[test]
+    fn nested_lists_keep_their_own_direction_and_reopen_as_editable() {
+        let text = "1. موعد\n\t• Review\n\t• إنهاء\n2. غداً";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let sent = document
+            .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+            .unwrap();
+        assert_eq!(
+            sent,
+            concat!(
+                r#"<ol dir="rtl"><li dir="rtl">موعد<ul dir="ltr"><li>Review</li>"#,
+                r#"<li dir="rtl" style="text-align:right;margin-right:2.5em">إنهاء</li></ul></li>"#,
+                r#"<li dir="rtl">غداً</li></ol>"#,
+            )
+        );
+        let draft = reopened(&document);
+        assert_eq!(draft.text(), text);
+        assert_eq!(draft.style_runs(), document.style_runs());
+    }
+
+    #[test]
+    fn nested_items_keep_to_their_own_side_below_an_aligned_one() {
+        for (text, kind, sent, draft) in [
+            (
+                "• Title\n\t• First\n\t\t• Deep\n• Next",
+                "align:center",
+                "<ul><li style=\"text-align:center\">Title<ul style=\"text-align:left\"><li>First\
+                 <ul><li>Deep</li></ul></li></ul></li><li>Next</li></ul>",
+                "<ul><li style=\"text-align:center\">Title<ul><li>First\
+                 <ul><li>Deep</li></ul></li></ul></li><li>Next</li></ul>",
+            ),
+            (
+                "• Title\n\t• موعد",
+                "align:center",
+                "<ul><li style=\"text-align:center\">Title\
+                 <ul dir=\"rtl\" style=\"text-align:right\"><li dir=\"rtl\">موعد</li></ul></li></ul>",
+                "<ul><li style=\"text-align:center\">Title<ul><li dir=\"auto\">موعد</li></ul></li></ul>",
+            ),
+            // An item turned around in its list names its side too.
+            (
+                "• Ada\n• موعد\n\t• Review",
+                "",
+                "<ul><li>Ada</li><li dir=\"rtl\" style=\"text-align:right;margin-right:2.5em\">موعد\
+                 <ul dir=\"ltr\" style=\"text-align:left\"><li>Review</li></ul></li></ul>",
+                "<ul><li>Ada</li><li dir=\"auto\">موعد<ul dir=\"auto\"><li>Review</li></ul></li></ul>",
+            ),
+            (
+                "• Ada\n\t• Review",
+                "direction:ltr",
+                "<ul><li dir=\"ltr\">Ada<ul><li>Review</li></ul></li></ul>",
+                "<ul><li dir=\"ltr\">Ada<ul><li>Review</li></ul></li></ul>",
+            ),
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            if !kind.is_empty() {
+                document.format(kind, text, 4, 4);
+            }
+            let outgoing = |document: &RichComposeDocument| {
+                document.body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+            };
+            assert_eq!(outgoing(&document).as_deref(), Some(sent));
+            assert_eq!(document.body_html().as_deref(), Some(draft));
+            let draft = reopened(&document);
+            assert_eq!(draft.text(), text);
+            assert_eq!(draft.style_runs(), document.style_runs());
+            // A message taken back with Undo reopens as it was sent.
+            let mut unsent = RichComposeDocument::default();
+            unsent.load_html(sent, text).unwrap();
+            assert_eq!(outgoing(&unsent).as_deref(), Some(sent));
+        }
+    }
+
+    #[test]
+    fn indented_headings_keep_their_explicit_direction_on_reopen() {
+        let text = "\tAlex و ليلى";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("direction:rtl", text, 2, 2);
+        document.format("heading:2", text, 2, 2);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            r#"<h2 dir="rtl" style="margin:0;margin-right:40px">Alex و ليلى</h2>"#
+        );
+        assert_eq!(reopened(&document).body_html().unwrap(), html);
     }
 
     #[test]
@@ -5145,13 +6822,115 @@ mod tests {
     #[test]
     fn crlf_line_ends_keep_their_blank_lines() {
         let text = "Para one\r\n\r\n1. item\r\nPara two";
+        let html = html_for(text);
         assert_eq!(
-            html_for(text),
+            html,
             "<div>Para one</div><div><br></div><ol><li>item</li></ol><div>Para two</div>"
         );
         let mut document = RichComposeDocument::default();
         document.load(text, 0, 0);
-        assert_eq!(reopened(&document).text(), text);
+        assert_eq!(document.text(), "Para one\n\n1. item\nPara two");
+        assert_eq!(reopened(&document).text(), document.text());
+
+        // A draft's plain text can come back from the server with them, and the start of a
+        // saved reply ends where it does in that text.
+        let mut from_server = RichComposeDocument::default();
+        from_server
+            .load_html(&html, text)
+            .expect("the draft's own HTML");
+        assert_eq!(from_server.text(), document.text());
+        assert_eq!(from_server.body_html(), Some(html.clone()));
+        let saved = format!("{text}\r\n\r\nOn Monday, Pat wrote:\r\n> Hello");
+        let mut start = RichComposeDocument::default();
+        assert_eq!(start.load_html_start(&html, &saved), Some(text.len()));
+        assert_eq!(start.text(), document.text());
+    }
+
+    #[test]
+    fn line_breaks_come_in_as_lf() {
+        for line_break in [
+            "\r\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+            "\u{2029}",
+        ] {
+            // Pasted, with the caret after it, as the text input leaves it.
+            let pasted = format!("Café{line_break}next{line_break}{line_break}last");
+            let mut document = RichComposeDocument::default();
+            let end = pasted.len() as i32;
+            let selection = document.synchronize_key_edit(&pasted, end, end, "");
+            assert_eq!(document.text(), "Café\nnext\n\nlast", "{line_break:?}");
+            let end = document.text().len() as i32;
+            assert_eq!(
+                selection,
+                ComposeSelection { start: end, end },
+                "{line_break:?}"
+            );
+            assert_eq!(document.selection(), selection, "{line_break:?}");
+            assert_style_coverage(&document);
+        }
+        // An LF before a CR doesn't go with it, as one after it does.
+        let mut document = RichComposeDocument::default();
+        document.load("a\n\rb\r\r\nc", 0, 0);
+        assert_eq!(document.text(), "a\n\nb\n\nc");
+    }
+
+    #[test]
+    fn a_selection_keeps_its_place_by_line_breaks_that_become_lf() {
+        // The ends of a selection go where they were, after and before line breaks.
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 2, 2);
+        let pasted = "Hi one\r\ntwo\r\nthree";
+        let selection = document.synchronize_key_edit(pasted, 3, pasted.len() as i32, "");
+        assert_eq!(document.text(), "Hi one\ntwo\nthree");
+        assert_eq!(selection, ComposeSelection { start: 3, end: 16 });
+
+        // Formatting and links find their words in text that still has CRLF, as the text
+        // input can hand it over.
+        let text = "Ask Pat\r\nabout the plan";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let plan = text.find("plan").unwrap() as i32;
+        let selection = document.format("bold", text, plan, plan + 4);
+        assert_eq!(
+            selection,
+            ComposeSelection {
+                start: plan - 1,
+                end: plan + 3
+            }
+        );
+        let about = text.find("about").unwrap() as i32;
+        document.set_link("example.org", text, about, about + 5);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some(
+                "<div>Ask Pat</div><div><a href=\"https://example.org\">about</a> the <strong>plan</strong></div>"
+            )
+        );
+    }
+
+    #[test]
+    fn inserted_and_replaced_text_comes_in_with_lf() {
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 2, 2);
+        let selection = document.insert_text(" one\r\ntwo");
+        assert_eq!(document.text(), "Hi one\ntwo");
+        assert_eq!(selection, ComposeSelection { start: 10, end: 10 });
+
+        // A forwarded original keeps its line ends from the message, and the caret goes after
+        // it, or stays before it.
+        let selection = document.replace_unformatted(10..10, "\r\n\r\nPat wrote:\r\n│ Hello", 10);
+        assert_eq!(document.text(), "Hi one\ntwo\n\nPat wrote:\n│ Hello");
+        assert_eq!(selection, ComposeSelection { start: 10, end: 10 });
+        let selection = document.replace_unformatted(0..0, "Fwd\r\n", 5);
+        assert_eq!(document.text(), "Fwd\nHi one\ntwo\n\nPat wrote:\n│ Hello");
+        assert_eq!(selection, ComposeSelection { start: 4, end: 4 });
+        assert_style_coverage(&document);
+
+        let mut document = RichComposeDocument::default();
+        document.load("one two", 7, 7);
+        let selection = document.revise(0..7, "one\r\ntwo", false).unwrap();
+        assert_eq!(document.text(), "one\ntwo");
+        assert_eq!(selection, ComposeSelection { start: 7, end: 7 });
+        assert_style_coverage(&document);
     }
 
     #[test]
@@ -5160,6 +6939,16 @@ mod tests {
             html_for("│ first\n│ second\n│ \nAfter"),
             "<blockquote><div>first</div><div>second</div><div><br></div></blockquote><div>After</div>"
         );
+    }
+
+    #[test]
+    fn offsets_move_with_the_line_breaks_that_become_lf() {
+        // One between a CR and its LF goes to the end of the line they end.
+        let text = "a\r\nb\rc\u{2029}d";
+        let mut offsets: Vec<usize> = (0..=text.len()).collect();
+        assert_eq!(with_lf_line_breaks_at(text, &mut offsets), "a\nb\nc\nd");
+        assert_eq!(offsets, [0, 1, 1, 2, 3, 4, 5, 5, 5, 6, 7]);
+        assert!(matches!(with_lf_line_breaks("a\nb"), Cow::Borrowed("a\nb")));
     }
 
     #[test]
@@ -5412,7 +7201,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_no_break_spaces_and_crlf_reopen_as_written() {
+    fn tabs_no_break_spaces_and_crlf_reopen_as_loaded() {
         let text = "Qty:\t3\u{a0}boxes\r\nNext line";
         let mut document = RichComposeDocument::default();
         document.load(text, 0, 0);
@@ -5420,11 +7209,25 @@ mod tests {
         document.format("bold", text, boxes as i32, (boxes + 5) as i32);
         let next = text.find("Next").unwrap();
         document.format("italic", text, next as i32, (next + 4) as i32);
+        assert_eq!(document.text(), "Qty:\t3\u{a0}boxes\nNext line");
+        let next = document.text().find("Next").unwrap();
+        assert_eq!(document.style_at(next).unwrap().marks, ITALIC);
+        assert_eq!(document.style_at(next + 4).unwrap().marks, 0);
 
         let reopened = reopened(&document);
-        assert_eq!(reopened.text(), text);
+        assert_eq!(reopened.text(), document.text());
         assert_eq!(reopened.body_html(), document.body_html());
         assert_style_coverage(&reopened);
+
+        // Also from a draft whose plain text came back with CRLF.
+        let html = document.body_html().unwrap();
+        let mut from_server = RichComposeDocument::default();
+        from_server
+            .load_html(&html, text)
+            .expect("the draft's own HTML");
+        assert_eq!(from_server.text(), document.text());
+        assert_eq!(from_server.body_html(), Some(html));
+        assert_style_coverage(&from_server);
     }
 
     #[test]
@@ -5516,6 +7319,24 @@ mod tests {
         assert_ne!(bold.style.marks & BOLD, 0);
         document.history("undo");
         assert_eq!(document.text(), "We recieve it");
+    }
+
+    #[test]
+    fn a_syllable_that_grows_keeps_the_chosen_style_and_undoes_step_by_step() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("a ", 2, 2);
+        document.format("bold", "a ", 2, 2);
+        for text in ["a ㅎ", "a 하", "a 한"] {
+            let end = text.len() as i32;
+            document.synchronize(text, end, end);
+            let bold = document.style_runs().last().unwrap();
+            assert_eq!(bold.range, 2..text.len());
+            assert_ne!(bold.style.marks & BOLD, 0);
+        }
+        for text in ["a 하", "a ㅎ", "a "] {
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), text);
+        }
     }
 
     #[test]
@@ -5641,6 +7462,682 @@ mod tests {
         }
     }
 
+    fn assert_paragraphs(document: &RichComposeDocument, expected: &[ParagraphStyle]) {
+        assert_style_coverage(document);
+        let lines = paragraph::lines(document.text()).collect::<Vec<_>>();
+        assert_eq!(lines.len(), expected.len());
+        for ((content, after), &style) in lines.into_iter().zip(expected) {
+            assert_eq!(document.paragraph_style(content.start), style);
+            for run in document.style_runs() {
+                if run.range.end > content.start && run.range.start < after {
+                    assert_eq!(run.style.paragraph, style, "{run:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_directions_survive_both_sanitizers_and_stay_editable() {
+        use ParagraphDirection::{Auto, Ltr, Rtl};
+        let text = "می\u{200c}روم\nשלום 👩\u{200d}💻\nAda موعد\n";
+        let second = text.find("שלום").unwrap() as i32;
+        let third = text.find("Ada").unwrap() as i32;
+        let end = text.len() as i32;
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("direction:ltr", text, second, second);
+        document.format("direction:rtl", text, third, third);
+        document.format("direction:ltr", text, end, end);
+        document.format("align:right", text, end, end);
+        let html = document.body_html().unwrap();
+        assert!(html.contains(r#"<div dir="auto">"#));
+        assert!(html.contains(r#"<div dir="ltr">שלום"#));
+        assert!(html.contains(r#"<div dir="rtl">Ada"#));
+        for saved in [
+            flectar_mail_core::mime::sanitize_html(&html),
+            flectar_mail_core::signatures::sanitize_html(&html),
+            html,
+        ] {
+            let mut reopened = RichComposeDocument::default();
+            reopened.load_html(&saved, text).unwrap();
+            assert_eq!(reopened.text(), text);
+            assert_eq!(reopened.style_runs(), document.style_runs());
+            for (at, direction) in [(0, Auto), (second, Ltr), (third, Rtl), (end, Ltr)] {
+                assert_eq!(reopened.paragraph_style(at as usize).direction, direction);
+            }
+            assert_eq!(reopened.active_marks().align, Alignment::Right);
+            reopened.insert_text("next");
+            assert_eq!(reopened.active_marks().direction, Ltr);
+            reopened.update_selection(0, 0);
+            reopened.insert_text("Ada ");
+            assert_eq!(reopened.active_marks().direction, Auto);
+            let sent = reopened
+                .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+                .unwrap();
+            assert!(sent.starts_with("<div>Ada می\u{200c}روم</div>"));
+            assert!(!sent.contains(r#"dir="auto""#));
+        }
+    }
+
+    #[test]
+    fn isolated_name_leaves_the_paragraph_direction_to_the_greeting() {
+        let mut document = RichComposeDocument::default();
+        document
+            .paste_html(
+                r#"<div dir="auto"><span dir="ltr">Ada</span> مرحباً</div>"#,
+                PastedLayout::Merge,
+            )
+            .unwrap();
+        assert!(document.active_marks().auto_align_right);
+        assert_eq!(
+            reopened(&document)
+                .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+                .as_deref(),
+            Some(r#"<div dir="rtl"><span dir="ltr">Ada</span> مرحباً</div>"#)
+        );
+    }
+
+    #[test]
+    fn pasted_inline_direction_spans_emphasis_and_ends_before_new_text() {
+        let mut document = RichComposeDocument::default();
+        document
+            .paste_html(
+                r#"<div dir="rtl">موعد <span dir="LTR">12:30 <b>UTC</b></span></div>"#,
+                PastedLayout::Merge,
+            )
+            .unwrap();
+        let text = "موعد 12:30 UTC";
+        assert_eq!(document.text(), text);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some(r#"<div dir="rtl">موعد <span dir="ltr">12:30 <strong>UTC</strong></span></div>"#)
+        );
+        let mut reopened = reopened(&document);
+        assert_eq!(reopened.style_runs(), document.style_runs());
+        let end = to_i32(text.len());
+        reopened.update_selection(end, end);
+        reopened.insert_text("!");
+        assert_eq!(reopened.text(), "موعد 12:30 UTC!");
+        assert_eq!(
+            reopened.style_at(text.len()).unwrap().inline_direction,
+            None
+        );
+        let at = to_i32(text.find(':').unwrap());
+        reopened.update_selection(at, at);
+        reopened.insert_text("0");
+        assert_eq!(
+            reopened.style_at(at as usize).unwrap().inline_direction,
+            Some(ParagraphDirection::Ltr)
+        );
+    }
+
+    #[test]
+    fn saved_blocks_inherit_logical_alignment_and_restore_the_parent_after_a_list() {
+        use Alignment::Left;
+        use ParagraphDirection::{Auto, Ltr, Rtl};
+        let html = concat!(
+            "<html dir='rtl'><body style='text-align:start'>",
+            "<div><span dir='ltr'>Ada</span> موعد</div>",
+            "<ol style='direction:ltr'><li>שלום</li>",
+            "<li dir='rtl' style='text-align:end'>Sam</li></ol>",
+            "<blockquote><div>Pat</div></blockquote>",
+            "<div dir='auto' style='text-align:end'>123 فارسی</div>",
+            "</body></html>"
+        );
+        let text = "Ada موعد\n1. שלום\n2. Sam\n│ Pat\n123 فارسی";
+        let mut document = RichComposeDocument::default();
+        document.load_html(html, text).unwrap();
+        let styles = [
+            (Rtl, Alignment::Auto),
+            (Ltr, Alignment::Auto),
+            (Rtl, Left),
+            (Rtl, Alignment::Auto),
+            (Auto, Left),
+        ]
+        .map(|(direction, align)| ParagraphStyle { direction, align });
+        assert_paragraphs(&document, &styles);
+        assert_paragraphs(&reopened(&document), &styles);
+        let sent = document
+            .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+            .unwrap();
+        assert!(sent.contains(r#"<li dir="ltr">שלום</li>"#));
+        assert!(
+            sent.contains(r#"<li dir="rtl" style="text-align:left;margin-right:2.5em">Sam</li>"#)
+        );
+        assert!(sent.contains(r#"<blockquote><div dir="rtl">Pat</div>"#));
+        assert!(sent.contains(r#"<div dir="rtl" align="left" style="text-align:left">123 فارسی"#));
+    }
+
+    #[test]
+    fn a_partial_copy_and_a_signature_preserve_manual_paragraph_choices() {
+        let text = "Hello Ada\nموعد";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("direction:rtl", text, 0, 0);
+        let end = text.len() as i32;
+        document.format("direction:ltr", text, end, end);
+        document.update_selection(6, end);
+        let (html, plain) = document.selection_html().unwrap();
+        assert_eq!(plain, "Ada\nموعد");
+        let mut copy = RichComposeDocument::default();
+        copy.paste_html(&html, PastedLayout::Merge).unwrap();
+        assert_eq!(copy.text(), plain);
+        let expected = [
+            document.paragraph_style(0),
+            document.paragraph_style(text.len()),
+        ];
+        assert_paragraphs(&copy, &expected);
+        let saved = flectar_mail_core::signatures::sanitize_html(&copy.body_html().unwrap());
+        let mut signature = RichComposeDocument::default();
+        signature.load_signature_html(&saved);
+        assert_paragraphs(&signature, &expected);
+        let mut message = RichComposeDocument::default();
+        message.load("Reply", 5, 5);
+        message.replace_signature(None, 5, Some(&saved), false, false);
+        let restored = reopened(&message);
+        assert_eq!(restored.text(), "Reply\n\nAda\nموعد");
+        assert_eq!(restored.paragraph_style(7), expected[0]);
+        assert_eq!(restored.paragraph_style(restored.text().len()), expected[1]);
+    }
+
+    #[test]
+    fn legacy_paragraphs_without_a_direction_follow_edits() {
+        let mut document = RichComposeDocument::default();
+        document.load_html("<div>موعد</div>", "موعد").unwrap();
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        document.update_selection(0, 0);
+        document.insert_text("Ada ");
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        assert_eq!(document.body_html().as_deref(), Some("<div>Ada موعد</div>"));
+    }
+
+    #[test]
+    fn deletion_is_logical_and_undo_restores_the_original_text_and_caret() {
+        // Each cluster with what Backspace leaves of it.
+        for (unit, left) in [
+            ("\u{628}\u{650}\u{651}", "\u{628}\u{650}"),
+            ("\u{5e9}\u{5b8}\u{5c1}", "\u{5e9}\u{5b8}"),
+            ("e\u{301}", "e"),
+            ("👩🏽‍💻", ""),
+            ("🇪🇬", ""),
+            ("\r\n", ""),
+            ("ل", ""),
+            ("ا", ""),
+        ] {
+            let source = format!("א{unit}Z");
+            let normalized = if unit == "\r\n" { "\n" } else { unit };
+            let text = format!("א{normalized}Z");
+            let start = "א".len() as i32;
+            let end = start + normalized.len() as i32;
+            for (backward, anchor, cursor) in [
+                (true, end, end),
+                (false, start, start),
+                (true, start, end),
+                (false, end, start),
+            ] {
+                let left = if backward && anchor == cursor {
+                    left
+                } else {
+                    ""
+                };
+                let after = format!("א{left}Z");
+                let caret = start + left.len() as i32;
+                let mut document = RichComposeDocument::default();
+                document.load(&source, 0, 0);
+                assert_eq!(document.text(), text);
+                document.format("direction:rtl", &text, 0, end);
+                document.format("bold", &text, start, end);
+                document.update_selection(anchor, cursor);
+                let original = document.style_runs().to_vec();
+                let selection = document.delete_beside_caret(backward);
+                assert_eq!(document.text(), after, "{unit:?}");
+                assert_eq!(
+                    selection,
+                    ComposeSelection {
+                        start: caret,
+                        end: caret
+                    }
+                );
+                assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+                assert_style_coverage(&document);
+                assert_eq!(
+                    document.history("undo").unwrap(),
+                    ComposeSelection {
+                        start: anchor,
+                        end: cursor
+                    }
+                );
+                assert_eq!(document.text(), text);
+                assert_eq!(document.style_runs(), original);
+                document.history("redo").unwrap();
+                assert_eq!(document.text(), after);
+            }
+        }
+    }
+
+    #[test]
+    fn deletion_respects_lam_alef_diacritics_and_partial_native_selections() {
+        let mut document = RichComposeDocument::default();
+        document.load("لا", 2, 2);
+        document.delete_beside_caret(true);
+        assert_eq!(document.text(), "ا");
+        document.history("undo").unwrap();
+        document.delete_beside_caret(false);
+        assert_eq!(document.text(), "ل");
+
+        // Part of a letter with its marks selected stands for all of it.
+        for (start, end) in [(2, 4), (4, 2)] {
+            let mut document = RichComposeDocument::default();
+            document.load("\u{628}\u{650}\u{651}x", start, end);
+            document.delete_beside_caret(true);
+            assert_eq!(document.text(), "x");
+        }
+        for backward in [false, true] {
+            let mut empty = RichComposeDocument::default();
+            empty.delete_beside_caret(backward);
+            assert_eq!(empty.history("undo"), None);
+        }
+    }
+
+    #[test]
+    fn automatic_alignment_tracks_the_selected_paragraph_without_forcing_direction() {
+        let text = "Ada\n123 موعد";
+        let last = text.len() as i32;
+        let mut document = RichComposeDocument::default();
+        document.load(text, last, last);
+        assert!(document.active_marks().auto_align_right);
+        document.format("align:left", text, last, last);
+        assert!(!document.active_marks().auto_align_right);
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        let reversed = ComposeSelection {
+            start: last,
+            end: 0,
+        };
+        assert_eq!(document.format("direction:rtl", text, last, 0), reversed);
+        assert_eq!(document.selection(), reversed);
+        assert_eq!(document.active_marks().align, Alignment::Auto);
+        assert!(document.active_marks().auto_align_right);
+        assert_eq!(document.format("align:center", text, last, 0), reversed);
+        assert_eq!(document.history("undo"), Some(reversed));
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+        document.update_selection(last, last);
+        assert_eq!(document.active_marks().align, Alignment::Left);
+        document.format("align:auto", text, last, last);
+        assert!(document.active_marks().auto_align_right);
+        document.format("direction:ltr", text, last, last);
+        assert!(!document.active_marks().auto_align_right);
+    }
+
+    #[test]
+    fn an_empty_line_shows_the_side_of_the_paragraph_above() {
+        let text = "موعد\n\n\n123\n";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let number = text.find('1').unwrap() as i32;
+        let end = text.len() as i32;
+        for (at, right) in [
+            (0, true),
+            (number - 2, true),
+            (number - 1, true),
+            (number, false),
+            (end, false),
+        ] {
+            document.update_selection(at, at);
+            assert_eq!(document.active_marks().auto_align_right, right, "{at}");
+            assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        }
+        document.format("direction:ltr", text, number - 2, number - 2);
+        document.update_selection(number - 1, number - 1);
+        assert!(!document.active_marks().auto_align_right);
+    }
+
+    #[test]
+    fn direction_and_alignment_apply_independently_to_whole_selected_paragraphs() {
+        let text = "Ada\r\nموعد\u{2029}End";
+        let second = text.find("موعد").unwrap() as i32;
+        let third = text.find("End").unwrap() as i32;
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("align:left", text, 1, 1);
+        document.format("align:right", text, second, second);
+        document.format("direction:ltr", text, second, second);
+        let left = document.paragraph_style(0);
+        let right = document.paragraph_style("Ada\n".len());
+        assert_eq!(left.align, Alignment::Left);
+        assert_eq!(right.direction, ParagraphDirection::Ltr);
+        document.format("direction:rtl", text, third, 2);
+        let first = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            ..left
+        };
+        let next = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            ..right
+        };
+        let auto = ParagraphStyle::default();
+        assert_paragraphs(&document, &[first, next, auto]);
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+        document.history("undo").unwrap();
+        assert_paragraphs(&document, &[left, right, auto]);
+        document.history("redo").unwrap();
+        assert_paragraphs(&document, &[first, next, auto]);
+        document.format("align:auto", text, 0, third);
+        assert_eq!(document.active_marks().align, Alignment::Auto);
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+        document.format("direction:auto", text, 0, third);
+        assert_paragraphs(&document, &[auto; 3]);
+        assert_eq!(document.text(), "Ada\nموعد\nEnd");
+    }
+
+    #[test]
+    fn physical_alignment_follows_the_paragraph_after_normalizing_breaks() {
+        for separator in ["\r\n", "\u{2029}", "\n", "\r", "\u{85}"] {
+            let text = format!("Ada{separator}موعد{separator}End");
+            let at = text.find("موعد").unwrap() as i32;
+            let mut document = RichComposeDocument::default();
+            document.load(&text, at, at);
+            document.format("align:left", &text, at, at);
+            let restored = reopened(&document);
+            assert_eq!(restored.text(), "Ada\nموعد\nEnd");
+            assert_eq!(
+                restored.paragraph_style("Ada\n".len()).align,
+                Alignment::Left
+            );
+            assert_eq!(restored.style_runs(), document.style_runs());
+        }
+    }
+
+    #[test]
+    fn split_inherits_both_choices_and_undoing_a_join_recovers_the_second() {
+        let mut document = RichComposeDocument::default();
+        let text = "Adaموعد";
+        let split = "Ada\nموعد";
+        document.load(text, 3, 3);
+        document.format("direction:rtl", text, 3, 3);
+        document.format("align:left", text, 3, 3);
+        let first = document.paragraph_style(0);
+        document.synchronize_key_edit(split, 4, 4, "\n");
+        assert_paragraphs(&document, &[first, first]);
+        document.history("undo").unwrap();
+        assert_paragraphs(&document, &[first]);
+        document.history("redo").unwrap();
+        document.format("direction:ltr", split, 4, 4);
+        document.format("align:center", split, 4, 4);
+        let second = document.paragraph_style(4);
+        document.synchronize_key_edit(text, 3, 3, "");
+        assert_paragraphs(&document, &[first]);
+        document.history("undo").unwrap();
+        assert_paragraphs(&document, &[first, second]);
+        document.history("redo").unwrap();
+        assert_paragraphs(&document, &[first]);
+    }
+
+    #[test]
+    fn enter_before_a_break_keeps_the_new_paragraph_on_the_typing_side() {
+        for marker in ["", "• ", QUOTE_MARKER] {
+            let first = format!("{marker}Ada");
+            let original = format!("{first}\nNext");
+            let end = first.len() as i32;
+            let mut document = RichComposeDocument::default();
+            document.load(&original, end, end);
+            document.format("direction:rtl", &original, end, end);
+            let style = document.paragraph_style(0);
+            let typed = format!("{first}\n\nNext");
+            document.synchronize_key_edit(&typed, end + 1, end + 1, "\n");
+            assert_eq!(document.text(), format!("{first}\n{marker}\nNext"));
+            assert_paragraphs(&document, &[style, style, ParagraphStyle::default()]);
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), original);
+            assert_paragraphs(&document, &[style, ParagraphStyle::default()]);
+        }
+    }
+
+    #[test]
+    fn what_is_pasted_at_the_start_of_a_line_leaves_the_line_as_it_was() {
+        let rtl = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            align: Alignment::Center,
+        };
+        let ltr = ParagraphStyle {
+            direction: ParagraphDirection::Ltr,
+            ..ParagraphStyle::default()
+        };
+        let plain = ParagraphStyle::default();
+        let mixed = ParagraphStyle {
+            direction: ParagraphDirection::Ltr,
+            ..rtl
+        };
+        let pasted = |text: &str, at: i32, html: &str| {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("direction:rtl", text, 0, 0);
+            document.format("align:center", text, 0, 0);
+            document.update_selection(at, at);
+            document.paste_html(html, PastedLayout::Merge).unwrap();
+            document
+        };
+        let one = "<span>Hi,</span>";
+        let ltr_one = "<div dir=ltr>Hi,</div>";
+        let two = "<div dir=ltr>One</div><div>Two</div>";
+        for (text, at, html, expected, styles) in [
+            ("Ada שלום", 0, one, "Hi,Ada שלום", vec![rtl]),
+            ("Ada שלום", 0, ltr_one, "Hi,Ada שלום", vec![rtl]),
+            ("Ada שלום", 0, two, "One\nTwoAda שלום", vec![ltr, rtl]),
+            ("Ada שלום", 3, two, "AdaOne\nTwo שלום", vec![rtl, rtl]),
+            // The end of a line has nothing after it to keep.
+            ("Ada", 3, two, "AdaOne\nTwo", vec![rtl, plain]),
+            // An empty line gives its settings to text that names none.
+            ("", 0, one, "Hi,", vec![rtl]),
+            ("", 0, two, "One\nTwo", vec![mixed, rtl]),
+            ("\nBye", 0, one, "Hi,\nBye", vec![rtl, plain]),
+        ] {
+            let mut document = pasted(text, at, html);
+            assert_eq!(document.text(), expected, "{text:?} {html}");
+            assert_paragraphs(&document, &styles);
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), text);
+            assert_eq!(document.paragraph_style(0), rtl);
+            document.history("redo").unwrap();
+            assert_paragraphs(&document, &styles);
+        }
+    }
+
+    #[test]
+    fn a_first_line_keeps_its_settings_when_a_signature_goes_in_below_it() {
+        let chosen = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            align: Alignment::Left,
+        };
+        for text in ["", "Ada", "\n"] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("direction:rtl", text, 0, 0);
+            document.format("align:left", text, 0, 0);
+            let at = text.trim_end().len();
+            let (_, block) =
+                document.replace_signature(None, at, Some("<div>Pat</div>"), false, true);
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+            let name = document.text().find("Pat").unwrap();
+            assert_eq!(document.paragraph_style(name), ParagraphStyle::default());
+            document.replace_signature(
+                block.as_deref(),
+                at,
+                Some("<div dir=ltr>Sam</div>"),
+                false,
+                true,
+            );
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+            // The original goes in as text to edit in the same way.
+            document.replace_unformatted(at..at, "\n\n> Hello", at);
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn deleting_an_empty_paragraph_leaves_the_one_below_as_it_was() {
+        let rtl = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            ..ParagraphStyle::default()
+        };
+        let centered = ParagraphStyle {
+            align: Alignment::Center,
+            ..ParagraphStyle::default()
+        };
+        let plain = ParagraphStyle::default();
+        // The line above, the empty one and the one below it, with or without text.
+        for (below, above) in [(centered, plain), (plain, rtl), (rtl, centered)] {
+            for title in ["Title", "", "\n"] {
+                let text = format!("Ada\n\n{title}");
+                let (empty, last) = (4, 5);
+                // Backspace at the start of the line below, and Delete in the empty one.
+                for (backward, caret) in [(true, last), (false, empty)] {
+                    let mut document = RichComposeDocument::default();
+                    document.load(&text, 0, 0);
+                    for (at, style) in [(empty, above), (last, below)] {
+                        let direction = format!("direction:{}", style.direction.name());
+                        document.format(&direction, &text, at, at);
+                        document.format(&format!("align:{}", style.align.name()), &text, at, at);
+                    }
+                    let mut expected = vec![plain, above, below];
+                    if title == "\n" {
+                        expected.push(document.paragraph_style(6));
+                    }
+                    assert_paragraphs(&document, &expected);
+                    document.update_selection(caret, caret);
+                    document.delete_beside_caret(backward);
+                    assert_eq!(document.text(), format!("Ada\n{title}"));
+                    let mut joined = expected.clone();
+                    joined.remove(1);
+                    assert_paragraphs(&document, &joined);
+                    document.history("undo").unwrap();
+                    assert_paragraphs(&document, &expected);
+                    document.history("redo").unwrap();
+                    assert_paragraphs(&document, &joined);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_paragraph_choices_survive_typing_caret_moves_and_history() {
+        for text in ["", "Ada\n"] {
+            let mut document = RichComposeDocument::default();
+            let end = text.len() as i32;
+            document.load(text, end, end);
+            document.format("direction:rtl", text, end, end);
+            document.format("align:left", text, end, end);
+            let expected = ParagraphStyle {
+                direction: ParagraphDirection::Rtl,
+                align: Alignment::Left,
+            };
+            document.update_selection(0, 0);
+            document.update_selection(end, end);
+            assert_eq!(document.typing_style().paragraph, expected);
+            document.format("bold", text, end, end);
+            document.insert_text("A");
+            assert_eq!(document.style_at(text.len()).unwrap().paragraph, expected);
+            assert!(document.active_marks().bold);
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), text);
+            assert_eq!(document.typing_style().paragraph, expected);
+            document.history("undo").unwrap();
+            assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+            assert_eq!(document.active_marks().align, Alignment::Auto);
+            document.history("undo").unwrap();
+            assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+            for _ in 0..3 {
+                document.history("redo").unwrap();
+            }
+            assert_eq!(document.paragraph_style(text.len()), expected);
+            assert!(document.active_marks().bold);
+        }
+    }
+
+    #[test]
+    fn lists_and_quotes_keep_paragraphs_when_continued_cleared_and_removed() {
+        for (command, marker, next) in [
+            ("bullet", "• ", "• "),
+            ("number", "1. ", "2. "),
+            ("quote", QUOTE_MARKER, QUOTE_MARKER),
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load("Ada", 0, 3);
+            document.format("direction:rtl", "Ada", 0, 3);
+            document.format("align:left", "Ada", 0, 3);
+            document.format("bold", "Ada", 0, 3);
+            document.format(command, "Ada", 0, 3);
+            let first = format!("{marker}Ada");
+            assert_eq!(document.text(), first);
+            let style = ParagraphStyle {
+                direction: ParagraphDirection::Rtl,
+                align: Alignment::Left,
+            };
+            assert_paragraphs(&document, &[style]);
+            let end = first.len() as i32;
+            document.update_selection(end, end);
+            document.synchronize_key_edit(&format!("{first}\n"), end + 1, end + 1, "\n");
+            let continued = format!("{first}\n{next}");
+            assert_eq!(document.text(), continued);
+            assert_paragraphs(&document, &[style; 2]);
+            assert_eq!(document.typing_style().paragraph, style);
+            assert!(document.active_marks().bold);
+            let end = continued.len() as i32;
+            document.format("direction:ltr", &continued, end, end);
+            let second = ParagraphStyle {
+                direction: ParagraphDirection::Ltr,
+                ..style
+            };
+            document.synchronize_key_edit(&format!("{continued}\n"), end + 1, end + 1, "\n");
+            assert_eq!(document.text(), format!("{first}\n"));
+            assert_paragraphs(&document, &[style, second]);
+            document.history("undo").unwrap();
+            assert_paragraphs(&document, &[style, second]);
+            document.format("clear", &continued, 0, end);
+            document.format(command, &continued, 0, end);
+            assert_eq!(document.text(), "Ada\n");
+            assert_paragraphs(&document, &[style, second]);
+        }
+    }
+
+    #[test]
+    fn auto_follows_first_strong_text_while_a_manual_choice_stays_fixed() {
+        let mut document = RichComposeDocument::default();
+        document.load("123 Ada موعد", 0, 0);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some("<div>123 Ada موعد</div>")
+        );
+        let text = "123 موعد";
+        document.synchronize(text, 4, 4);
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some(r#"<div dir="auto">123 موعد</div>"#)
+        );
+        document.format("direction:ltr", text, 0, 0);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some(r#"<div dir="ltr">123 موعد</div>"#)
+        );
+        document.format("direction:auto", text, 0, 0);
+        document.format("align:left", text, 0, 0);
+        let html = r#"<div dir="auto" align="left" style="text-align:left">123 موعد</div>"#;
+        assert_eq!(document.body_html().as_deref(), Some(html));
+        assert_eq!(
+            reopened(&document).paragraph_style(0).align,
+            Alignment::Left
+        );
+        document.format("direction:rtl", text, 0, 0);
+        document.synchronize("123 Ada", 7, 7);
+        assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
+        assert!(
+            document
+                .body_html()
+                .unwrap()
+                .starts_with(r#"<div dir="rtl" align="left""#)
+        );
+    }
+
     #[test]
     fn a_paragraph_keeps_its_alignment_through_typing_and_reopening() {
         let mut document = RichComposeDocument::default();
@@ -5658,14 +8155,14 @@ mod tests {
             format!("{centered}Title</div>{centered}Sub</div>")
         );
         let reopened = reopened(&document);
-        assert_eq!(reopened.paragraph_alignment(6), Alignment::Center);
+        assert_eq!(reopened.paragraph_style(6).align, Alignment::Center);
         assert_eq!(reopened.body_html(), document.body_html());
 
         // Undo takes the alignment back with the rest of the edit.
         document.format("align:right", "Title\nSub", 0, 0);
-        assert_eq!(document.paragraph_alignment(0), Alignment::Right);
+        assert_eq!(document.paragraph_style(0).align, Alignment::Right);
         document.history("undo").unwrap();
-        assert_eq!(document.paragraph_alignment(0), Alignment::Center);
+        assert_eq!(document.paragraph_style(0).align, Alignment::Center);
     }
 
     #[test]
@@ -5673,15 +8170,15 @@ mod tests {
         let mut document = RichComposeDocument::default();
         document.load("Left\nCentered", 0, 0);
         document.format("align:center", "Left\nCentered", 6, 6);
-        assert_eq!(document.paragraph_alignment(5), Alignment::Center);
-        assert_eq!(document.paragraph_alignment(0), Alignment::Left);
+        assert_eq!(document.paragraph_style(5).align, Alignment::Center);
+        assert_eq!(document.paragraph_style(0).align, Alignment::Auto);
         // Backspace at the start of the second paragraph joins it to the first.
         document.synchronize_key_edit("LeftCentered", 4, 4, "");
         assert!(
             document
                 .styles
                 .iter()
-                .all(|run| run.style.align == Alignment::Left)
+                .all(|run| run.style.paragraph.align == Alignment::Auto)
         );
         assert_eq!(
             document.body_html().as_deref(),
@@ -6117,6 +8614,108 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_empty_final_paragraph_keeps_its_direction_only_at_the_end() {
+        use ParagraphDirection::{Auto, Ltr, Rtl};
+        for text in ["Ada\n", "\n"] {
+            let mut original = RichComposeDocument::default();
+            let end = text.len() as i32;
+            original.load(text, 0, 0);
+            original.format("direction:ltr", text, 0, 0);
+            original.format("direction:rtl", text, end, end);
+            original.update_selection(0, end);
+            let (html, plain) = original.selection_html().unwrap();
+            assert_eq!(plain, text);
+
+            let mut pasted = RichComposeDocument::default();
+            pasted.paste_html(&html, PastedLayout::Merge).unwrap();
+            assert_eq!(pasted.text(), text);
+            assert_eq!(pasted.paragraph_style(0).direction, Ltr);
+            assert_eq!(pasted.active_marks().direction, Rtl);
+            pasted.history("undo").unwrap();
+            assert_eq!(pasted.text(), "");
+            assert_eq!(pasted.active_marks().direction, Auto);
+            pasted.history("redo").unwrap();
+            assert_eq!(pasted.active_marks().direction, Rtl);
+            pasted.insert_text("next");
+            assert_eq!(pasted.active_marks().direction, Rtl);
+
+            let mut existing = RichComposeDocument::default();
+            existing.load("next", 0, 0);
+            assert_eq!(existing.active_marks().direction, Auto);
+            existing.paste_html(&html, PastedLayout::Merge).unwrap();
+            assert_eq!(existing.text(), format!("{text}next"));
+            assert_eq!(existing.active_marks().direction, Auto);
+            assert_eq!(existing.paragraph_style(text.len()).direction, Auto);
+        }
+    }
+
+    #[test]
+    fn whitespace_only_paragraphs_reopen_with_their_own_direction() {
+        for (text, at) in [("  ", 0), ("\t", 0), ("Ada\r\n  ", 5), (" \n\n", 0)] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("direction:rtl", text, at as i32, at as i32);
+            let restored = reopened(&document);
+            assert_eq!(restored.text(), text.replace("\r\n", "\n"));
+            assert_style_coverage(&restored);
+            assert_eq!(
+                restored
+                    .paragraph_style(text[..at].replace("\r\n", "\n").len())
+                    .direction,
+                ParagraphDirection::Rtl
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_paragraph_can_reopen_formatted_and_be_made_plain() {
+        for text in ["", "Ada\n"] {
+            let mut document = RichComposeDocument::default();
+            let end = text.len() as i32;
+            document.load(text, end, end);
+            document.format("direction:rtl", text, end, end);
+            let mut restored = reopened(&document);
+            assert_eq!(restored.active_marks().direction, ParagraphDirection::Rtl);
+            restored.make_plain().unwrap();
+            assert_eq!(restored.text(), text);
+            assert_eq!(restored.active_marks().direction, ParagraphDirection::Auto);
+            assert_eq!(restored.make_plain(), None);
+            restored.history("undo").unwrap();
+            assert_eq!(restored.active_marks().direction, ParagraphDirection::Rtl);
+        }
+    }
+
+    #[test]
+    fn both_message_parts_keep_joiners_without_editor_or_display_characters() {
+        let text = "می\u{200c}روم 👩\u{200d}💻";
+        let mut document = RichComposeDocument::default();
+        let end = text.len() as i32;
+        document.load(text, end, end);
+        document.insert_image(InlineImage::from_file_bytes(png(4, 4), "Chart").unwrap());
+        let plain = document.plain_text();
+        assert_eq!(plain, format!("{text}[image: Chart]"));
+        for purpose in [HtmlPurpose::Editable, HtmlPurpose::Outgoing] {
+            let html = document
+                .body_html_with(purpose, false, None, |_| None)
+                .unwrap();
+            assert!(html.contains(text));
+            assert!(html.contains("<img "));
+            for part in [&plain, &html] {
+                assert!(!part.contains([
+                    OBJECT_PLACEHOLDER,
+                    '\u{200b}',
+                    '\u{200e}',
+                    '\u{200f}',
+                    '\u{2066}',
+                    '\u{2067}',
+                    '\u{2068}',
+                    '\u{2069}'
+                ]));
+            }
+        }
+    }
+
+    #[test]
     fn making_text_plain_takes_formatting_out_in_one_undoable_edit() {
         let text = "Hi Ana\nThe plan is ready";
         let mut document = RichComposeDocument::default();
@@ -6194,7 +8793,9 @@ mod tests {
         let smaller: Arc<[u8]> = png(4, 2).into();
         let encoded = base64::engine::general_purpose::STANDARD.encode(&smaller);
         let swap = |image: &InlineImage| (image.id == swapped).then(|| Arc::clone(&smaller));
-        let html = document.body_html_with(false, None, swap).unwrap();
+        let html = document
+            .body_html_with(HtmlPurpose::Editable, false, None, swap)
+            .unwrap();
         // The other file, at the size the image shows, and the image left as it was.
         assert!(
             html.contains(&format!(
@@ -6205,7 +8806,9 @@ mod tests {
         );
         assert_eq!(html.matches("<img ").count(), 2);
         assert!(html.ends_with("<div><br></div><div><br></div>"), "{html}");
-        let above = document.body_html_with(true, None, swap).unwrap();
+        let above = document
+            .body_html_with(HtmlPurpose::Editable, true, None, swap)
+            .unwrap();
         assert!(above.contains(&encoded) && !above.ends_with("<div><br></div>"));
         // The document keeps its own files.
         assert_eq!(
@@ -6213,7 +8816,7 @@ mod tests {
             png(40, 20).len()
         );
         assert_eq!(
-            document.body_html_with(false, None, |_| None),
+            document.body_html_with(HtmlPurpose::Editable, false, None, |_| None),
             document.body_html()
         );
     }
@@ -6229,7 +8832,7 @@ mod tests {
         // It goes in above the next line, after a list it ends, and at the end when no line
         // starts at its offset or after it.
         let html = document
-            .body_html_with(false, Some((at, block)), |_| None)
+            .body_html_with(HtmlPurpose::Editable, false, Some((at, block)), |_| None)
             .unwrap();
         assert_eq!(html.replacen(block, "", 1), document.body_html().unwrap());
         let (list, files, line) = (
@@ -6239,14 +8842,19 @@ mod tests {
         );
         assert!(list < files && files < line, "{html}");
         let end = document
-            .body_html_with(true, Some((text.len(), block)), |_| None)
+            .body_html_with(
+                HtmlPurpose::Editable,
+                true,
+                Some((text.len(), block)),
+                |_| None,
+            )
             .unwrap();
         assert!(end.ends_with(block));
         // Or first, above a line that starts the text.
         let mut signed = RichComposeDocument::default();
         signed.load("-- \nAlex", 0, 0);
         let first = signed
-            .body_html_with(false, Some((0, block)), |_| None)
+            .body_html_with(HtmlPurpose::Editable, false, Some((0, block)), |_| None)
             .unwrap();
         assert_eq!(first, format!("{block}{}", signed.body_html().unwrap()));
         // In plain text, a link keeps its address with its text, above the split.
@@ -6422,6 +9030,39 @@ mod tests {
         untouched.load("Kept", 4, 4);
         assert!(untouched.load_foreign_html("<div><br></div>").is_none());
         assert_eq!(untouched.text(), "Kept");
+    }
+
+    /// A few photos are over what a paste may take, and text of that size still is (#1788).
+    #[test]
+    fn a_message_edited_as_new_keeps_photos_larger_than_a_paste() {
+        use base64::Engine;
+        let mut photo = png(40, 20);
+        photo.resize(crate::compose_paste::MAX_HTML_BYTES / 2, 0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let photo_html = format!("<div><img src=\"data:image/png;base64,{encoded}\"></div>");
+        let html = format!("<p>Hi <b>Jamie</b></p>{photo_html}{photo_html}<p>Bye</p>");
+        assert!(html.len() > crate::compose_paste::MAX_HTML_BYTES);
+
+        let mut document = RichComposeDocument::default();
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+        let jamie = document.text().find("Jamie").unwrap();
+        assert_eq!(document.style_at(jamie).unwrap().marks, BOLD);
+        assert!(crate::compose_paste::styled_text(&html, &document.base).is_none());
+
+        // However its address is written.
+        let mut lines = encoded.clone();
+        lines.insert_str(encoded.len() / 2, "\r\n ");
+        let html = html
+            .replace("data:image/png", "Data:IMAGE/PNG")
+            .replace(&encoded, &lines);
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+
+        let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
+        assert!(document.load_foreign_html(&long).is_none());
     }
 
     #[test]
@@ -6828,7 +9469,9 @@ mod tests {
         let mut message = RichComposeDocument::default();
         message.load("Thanks", 6, 6);
         message.replace_signature(None, 6, Some(&html), false, true);
-        let draft_html = message.body_html_with(false, None, |_| None).unwrap();
+        let draft_html = message
+            .body_html_with(HtmlPurpose::Editable, false, None, |_| None)
+            .unwrap();
         let draft_text = message.text().to_owned();
         assert_eq!(draft_text, "Thanks\n\n-- \n\u{fffc}");
 
@@ -6978,5 +9621,492 @@ mod tests {
             reopened.style_at(0).unwrap().family,
             FontFamily::Named("Comic Sans MS".into())
         );
+    }
+
+    fn indented(text: &str, at: usize, kind: &str) -> RichComposeDocument {
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format(kind, text, at as i32, at as i32);
+        assert_style_coverage(&document);
+        document
+    }
+
+    #[test]
+    fn indent_nests_an_item_in_the_list_above_and_renumbers() {
+        let text = "1. a\n2. b\n3. c";
+        let mut document = indented(text, 7, "indent");
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. c");
+        assert_eq!(document.selection().start, 8);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some("<ol><li>a<ol><li>b</li></ol></li><li>c</li></ol>")
+        );
+        let current = document.text().to_owned();
+        document.format("outdent", &current, 8, 8);
+        assert_eq!(document.text(), text);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. c");
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn indent_moves_every_selected_line_and_stops_at_the_edge() {
+        let mut document = RichComposeDocument::default();
+        document.load("one\ntwo\nthree", 0, 0);
+        document.format("indent", "one\ntwo\nthree", 0, 7);
+        assert_eq!(document.text(), "\tone\n\ttwo\nthree");
+        assert_eq!(document.selection(), ComposeSelection { start: 0, end: 9 });
+        let text = document.text().to_owned();
+        document.format("outdent", &text, 0, 9);
+        document.format("outdent", "one\ntwo\nthree", 0, 7);
+        assert_eq!(document.text(), "one\ntwo\nthree");
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn an_indent_reopens_from_css_a_server_wrote_its_own_way() {
+        for css in [
+            "text-align:center;margin-left:40px",
+            "text-align: center; margin-left: 40px;",
+            " text-align : center ; margin-left : 40px ; ",
+        ] {
+            let mut document = RichComposeDocument::default();
+            let html = format!("<div align=\"center\" style=\"{css}\">Note</div>");
+            assert!(document.load_html(&html, "\tNote").is_some(), "{css}");
+            assert_eq!(document.text(), "\tNote");
+            assert_eq!(document.active_marks().align, Alignment::Center);
+        }
+        for css in [
+            "margin-left:41px",
+            "margin-left:-40px",
+            "margin-left:40px 0",
+        ] {
+            let html = format!("<div style=\"{css}\">Note</div>");
+            let mut document = RichComposeDocument::default();
+            assert!(document.load_html(&html, "\tNote").is_none(), "{css}");
+        }
+    }
+
+    #[test]
+    fn nested_lists_and_indented_paragraphs_go_out_and_reopen() {
+        for text in [
+            "• a\n\t• b\n\t\t1. c\n\t\t2. d\n• e",
+            "1. a\n\t• b\n2. c",
+            "\tIndented\nPlain\n\t\tFurther",
+            "\t\t• deep\n• top",
+            "│ quoted\n\t│ further",
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let html = document.body_html().unwrap();
+            let mut reopened = RichComposeDocument::default();
+            assert!(reopened.load_html(&html, text).is_some(), "{html}");
+            assert_eq!(reopened.text(), text, "{html}");
+        }
+        assert_eq!(
+            html_for("\tIndented\nPlain"),
+            "<div style=\"margin-left:40px\">Indented</div><div>Plain</div>"
+        );
+        assert_eq!(
+            html_for("\t\t• deep"),
+            "<ul><li style=\"list-style-type:none\"><ul><li style=\"list-style-type:none\"><ul><li>deep</li></ul></li></ul></li></ul>"
+        );
+        assert_eq!(
+            html_for("• a\n\t1. b\n\t2. c\n• d"),
+            "<ul><li>a<ol><li>b</li><li>c</li></ol></li><li>d</li></ul>"
+        );
+    }
+
+    #[test]
+    fn enter_keeps_the_indent_and_leaves_a_nested_list_a_step_at_a_time() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("1. a\n\t1. b", 10, 10);
+        document.synchronize_key_edit("1. a\n\t1. b\n", 11, 11, "\n");
+        assert_eq!(document.text(), "1. a\n\t1. b\n\t2. ");
+        let text = format!("{}\n", document.text());
+        let at = text.len() as i32;
+        let selection = document.synchronize_key_edit(&text, at, at, "\n");
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. ");
+        assert_eq!(selection.start as usize, document.text().len());
+
+        document.reset();
+        document.synchronize("\tIndented", 9, 9);
+        document.synchronize_key_edit("\tIndented\n", 10, 10, "\n");
+        assert_eq!(document.text(), "\tIndented\n\t");
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn list_buttons_keep_the_indent() {
+        let document = indented("\tone\n\ttwo", 1, "bullet");
+        assert_eq!(document.text(), "\t• one\n\ttwo");
+        let mut document = RichComposeDocument::default();
+        document.load("\t• one\n\t• two", 0, 0);
+        document.format("number", "\t• one\n\t• two", 0, 12);
+        assert_eq!(document.text(), "\t1. one\n\t2. two");
+        document.format("number", "\t1. one\n\t2. two", 0, 14);
+        assert_eq!(document.text(), "\tone\n\ttwo");
+    }
+
+    /// `marked` with its selection taken out: `[` is where it was started and `|` the caret.
+    fn with_selection(marked: &str) -> (String, i32, i32) {
+        let text = marked.replace(['[', '|'], "");
+        let caret = marked.find('|').expect("a caret");
+        let anchor = marked.find('[').unwrap_or(caret);
+        let after = |at: usize, other: usize| to_i32(at - usize::from(other < at));
+        (text, after(anchor, caret), after(caret, anchor))
+    }
+
+    #[test]
+    fn list_and_quote_buttons_keep_the_caret_and_the_selection_on_their_text() {
+        for (before, kind, after) in [
+            // The caret stays where it is in the text.
+            ("Buy milk|", "bullet", "• Buy milk|"),
+            ("Buy milk|", "number", "1. Buy milk|"),
+            ("Buy milk|", "quote", "│ Buy milk|"),
+            ("Buy| milk\nEggs", "bullet", "• Buy| milk\nEggs"),
+            ("One\n|Two", "quote", "One\n│ |Two"),
+            // In an indent or a marker it goes behind the new marker.
+            ("|Buy milk", "bullet", "• |Buy milk"),
+            ("|\tone", "number", "\t1. |one"),
+            ("|• one", "number", "1. |one"),
+            ("•| one", "quote", "│ |one"),
+            ("12|. one", "bullet", "• |one"),
+            // An empty line becomes an empty item.
+            ("|", "bullet", "• |"),
+            ("One\n|", "number", "One\n1. |"),
+            ("One\n|\nTwo", "bullet", "One\n• |\nTwo"),
+            ("\t|", "bullet", "\t• |"),
+            // Off again, and from one kind to another.
+            ("• Buy| milk", "bullet", "Buy| milk"),
+            ("|• Buy milk", "bullet", "|Buy milk"),
+            ("• |", "bullet", "|"),
+            ("\t• on|e", "bullet", "\ton|e"),
+            ("│ on|e", "number", "1. on|e"),
+            // Several lines, in either direction.
+            ("[One\nTwo|", "bullet", "• [One\n• Two|"),
+            ("|One\nTwo[", "bullet", "• |One\n• Two["),
+            ("O[ne\nTw|o\nThree", "number", "1. O[ne\n2. Tw|o\nThree"),
+            ("O|ne\nTw[o\nThree", "quote", "│ O|ne\n│ Tw[o\nThree"),
+            ("[• One\n• T|wo", "number", "1. [One\n2. T|wo"),
+            ("• O|ne\n• Tw[o", "bullet", "O|ne\nTw[o"),
+            ("• One\n•[ Tw|o", "bullet", "• One\n[Tw|o"),
+            // An empty line, or a line end, at the edge.
+            ("[\nTwo|", "bullet", "• [\n• Two|"),
+            ("[One\n|\nThree", "bullet", "• [One\n|\nThree"),
+            ("[One\n\n|Three", "bullet", "• [One\n• \n|Three"),
+            ("One[\nTwo|", "bullet", "• One[\n• Two|"),
+            ("|One\n[Two", "bullet", "• |One\n[Two"),
+            // The numbers around it change, also in how long they are.
+            ("9. a\n• b|\n10. c", "number", "9. a\n10. b|\n11. c"),
+            (
+                "1. a\n\t• [b\n\t• c|\n2. d",
+                "number",
+                "1. a\n\t1. [b\n\t2. c|\n2. d",
+            ),
+        ] {
+            let (text, anchor, cursor) = with_selection(before);
+            let (changed, new_anchor, new_cursor) = with_selection(after);
+            let placed = ComposeSelection {
+                start: new_anchor,
+                end: new_cursor,
+            };
+            let mut document = RichComposeDocument::default();
+            document.load(&text, 0, 0);
+            let selection = document.format(kind, &text, anchor, cursor);
+            assert_eq!(document.text(), changed, "{before:?} {kind}");
+            assert_eq!(selection, placed, "{before:?} {kind}");
+            assert_eq!(document.selection(), placed, "{before:?} {kind}");
+            assert_style_coverage(&document);
+
+            let undone = document.history("undo").unwrap();
+            assert_eq!(document.text(), text, "{before:?} {kind}");
+            assert_eq!((undone.start, undone.end), (anchor, cursor), "{before:?}");
+            assert_eq!(document.history("redo"), Some(placed), "{before:?} {kind}");
+            assert_eq!(document.text(), changed, "{before:?} {kind}");
+        }
+    }
+
+    #[test]
+    fn list_buttons_keep_what_was_chosen_for_typing_next() {
+        for text in ["", "One"] {
+            let mut document = RichComposeDocument::default();
+            let end = text.len() as i32;
+            document.load(text, end, end);
+            document.format("bold", text, end, end);
+            document.format("align:center", text, end, end);
+            let at = document.format("bullet", text, end, end);
+            // The editor reports the caret back.
+            let at = document.update_selection(at.start, at.end);
+            let marks = document.active_marks();
+            assert!(marks.bold && marks.list, "{text:?}");
+            assert_eq!(marks.align, Alignment::Center, "{text:?}");
+            let item = document.text().to_owned();
+            document.synchronize_key_edit(&format!("{item}x"), at.end + 1, at.end + 1, "x");
+            assert_eq!(document.text(), format!("• {text}x"));
+            let marks = document.active_marks();
+            assert!(marks.bold && marks.list, "{text:?}");
+            assert_eq!(marks.align, Alignment::Center, "{text:?}");
+            assert_style_coverage(&document);
+        }
+    }
+
+    #[test]
+    fn active_marks_tell_list_items_and_indent() {
+        let mut document = RichComposeDocument::default();
+        document.load("plain\n\t\t• item", 0, 0);
+        document.update_selection(10, 10);
+        let marks = document.active_marks();
+        assert!(marks.list);
+        assert_eq!(marks.indent, 2);
+        document.update_selection(1, 1);
+        assert!(!document.active_marks().list);
+    }
+
+    #[test]
+    fn headings_go_out_as_heading_tags_and_reopen() {
+        let mut document = RichComposeDocument::default();
+        let text = "Title\nBody\n• item";
+        document.load(text, 0, 0);
+        document.format("heading:1", text, 2, 2);
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.active_marks().heading, 1);
+        // List items stay body text.
+        document.format("heading:2", text, 0, text.len() as i32);
+        assert_eq!(document.paragraph_heading(0), 2);
+        assert_eq!(document.paragraph_heading(6), 2);
+        assert_eq!(document.paragraph_heading(11), 0);
+        document.format("heading:2", text, 6, 6);
+        assert_eq!(document.paragraph_heading(6), 0);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<h2 style=\"margin:0\">Title</h2><div>Body</div><ul><li>item</li></ul>"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&html, text).unwrap();
+        assert_eq!(reopened.paragraph_heading(0), 2);
+        assert_eq!(reopened.paragraph_heading(6), 0);
+        assert_eq!(reopened.body_html().unwrap(), html);
+        assert_style_coverage(&reopened);
+    }
+
+    #[test]
+    fn a_heading_keeps_alignment_indent_and_room_below() {
+        let mut document = RichComposeDocument::default();
+        document.load("\tTitle", 0, 0);
+        document.format("align:center", "\tTitle", 2, 2);
+        document.format("heading:3", "\tTitle", 2, 2);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<h3 align=\"center\" style=\"margin:0;text-align:center;margin-left:40px\">Title</h3>"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&html, "\tTitle").unwrap();
+        assert_eq!(reopened.body_html().unwrap(), html);
+    }
+
+    #[test]
+    fn enter_at_the_end_of_a_heading_goes_on_in_body_text() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title", 5, 5);
+        document.format("heading:1", "Title", 5, 5);
+        document.synchronize_key_edit("Title\n", 6, 6, "\n");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.active_marks().heading, 0);
+        document.synchronize_key_edit("Title\nBody", 10, 10, "");
+        assert_eq!(document.paragraph_heading(6), 0);
+
+        // In the middle of a text, too.
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\nBody", 5, 5);
+        document.format("heading:1", "Title\nBody", 5, 5);
+        document.synchronize_key_edit("Title\n\nBody", 6, 6, "\n");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(7), 0);
+        // Enter inside a heading splits it into two.
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title", 2, 2);
+        document.format("heading:1", "Title", 2, 2);
+        document.synchronize_key_edit("Ti\ntle", 3, 3, "\n");
+        assert_eq!(document.paragraph_heading(3), 1);
+        assert_style_coverage(&document);
+    }
+
+    /// Enter at the end of a line with more below types a line end the text already has next
+    /// to it: it goes in at the caret, so the line it starts takes the style typed there and
+    /// not the line below it.
+    #[test]
+    fn enter_above_a_signature_goes_on_in_body_text() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\n-- \nSig", 5, 5);
+        document.format("heading:1", "Title\n-- \nSig", 5, 5);
+        document.synchronize_key_edit("Title\n\n-- \nSig", 6, 6, "\n");
+        document.synchronize_key_edit("Title\nLine\n-- \nSig", 10, 10, "");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(11), 0);
+        let html = document.body_html().unwrap();
+        assert!(!html.contains("<br></h1>"), "{html}");
+        assert_eq!(
+            html,
+            "<h1 style=\"margin:0\">Title</h1><div>Line</div><div>--&nbsp;</div><div>Sig</div>"
+        );
+        assert_style_coverage(&document);
+    }
+
+    /// A draft saved before indents were kept wrote a tab as four no-break spaces, which read
+    /// back as spaces. One with a line that starts with a tab, as pasted text has, still
+    /// reopens with its formatting.
+    #[test]
+    fn a_draft_saved_before_indents_reopens_with_its_formatting() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("x\tPasted", 8, 8);
+        document.format("bold", "x\tPasted", 2, 8);
+        let html = document.body_html().unwrap();
+        let older = html.replacen("<div>x", "<div>", 1);
+        assert_ne!(older, html);
+        let mut reopened = RichComposeDocument::default();
+        reopened
+            .load_html(&older, "\tPasted")
+            .expect("the draft's own HTML, read the old way");
+        assert_eq!(reopened.text(), "\tPasted");
+        assert!(
+            reopened
+                .style_at(1)
+                .is_some_and(|style| style.marks & BOLD != 0)
+        );
+    }
+
+    /// A line more steps in than Indent goes goes out as far in as it does, and the draft
+    /// reopens with its formatting.
+    #[test]
+    fn a_line_indented_past_the_deepest_step_reopens() {
+        let text = format!("{}Deep\n{}• Item", "\t".repeat(10), "\t".repeat(9));
+        let mut document = RichComposeDocument::default();
+        document.synchronize(&text, 0, 0);
+        let html = document.body_html().unwrap();
+        assert!(
+            html.contains(&format!("margin-left:{}px", MAX_INDENT * INDENT_PX)),
+            "{html}"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened
+            .load_html(&html, &text)
+            .expect("the draft's own HTML");
+        assert_eq!(reopened.text(), text);
+    }
+
+    /// Enter works on any line of a list, not only the last line of the message.
+    #[test]
+    fn enter_continues_and_leaves_a_list_with_text_below() {
+        let enter = |text: &str, caret: usize| {
+            let mut document = RichComposeDocument::default();
+            document.synchronize(text, to_i32(caret), to_i32(caret));
+            let entered = format!("{}\n{}", &text[..caret], &text[caret..]);
+            let at = to_i32(caret + 1);
+            let selection = document.synchronize_key_edit(&entered, at, at, "\n");
+            assert_style_coverage(&document);
+            (document.text().to_owned(), selection.start as usize)
+        };
+        assert_eq!(
+            enter("• a\n• b", "• a".len()),
+            ("• a\n• \n• b".to_owned(), "• a\n• ".len())
+        );
+        // The numbers below follow.
+        assert_eq!(enter("1. a\n2. b", 4), ("1. a\n2. \n3. b".to_owned(), 8));
+        // An empty nested item moves out as the next item of the list around it, numbered
+        // as that list is, and the numbers below follow.
+        assert_eq!(
+            enter("1. a\n\t1. \n2. c", 9),
+            ("1. a\n2. \n3. c".to_owned(), 8)
+        );
+        assert_eq!(
+            enter("1. a\n\t• \n2. c", "1. a\n\t• ".len()),
+            ("1. a\n2. \n3. c".to_owned(), 8)
+        );
+        // An indented paragraph's next line starts as far in.
+        assert_eq!(
+            enter("\tIndented\nSig", 9),
+            ("\tIndented\n\t\nSig".to_owned(), 11)
+        );
+    }
+
+    /// Enter in a list joined from two counts the second one on from the first, so the items
+    /// above the caret get longer numbers, and the line end it typed moves with them.
+    #[test]
+    fn enter_in_a_list_joined_from_two_renumbers_the_items_above() {
+        let first: String = (1..=9).map(|n| format!("{n}. item\n")).collect();
+        for last in ["café", "東京"] {
+            let text = format!("{first}1. {last}");
+            let mut document = RichComposeDocument::default();
+            document.synchronize(&text, to_i32(text.len()), to_i32(text.len()));
+            let entered = format!("{text}\n");
+            let at = to_i32(entered.len());
+            let selection = document.synchronize_key_edit(&entered, at, at, "\n");
+            assert_eq!(document.text(), format!("{first}10. {last}\n11. "));
+            assert_eq!(selection.start as usize, document.text().len());
+            assert_style_coverage(&document);
+        }
+    }
+
+    /// An on-screen keyboard can type a line end without a key event, as Android's can, and
+    /// it ends a heading as Enter does.
+    #[test]
+    fn a_line_end_typed_without_a_key_ends_a_heading_too() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\nBody", 5, 5);
+        document.format("heading:1", "Title\nBody", 5, 5);
+        document.synchronize_key_edit("Title\n\nBody", 6, 6, "");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(7), 0);
+        assert_style_coverage(&document);
+    }
+
+    /// A heading in a list item, which stays body text, or body text for body text, changes
+    /// nothing, so it leaves nothing to undo and the draft as it was.
+    #[test]
+    fn a_heading_that_changes_nothing_leaves_nothing_to_undo() {
+        let mut document = RichComposeDocument::default();
+        let text = "Body\n• item";
+        document.load(text, 0, 0);
+        document.mark_saved();
+        document.format("heading:1", text, to_i32(text.len()), to_i32(text.len()));
+        assert_eq!(document.paragraph_heading(5), 0);
+        document.format("heading:0", text, 1, 1);
+        assert_eq!(document.paragraph_heading(0), 0);
+        assert!(!document.changed_since_saved());
+        assert!(document.history("undo").is_none());
+    }
+
+    #[test]
+    fn a_horizontal_line_goes_in_on_its_own_line_and_reopens() {
+        let mut document = RichComposeDocument::default();
+        document.load("Above", 0, 0);
+        let selection = document.format("rule", "Above", 5, 5);
+        assert_eq!(document.text(), "Above\n\u{fffc}\n");
+        assert_eq!(selection.start as usize, document.text().len());
+        let html = document.body_html().unwrap();
+        assert!(html.contains("<hr style="), "{html}");
+        let mut reopened = RichComposeDocument::default();
+        assert!(
+            reopened.load_html(&html, document.text()).is_some(),
+            "{html}"
+        );
+        assert_eq!(reopened.text(), document.text());
+        assert_style_coverage(&reopened);
+    }
+
+    #[test]
+    fn pasted_nested_lists_keep_their_indent() {
+        let (text, _) = crate::compose_paste::styled_text(
+            "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>",
+            &CharacterStyle::default(),
+        )
+        .unwrap();
+        assert_eq!(text, "• a\n\t• b\n• c");
     }
 }

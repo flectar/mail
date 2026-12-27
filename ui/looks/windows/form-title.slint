@@ -1,0 +1,12 @@
+import { TypeScale } from "../../typography.slint";
+
+// The title of a form in the Windows look (docs/design-system.md, Looks): a
+// ContentDialog's, 20 px in semibold (ContentDialog_themeresources.xaml).
+export component FormTitle inherits Text {
+    // The default look's own.
+    in property <relative-font-size> size;
+    in property <int> weight;
+
+    font-size: TypeScale.title-small;
+    font-weight: 600;
+}

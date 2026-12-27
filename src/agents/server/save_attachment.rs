@@ -414,9 +414,8 @@ fn share_hint(flatpak_id: Option<&str>, kind: ErrorKind, folder: &Path) -> Strin
 }
 
 /// The name of the new file for the name that the agent typed, and what
-/// changed in it, as sentences for the answer. The rules are those for the
-/// files that the user saves: see `documents::safe_name`. The characters that
-/// change the direction of text go, so that a name such as
+/// changed in it, as sentences for the answer. The characters that change the
+/// direction of text go, so that a name such as
 /// `invoice\u{202E}fdp.exe` doesn't read as a PDF. On Windows, a shell file,
 /// such as a `.lnk` or a `.library-ms`, gets `.download` added: see
 /// `without_shell_type`. So does a program, unlike in the files that the user

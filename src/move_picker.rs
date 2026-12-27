@@ -55,24 +55,30 @@ pub(crate) enum PickerRow {
 }
 
 /// Where mail of `mail_accounts` can go, in sidebar order: for mail of
-/// several accounts the unified mailboxes, then the mail's own account and
+/// several accounts the unified mailboxes, then the mail's own accounts and
 /// every other one. A copy within an account is offered only where
-/// `copies_within` says a message can be in several folders. These are the
-/// sidebar's drop targets, less the folder the list shows the mail in.
+/// `copies_within` says a message can be in several folders. Drafts is offered
+/// for `drafts`, mail that is nothing else. These are the
+/// sidebar's drop targets, less those that `holds_all` says all of the mail
+/// is in already, by their mailbox and folder.
 pub(crate) fn move_targets(
     mailboxes: &[MailboxEntry],
     mail_accounts: &[i64],
-    viewed: Scope,
+    holds_all: &dyn Fn(Scope, i64) -> bool,
     mode: PickerMode,
+    drafts: bool,
     copies_within: &dyn Fn(i64) -> bool,
 ) -> Vec<MoveTarget> {
+    let drafts = drafts && mode == PickerMode::Move;
     let mut targets = Vec::new();
     if mode == PickerMode::Move && mail_accounts.len() > 1 {
         targets.extend(
             StandardMailbox::ALL
                 .into_iter()
-                .filter_map(|mailbox| Some((Scope::Unified(mailbox), standard_kind(mailbox)?)))
-                .filter(|(scope, _)| !viewed.shows_mail_in(*scope))
+                .filter_map(|mailbox| {
+                    Some((Scope::Unified(mailbox), standard_kind(mailbox, drafts)?))
+                })
+                .filter(|(scope, _)| !holds_all(*scope, -1))
                 .map(|(scope, kind)| MoveTarget {
                     scope,
                     account_id: -1,
@@ -91,12 +97,8 @@ pub(crate) fn move_targets(
             accounts.push(mailbox.account_id);
         }
     }
-    // The mail's own account first.
-    if let [own] = mail_accounts
-        && let Some(position) = accounts.iter().position(|account| account == own)
-    {
-        accounts[..=position].rotate_right(1);
-    }
+    // The mail's own accounts first.
+    accounts.sort_by_key(|account| !mail_accounts.contains(account));
     for account_id in accounts {
         let own = mail_accounts.contains(&account_id);
         if mode == PickerMode::Copy && own && !copies_within(account_id) {
@@ -105,29 +107,33 @@ pub(crate) fn move_targets(
         targets.extend(account_targets(
             mailboxes,
             account_id,
-            own.then_some(viewed),
+            holds_all,
+            drafts && own,
         ));
     }
     targets
 }
 
-/// What a standard mailbox the picker offers shows as.
-fn standard_kind(mailbox: StandardMailbox) -> Option<&'static str> {
+/// What a standard mailbox the picker offers shows as, Drafts only for
+/// `drafts`.
+fn standard_kind(mailbox: StandardMailbox, drafts: bool) -> Option<&'static str> {
     match mailbox {
         StandardMailbox::Inbox => Some("inbox"),
         StandardMailbox::Archive => Some("archive"),
         StandardMailbox::Spam => Some("spam"),
         StandardMailbox::Trash => Some("trash"),
+        StandardMailbox::Drafts if drafts => Some("drafts"),
         StandardMailbox::Starred | StandardMailbox::Sent | StandardMailbox::Drafts => None,
     }
 }
 
-/// One account's folders that can take mail, but the one the list shows
-/// the mail in when it is the mail's own account (`viewed`).
+/// One account's folders that can take mail, but those that all of the mail
+/// is in already (`holds_all`).
 fn account_targets(
     mailboxes: &[MailboxEntry],
     account_id: i64,
-    viewed: Option<Scope>,
+    holds_all: &dyn Fn(Scope, i64) -> bool,
+    drafts: bool,
 ) -> Vec<MoveTarget> {
     let labels = mailboxes
         .iter()
@@ -145,16 +151,17 @@ fn account_targets(
             mailbox.account_id == account_id
                 && !mailbox.is_account
                 && mailbox.is_selectable
+                && mailbox.mail_rights.add
                 && mailbox.folder_id >= 0
         })
         .filter_map(|mailbox| {
             let scope = mailbox.scope?;
             let kind = match scope {
-                Scope::Account { mailbox, .. } => standard_kind(mailbox)?,
+                Scope::Account { mailbox, .. } => standard_kind(mailbox, drafts)?,
                 Scope::Folder(_) => "folder",
                 _ => return None,
             };
-            if viewed.is_some_and(|viewed| viewed.shows_mail_in(scope)) {
+            if holds_all(scope, mailbox.folder_id) {
                 return None;
             }
             Some(MoveTarget {
@@ -190,6 +197,21 @@ fn folder_path(labels: &HashMap<i64, (i64, &str)>, mut parent: i64) -> String {
 /// account the mail is in.
 pub(crate) fn names_accounts(targets: &[MoveTarget], mail_accounts: &[i64]) -> bool {
     !matches!(mail_accounts, [own] if targets.iter().all(|target| target.account_id == *own))
+}
+
+/// Whether `rows` are drafts, in Drafts or elsewhere.
+fn are_drafts(rows: &[MailMessage]) -> bool {
+    !rows.is_empty() && rows.iter().all(|row| row.is_draft() || row.rights.unsent)
+}
+
+/// Leaves out where drafts of `mail_accounts` can't go: they stay in their
+/// account, and there is no archive or spam for those in Drafts (`unsent`),
+/// which are there already.
+fn keep_for_drafts(targets: &mut Vec<MoveTarget>, mail_accounts: &[i64], unsent: bool) {
+    targets.retain(|target| {
+        (target.account_id < 0 || mail_accounts == [target.account_id])
+            && !(unsent && matches!(target.kind, "archive" | "spam" | "drafts"))
+    });
 }
 
 /// Whether "New folder…" can file the mail of `mail_accounts` on this
@@ -308,7 +330,6 @@ fn slint_rows(
                     }
                     .into(),
                     label: target.account.clone().into(),
-                    label_has_emoji: contains_emoji(&target.account),
                     ..Default::default()
                 })
             }
@@ -340,7 +361,6 @@ fn slint_rows(
                     } else {
                         i32::try_from(target.depth).unwrap_or(0)
                     },
-                    label_has_emoji: contains_emoji(&target.label),
                 })
             }
             // Past every destination's key: the dialog asks for a name
@@ -381,14 +401,19 @@ pub(super) fn transfer_message(report: &TransferReport) -> UiMessage {
 #[derive(Default)]
 struct MovePicker {
     mode: PickerMode,
-    /// The rows of the mail to move or copy, and the mailbox they're in.
+    /// The rows of the mail to move or copy, the mailbox that lists them,
+    /// unless it is a search, and where their mail is already.
     rows: Vec<MailMessage>,
-    from: Scope,
+    from: Option<Scope>,
+    filed: Rc<Filed>,
     targets: Vec<MoveTarget>,
     recent: Vec<i64>,
     local: Option<i64>,
     named: bool,
     new_device_folder: bool,
+    /// It acts on a selection that reaches past the loaded rows, which
+    /// `rows` leaves out: the choice asks first (#710).
+    past_loaded: bool,
 }
 
 /// The mail the picker acts on: a list row and the rows checked along with
@@ -417,7 +442,21 @@ pub(super) fn picker_rows_of(
     id: i32,
 ) -> Vec<MailMessage> {
     if source == "open" {
-        return crate::reader_host::row(state, reader).into_iter().collect();
+        let Some(mut row) = crate::reader_host::row(state, reader) else {
+            return Vec::new();
+        };
+        // A draft shown outside Drafts moves by itself, not with the mail
+        // around it.
+        let draft = crate::reader_host::shown_message(state, reader)
+            .filter(MailMessage::is_draft_elsewhere)
+            .and_then(|_| crate::reader_host::shown_conversation_message(state, reader));
+        if draft.is_some() {
+            row.message_id = draft;
+            // The row's own drafts can be in Drafts, which this one is not.
+            row.rights.unsent = false;
+            row.rights.remove |= row.account_uses_labels;
+        }
+        return vec![row];
     }
     let state = state.borrow();
     picker_ids(&state, source, id)
@@ -425,6 +464,44 @@ pub(super) fn picker_rows_of(
         .filter_map(|id| state.messages.iter().find(|message| message.id == *id))
         .cloned()
         .collect()
+}
+
+/// The mail to move, that of `rows` or with `past_loaded` all of a selection
+/// past the loaded rows, each with the folder of its account that `from` shows.
+fn listed_mail(
+    state: &InboxState,
+    rows: &[MailMessage],
+    from: Option<Scope>,
+    past_loaded: bool,
+) -> Vec<(MailTarget, Option<i64>)> {
+    if past_loaded {
+        return whole_list::filed_mail(state);
+    }
+    rows.iter()
+        .filter_map(|row| {
+            let folder = listed_folder(state, row.account_id, from);
+            Some((MailTarget::of(row)?, folder))
+        })
+        .collect()
+}
+
+/// Whether the mailbox `from`, if it is a folder, still has any of the mail of
+/// each of `rows`.
+fn still_lists(
+    state: &InboxState,
+    runtime: &tokio::runtime::Handle,
+    from: Scope,
+    rows: &[MailMessage],
+) -> bool {
+    rows.iter().all(|row| {
+        let folder = listed_folder(state, row.account_id, Some(from));
+        match (&state.core, MailTarget::of(row), folder) {
+            (Some(core), Some(mail), Some(folder)) => {
+                runtime.block_on(core.folder_lists(mail, folder))
+            }
+            _ => true,
+        }
+    })
 }
 
 pub(super) fn register(
@@ -456,6 +533,18 @@ pub(super) fn attach(
         let Some(reader) = host.upgrade() else {
             return;
         };
+        let past_loaded =
+            whole_list::picks_past_loaded(&request_state.borrow(), reader.key(), &source, id);
+        // The folders to offer follow from the accounts of all of it.
+        let (same_mode, same_source) = (mode.clone(), source.clone());
+        if past_loaded
+            && whole_list::once_read(&request_state, move |app| {
+                app.global::<MovePickerUi>()
+                    .invoke_request(same_mode, same_source, id);
+            })
+        {
+            return;
+        }
         let mode = if mode == "copy" {
             PickerMode::Copy
         } else {
@@ -464,14 +553,57 @@ pub(super) fn attach(
         if !request_state.borrow().using_core {
             return;
         }
-        let mail = picker_rows_of(&request_state, reader.key(), &source, id);
-        let from = crate::reader_host::scope(&request_state, reader.key());
+        let mail = if past_loaded {
+            Vec::new()
+        } else {
+            picker_rows_of(&request_state, reader.key(), &source, id)
+        };
+        // The menus leave Copy out for drafts, and Move for mail that stays in
+        // its folder, but their keys ask still.
+        let only_drafts = if past_loaded {
+            request_state.borrow().selected_rights().unsent
+        } else {
+            !mail.is_empty() && mail.iter().all(|message| message.rights.unsent)
+        };
+        if mode == PickerMode::Copy && only_drafts {
+            return;
+        }
+        let leaves = if past_loaded {
+            request_state.borrow().selected_rights().remove
+        } else {
+            mail.is_empty() || mail.iter().any(|message| message.rights.remove)
+        };
+        if mode == PickerMode::Move && !leaves {
+            let state = request_state.borrow();
+            let rows = if past_loaded { &state.messages } else { &mail };
+            if !rows.is_empty() && rows.iter().all(|row| row.drafts_lack("move")) {
+                return;
+            }
+            drop(state);
+            crate::undo::not_allowed(reader.app());
+            return;
+        }
+        let from = crate::reader_host::listed_in(&request_state, reader.key());
+        // A window shows its conversation, wherever that went since.
+        let from = from.filter(|from| {
+            reader.key() == ReaderKey::Main
+                || still_lists(&request_state.borrow(), &request_runtime, *from, &mail)
+        });
+        let (core, listed) = {
+            let state = request_state.borrow();
+            let listed = listed_mail(&state, &mail, from, past_loaded);
+            (state.core.clone(), listed)
+        };
+        let filed = Filed::read(core.as_ref(), &request_runtime, listed.iter().copied());
+        let into_drafts = mode == PickerMode::Move
+            && core.is_some_and(|core| request_runtime.block_on(core.all_drafts(listed)));
         let (targets, core, local, named, new_device_folder) = {
             let state = request_state.borrow();
-            let mut account_ids = mail
-                .iter()
-                .map(|message| message.account_id)
-                .collect::<Vec<_>>();
+            let mut account_ids = if past_loaded {
+                whole_list::accounts(&state)
+            } else {
+                mail.iter().map(|message| message.account_id).collect()
+            };
             account_ids.sort_unstable();
             account_ids.dedup();
             if account_ids.is_empty() {
@@ -483,7 +615,21 @@ pub(super) fn attach(
                         && account.mail_protocol == flectar_mail_core::models::MailProtocol::Jmap
                 })
             };
-            let targets = move_targets(&state.mailboxes, &account_ids, from, mode, &jmap);
+            let holds_all = |scope, folder_id| filed.holds_all(&state.mailboxes, scope, folder_id);
+            let mut targets = move_targets(
+                &state.mailboxes,
+                &account_ids,
+                &holds_all,
+                mode,
+                into_drafts,
+                &jmap,
+            );
+            let rows = if past_loaded { &state.messages } else { &mail };
+            let drafts = into_drafts || mode == PickerMode::Move && are_drafts(rows);
+            if drafts {
+                let unsent = rows.iter().all(|row| row.rights.unsent);
+                keep_for_drafts(&mut targets, &account_ids, unsent);
+            }
             let named = names_accounts(&targets, &account_ids);
             let local = state.local_mail.map(|local| local.account_id);
             (
@@ -491,7 +637,7 @@ pub(super) fn attach(
                 state.core.clone(),
                 local,
                 named,
-                offers_device_folder(mode, &account_ids, local),
+                !drafts && offers_device_folder(mode, &account_ids, local),
             )
         };
         let Some(core) = core else {
@@ -532,11 +678,13 @@ pub(super) fn attach(
             mode,
             rows: mail,
             from,
+            filed: Rc::new(filed),
             targets,
             recent,
             local,
             named,
             new_device_folder,
+            past_loaded,
         };
         request_openings.set(request_openings.get() + 1);
         ui.set_mode(match mode {
@@ -586,7 +734,9 @@ pub(super) fn attach(
             mode,
             rows,
             from,
+            filed,
             targets,
+            past_loaded,
             ..
         } = std::mem::take(&mut *choose_picker.borrow_mut());
         let Some(target) = usize::try_from(key)
@@ -595,16 +745,29 @@ pub(super) fn attach(
         else {
             return;
         };
+        if past_loaded {
+            let intent = whole_list::Intent::Pick {
+                mode,
+                target,
+                from,
+                filed,
+            };
+            whole_list::ask(reader.app(), &choose_state, intent);
+            return;
+        }
         let result = match mode {
             PickerMode::Move => perform_mail_move(
                 &choose_state,
                 &rows,
                 from,
-                target.scope,
-                i32::try_from(target.account_id).unwrap_or(-1),
-                i32::try_from(target.folder_id).unwrap_or(-1),
+                &filed,
+                (
+                    target.scope,
+                    i32::try_from(target.account_id).unwrap_or(-1),
+                    i32::try_from(target.folder_id).unwrap_or(-1),
+                ),
             ),
-            PickerMode::Copy => copy_mail(&choose_state, &rows, &target),
+            PickerMode::Copy => copy_mail(&choose_state, &rows, from, &target),
         };
         match result {
             Ok(()) if mode == PickerMode::Move => {
@@ -638,6 +801,7 @@ pub(super) fn attach(
         ui.set_folder_error(Default::default());
         let opening = openings.get();
         let name = name.to_string();
+        let named = name.clone();
         let request: documents::DocumentFuture<i64> =
             Box::pin(async move { core.create_device_folder(name).await });
         let host = reader.host();
@@ -664,9 +828,25 @@ pub(super) fn attach(
             }
             ui.set_open(false);
             let MovePicker {
-                mode, rows, local, ..
+                mode,
+                rows,
+                from,
+                local,
+                past_loaded,
+                ..
             } = std::mem::take(&mut *picker.borrow_mut());
-            match file_in_device_folder(&state, &rows, mode, local, folder_id) {
+            if past_loaded {
+                let intent = whole_list::Intent::DeviceFolder {
+                    mode,
+                    from,
+                    local,
+                    folder_id,
+                    name: named,
+                };
+                whole_list::ask(reader.app(), &state, intent);
+                return;
+            }
+            match file_in_device_folder(&state, &rows, mode, from, (local, folder_id)) {
                 Ok(()) if mode == PickerMode::Move => {
                     crate::reader_host::conversation_left(reader.key());
                 }
@@ -683,37 +863,79 @@ pub(super) fn attach(
     });
 }
 
-/// Files the mail of `rows` in a folder just created on this device, which
-/// the sidebar may not list yet: a move goes there as a drop on it would,
-/// within local mail (`local`) or from another account, and a copy from
-/// another account.
+/// Whether `message` is a draft that a move to the new folder of this device
+/// leaves where it is, with `local` the account of the mail kept here.
+pub(crate) fn stays_off_device(
+    message: &MailMessage,
+    mode: PickerMode,
+    local: Option<i64>,
+    folder_id: i64,
+) -> bool {
+    let account_id = local.and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+    mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
+}
+
+/// What copies mail of account `account_id`, which `from` shows, into the
+/// folder `folder_id` of its own account or another.
+pub(crate) fn copy_into(
+    state: &InboxState,
+    account_id: i64,
+    from: Option<Scope>,
+    (folder_id, other_account): (i64, bool),
+) -> mail_work::Operation {
+    let from = listed_folder(state, account_id, from).filter(|_| !other_account);
+    mail_work::Operation::Copy {
+        folder_id,
+        other_account,
+        from,
+    }
+}
+
+/// What files mail of account `account_id`, which `from` shows, in the folder
+/// `folder_id` of this device: a move goes there as a drop on it would, within
+/// local mail (`local`) or from another account, and a copy from another
+/// account.
+pub(crate) fn into_device_folder(
+    state: &InboxState,
+    account_id: i64,
+    mode: PickerMode,
+    from: Option<Scope>,
+    (local, folder_id): (Option<i64>, i64),
+) -> mail_work::Operation {
+    let other_account = Some(account_id) != local;
+    match mode {
+        PickerMode::Move if other_account => {
+            mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
+        }
+        PickerMode::Move => mail_work::Operation::Drop(MailDropDestination::Folder {
+            id: folder_id,
+            from: listed_folder(state, account_id, from),
+        }),
+        PickerMode::Copy => copy_into(state, account_id, from, (folder_id, other_account)),
+    }
+}
+
+/// Files the mail of `rows`, which `from` shows, in a folder just created on
+/// this device, which the sidebar may not list yet (see
+/// [`into_device_folder`]).
 fn file_in_device_folder(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
     mode: PickerMode,
-    local: Option<i64>,
-    folder_id: i64,
+    from: Option<Scope>,
+    there: (Option<i64>, i64),
 ) -> Result<(), String> {
+    let (local, folder_id) = there;
     let (core, operations) = {
         let state = state.borrow();
         let operations = rows
             .iter()
+            .filter(|message| !stays_off_device(message, mode, local, folder_id))
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                let other_account = Some(message.account_id) != local;
-                let operation = match mode {
-                    PickerMode::Move if other_account => {
-                        mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
-                    }
-                    PickerMode::Move => {
-                        mail_work::Operation::Drop(MailDropDestination::Folder(folder_id))
-                    }
-                    PickerMode::Copy => mail_work::Operation::Copy {
-                        folder_id,
-                        other_account,
-                    },
-                };
+                let account_id = message.account_id;
+                let operation = into_device_folder(&state, account_id, mode, from, there);
                 Ok((message.id, mail, operation))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -728,11 +950,12 @@ fn file_in_device_folder(
     mail_work::enqueue(state, core, operations)
 }
 
-/// Copies the mail to the target: to another folder of a JMAP account, or
-/// another account.
+/// Copies the mail of `rows`, which `from` shows, to the target: to another
+/// folder of a JMAP account, or another account.
 fn copy_mail(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
+    from: Option<Scope>,
     target: &MoveTarget,
 ) -> Result<(), String> {
     let (core, operations) = {
@@ -742,14 +965,9 @@ fn copy_mail(
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                Ok((
-                    message.id,
-                    mail,
-                    mail_work::Operation::Copy {
-                        folder_id: target.folder_id,
-                        other_account: message.account_id != target.account_id,
-                    },
-                ))
+                let account_id = message.account_id;
+                let there = (target.folder_id, account_id != target.account_id);
+                Ok((message.id, mail, copy_into(&state, account_id, from, there)))
             })
             .collect::<Result<Vec<_>, String>>()?;
         (
@@ -798,7 +1016,9 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -871,13 +1091,65 @@ mod tests {
         false
     }
 
+    /// Where mail of `accounts` can go from the list `viewed`, which shows
+    /// what one folder of each account has.
+    fn targets_in(
+        mailboxes: &[MailboxEntry],
+        accounts: &[i64],
+        viewed: Scope,
+        mode: PickerMode,
+        drafts: bool,
+        copies_within: &dyn Fn(i64) -> bool,
+    ) -> Vec<MoveTarget> {
+        let filed = |account_id: &i64| {
+            let folder = mailboxes.iter().find(|entry| {
+                entry.account_id == *account_id
+                    && entry.folder_id >= 0
+                    && entry.scope.is_some_and(|scope| viewed.shows_mail_in(scope))
+            });
+            let folder = folder.map(|entry| entry.folder_id);
+            (
+                MailTarget::Thread(*account_id),
+                folder.into_iter().collect(),
+            )
+        };
+        let filed = Filed::of(accounts.iter().map(filed));
+        let holds_all = |scope, folder_id| filed.holds_all(mailboxes, scope, folder_id);
+        move_targets(mailboxes, accounts, &holds_all, mode, drafts, copies_within)
+    }
+
+    /// Drafts is offered for drafts alone, in their own account, and not
+    /// where they are already (#1370).
+    #[test]
+    fn only_drafts_are_offered_drafts() {
+        let offered = |accounts: &[i64], viewed, mode, drafts| {
+            targets_in(&sidebar(), accounts, viewed, mode, drafts, &|_| true)
+                .into_iter()
+                .filter(|target| target.kind == "drafts")
+                .map(|target| target.scope)
+                .collect::<Vec<_>>()
+        };
+        let trash = account(1, StandardMailbox::Trash);
+        let drafts = account(1, StandardMailbox::Drafts);
+        assert_eq!(offered(&[1], trash, PickerMode::Move, true), [drafts]);
+        assert!(offered(&[1], trash, PickerMode::Move, false).is_empty());
+        assert!(offered(&[1], trash, PickerMode::Copy, true).is_empty());
+        assert!(offered(&[1], drafts, PickerMode::Move, true).is_empty());
+        assert!(offered(&[2], trash, PickerMode::Move, true).is_empty());
+        assert_eq!(
+            offered(&[1, 2], trash, PickerMode::Move, true),
+            [Scope::Unified(StandardMailbox::Drafts), drafts]
+        );
+    }
+
     #[test]
     fn mail_moves_to_its_accounts_folders_and_then_to_the_others() {
-        let targets = move_targets(
+        let targets = targets_in(
             &sidebar(),
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert_eq!(
@@ -898,47 +1170,67 @@ mod tests {
         assert_eq!(targets[4].depth, 2);
 
         // A folder named like the one shown is still another folder.
-        let from_folder = move_targets(
+        let from_folder = targets_in(
             &sidebar(),
             &[1],
             Scope::Folder(23),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert!(from_folder.iter().any(|target| target.folder_id == 22));
         assert!(!from_folder.iter().any(|target| target.folder_id == 23));
 
         // Home's mail lists Home first, and Work's Inbox: it isn't in it.
-        let home = move_targets(
+        let home = targets_in(
             &sidebar(),
             &[2],
             Scope::Unified(StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert_eq!(labels(&home)[0], "Home: Travel");
         assert!(home.iter().any(|target| target.folder_id == 10));
         assert!(!home.iter().any(|target| target.folder_id == 40));
+
+        // Nor is a folder that takes no mail, as in a shared mailbox.
+        let mut mailboxes = sidebar();
+        for mailbox in &mut mailboxes {
+            mailbox.mail_rights.add = mailbox.folder_id != 10;
+        }
+        let home = targets_in(
+            &mailboxes,
+            &[2],
+            Scope::Unified(StandardMailbox::Inbox),
+            PickerMode::Move,
+            false,
+            &not_jmap,
+        );
+        assert!(!home.iter().any(|target| target.folder_id == 10));
+        assert!(home.iter().any(|target| target.folder_id == 22));
     }
 
     #[test]
     fn copies_go_to_other_accounts_or_within_one_that_keeps_mail_in_several() {
-        let copies = move_targets(
+        let copies = targets_in(
             &sidebar(),
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Copy,
+            false,
             &not_jmap,
         );
         assert_eq!(labels(&copies), ["Home: Inbox", "Home: Travel"]);
         // The rows say whose folders they are.
         assert!(names_accounts(&copies, &[1]));
         let jmap = |account_id: i64| account_id == 1;
-        let within = move_targets(
+        let within = targets_in(
             &sidebar(),
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Copy,
+            false,
             &jmap,
         );
         assert_eq!(within.len(), 8);
@@ -946,11 +1238,12 @@ mod tests {
 
     #[test]
     fn mail_of_several_accounts_moves_to_unified_mailboxes_too() {
-        let targets = move_targets(
+        let targets = targets_in(
             &sidebar(),
             &[1, 2],
             Scope::Unified(StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert_eq!(
@@ -964,25 +1257,97 @@ mod tests {
                 Scope::Unified(StandardMailbox::Trash),
             ]
         );
-        // Each account's mail is in its own Inbox.
-        assert!(!targets.iter().any(|target| target.kind == "inbox"));
-        let important = move_targets(
+        // Each account's mail is in its own Inbox, but not in the other's.
+        let inboxes = targets.iter().filter(|target| target.kind == "inbox");
+        assert_eq!(
+            inboxes.map(|target| target.account_id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        // The mail's own accounts come before any other.
+        let mut mailboxes = sidebar();
+        mailboxes.push(entry(3, Scope::Folder(51), 51, -1, 0, "Kept"));
+        let mut accounts = targets_in(
+            &mailboxes,
+            &[1, 3],
+            Scope::Unified(StandardMailbox::Inbox),
+            PickerMode::Move,
+            false,
+            &not_jmap,
+        )
+        .into_iter()
+        .map(|target| target.account_id)
+        .collect::<Vec<_>>();
+        accounts.dedup();
+        assert_eq!(accounts, [-1, 1, 3, 2]);
+        let important = targets_in(
             &sidebar(),
             &[1],
             Scope::Important,
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert!(!important.iter().any(|target| target.folder_id == 10));
     }
 
     #[test]
+    fn drafts_move_within_their_account() {
+        let targets = |accounts: &[i64], viewed| {
+            let mut targets = targets_in(
+                &sidebar(),
+                accounts,
+                viewed,
+                PickerMode::Move,
+                true,
+                &not_jmap,
+            );
+            keep_for_drafts(&mut targets, accounts, true);
+            targets
+        };
+        let one = targets(&[1], account(1, StandardMailbox::Drafts));
+        assert!(one.iter().any(|target| target.folder_id == 14));
+        assert!(one.iter().all(|target| target.account_id == 1));
+        let elsewhere = |target: &MoveTarget| matches!(target.kind, "archive" | "spam" | "drafts");
+        assert!(!one.iter().any(elsewhere));
+        let both = targets(&[1, 2], Scope::Unified(StandardMailbox::Drafts));
+        assert!(!both.is_empty());
+        assert!(both.iter().all(|target| target.account_id < 0));
+        assert!(!both.iter().any(elsewhere));
+        // One that somebody moved to a folder is mail like any other there.
+        let mut filed = targets_in(
+            &sidebar(),
+            &[1],
+            account(1, StandardMailbox::Drafts),
+            PickerMode::Move,
+            false,
+            &not_jmap,
+        );
+        keep_for_drafts(&mut filed, &[1], false);
+        assert!(filed.iter().any(elsewhere));
+
+        let row = |label: &str| MailMessage {
+            label: label.into(),
+            ..MailMessage::default()
+        };
+        assert!(are_drafts(&[row("DRAFT"), row("DRAFT")]));
+        // A conversation of nothing else, in another list than Drafts.
+        let alone = MailMessage {
+            rights: RowRights::ALL.for_drafts(false),
+            ..row("MAIL")
+        };
+        assert!(are_drafts(&[alone]));
+        assert!(!are_drafts(&[row("DRAFT"), row("MAIL")]));
+        assert!(!are_drafts(&[]));
+    }
+
+    #[test]
     fn recent_folders_come_first_and_search_finds_names_locations_and_accounts() {
-        let targets = move_targets(
+        let targets = targets_in(
             &sidebar(),
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         let named = names_accounts(&targets, &[1]);
@@ -1050,11 +1415,12 @@ mod tests {
         assert!(picker_rows(&targets, &[], "nothing like it", named, false, None).is_empty());
 
         // One account's folders need no names, but a heading for the rest.
-        let one = move_targets(
+        let one = targets_in(
             &sidebar()[..12],
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         assert!(!names_accounts(&one, &[1]));
@@ -1100,11 +1466,12 @@ mod tests {
 
         // With nothing kept there yet, it starts a group of its own, last,
         // and its key is past every destination's.
-        let targets = move_targets(
+        let targets = targets_in(
             &sidebar(),
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         let rows = shown(&targets, picker_rows(&targets, &[23], "", true, true, None));
@@ -1134,11 +1501,12 @@ mod tests {
             entry(3, Scope::Folder(51), 51, -1, 0, "Kept"),
             entry(3, account(3, StandardMailbox::Trash), 52, -1, 0, "Trash"),
         ]);
-        let targets = move_targets(
+        let targets = targets_in(
             &kept,
             &[1],
             account(1, StandardMailbox::Inbox),
             PickerMode::Move,
+            false,
             &not_jmap,
         );
         let rows = shown(
@@ -1150,7 +1518,14 @@ mod tests {
             rows[rows.len() - 4..],
             ["[device]", "Kept", "Trash", "New folder…"]
         );
-        let own = move_targets(&kept, &[3], Scope::Folder(51), PickerMode::Move, &not_jmap);
+        let own = targets_in(
+            &kept,
+            &[3],
+            Scope::Folder(51),
+            PickerMode::Move,
+            false,
+            &not_jmap,
+        );
         assert_eq!(
             shown(&own, picker_rows(&own, &[], "", true, true, Some(3)))[..4],
             ["[device]", "Trash", "New folder…", "[account]"]

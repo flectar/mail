@@ -8,4 +8,7 @@ export global SidebarViewsUi {
     in property <[SidebarViewChoice]> views;
     // Shows the mailbox with this role where the visibility says.
     callback choose(MailboxRole, SidebarVisibility);
+    // Only the total beside a collapsed account follows this switch.
+    in-out property <bool> include-spam-trash: true;
+    callback choose-spam-trash(bool);
 }

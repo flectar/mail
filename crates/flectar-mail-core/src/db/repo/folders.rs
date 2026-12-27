@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::models::{FolderInfo, MailProtocol, now_ms, roles};
+use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -35,6 +35,7 @@ pub struct Folder {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail_rights: MailRights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub struct FolderPermissions {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail: MailRights,
 }
 
 impl FolderPermissions {
@@ -49,6 +51,7 @@ impl FolderPermissions {
         can_create_children: true,
         can_rename: true,
         can_delete: true,
+        mail: MailRights::ALL,
     };
 }
 
@@ -71,6 +74,12 @@ fn from_row(row: &Row) -> rusqlite::Result<Folder> {
         can_create_children: row.get::<_, i64>("can_create_children")? != 0,
         can_rename: row.get::<_, i64>("can_rename")? != 0,
         can_delete: row.get::<_, i64>("can_delete")? != 0,
+        mail_rights: MailRights {
+            add: row.get("can_add_mail")?,
+            remove: row.get("can_remove_mail")?,
+            mark_read: row.get("can_mark_read")?,
+            set_keywords: row.get("can_set_keywords")?,
+        },
     })
 }
 
@@ -102,33 +111,21 @@ pub fn upsert_discovered(
     permissions: FolderPermissions,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO folders (account_id, path, delimiter, role, detected_role, selectable,
-                              can_create_children, can_rename, can_delete)
-         VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8)
+        "INSERT INTO folders (account_id, path, delimiter, role, detected_role, selectable)
+         VALUES (?1,?2,?3,?4,?4,?5)
          ON CONFLICT(account_id, path)
          DO UPDATE SET delimiter = excluded.delimiter, role = excluded.role,
                        detected_role = excluded.detected_role,
-                       selectable = excluded.selectable,
-                       can_create_children = excluded.can_create_children,
-                       can_rename = excluded.can_rename,
-                       can_delete = excluded.can_delete, jmap_id = NULL,
+                       selectable = excluded.selectable, jmap_id = NULL,
                        missing_on_server = 0",
-        params![
-            account_id,
-            path,
-            delimiter,
-            role,
-            selectable,
-            permissions.can_create_children,
-            permissions.can_rename,
-            permissions.can_delete,
-        ],
+        params![account_id, path, delimiter, role, selectable],
     )?;
     let id: i64 = conn.query_row(
         "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
         params![account_id, path],
         |r| r.get(0),
     )?;
+    set_permissions(conn, id, permissions)?;
     Ok(id)
 }
 
@@ -142,7 +139,9 @@ pub fn list(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folder>> {
                 f.backfill_done AS backfill_done, f.jmap_id AS jmap_id,
                 f.selectable AS selectable,
                 f.can_create_children AS can_create_children,
-                f.can_rename AS can_rename, f.can_delete AS can_delete
+                f.can_rename AS can_rename, f.can_delete AS can_delete,
+                f.can_add_mail AS can_add_mail, f.can_remove_mail AS can_remove_mail,
+                f.can_mark_read AS can_mark_read, f.can_set_keywords AS can_set_keywords
          FROM folders f
          JOIN accounts a ON a.id = f.account_id
          WHERE (?1 IS NULL OR f.account_id = ?1) AND f.missing_on_server = 0
@@ -191,6 +190,7 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
             can_create_children: f.can_create_children,
             can_rename: f.can_rename,
             can_delete: f.can_delete,
+            mail_rights: f.mail_rights,
         })
         .collect())
 }
@@ -252,6 +252,13 @@ pub fn rename_tree(
             .into_iter()
             .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
             .collect();
+    })?;
+    // So does a favorite.
+    super::favorite_folders::rename(conn, account_id, |path| {
+        Some(
+            renamed_path(path, old_prefix, new_prefix, delimiter)
+                .unwrap_or_else(|| path.to_owned()),
+        )
     })
 }
 
@@ -276,6 +283,106 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
             && path
                 .strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with(delimiter)))
+}
+
+/// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
+/// of those below them for as long as `below` holds. Both are conditions on a
+/// folder `f`. Each step looks up the folders in one, by the index: with the
+/// statistics of a store that was empty at the launch, as after a first sync,
+/// SQLite read all folders for each.
+fn tree_sql(first: &str, below: &str) -> String {
+    format!(
+        "WITH RECURSIVE tree(id, account_id, role) AS (
+           SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
+           UNION
+           SELECT f.id, f.account_id, f.role FROM tree
+           CROSS JOIN folders f INDEXED BY idx_folders_parent
+             ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           WHERE {below})
+         SELECT id FROM tree"
+    )
+}
+
+/// SQL for the ids of the folders with one of `roles`, and of those inside
+/// them: some servers and programs move a deleted folder into Trash as a
+/// whole. A folder with a role of its own is what that says, wherever it is,
+/// as in the sidebar, and those below it go with it.
+pub(super) fn ids_with_role_sql(roles: &[&str]) -> String {
+    let roles = roles
+        .iter()
+        .map(|role| format!("'{role}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    tree_sql(&format!("f.role IN ({roles})"), "f.role IS NULL")
+}
+
+/// The ids that [`ids_with_role_sql`] finds, for a statement that runs once
+/// for each conversation or message: it would look for them every time.
+pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(&format!("{} ORDER BY id", ids_with_role_sql(roles)))?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The ids of every Trash and Spam, and of the folders inside them.
+pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
+    ids_with_role(conn, &[roles::TRASH, roles::SPAM])
+}
+
+/// The ids of the folders with archived mail (see [`ARCHIVED`]).
+fn archived_ids(conn: &Connection) -> Result<Vec<i64>> {
+    // Few divide their Archive by date, and preparing the query for that takes
+    // longer than all the rest of a list's page.
+    let by_date: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM accounts
+                            WHERE json_extract(settings_json, '$.archivedByDate') = 1)",
+        )?
+        .query_row([], |row| row.get(0))?;
+    let mut stmt = if by_date {
+        conn.prepare_cached(&format!(
+            "SELECT id FROM folders WHERE id IN {ARCHIVED} ORDER BY id"
+        ))?
+    } else {
+        conn.prepare_cached("SELECT id FROM folders WHERE role = 'archive' ORDER BY id")?
+    };
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `sql` with the ids of the folders in Trash and Spam, and of those with
+/// archived mail, in place of the queries for them. A condition names such
+/// folders up to three times, and SQLite prepares the query each time, which
+/// took longer than reading the page of a list.
+pub(super) fn with_ids(conn: &Connection, mut sql: String) -> Result<String> {
+    let away = ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    if sql.contains(&away) {
+        sql = sql.replace(&away, &id_list(&trash_and_spam(conn)?));
+    }
+    if sql.contains(ARCHIVED) {
+        sql = sql.replace(ARCHIVED, &format!("({})", id_list(&archived_ids(conn)?)));
+    }
+    Ok(sql)
+}
+
+/// The account's folder for `role`, and the folders inside it, as
+/// [`ids_with_role_sql`] finds them.
+pub fn in_role(conn: &Connection, account_id: i64, role: &str) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN ({})",
+        ids_with_role_sql(&[role])
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `ids` as SQL writes a list of them.
+pub(super) fn id_list(ids: &[i64]) -> String {
+    let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
+    ids.join(", ")
 }
 
 /// Change the paths of the account's hidden folders, and of those it
@@ -317,7 +424,8 @@ pub fn syncs(folder: &Folder, unsynced: &BTreeSet<String>) -> bool {
 }
 
 /// The folders of `account_id` this device leaves out of its sync, which
-/// `unsynced` names by their paths (#253).
+/// `unsynced` names by their paths (#253). One that holds no mail, or none
+/// the user may read, has nothing to leave out.
 pub fn left_out(
     conn: &Connection,
     account_id: i64,
@@ -328,7 +436,7 @@ pub fn left_out(
     }
     Ok(list(conn, Some(account_id))?
         .into_iter()
-        .filter(|folder| !syncs(folder, unsynced))
+        .filter(|folder| folder.selectable && !syncs(folder, unsynced))
         .collect())
 }
 
@@ -531,7 +639,18 @@ pub fn delete_tree(
     })?;
     update_folder_choices(conn, account_id, |paths| {
         paths.retain(|path| !in_tree(path, prefix, delimiter));
+    })?;
+    super::favorite_folders::rename(conn, account_id, |path| {
+        (!in_tree(path, prefix, delimiter)).then(|| path.to_owned())
     })
+}
+
+/// The id of the account's folder at `path`.
+pub(super) fn id_at(conn: &Connection, account_id: i64, path: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM folders WHERE account_id = ?1 AND path = ?2")?
+        .query_row(params![account_id, path], |row| row.get(0))
+        .optional()?)
 }
 
 pub fn path_exists(conn: &Connection, account_id: i64, path: &str) -> Result<bool> {
@@ -546,7 +665,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders WHERE id = ?1",
     )?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
@@ -594,6 +714,20 @@ pub fn apply_chosen_roles(
             params![account_id, role, path],
         )?;
     }
+    note_roles(conn)
+}
+
+/// Notes when folders got the roles they have now, for the cleaning of Trash
+/// and Junk (see [`crate::cleanup`]). A reading of the folder list gives the
+/// server's suggestions back first and then the chosen roles again, so call
+/// this once a transaction has given all of them.
+pub fn note_roles(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE folders SET role_since = CASE noted_role WHEN '' THEN NULL ELSE ?1 END,
+                            noted_role = role
+         WHERE noted_role IS NOT role",
+    )?
+    .execute([now_ms()])?;
     Ok(())
 }
 
@@ -610,7 +744,107 @@ pub fn detected_roles(conn: &Connection, account_id: i64) -> Result<HashMap<i64,
 
 /// The account's folder for a purpose, among those `list` shows.
 pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
-    let mut stmt = conn.prepare(
+    with_role(conn, account_id, role, "f.selectable = 1")
+}
+
+/// The ids of the folders of the user's own, as a subquery: those without a
+/// role, and below none with one. The Inbox may be above them, as some servers
+/// keep every folder there. What is below Trash was thrown away, and what is
+/// below Archive is archived, also where another folder was chosen for it since.
+pub(super) fn own_sql() -> String {
+    let plain = "(f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')";
+    let tree = tree_sql(&format!("f.parent_id IS NULL AND {plain}"), plain);
+    format!("({tree} WHERE role IS NULL)")
+}
+
+/// The ids of the folders with archived mail, as a subquery: the Archives,
+/// and in accounts that divide theirs by date, or once did, the folders for
+/// years and months in it (see [`crate::archive_by_date`]). Any others in an
+/// Archive are the user's own division of it.
+pub(super) const ARCHIVED: &str = "(WITH years(id, account_id, path, year) AS (
+       SELECT y.id, y.account_id, y.path, substr(y.path, -4)
+       FROM folders a
+       JOIN accounts c ON c.id = a.account_id
+       JOIN folders y ON y.account_id = a.account_id AND y.parent_id = a.id
+       WHERE a.role = 'archive' AND json_extract(c.settings_json, '$.archivedByDate') = 1
+         AND y.role IS NULL AND substr(y.path, -4) GLOB '[0-9][0-9][0-9][0-9]'
+         AND y.path IN (a.path || COALESCE(y.delimiter, '/') || substr(y.path, -4),
+                        a.path || ' / ' || substr(y.path, -4)))
+     SELECT id FROM folders WHERE role = 'archive'
+     UNION ALL SELECT id FROM years
+     UNION ALL
+     SELECT m.id FROM years y
+     JOIN folders m ON m.account_id = y.account_id AND m.parent_id = y.id
+     WHERE m.role IS NULL AND substr(m.path, -7) GLOB y.year || '-[01][0-9]'
+       AND m.path IN (y.path || COALESCE(m.delimiter, '/') || substr(m.path, -7),
+                      y.path || ' / ' || substr(m.path, -7)))";
+
+/// The account's folders with archived mail (see [`ARCHIVED`]).
+pub fn archived(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {ARCHIVED}"
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folder `name` in `parent`, if the server has it. The name is plain
+/// ASCII, which every server writes as it is.
+pub fn child(conn: &Connection, parent: &Folder, name: &str) -> Result<Option<Folder>> {
+    let id = conn
+        .prepare_cached(
+            "SELECT id FROM folders
+             WHERE account_id = ?1 AND parent_id = ?2 AND missing_on_server = 0
+               AND path IN (?3 || COALESCE(delimiter, '/') || ?4, ?3 || ' / ' || ?4)",
+        )?
+        .query_row(
+            params![parent.account_id, parent.id, parent.path, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map_or(Ok(None), |id| get(conn, id))
+}
+
+/// The account's folders of the user's own (see [`own_sql`]).
+pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {}",
+        own_sql()
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Makes the new folder `folder_id` the archive of an account that has none.
+/// In a mailbox someone shares, theirs may be one the user doesn't see.
+pub fn archive_if_none(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    if destination(conn, account_id, roles::ARCHIVE)?.is_none()
+        && !super::accounts::is_shared(conn, account_id)?
+    {
+        conn.execute(
+            "UPDATE folders SET role = ?2, detected_role = ?2 WHERE id = ?1 AND role IS NULL",
+            params![folder_id, roles::ARCHIVE],
+        )?;
+    }
+    Ok(())
+}
+
+/// The folder with `role` to move mail to. A JMAP mailbox may take the user's
+/// mail and not show it (RFC 8621 section 2, `mayAddItems`).
+pub fn destination(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
+    let takes_mail = "(f.selectable = 1 OR f.jmap_id IS NOT NULL AND f.can_add_mail = 1)";
+    with_role(conn, account_id, role, takes_mail)
+}
+
+fn with_role(
+    conn: &Connection,
+    account_id: i64,
+    role: &str,
+    condition: &str,
+) -> Result<Option<Folder>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT f.id AS id, f.account_id AS account_id, f.parent_id AS parent_id,
                 f.path AS path, f.delimiter AS delimiter, f.role AS role,
                 f.uidvalidity AS uidvalidity, f.uidnext AS uidnext,
@@ -618,15 +852,17 @@ pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<
                 f.backfill_cursor AS backfill_cursor, f.backfill_done AS backfill_done,
                 f.jmap_id AS jmap_id, f.selectable AS selectable,
                 f.can_create_children AS can_create_children,
-                f.can_rename AS can_rename, f.can_delete AS can_delete
+                f.can_rename AS can_rename, f.can_delete AS can_delete,
+                f.can_add_mail AS can_add_mail, f.can_remove_mail AS can_remove_mail,
+                f.can_mark_read AS can_mark_read, f.can_set_keywords AS can_set_keywords
          FROM folders f
          JOIN accounts a ON a.id = f.account_id
-         WHERE f.account_id = ?1 AND f.role = ?2 AND f.selectable = 1
+         WHERE f.account_id = ?1 AND f.role = ?2 AND {condition}
            AND f.missing_on_server = 0
            AND (a.mail_protocol = 'jmap') = (f.jmap_id IS NOT NULL)
          ORDER BY f.id
-         LIMIT 1",
-    )?;
+         LIMIT 1"
+    ))?;
     Ok(stmt
         .query_row(params![account_id, role], from_row)
         .optional()?)
@@ -636,7 +872,8 @@ pub fn by_jmap_role(conn: &Connection, account_id: i64, role: &str) -> Result<Op
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders
          WHERE account_id=?1 AND role=?2 AND jmap_id IS NOT NULL AND selectable = 1
          LIMIT 1",
@@ -650,7 +887,8 @@ pub fn by_jmap_id(conn: &Connection, account_id: i64, jmap_id: &str) -> Result<O
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1",
     )?;
     Ok(stmt
@@ -673,14 +911,34 @@ pub fn set_permissions(
 ) -> Result<()> {
     conn.execute(
         "UPDATE folders
-         SET can_create_children=?2, can_rename=?3, can_delete=?4
+         SET can_create_children=?2, can_rename=?3, can_delete=?4,
+             can_add_mail=?5, can_remove_mail=?6, can_mark_read=?7, can_set_keywords=?8
          WHERE id=?1",
         params![
             folder_id,
             permissions.can_create_children,
             permissions.can_rename,
             permissions.can_delete,
+            permissions.mail.add,
+            permissions.mail.remove,
+            permissions.mail.mark_read,
+            permissions.mail.set_keywords,
         ],
+    )?;
+    Ok(())
+}
+
+/// What a folder is once its account's JMAP server no longer lists it: its
+/// mail is only here, where everything can be done with it.
+pub(crate) const OFF_SERVER: &str = "jmap_id = NULL, can_add_mail = 1, can_remove_mail = 1,
+     can_mark_read = 1, can_set_keywords = 1";
+
+/// Keep a folder whose mail the user may not read for the folders in it, as
+/// a mailbox that holds no mail is.
+pub fn keep_as_container(conn: &Connection, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET selectable = 0 WHERE id = ?1",
+        params![folder_id],
     )?;
     Ok(())
 }
@@ -709,6 +967,12 @@ pub fn upsert_jmap(
             )?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
+        // Renamed on the server, so a favorite takes the new name.
+        let favorites = if name == folder.path {
+            Vec::new()
+        } else {
+            super::favorite_folders::of_account(conn, account_id)?
+        };
         conn.execute(
             "UPDATE folders
              SET path=?2, role=?3, selectable=1,
@@ -716,6 +980,7 @@ pub fn upsert_jmap(
              WHERE id=?1",
             params![folder.id, name, role],
         )?;
+        super::favorite_folders::follow(conn, account_id, &favorites)?;
         return Ok(folder.id);
     }
     let name = unique_jmap_name(conn, account_id, name, jmap_id, None)?;
@@ -789,18 +1054,39 @@ fn unique_jmap_name(
     Ok(candidate)
 }
 
+/// Records what a folder's SELECT said; returns whether that changed.
 pub fn set_uid_state(
     conn: &Connection,
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
     highestmodseq: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4 WHERE id = ?1",
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
+         WHERE id = ?1
+           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
         params![id, uidvalidity, uidnext, highestmodseq],
+    )? != 0)
+}
+
+/// Whether UIDs that the server gave under `uid_validity` name mail of the
+/// folder. One that was never read has no UIDVALIDITY here yet and takes this
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
+pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
+        params![id, uid_validity],
     )?;
-    Ok(())
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
+        params![id, uid_validity],
+        |row| row.get(0),
+    )?)
 }
 
 /// Marks the folders of an IMAP account that the server no longer lists,
@@ -829,6 +1115,7 @@ pub fn mark_missing_on_server(
         .collect::<Vec<_>>();
     drop(stmt);
     for folder_id in missing {
+        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -890,6 +1177,32 @@ pub fn set_backfill(conn: &Connection, id: i64, cursor: Option<i64>, done: bool)
     })
 }
 
+/// Notes that folder `id` still has to get mail of the account's history, as
+/// this device syncs it again after it was left out (#253).
+pub fn reopen_backfill(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET backfill_done = 0 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Takes `folder` out of those that `unsynced` leaves out, for this device to
+/// sync it again (#253). Returns whether it was one of them. JMAP reads the
+/// changes of the account, not of a folder, so there the folder is noted for
+/// the worker to list, or the mail it missed would stay away.
+pub fn sync_again(
+    conn: &Connection,
+    folder: &Folder,
+    unsynced: &mut BTreeSet<String>,
+) -> Result<bool> {
+    let left_out = unsynced.remove(&folder.path);
+    if left_out && super::accounts::protocol(conn, folder.account_id)? == Some(MailProtocol::Jmap) {
+        reopen_backfill(conn, folder.id)?;
+    }
+    Ok(left_out)
+}
+
 /// Re-open historical work after an account's download window changes. Keep
 /// the cursor so widening to All can continue below the oldest known UID.
 pub fn reopen_backfill_for_account(conn: &Connection, account_id: i64) -> Result<()> {
@@ -941,6 +1254,7 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
         |row| row.get(0),
     )?;
     super::messages::await_relink(conn, account_id, Some(id))?;
+    super::actions::forget_source_uids(conn, account_id, id)?;
     conn.execute(
         "DELETE FROM sync_failures WHERE folder_id = ?1 AND stage = 'header'",
         params![id],
@@ -1046,14 +1360,15 @@ fn changes_server_only(
 }
 
 /// The folder's unread messages that are only on the server: the server's
-/// unread count `unseen` less those kept here, the folder's own and those
-/// also filed in it. Unknown until `history_complete`, as mail on its way
+/// unread count `unseen` less those kept here, the folder's own, those also
+/// filed in it and those read only here. Unknown until `history_complete`, as mail on its way
 /// here would count. While an action that changes counts is on its way to
 /// the server, the two sides disagree about it, so the last value stays:
 /// mail read here and there alike leaves the difference as it was.
 fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
-    // Two counts, each on an index of the folder's own mail: one over every
-    // unread message of the account would be read again for each folder.
+    // The first two are each on an index of the folder's own mail: one over
+    // every unread message of the account would be read again for each folder.
+    // CROSS JOIN has the last one begin with the few read only here.
     format!(
         "CASE WHEN NOT ({history_complete}) THEN NULL
               WHEN {} THEN server_only_unseen
@@ -1064,7 +1379,10 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
                 - (SELECT COUNT(*) FROM message_folders mf
                    JOIN messages m ON m.id = mf.message_id
                    WHERE mf.folder_id = folders.id AND m.folder_id <> folders.id
-                     AND m.is_read = 0 AND m.is_draft = 0)) END",
+                     AND m.is_read = 0 AND m.is_draft = 0)
+                - (SELECT COUNT(*) FROM read_only_here r
+                   CROSS JOIN messages m ON m.id = r.message_id
+                   WHERE m.folder_id = folders.id AND m.is_read = 1 AND m.is_draft = 0)) END",
         super::actions::counts_settling_sql("folders.account_id")
     )
 }
@@ -1073,6 +1391,14 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
 /// last sync that caught up with each found them; `None` where no sync
 /// could tell.
 pub fn server_only_unseen(conn: &Connection, ids: &[i64]) -> Result<Option<i64>> {
+    // An Archive comes with its folders by date, as its list does.
+    let mut ids = ids.iter().copied().collect::<HashSet<_>>();
+    for id in ids.clone() {
+        let archive = get(conn, id)?;
+        if let Some(archive) = archive.filter(|it| it.role.as_deref() == Some(roles::ARCHIVE)) {
+            ids.extend(archived(conn, archive.account_id)?);
+        }
+    }
     let mut stmt = conn.prepare_cached("SELECT server_only_unseen FROM folders WHERE id = ?1")?;
     let mut total = None;
     for id in ids {
@@ -1117,6 +1443,70 @@ mod tests {
     use super::*;
     use crate::db::testutil;
 
+    /// A folder takes a UIDVALIDITY only while it has none, as one that was
+    /// never read or that the server didn't have for a while.
+    #[test]
+    fn a_folder_without_a_uidvalidity_takes_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects')",
+            [],
+        )
+        .unwrap();
+        let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
+
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), None);
+        assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), Some(7));
+        assert_eq!(get(&conn, 1).unwrap().unwrap().uidvalidity, None);
+
+        mark_missing_on_server(&conn, 1, &HashSet::from(["INBOX".to_owned()])).unwrap();
+        assert!(takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert_eq!(stored(), Some(8));
+        assert!(!takes_uids_of(&conn, 3, Some(8)).unwrap());
+    }
+
+    #[test]
+    fn folders_are_walked_by_their_parent_after_a_first_sync() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |count: i64| {
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO folders (account_id, path, parent_id, delimiter)
+                 SELECT 1, ?1 || '/' || i, (SELECT MIN(id) FROM folders), '/' FROM n",
+                [count],
+            )
+            .unwrap();
+        };
+        // The folders come first, and the statistics with them.
+        add(8);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        add(200);
+        for sql in [own_sql(), ids_with_role_sql(&[roles::TRASH, roles::SPAM])] {
+            let sql = sql.trim_start_matches('(').trim_end_matches(')').to_owned();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let step = plan
+                .iter()
+                .position(|step| step == "RECURSIVE STEP")
+                .unwrap();
+            assert_eq!(
+                plan[step + 2],
+                "SEARCH f USING INDEX idx_folders_parent (account_id=? AND parent_id=?)",
+                "{plan:?}"
+            );
+        }
+    }
+
     #[test]
     fn folder_listing_exposes_only_the_active_transport_projection() {
         let conn = testutil::conn();
@@ -1146,6 +1536,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn what_a_folder_allows_is_as_last_listed() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let rights = || get(&conn, 1).unwrap().unwrap().mail_rights;
+        assert_eq!(rights(), MailRights::ALL);
+        let mail = MailRights {
+            add: true,
+            remove: false,
+            mark_read: true,
+            set_keywords: false,
+        };
+        let listed = FolderPermissions {
+            mail,
+            ..FolderPermissions::FULL
+        };
+        set_permissions(&conn, 1, listed).unwrap();
+        assert_eq!(rights(), mail);
+        // As the account's new server has it.
+        let full = FolderPermissions::FULL;
+        upsert_discovered(&conn, 1, "INBOX", Some("/"), Some("inbox"), true, full).unwrap();
+        assert_eq!(rights(), MailRights::ALL);
     }
 
     #[test]
@@ -1839,6 +2253,17 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_without_mail_to_read_has_none_to_leave_out() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let lists = upsert(&conn, 1, "Lists", Some("/"), None).unwrap();
+        let unsynced = BTreeSet::from(["Lists".to_owned()]);
+        assert_eq!(left_out(&conn, 1, &unsynced).unwrap().len(), 1);
+        keep_as_container(&conn, lists).unwrap();
+        assert!(left_out(&conn, 1, &unsynced).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_new_uidvalidity_unlinks_the_mail_that_came_from_the_server() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
@@ -1862,9 +2287,17 @@ mod tests {
             .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
+        // A server's draft written on here waits for its copy, too.
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "Plan", false);
+        for id in [draft, local] {
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+
         reset_uid_mappings(&conn, 1).unwrap();
         assert!(relink_pending(&conn, received));
         assert!(relink_pending(&conn, filed));
+        assert!(relink_pending(&conn, draft));
         assert!(!relink_pending(&conn, local));
         let uids = conn
             .prepare("SELECT uid FROM messages ORDER BY id")
@@ -1873,7 +2306,7 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(uids, [None, None, None]);
+        assert_eq!(uids, [None; 4]);
         assert_eq!(header_failures(&conn, 1), 0);
         let content_failures: i64 = conn
             .query_row(

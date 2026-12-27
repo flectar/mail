@@ -19,8 +19,8 @@ pub use custom_widget::{
 };
 pub use element::{
     CanvasData, DocumentData, ElementData, ImageData, ImageResourceData, InlineSlice, LayoutData,
-    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData,
-    SpecialElementType, Status,
+    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, RasterImageStrip,
+    SpecialElementData, SpecialElementType, Status,
 };
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
@@ -29,5 +29,5 @@ pub use stylo_data::ComputedStyleRef;
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};
 pub use text::{
     GeneratedText, GeneratedTextInputEvent, INLINE_END_EDGE, INLINE_START_EDGE, TextBrush,
-    TextInputData, TextLayout, is_inline_edge_char, without_inline_edges,
+    TextInputData, TextLayout, is_inline_edge_char,
 };

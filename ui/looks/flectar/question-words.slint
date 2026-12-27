@@ -1,0 +1,36 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { QuestionHeading } from "question-heading.slint";
+
+// What a question says in the default look (docs/design-system.md, Looks): its
+// heading, and the texts under it. The question
+// (components/confirmation-dialog.slint) owns the card and the answers.
+export component QuestionWords inherits VerticalLayout {
+    in property <string> title;
+    // Who or what it is about, in a line of its own.
+    in property <string> subject;
+    in property <string> description;
+    in property <string> detail;
+    // The detail says what went wrong.
+    in property <bool> detail-is-error;
+    in property <image> icon;
+    // The icon's color, by what the answer does.
+    in property <color> tone;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> muted-color;
+    // How wide the answers are in a row, which can be more than the words.
+    in property <length> answers-width;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+    // How wide the card wants to be.
+    out property <length> card-width: 460px;
+
+    spacing: 12px;
+
+    QuestionHeading { title: root.title; icon: root.icon; tone: root.tone; title-color: root.title-color; narrow: root.narrow; }
+
+    if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
+    Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+    Text { min-height: 26px; text: root.detail; color: root.detail-is-error ? AppTheme.destructive-text : root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+}

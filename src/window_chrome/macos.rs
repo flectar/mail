@@ -1,10 +1,12 @@
 //! macOS keeps AppKit's traffic lights over a transparent, full-size title
 //! bar, so the application's toolbars extend to the top of the window.
 //!
-//! The traffic lights are moved to the toolbar row, as Zed and Electron do:
-//! AppKit keeps drawing and handling them, only their origin changes. AppKit
-//! lays the title bar out again on resize and full-screen transitions, so the
-//! position is re-applied after those events.
+//! AppKit places the traffic lights. An empty toolbar in the unified style
+//! makes its title bar as high as the application's top row, 52pt, and AppKit
+//! centres them in it, as in Finder and Mail. Buttons moved by hand lose their
+//! place whenever AppKit lays the title bar out, as for a new title or a
+//! switch between light and dark, and the ×, − and + they show under the
+//! pointer stay behind.
 //!
 //! Like Slint's own editor, the integrated window is not movable by AppKit:
 //! the transparent title bar would otherwise claim clicks on toolbar controls
@@ -13,34 +15,25 @@
 
 use super::{TitleBarAction, WindowFrame};
 use crate::{AppWindow, WindowChrome};
+use block2::RcBlock;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSView, NSWindow,
+    NSWindowButton, NSWindowDidEnterFullScreenNotification, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWindowWillExitFullScreenNotification,
 };
-use objc2_foundation::{NSPoint, NSRect, NSString, NSUserDefaults};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSUserDefaults};
 use slint::ComponentHandle;
-use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+use slint::winit_030::winit::platform::macos::{WindowAttributesExtMacOS, WindowExtMacOS};
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::window::WindowAttributes;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use std::cell::Cell;
-
-const BUTTONS: [NSWindowButton; 3] = [
-    NSWindowButton::CloseButton,
-    NSWindowButton::MiniaturizeButton,
-    NSWindowButton::ZoomButton,
-];
-
-/// AppKit's own title-bar geometry, captured before the first move so the
-/// system frame can be restored.
-#[derive(Clone, Copy)]
-struct NativeLayout {
-    container: NSRect,
-    buttons: [NSPoint; 3],
-}
+use std::ptr::NonNull;
 
 thread_local! {
     static INTEGRATED: Cell<bool> = const { Cell::new(false) };
-    static NATIVE_LAYOUT: Cell<Option<NativeLayout>> = const { Cell::new(None) };
 }
 
 /// Create the window with the integrated title bar when it starts enabled, so
@@ -56,16 +49,14 @@ pub(super) fn window_attributes(
         .with_titlebar_transparent(true)
         .with_title_hidden(true)
         .with_fullsize_content_view(true)
+        .with_unified_titlebar(true)
 }
 
 pub(super) fn register(app: &AppWindow) {
-    // The toolbar row is shorter in compact layouts.
-    let weak = app.as_weak();
-    app.global::<WindowChrome>().on_geometry_changed(move || {
-        if let Some(app) = weak.upgrade() {
-            refresh(&app);
-        }
-    });
+    // The first frame is drawn before the window's own can be measured.
+    if !objc2::available!(macos = 26.0) {
+        app.global::<WindowChrome>().set_traffic_light_spacing(20.0);
+    }
     // The native window is created when the event loop starts.
     let weak = app.as_weak();
     let _ = slint::spawn_local(async move {
@@ -75,6 +66,9 @@ pub(super) fn register(app: &AppWindow) {
         // Only wait for creation; the returned handle is dropped at once.
         if app.window().winit_window().await.is_ok() {
             apply(&app);
+            if let Some(ns_window) = app.window().with_winit_window(ns_window).flatten() {
+                follow_full_screen(ns_window);
+            }
         }
     });
 }
@@ -84,122 +78,152 @@ pub(super) fn set_integrated(app: &AppWindow, integrated: bool) {
     apply(app);
 }
 
-/// Re-apply the title-bar layout after AppKit may have reset it.
-pub(super) fn refresh(app: &AppWindow) {
-    if INTEGRATED.get() {
-        apply(app);
-    }
-}
-
 fn apply(app: &AppWindow) {
     let integrated = INTEGRATED.get();
-    let chrome = app.global::<WindowChrome>();
-    let band_height = f64::from(chrome.get_band_height());
-    let traffic_light_x = f64::from(chrome.get_traffic_light_x());
-    let native_metrics = app
+    let lights = app
         .window()
         .with_winit_window(|window: &winit::window::Window| {
-            let ns_window = ns_window(window)?;
+            let view = ns_view(window)?;
+            let ns_window = view.window()?;
             let mut mask = ns_window.styleMask();
-            mask.set(NSWindowStyleMask::FullSizeContentView, integrated);
-            ns_window.setStyleMask(mask);
-            ns_window.setTitlebarAppearsTransparent(integrated);
+            let full_screen = mask.contains(NSWindowStyleMask::FullScreen);
+            if mask.contains(NSWindowStyleMask::FullSizeContentView) != integrated {
+                // AppKit keeps the content's size, not the window's, and
+                // takes the keys from the content.
+                let frame = ns_window.frame();
+                window.set_unified_titlebar(integrated);
+                mask.set(NSWindowStyleMask::FullSizeContentView, integrated);
+                ns_window.setStyleMask(mask);
+                if !full_screen {
+                    ns_window.setFrame_display(frame, true);
+                }
+                ns_window.makeFirstResponder(Some(&view));
+            }
+            ns_window.setTitlebarAppearsTransparent(integrated && !full_screen);
             ns_window.setTitleVisibility(if integrated {
                 NSWindowTitleVisibility::Hidden
             } else {
                 NSWindowTitleVisibility::Visible
             });
             ns_window.setMovable(!integrated);
-            // Full screen shows AppKit's own title bar; leave it alone.
-            if integrated && !mask.contains(NSWindowStyleMask::FullScreen) {
-                place_traffic_lights(&ns_window, band_height, traffic_light_x)
+            // Full screen has them in the bar that comes down with the menu
+            // bar.
+            if integrated && !full_screen {
+                traffic_lights(&ns_window)
             } else {
-                restore_traffic_lights(&ns_window);
                 None
             }
         })
         .flatten();
-    // Toolbars reserve room from the system's own metrics, which differ
-    // between macOS releases (14pt buttons 23pt apart on macOS 26).
-    if let Some((pitch, size)) = native_metrics {
-        chrome.set_traffic_light_spacing(pitch as f32);
-        chrome.set_traffic_light_size(size as f32);
+    if let Some(lights) = lights {
+        let chrome = app.global::<WindowChrome>();
+        chrome.set_traffic_light_x(lights.x as f32);
+        chrome.set_traffic_light_spacing(lights.spacing as f32);
+        chrome.set_traffic_light_size(lights.size as f32);
     }
 }
 
-fn ns_window(window: &winit::window::Window) -> Option<objc2::rc::Retained<NSWindow>> {
+/// In full screen the title bar comes down over the toolbars with the menu
+/// bar, and a transparent one would show them under the traffic lights.
+fn follow_full_screen(ns_window: Retained<NSWindow>) {
+    // SAFETY: the names are constants of AppKit.
+    let changes = unsafe {
+        [
+            (NSWindowDidEnterFullScreenNotification, true),
+            (NSWindowWillExitFullScreenNotification, false),
+        ]
+    };
+    for (name, full_screen) in changes {
+        let window = ns_window.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            window.setTitlebarAppearsTransparent(INTEGRATED.get() && !full_screen);
+        });
+        // SAFETY: AppKit posts these on the main thread, where the observer
+        // without a queue is called too.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(name),
+                Some(&ns_window),
+                None,
+                &block,
+            )
+        };
+        // The main window lasts as long as the app, and so does the observer.
+        std::mem::forget(observer);
+    }
+}
+
+/// Give what AppKit draws the light or dark appearance the app has: title
+/// bars, menus and panels, and the sidebar of the Apple-style look. Where the
+/// app's is the system's, AppKit goes by that itself.
+pub(super) fn appearance_changed(app: &AppWindow) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: the names are constants of AppKit.
+    let name = unsafe {
+        match app.get_theme_mode().as_str() {
+            "light" => Some(NSAppearanceNameAqua),
+            "dark" => Some(NSAppearanceNameDarkAqua),
+            _ => None,
+        }
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(main_thread).setAppearance(appearance.as_deref());
+}
+
+/// The view that `window` draws in, while the native window exists.
+#[cfg(appkit_look)]
+pub(super) fn view(window: &slint::Window) -> Option<Retained<NSView>> {
+    window.with_winit_window(ns_view).flatten()
+}
+
+/// Whether `native` is the window that `window` draws in.
+pub(super) fn draws_in(window: &slint::Window, native: &NSWindow) -> bool {
+    window
+        .with_winit_window(ns_window)
+        .flatten()
+        .is_some_and(|window| std::ptr::eq(&*window, native))
+}
+
+fn ns_window(window: &winit::window::Window) -> Option<Retained<NSWindow>> {
+    ns_view(window)?.window()
+}
+
+fn ns_view(window: &winit::window::Window) -> Option<Retained<NSView>> {
     let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
     // SAFETY: winit's content view outlives this call, and winit only hands
     // out its window on the main thread.
-    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-    view.window()
+    unsafe { Retained::retain(handle.ns_view.cast().as_ptr()) }
 }
 
-/// Centre the traffic lights vertically in the toolbar row, with the close
-/// button at `x`. The buttons live in AppKit's title-bar container, which is
-/// resized to the row height and kept at the top of the window. The group
-/// moves as a whole: AppKit's own size and spacing are kept, as they change
-/// between macOS releases. Returns the native button pitch and width.
-fn place_traffic_lights(ns_window: &NSWindow, band_height: f64, x: f64) -> Option<(f64, f64)> {
-    let buttons = traffic_lights(ns_window)?;
-    let container = title_bar_container(&buttons[0])?;
-    let native = NATIVE_LAYOUT.get().unwrap_or_else(|| {
-        let native = NativeLayout {
-            container: container.frame(),
-            buttons: buttons.each_ref().map(|button| button.frame().origin),
-        };
-        NATIVE_LAYOUT.set(Some(native));
-        native
+/// Where AppKit has the traffic lights: the left edge of the close button in
+/// the window, the way from one button to the next, and their size.
+struct TrafficLights {
+    x: f64,
+    spacing: f64,
+    size: f64,
+}
+
+/// Toolbars reserve room from the system's own metrics, which differ between
+/// macOS releases (14pt buttons 23pt apart from macOS 26).
+fn traffic_lights(ns_window: &NSWindow) -> Option<TrafficLights> {
+    let [close, minimize] = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+    ]
+    .map(|kind| {
+        let button = ns_window.standardWindowButton(kind)?;
+        Some(button.convertRect_toView(button.bounds(), None))
     });
-    let mut frame = container.frame();
-    frame.size.height = band_height;
-    frame.origin.y = ns_window.frame().size.height - band_height;
-    container.setFrame(frame);
-    for (button, origin) in buttons.iter().zip(native.buttons) {
-        let size = button.frame().size;
-        button.setFrameOrigin(NSPoint::new(
-            x + origin.x - native.buttons[0].x,
-            // The container is not flipped: y grows upwards.
-            ((band_height - size.height) / 2.0).round(),
-        ));
-    }
-    Some((
-        native.buttons[1].x - native.buttons[0].x,
-        buttons[0].frame().size.width,
-    ))
-}
-
-fn restore_traffic_lights(ns_window: &NSWindow) {
-    let Some(native) = NATIVE_LAYOUT.take() else {
-        return;
-    };
-    let Some(buttons) = traffic_lights(ns_window) else {
-        return;
-    };
-    if let Some(container) = title_bar_container(&buttons[0]) {
-        let mut frame = native.container;
-        frame.origin.y = ns_window.frame().size.height - frame.size.height;
-        container.setFrame(frame);
-    }
-    for (button, origin) in buttons.iter().zip(native.buttons) {
-        button.setFrameOrigin(origin);
-    }
-}
-
-/// The traffic lights sit in an NSTitlebarView inside the title-bar
-/// container that spans the top of the window.
-fn title_bar_container(button: &NSView) -> Option<objc2::rc::Retained<NSView>> {
-    // SAFETY: called on the main thread with no concurrent changes to the
-    // view hierarchy; the returned views are retained.
-    unsafe { button.superview()?.superview() }
-}
-
-fn traffic_lights(ns_window: &NSWindow) -> Option<[objc2::rc::Retained<NSView>; 3]> {
-    let [close, minimize, zoom] =
-        BUTTONS.map(|kind| ns_window.standardWindowButton(kind).map(|button| button.into_super().into_super()));
-    Some([close?, minimize?, zoom?])
+    let (close, minimize) = (close?, minimize?);
+    Some(TrafficLights {
+        x: close.origin.x,
+        spacing: minimize.origin.x - close.origin.x,
+        size: close.size.width,
+    })
 }
 
 pub(super) fn title_bar_action(gesture: &str) -> Option<TitleBarAction> {

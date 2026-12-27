@@ -9,17 +9,19 @@
 //! expander skips them). Locally authored series retain their master as the
 //! edit target; materialized instances supply their real times and fields.
 //! The delta link is
-//! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
-//! fresh window.
+//! kept in the calendar's `sync_token` column, and the end of the window it is
+//! for in `ctag`. The window moves on as time passes (see [`sync_calendar`]);
+//! a `410 Gone` restarts from a fresh one.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::caldav::push::{push_failure, sync_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
-use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
+use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::{EditedFields, SyncRow};
@@ -30,11 +32,13 @@ use crate::graph::{self, ReminderSignal};
 use crate::models::{Calendar, now_ms};
 use crate::net::proxy::Owner;
 
-/// Delta windows are fixed at first sync: 90 days back, ~13 months ahead.
-/// Events outside the window arrive when the token eventually expires (410)
-/// and the window is re-anchored to "now".
-const WINDOW_PAST_MS: i64 = 90 * 86_400_000;
-const WINDOW_FUTURE_MS: i64 = 400 * 86_400_000;
+const DAY_MS: i64 = 86_400_000;
+/// The delta link keeps the window it was made for: 90 days back and about
+/// 13 months ahead at that time. With less than a year left ahead a new one
+/// begins, about once a month.
+const WINDOW_PAST_MS: i64 = 90 * DAY_MS;
+const WINDOW_FUTURE_MS: i64 = 400 * DAY_MS;
+const WINDOW_LEFT_MS: i64 = 365 * DAY_MS;
 const MAX_GRAPH_DELTA_PAGES: usize = 1_000;
 const MAX_NEW_EVENT_NOTIFICATIONS: usize = 1_000;
 
@@ -60,20 +64,69 @@ pub async fn sync_connection(
         ..Synced::default()
     };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
-        match sync_calendar(db, token, account_id, cal.id, &cal.url).await {
-            Ok((changed, fresh)) => {
-                synced.changed |= changed;
-                synced.add_new_events(fresh);
+        let mut kept = false;
+        let pulled = sync_calendar(db, token, account_id, cal.id, &cal.url, pushes).await;
+        let result = pulled.and_then(|pulled| {
+            synced.changed |= pulled.changed;
+            synced.add_new_events(pulled.new_events);
+            kept = pulled.renewed.is_err();
+            pulled.renewed
+        });
+        match result {
+            Ok(()) => {}
+            // What came before the new window counts all the same.
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) if kept => {
+                synced.calendar_error = Some(crate::caldav::task::error_text(&error));
+                synced.stopped = Some(error);
+                break;
             }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph calendar {} sync failed: {e}", cal.id);
-                let name = cal.display_name.unwrap_or(cal.url);
-                synced.calendar_error.get_or_insert(format!("{name}: {e}"));
+                tracing::warn!(
+                    calendar_id = cal.id,
+                    error = %e,
+                    "graph calendar sync failed"
+                );
+                let name = cal.display_name.as_deref();
+                synced
+                    .calendar_error
+                    .get_or_insert_with(|| sync_failure(name, &e));
             }
         }
     }
     Ok(synced)
+}
+
+/// Take over the names and colors the connection's calendars have in Outlook now.
+/// Whether any changed here.
+pub(crate) async fn take_names_and_colors(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    connection_id: i64,
+) -> Result<bool> {
+    let listed = graph::list_calendars(Owner::Account(account_id), token).await?;
+    db.write(move |conn| {
+        let mut changed = false;
+        for calendar in repo::caldav::connection_calendars(conn, connection_id)? {
+            let Some(there) = listed.iter().find(|there| there.id == calendar.url) else {
+                continue;
+            };
+            changed |= repo::caldav::take_server_name(conn, calendar.id, there.name.as_deref())?;
+            let color = there.hex_color.as_deref();
+            changed |= repo::caldav::take_server_color(conn, calendar.id, color)?;
+        }
+        Ok(changed)
+    })
+    .await
 }
 
 /// Push the changes routed to this connection via Graph. Updates are
@@ -92,15 +145,18 @@ async fn push_routed(
     for push in pushes {
         match push_row(db, owner, token, push).await {
             Ok(()) => any = true,
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph push of event {} failed: {e}", push.row.event.id);
-                error.get_or_insert_with(|| {
-                    format!(
-                        "{}: {e}",
-                        push.row.event.summary.as_deref().unwrap_or("Outlook event"),
-                    )
-                });
+                tracing::warn!(
+                    event_id = push.row.event.id,
+                    error = %e,
+                    "graph push of an event failed"
+                );
+                error.get_or_insert_with(|| push_failure(push, &e.to_string()));
             }
         }
     }
@@ -112,6 +168,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     let event_id = row.event.id;
     if row.deleted {
         if let Some(href) = &row.caldav_href {
+            // Since the round began, another row may have become this event.
+            let now = db
+                .read(move |conn| repo::calendar::sync_row_for(conn, event_id))
+                .await?;
+            if !now.is_some_and(|now| now.deleted) {
+                return Ok(());
+            }
             graph::delete_calendar_event(owner, token, href).await?;
         }
         let href = row.caldav_href.clone();
@@ -120,7 +183,7 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             if let Some(href) = href {
                 repo::calendar::delete_by_href(conn, calendar_id, &href)?;
             }
-            repo::calendar::hard_delete(conn, event_id)
+            repo::calendar::deleted_on_server(conn, event_id)
         })
         .await?;
         return Ok(());
@@ -146,6 +209,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             ev.body = ev.body.filter(|body| !body.is_empty());
             // Outlook keeps one reminder.
             ev.reminder = Some(push.reminders.first().copied());
+            let raw = row.ical_raw.as_deref().unwrap_or_default();
+            ev.made = Some(format!(
+                "{} {} {}",
+                row.ical_uid,
+                row.sequence,
+                crate::calendar::created(raw).unwrap_or_default()
+            ));
             let id =
                 graph::create_calendar_event(owner, token, Some(&push.calendar.url), &ev).await?;
             if id.is_empty() {
@@ -160,8 +230,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     // sent on creation too, for occurrences not materialized yet.
     let carried = row.caldav_href.is_none().then(|| push.reminders.clone());
     db.write(move |conn| {
+        let tx = conn.transaction()?;
+        if carried.is_some() && !repo::calendar::take_place_of(&tx, event_id, calendar_id, &id)? {
+            tx.commit()?;
+            return Ok(());
+        }
         repo::calendar::clear_dirty_set_etag(
-            conn,
+            &tx,
             event_id,
             sequence,
             calendar_id,
@@ -170,12 +245,47 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             &raw,
         )?;
         if let Some(chosen) = &carried {
-            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
+            repo::event_reminders::chosen_reached_server(&tx, event_id, chosen, true)?;
         }
+        tx.commit()?;
         Ok(())
     })
     .await?;
     Ok(())
+}
+
+/// Whether a new event of Outlook's can hold the event of `row` as it is.
+/// It is made without the series' changed occurrences, which would show the
+/// wrong days there, and Outlook doesn't know every rule.
+pub(crate) fn takes(row: &SyncRow) -> bool {
+    takes_copy(
+        row.ical_raw.as_deref().unwrap_or_default(),
+        &row.ical_uid,
+        row.event.rrule.as_deref(),
+        row.event.starts_at,
+    )
+}
+
+/// [`takes`] of the event `uid` in the calendar `raw`.
+pub(crate) fn takes_copy(raw: &str, uid: &str, rrule: Option<&str>, starts_at: i64) -> bool {
+    !crate::calendar::changes_occurrences(raw)
+        && crate::calendar::editor::graph_recurrence_in(
+            rrule,
+            starts_at,
+            crate::calendar::editor::time_zone(raw, uid).as_deref(),
+        )
+        .is_ok()
+}
+
+/// The meeting link the body of `ev` has to have in Outlook. An event made
+/// here that has it in its texts alone needs no other copy of it.
+fn body_link(ev: &crate::models::CalendarEvent) -> Option<&str> {
+    let link = ev.join_url.as_deref();
+    if ev.is_local {
+        own_meeting_link(link, ev.location.as_deref(), ev.description.as_deref())
+    } else {
+        link
+    }
 }
 
 /// The `fields` of `ev` as Outlook takes them. A field emptied here empties
@@ -190,7 +300,7 @@ pub(crate) fn graph_event(
             .then(|| ev.summary.as_deref().unwrap_or_default()),
         body: fields
             .any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
-            .then(|| event_body(ev.description.as_deref(), ev.join_url.as_deref())),
+            .then(|| event_body(ev.description.as_deref(), body_link(ev))),
         location: fields.any(EditedFields::LOCATION).then(|| {
             ev.location
                 .as_deref()
@@ -238,7 +348,7 @@ fn editor_fields_at(
     if fields.any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
         && let Some(mut html) = details.html
     {
-        if let Some(link) = row.event.join_url.as_deref().filter(|link| {
+        if let Some(link) = body_link(&row.event).filter(|link| {
             !html.contains(link)
                 && graph::html_meeting_link(&html).as_deref() != Some(*link)
                 && !crate::mime::html_to_text(&html).contains(*link)
@@ -532,159 +642,313 @@ async fn persist_upserts(
     .await
 }
 
+/// What the pull of a calendar brought.
+#[derive(Debug)]
+struct Pulled {
+    changed: bool,
+    new_events: Vec<NewEventInfo>,
+    /// How the start of a new window went, when one was due.
+    renewed: Result<()>,
+}
+
+/// The changes of a calendar since the last pull, then all events of a new
+/// window when too little of the old one is left ahead. The old one ends
+/// first, as only its changes tell which events are new. `pushes` just went
+/// up.
 async fn sync_calendar(
     db: &Db,
     token: &str,
     account_id: i64,
     calendar_id: i64,
     graph_cal_id: &str,
-) -> Result<(bool, Vec<NewEventInfo>)> {
-    let (_, stored_token) = db
+    pushes: &[PendingPush],
+) -> Result<Pulled> {
+    let (until, stored_token) = db
         .read(move |conn| repo::caldav::sync_state(conn, calendar_id))
         .await?;
-
-    // Only an incremental pull yields genuinely-new events worth announcing;
-    // the initial (or re-anchored) full pull inserts the whole window.
-    let mut incremental = stored_token.is_some();
-    let now = now_ms();
-    let fresh_url = || graph::delta_url(graph_cal_id, now - WINDOW_PAST_MS, now + WINDOW_FUTURE_MS);
-    let mut url = match stored_token {
-        Some(link) => link,
-        None => fresh_url()?,
+    let until = until.and_then(|until| until.parse::<i64>().ok());
+    let round = Round {
+        db,
+        token,
+        account_id,
+        calendar_id,
+        graph_cal_id,
+        pushes,
     };
+    let (mut changed, new_events, whole) =
+        round.run(stored_token.map(|link| (link, until))).await?;
+    // More than a whole window ahead is one made while the clock was wrong.
+    let due = !whole
+        && until.is_none_or(|until| {
+            !(WINDOW_LEFT_MS..=WINDOW_FUTURE_MS + DAY_MS).contains(&(until - now_ms()))
+        });
+    let renewed = if due {
+        round.run(None).await.map(|(any, _, _)| changed |= any)
+    } else {
+        Ok(())
+    };
+    Ok(Pulled {
+        changed,
+        new_events,
+        renewed,
+    })
+}
 
-    let mut restarted = false;
-    let mut changed_any = false;
-    let mut new_events: Vec<NewEventInfo> = Vec::new();
-    let delta_link: Option<String>;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-    let mut masters = Arc::new(HashMap::new());
-    let mut deferred = PendingOccurrences::default();
+/// One pull of a calendar, to its next delta link.
+struct Round<'a> {
+    db: &'a Db,
+    token: &'a str,
+    account_id: i64,
+    calendar_id: i64,
+    graph_cal_id: &'a str,
+    pushes: &'a [PendingPush],
+}
 
-    loop {
-        if pages == MAX_GRAPH_DELTA_PAGES {
-            return Err(CoreError::CalDav(format!(
-                "graph delta exceeded the {MAX_GRAPH_DELTA_PAGES}-page safety limit"
-            )));
-        }
-        pages += 1;
-        if !seen_links.insert(url.clone()) {
-            return Err(CoreError::CalDav(
-                "graph delta repeated a pagination link".into(),
-            ));
-        }
-        let Some(page) = graph::delta_page(Owner::Account(account_id), token, &url).await? else {
-            // 410 Gone: the delta token expired, re-anchor the window once.
-            if restarted {
-                return Err(CoreError::CalDav("graph delta restarted twice".into()));
-            }
-            restarted = true;
-            incremental = false;
-            Arc::make_mut(&mut masters).clear();
-            deferred = PendingOccurrences::default();
-            url = fresh_url()?;
-            continue;
+impl Round<'_> {
+    /// Pulls what changed since `stored`, a delta link and the end of its window
+    /// if that is known, or everything in a window from now on without one.
+    /// Gives whether anything changed, the events that are new, and whether it
+    /// pulled everything.
+    async fn run(
+        &self,
+        stored: Option<(String, Option<i64>)>,
+    ) -> Result<(bool, Vec<NewEventInfo>, bool)> {
+        let &Self {
+            db,
+            token,
+            account_id,
+            calendar_id,
+            graph_cal_id,
+            pushes,
+        } = self;
+
+        // Only an incremental pull yields genuinely-new events worth announcing;
+        // the initial (or re-anchored) full pull inserts the whole window.
+        let mut incremental = stored.is_some();
+        let now = now_ms();
+        let fresh_url =
+            || graph::delta_url(graph_cal_id, now - WINDOW_PAST_MS, now + WINDOW_FUTURE_MS);
+        let (mut url, mut until) = match stored {
+            Some(stored) => stored,
+            None => (fresh_url()?, Some(now + WINDOW_FUTURE_MS)),
         };
+        // The ids that the server names, those of the series of its events too.
+        let mut named = HashSet::new();
 
-        let (removed, upserts): (Vec<_>, Vec<_>) = page.events.into_iter().partition(|e| e.removed);
+        let mut restarted = false;
+        let mut changed_any = false;
+        let mut new_events: Vec<NewEventInfo> = Vec::new();
+        let delta_link: Option<String>;
+        let mut seen_links = HashSet::new();
+        let mut pages = 0usize;
+        let mut masters = Arc::new(HashMap::new());
+        let mut deferred = PendingOccurrences::default();
 
-        if !upserts.is_empty() {
-            let mut page_events = Vec::with_capacity(upserts.len());
-            for ev in upserts {
-                if ev.event_type.as_deref() == Some("seriesMaster") {
-                    Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
-                } else if ev.start_ms != 0 {
-                    page_events.push(ev);
+        loop {
+            if pages == MAX_GRAPH_DELTA_PAGES {
+                return Err(CoreError::CalDav(format!(
+                    "graph delta exceeded the {MAX_GRAPH_DELTA_PAGES}-page safety limit"
+                )));
+            }
+            pages += 1;
+            if !seen_links.insert(url.clone()) {
+                return Err(CoreError::CalDav(
+                    "graph delta repeated a pagination link".into(),
+                ));
+            }
+            let Some(page) = graph::delta_page(Owner::Account(account_id), token, &url).await?
+            else {
+                // 410 Gone: the delta token expired, re-anchor the window once.
+                if restarted {
+                    return Err(CoreError::CalDav("graph delta restarted twice".into()));
                 }
-            }
-
-            let mut ready = Vec::with_capacity(page_events.len());
-            for ev in page_events {
-                deferred.supersede(&ev.id);
-                if ev
-                    .series_master_id
-                    .as_ref()
-                    .is_some_and(|id| !masters.contains_key(id))
-                {
-                    deferred.push(ev);
-                } else {
-                    ready.push(ev);
-                }
-            }
-
-            if !ready.is_empty() {
-                changed_any = true;
-                push_new_events(
-                    &mut new_events,
-                    persist_upserts(db, account_id, calendar_id, ready, Arc::clone(&masters))
-                        .await?,
-                );
-            }
-        }
-
-        if !removed.is_empty() {
-            changed_any = true;
-            for rem in &removed {
-                Arc::make_mut(&mut masters).remove(&rem.id);
-                deferred.remove(&rem.id);
-            }
-            db.write(move |conn| {
-                let tx = conn.transaction()?;
-                for ev in &removed {
-                    repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
-        }
-
-        match page.next_link {
-            Some(next) => url = next,
-            None => {
-                delta_link = page.delta_link;
-                break;
-            }
-        }
-    }
-
-    let deferred = deferred.into_events();
-    if !deferred.is_empty() {
-        let mut fetched = HashSet::new();
-        for ev in &deferred {
-            if ev.provided.subject {
-                continue;
-            }
-            let Some(master_id) = ev.series_master_id.as_deref() else {
+                restarted = true;
+                incremental = false;
+                Arc::make_mut(&mut masters).clear();
+                deferred = PendingOccurrences::default();
+                url = fresh_url()?;
+                until = Some(now + WINDOW_FUTURE_MS);
+                named.clear();
                 continue;
             };
-            if masters.contains_key(master_id) || !fetched.insert(master_id.to_owned()) {
-                continue;
+
+            let (removed, upserts): (Vec<_>, Vec<_>) =
+                page.events.into_iter().partition(|e| e.removed);
+
+            for ev in &upserts {
+                named.insert(ev.id.clone());
+                named.extend(ev.series_master_id.clone());
             }
-            if let Some(master) =
-                graph::get_event(Owner::Account(account_id), token, master_id).await?
-            {
-                Arc::make_mut(&mut masters).insert(master_id.to_owned(), master);
+            for ev in &removed {
+                named.remove(&ev.id);
+            }
+
+            if !upserts.is_empty() {
+                let mut page_events = Vec::with_capacity(upserts.len());
+                for ev in upserts {
+                    if ev.event_type.as_deref() == Some("seriesMaster") {
+                        Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
+                    } else if ev.start_ms != 0 {
+                        page_events.push(ev);
+                    }
+                }
+
+                let mut ready = Vec::with_capacity(page_events.len());
+                for ev in page_events {
+                    deferred.supersede(&ev.id);
+                    if ev
+                        .series_master_id
+                        .as_ref()
+                        .is_some_and(|id| !masters.contains_key(id))
+                    {
+                        deferred.push(ev);
+                    } else {
+                        ready.push(ev);
+                    }
+                }
+
+                if !ready.is_empty() {
+                    changed_any = true;
+                    push_new_events(
+                        &mut new_events,
+                        persist_upserts(db, account_id, calendar_id, ready, Arc::clone(&masters))
+                            .await?,
+                    );
+                }
+            }
+
+            if !removed.is_empty() {
+                changed_any = true;
+                for rem in &removed {
+                    Arc::make_mut(&mut masters).remove(&rem.id);
+                    deferred.remove(&rem.id);
+                }
+                // An event outside the window is named here when it changed at
+                // all, so only one inside is gone for sure.
+                db.write(move |conn| {
+                    let tx = conn.transaction()?;
+                    for ev in &removed {
+                        match until {
+                            Some(until) => repo::calendar::delete_by_href_between(
+                                &tx,
+                                calendar_id,
+                                &ev.id,
+                                until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
+                                until,
+                            )?,
+                            None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                        }
+                    }
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
+            }
+
+            match page.next_link {
+                Some(next) => url = next,
+                None => {
+                    delta_link = page.delta_link;
+                    break;
+                }
             }
         }
-        changed_any = true;
-        push_new_events(
-            &mut new_events,
-            persist_upserts(db, account_id, calendar_id, deferred, masters).await?,
-        );
-    }
 
-    if !incremental {
-        new_events.clear();
-    }
+        let deferred = deferred.into_events();
+        if !deferred.is_empty() {
+            let mut fetched = HashSet::new();
+            for ev in &deferred {
+                if ev.provided.subject {
+                    continue;
+                }
+                let Some(master_id) = ev.series_master_id.as_deref() else {
+                    continue;
+                };
+                if masters.contains_key(master_id) || !fetched.insert(master_id.to_owned()) {
+                    continue;
+                }
+                if let Some(master) =
+                    graph::get_event(Owner::Account(account_id), token, master_id).await?
+                {
+                    Arc::make_mut(&mut masters).insert(master_id.to_owned(), master);
+                }
+            }
+            changed_any = true;
+            push_new_events(
+                &mut new_events,
+                persist_upserts(db, account_id, calendar_id, deferred, masters).await?,
+            );
+        }
 
-    let synced_at = now_ms();
-    db.write(move |conn| {
-        repo::caldav::set_sync_state(conn, calendar_id, None, delta_link.as_deref(), synced_at)
-    })
-    .await?;
-    Ok((changed_any, new_events))
+        if !incremental {
+            new_events.clear();
+        }
+
+        // Everything in the window was named, so what wasn't is gone. An event
+        // near its edges may be outside for the server, and one that just went
+        // up may not be in its answer yet.
+        let gone_from =
+            (!incremental && delta_link.is_some()).then_some(now - WINDOW_PAST_MS + DAY_MS);
+        let gone_until = now + WINDOW_FUTURE_MS - DAY_MS;
+        let mut sent: HashSet<i64> = pushes.iter().map(|push| push.row.event.id).collect();
+        if let Some(from) = gone_from {
+            let unnamed;
+            (unnamed, named, sent) = db
+                .read(move |conn| {
+                    let unnamed = repo::calendar::unnamed(
+                        conn,
+                        calendar_id,
+                        &named,
+                        &sent,
+                        from,
+                        gone_until,
+                    )?;
+                    Ok((unnamed, named, sent))
+                })
+                .await?;
+            // A series made here is never named itself, and may only have lost
+            // its occurrences in the window. It goes when Outlook has none.
+            for series in unnamed.into_iter().filter(|event| event.repeats) {
+                match graph::get_event(Owner::Account(account_id), token, &series.href).await {
+                    Ok(None) => {}
+                    Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => {
+                        return Err(error);
+                    }
+                    Ok(Some(_)) | Err(_) => {
+                        named.insert(series.href);
+                    }
+                }
+            }
+        }
+        let synced_at = now_ms();
+        changed_any |= db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let gone = match gone_from {
+                    Some(from) => repo::calendar::remove_unnamed(
+                        &tx,
+                        calendar_id,
+                        &named,
+                        &sent,
+                        from,
+                        gone_until,
+                    )?,
+                    None => false,
+                };
+                let until = until.map(|until| until.to_string());
+                repo::caldav::set_sync_state(
+                    &tx,
+                    calendar_id,
+                    until.as_deref(),
+                    delta_link.as_deref(),
+                    synced_at,
+                )?;
+                tx.commit()?;
+                Ok(gone)
+            })
+            .await?;
+        Ok((changed_any, new_events, !incremental))
+    }
 }
 
 fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
@@ -978,7 +1242,7 @@ fn third_party_uid(ical_uid: &str) -> Option<String> {
 /// invitation carried, or, for a meeting made in Exchange, Exchange's id for
 /// the series, which is the occurrence's with its date left out
 /// (PidLidCleanGlobalObjectId, MS-OXOCAL 2.2.1.28).
-fn series_uid(ical_uid: &str) -> String {
+pub(crate) fn series_uid(ical_uid: &str) -> String {
     if let Some(uid) = third_party_uid(ical_uid) {
         return uid;
     }
@@ -992,7 +1256,7 @@ fn series_uid(ical_uid: &str) -> String {
     format!("{}00000000{}", &ical_uid[..32], &ical_uid[40..]).to_ascii_uppercase()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
@@ -1061,6 +1325,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         rrule: None,
         tzid: None,
         recurrence_id_ms: ev.original_start_ms,
+        recurrence_id: None,
         starts_at_ms: ev.start_ms,
         ends_at_ms: ev.end_ms,
         all_day: ev.all_day,
@@ -1072,6 +1337,8 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             }
             .to_string(),
         ),
+        // Graph isn't asked for it (`showAs`).
+        transparent: false,
         reminder_minutes: ev.reminder_minutes,
     }
 }
@@ -1197,7 +1464,7 @@ pub async fn follow_reminders(
                         return Err(error);
                     }
                     Err(error) => {
-                        tracing::info!("the reminder of an Outlook event is unknown: {error}");
+                        tracing::info!(%error, "the reminder of an Outlook event is unknown");
                         ReminderSignal::Unknown
                     }
                 };
@@ -1243,7 +1510,7 @@ async fn owns(
         Ok(mine) => mine,
         Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => return Err(error),
         Err(error) => {
-            tracing::info!("whose an Outlook calendar is remains unknown: {error}");
+            tracing::info!(%error, "whose an Outlook calendar is remains unknown");
             false
         }
     };
@@ -1667,6 +1934,9 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

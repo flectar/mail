@@ -14,7 +14,8 @@ use flectar_mail::documents::{DocumentDialog, DocumentFuture, DocumentProvider, 
 pub(super) struct OhosDocuments;
 
 impl OhosDocuments {
-    fn imported(file: super::bridge::PickedFile) -> ImportedDocument {
+    /// A file the page copied into the app cache, from the picker or a drop.
+    pub(super) fn imported(file: super::bridge::PickedFile) -> ImportedDocument {
         // The page staged a copy in the app cache; deleting it once the core
         // is done mirrors the Android provider. The display name is metadata
         // only; the staged path remains the filesystem input.

@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -6,12 +6,17 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { preferences } from '@kit.ArkData';
+import { workScheduler } from '@kit.BackgroundTasksKit';
+import { preferences, unifiedDataChannel, uniformDataStruct, uniformTypeDescriptor } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
+import { QR_PHOTO, ScanTexts } from '../common/QrScan';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
+import { systemLanguages } from '../common/SystemLanguages';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -31,6 +36,19 @@ const SURFACE_ID = 'flectar_mail_surface';
 // below the reserve. The same limits apply on Android and iOS.
 const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
+// What other apps drag that holds no file to attach: text, links, HTML and
+// pictures without a file.
+const NOT_FILE_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.TEXT,
+  uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+  uniformTypeDescriptor.UniformDataType.HTML,
+  uniformTypeDescriptor.UniformDataType.HYPERLINK,
+  uniformTypeDescriptor.UniformDataType.OPENHARMONY_PIXEL_MAP,
+];
+const FOLDER_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.FOLDER,
+  uniformTypeDescriptor.UniformDataType.DIRECTORY,
+];
 // Answers to the native module's `readClipboard` request.
 const CLIPBOARD_READ = 0;
 const CLIPBOARD_REFUSED = 1;
@@ -55,7 +73,7 @@ interface FlectarBridge {
   pickOpen: (requestId: number) => void;
   pickOpenMany: (requestId: number, limit: number) => void;
   pickSave: (requestId: number, sourcePath: string, suggestedName: string) => void;
-  scanQr: (requestId: number) => void;
+  scanQr: (requestId: number, title: string, photo: string, picture: string) => void;
   showIme: (password: boolean, reason: number) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
@@ -63,10 +81,13 @@ interface FlectarBridge {
   notify: (request: string) => void;
   withdrawNotifications: (ids: string) => void;
   setBadge: (count: number) => void;
+  checksWanted: (wanted: boolean) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
+  showMagnifier: (visible: boolean, x: number, y: number) => void;
 }
 
 interface ImeCursor {
@@ -79,10 +100,18 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
+}
+
+// A file another app dropped, opened while the drop lets the app read it.
+interface DroppedFile {
+  file: fileIo.File;
+  name: string;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
+  setSystemLanguages?: (languages: string) => void;
   setBridge?: (bridge: FlectarBridge) => void;
   submitBridgeResult?: (requestId: number, path: string, name: string, error: string) => boolean;
   pickerClosed?: (requestId: number) => void;
@@ -98,6 +127,13 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  mailtoLink?: (uri: string) => void;
+  oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
+  dragHover?: (hovering: boolean) => void;
+  filesDropped?: (filesJson: string) => void;
+  dropFailed?: (message: string) => void;
+  findQrCode?: (requestId: number, pixels: ArrayBuffer, width: number, height: number) => void;
 }
 
 @Entry
@@ -120,6 +156,13 @@ struct Index {
   private pendingImePassword: boolean | undefined = undefined;
   private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -128,11 +171,28 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
     // Only the ability's word lets a payload act; anything else only opens,
@@ -151,9 +211,34 @@ struct Index {
       AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
+  private mailtoHandler: (uri: string) => void = (uri: string): void => {
+    // A mailto: link from the system, already while the app was running.
+    // Take the matching queued copy so a later page load doesn't replay it.
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
+    const index = queued.indexOf(uri);
+    if (index >= 0) {
+      const next = queued.slice();
+      next.splice(index, 1);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
+    }
+    if (this.nativeModule?.mailtoLink !== undefined) {
+      hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    } else {
+      // The page is still waiting for the XComponent module; keep the link
+      // until the native module is ready.
+      keepMailtoLink(uri);
+    }
+  };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
+  private dragHovering: boolean = false;
+  private magnifierBound: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -176,9 +261,12 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -191,7 +279,7 @@ struct Index {
           (error as BusinessError).message);
       }
     }
-    this.cleanClipboardImages();
+    this.cleanStagedPictures();
   }
 
   onColorModeChanged(): void {
@@ -202,10 +290,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -229,9 +319,12 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -252,6 +345,7 @@ struct Index {
     this.pendingImePassword = undefined;
     this.pendingImeReason = undefined;
     this.lastImeCursor = '';
+    this.applyMagnifier(false, 0, 0);
   }
 
   build(): void {
@@ -288,6 +382,19 @@ struct Index {
             if (context) {
               this.installBridge(context);
             }
+          })
+          .onDragEnter((event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(this.dragHasFiles(event));
+            this.acceptDrag(event);
+          })
+          .onDragMove((event: DragEvent, _extraParams?: string): void => {
+            this.acceptDrag(event);
+          })
+          .onDragLeave((_event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(false);
+          })
+          .onDrop((event: DragEvent, _extraParams?: string): void => {
+            this.receiveDrop(event);
           })
       }
       .width('100%')
@@ -422,10 +529,9 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 0 }) {
-            Image($r('app.media.app_icon'))
+            Image($r('app.media.start_icon'))
               .width(76)
               .height(76)
-              .borderRadius(18)
               .margin({ bottom: 18 })
 
             Text($r('app.string.privacy_consent_title'))
@@ -678,7 +784,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const manager = context.resourceManager;
       const label = manager.getStringSync($r('app.string.EntryAbility_label').id);
-      const icon = manager.getMediaContentSync($r('app.media.app_icon').id);
+      const icon = manager.getMediaContentSync($r('app.media.start_icon').id);
       hilog.info(0x0000, LOG_TAG, 'resource probe: app_name=%{public}s icon=%{public}d bytes',
         label, icon.byteLength);
     } catch (error) {
@@ -698,6 +804,8 @@ struct Index {
       return;
     }
     this.nativeModule = nativeModule;
+    // The app waits for these before it builds its window.
+    nativeModule.setSystemLanguages?.(systemLanguages());
     nativeModule.setBridge({
       openUrl: (url: string): void => {
         this.openUrl(url);
@@ -711,8 +819,8 @@ struct Index {
       pickSave: (requestId: number, sourcePath: string, suggestedName: string): void => {
         this.pickSave(requestId, sourcePath, suggestedName);
       },
-      scanQr: (requestId: number): void => {
-        this.scanQr(requestId);
+      scanQr: (requestId: number, title: string, photo: string, picture: string): void => {
+        this.scanQr(requestId, { title: title, photo: photo, picture: picture });
       },
       showIme: (password: boolean, reason: number): void => {
         this.showIme(password, reason as inputMethod.RequestKeyboardReason);
@@ -735,6 +843,9 @@ struct Index {
       setBadge: (count: number): void => {
         this.setBadge(count);
       },
+      checksWanted: (wanted: boolean): void => {
+        this.checksWanted(wanted);
+      },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
       },
@@ -747,12 +858,307 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
+      showMagnifier: (visible: boolean, x: number, y: number): void => {
+        this.applyMagnifier(visible, x, y);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingMailto();
+    this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // Mailto links that arrived before the XComponent installed the bridge
+  // wait in order; hand them all over now that the native module is ready.
+  private deliverPendingMailto(): void {
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    if (this.nativeModule?.mailtoLink === undefined) {
+      return;
+    }
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
+    for (const uri of pending) {
+      hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  private setDragHover(hovering: boolean): void {
+    if (this.dragHovering === hovering) {
+      return;
+    }
+    this.dragHovering = hovering;
+    this.nativeModule?.dragHover?.(hovering);
+  }
+
+  // Whether a drag from another app may hold files: anything but text,
+  // links, HTML, pictures without a file and folders. Its data can be read
+  // only once it's dropped.
+  private dragHasFiles(event: DragEvent): boolean {
+    try {
+      const types = Object.keys(event.getSummary().summary);
+      return types.some((type: string): boolean =>
+        NOT_FILE_TYPES.indexOf(type) < 0 && FOLDER_TYPES.indexOf(type) < 0);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // A drag that holds files shows the copy badge; any other can't drop here.
+  private acceptDrag(event: DragEvent): void {
+    if (this.dragHovering) {
+      event.setResult(DragResult.DROP_ENABLED);
+      event.dragBehavior = DragBehavior.COPY;
+    } else {
+      event.setResult(DragResult.DROP_DISABLED);
+    }
+  }
+
+  // The files of a drop: FileUri entries, as the drag guide reads them, or
+  // the File records some apps send instead. Folders are left out.
+  private droppedUris(event: DragEvent): string[] {
+    const uris: string[] = [];
+    let records: unifiedDataChannel.UnifiedRecord[] = [];
+    try {
+      records = event.getData().getRecords();
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'drop data unavailable: %{public}d', (error as BusinessError).code);
+      return uris;
+    }
+    for (const record of records) {
+      const uri = this.recordUri(record);
+      if (uri.length > 0 && uris.indexOf(uri) < 0) {
+        uris.push(uri);
+      }
+    }
+    return uris;
+  }
+
+  private recordUri(record: unifiedDataChannel.UnifiedRecord): string {
+    try {
+      if (record.getTypes().indexOf(uniformTypeDescriptor.UniformDataType.FILE_URI) >= 0) {
+        const entry = record.getEntry(uniformTypeDescriptor.UniformDataType.FILE_URI) as
+          uniformDataStruct.FileUri;
+        if (entry.oriUri.length > 0) {
+          return FOLDER_TYPES.indexOf(entry.fileType) < 0 ? entry.oriUri : '';
+        }
+      }
+    } catch (error) {
+      // No FileUri entry: the record may be an older File one.
+    }
+    try {
+      const type = record.getType();
+      if (FOLDER_TYPES.indexOf(type) >= 0) {
+        return '';
+      }
+      if (type === uniformTypeDescriptor.UniformDataType.FILE_URI) {
+        const value = record.getValue();
+        if (typeof value === 'string') {
+          return value;
+        }
+      }
+      // Pictures, videos and sounds name their file in a field of their own.
+      let uri = '';
+      if (type === uniformTypeDescriptor.UniformDataType.IMAGE) {
+        uri = (record as unifiedDataChannel.Image).imageUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.VIDEO) {
+        uri = (record as unifiedDataChannel.Video).videoUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.AUDIO) {
+        uri = (record as unifiedDataChannel.Audio).audioUri;
+      }
+      const file = record as unifiedDataChannel.File;
+      if ((uri === undefined || uri.length === 0) && typeof file.uri === 'string') {
+        uri = file.uri;
+      }
+      if ((uri === undefined || uri.length === 0) && file.details !== undefined) {
+        const detailUri = file.details['uri'];
+        if (typeof detailUri === 'string') {
+          uri = detailUri;
+        }
+      }
+      return uri ?? '';
+    } catch (error) {
+      // Not a file record.
+    }
+    return '';
+  }
+
+  // Files another app drops. The drop lets the app read them only while it
+  // lasts, so they're opened here, and copied into the app cache after.
+  private receiveDrop(event: DragEvent): void {
+    this.setDragHover(false);
+    const uris = this.droppedUris(event);
+    if (uris.length === 0) {
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    const opened: DroppedFile[] = [];
+    try {
+      for (const uri of uris) {
+        const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+        opened.push({ file: file, name: this.pickerDisplayName(uri) });
+      }
+    } catch (error) {
+      this.closeDropped(opened);
+      event.setResult(DragResult.DRAG_FAILED);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d', failure.code);
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
+      return;
+    }
+    // The files are copied, so the app they came from keeps them.
+    event.dragBehavior = DragBehavior.COPY;
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
+    this.stageDroppedFiles(opened);
+  }
+
+  // Copy the dropped files into the app cache as the picker copies several,
+  // within the free space, and hand them to the shared app, which removes
+  // each copy once the message no longer needs it.
+  private async stageDroppedFiles(dropped: DroppedFile[]): Promise<void> {
+    const staged: StagedFile[] = [];
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      let total = 0;
+      for (const source of dropped) {
+        total += (await fileIo.stat(source.file.fd)).size;
+      }
+      let remaining = await this.checkRoom(context, total, Number.MAX_SAFE_INTEGER);
+      for (const source of dropped) {
+        const file = await this.stageCopyOf(context, source.file.fd, source.name, remaining);
+        staged.push(file);
+        remaining -= file.size;
+      }
+      const native = this.nativeModule;
+      if (native?.filesDropped === undefined) {
+        this.discardStaged(staged);
+        return;
+      }
+      hilog.info(0x0000, LOG_TAG, 'drop staged %{public}d file(s)', staged.length);
+      native.filesDropped(JSON.stringify(staged));
+    } catch (error) {
+      this.discardStaged(staged);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'dropped files could not be copied: %{public}s',
+        failure.message ?? String(error));
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
+    } finally {
+      this.closeDropped(dropped);
+    }
+  }
+
+  private closeDropped(dropped: DroppedFile[]): void {
+    for (const source of dropped) {
+      try {
+        fileIo.closeSync(source.file);
+      } catch (error) {
+        hilog.info(0x0000, LOG_TAG, 'could not close a dropped file: %{public}d',
+          (error as BusinessError).code);
+      }
+    }
+  }
+
+  // The native selection magnifier magnifies the XComponent where a finger
+  // drags a selection in the text editor. Native passes physical window
+  // pixels; the magnifier takes vp relative to the bound component.
+  private applyMagnifier(visible: boolean, xPx: number, yPx: number): void {
+    if (deviceInfo.sdkApiVersion < 22) {
+      return;
+    }
+    try {
+      const ui = this.getUIContext();
+      const magnifier = ui.getMagnifier();
+      if (!visible) {
+        if (this.magnifierBound) {
+          magnifier.unbind();
+          this.magnifierBound = false;
+        }
+        return;
+      }
+      if (!this.magnifierBound) {
+        magnifier.bind(SURFACE_ID);
+        this.magnifierBound = true;
+      }
+      magnifier.show(ui.px2vp(xPx), ui.px2vp(yPx));
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'magnifier failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
+      }
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
+      }
+    } finally {
+      this.switchingAppIcon = false;
+    }
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -766,6 +1172,16 @@ struct Index {
     AppStorage.setOrCreate('flectarNotificationPayload', '');
     AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(
@@ -858,18 +1274,20 @@ struct Index {
   }
 
   // Remove staging files left by a paste that ended before the native side
-  // read it, such as when the app stopped between packing and the result.
-  private async cleanClipboardImages(): Promise<void> {
+  // read it, such as when the app stopped between packing and the result, and
+  // photos of a QR code from a scan the app stopped in.
+  private async cleanStagedPictures(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const names = await fileIo.listFile(context.cacheDir, { recursion: false });
       for (const name of names) {
-        if (name.startsWith('clipboard-image-') && name.endsWith('.png')) {
+        if ((name.startsWith('clipboard-image-') && name.endsWith('.png')) ||
+          name.startsWith(QR_PHOTO)) {
           await fileIo.unlink(`${context.cacheDir}/${name}`);
         }
       }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard image cleanup failed: %{public}s',
+      hilog.error(0x0000, LOG_TAG, 'staged picture cleanup failed: %{public}s',
         (error as BusinessError).message);
     }
   }
@@ -966,7 +1384,8 @@ struct Index {
     try {
       const board = pasteboard.getSystemPasteboard();
       if (!board.hasDataType(pasteboard.MIMETYPE_TEXT_PLAIN) &&
-        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML)) {
+        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML) &&
+        !board.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) {
         return;
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1001,7 +1420,7 @@ struct Index {
     const separator = url.indexOf(':');
     const scheme = separator > 0 ? url.substring(0, separator).toLowerCase() : '';
     if (scheme !== 'http' && scheme !== 'https' && scheme !== 'mailto' && scheme !== 'tel') {
-      hilog.error(0x0000, LOG_TAG, 'refusing to open a non-web address (scheme=%{public}s)', scheme);
+      hilog.error(0x0000, LOG_TAG, 'refusing to open a non-web address');
       return;
     }
     const abilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1033,8 +1452,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -1052,13 +1471,22 @@ struct Index {
     }
   }
 
-  // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan
-  // Kit on HarmonyOS and reports the scanner unavailable on OpenHarmony.
-  private async scanQr(requestId: number): Promise<void> {
+  // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan Kit
+  // on HarmonyOS. On OpenHarmony it brings a photo or a picture from the
+  // gallery instead, in which the native module looks for the code.
+  private async scanQr(requestId: number, texts: ScanTexts): Promise<void> {
+    const closed = (): void => {
+      this.nativeModule?.pickerClosed?.(requestId);
+    };
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const outcome = await scanWithKit(context);
-      this.nativeModule?.pickerClosed?.(requestId);
+      const outcome = await scanWithKit(context, this.getUIContext(), texts, closed);
+      closed();
+      const picture = outcome.picture;
+      if (picture !== undefined) {
+        this.nativeModule?.findQrCode?.(requestId, picture.pixels, picture.width, picture.height);
+        return;
+      }
       this.reportBridgeResult(requestId, outcome.code, '', outcome.error);
     } catch (error) {
       this.nativeModule?.pickerClosed?.(requestId);
@@ -1084,9 +1512,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1683,6 +2113,39 @@ struct Index {
     setBadge(count);
   }
 
+  // Start or stop the deferred task the host runs for new mail. The system
+  // decides the exact time; the request asks for a check about every twenty
+  // minutes, persisted across restarts, on any network.
+  private checksWanted(wanted: boolean): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      if (wanted) {
+        workScheduler.startWork(work);
+        hilog.info(0x0000, LOG_TAG, 'background check scheduled');
+      } else {
+        workScheduler.stopWork(work, true);
+        hilog.info(0x0000, LOG_TAG, 'background check stopped');
+      }
+    } catch (error) {
+      const failure = error as BusinessError;
+      if (failure.message.includes('already added')) {
+        hilog.info(0x0000, LOG_TAG, 'background check already scheduled');
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'background check scheduling failed: %{public}s',
+          failure.message);
+      }
+    }
+  }
+
   // Copy a picked (URI-granted) file into the app cache so native code never
   // touches provider URIs.
   /**
@@ -1711,11 +2174,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1725,50 +2189,67 @@ struct Index {
         await fileIo.close(file);
       }
     }
+    return this.checkRoom(context, total, maxBytes);
+  }
+
+  // `total` bytes against `maxBytes` and the free space, as `checkSpace`
+  // checks them.
+  private async checkRoom(
+    context: common.UIAbilityContext, total: number, maxBytes: number): Promise<number> {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
+    }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
+  }
+
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
+    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      // FileUri.name returns the decoded name, with a basename fallback for
+      // older providers.
+      return await this.stageCopyOf(context, source.fd, this.pickerDisplayName(uri), maxBytes);
+    } finally {
+      await fileIo.close(source);
     }
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  // Copy an open file into the app cache, for a picked or dropped document
+  // named `name`.
+  private async stageCopyOf(
+    context: common.UIAbilityContext, fd: number, name: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
     } catch (error) {
       // OHOS's mkdir reports 13900015 when the directory already exists (the
       // previous import leaves it behind), unlike Node's recursive mkdir. That
-      // is harmless; a genuinely unusable directory surfaces in the open below.
+      // is harmless; a genuinely unusable directory surfaces in the copy below.
       const failure = error as BusinessError;
       hilog.info(0x0000, LOG_TAG, 'stage: mkdir reported %{public}d; continuing', failure.code);
     }
-    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    // Never reuse the document's name (or a predictable timestamp) in the
+    // cache: it can leak the user's document name and collide with another
+    // staged import. Keep only a short extension for content detection. The
+    // display name is a separate field.
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0
+      ? name.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
+      : '';
+    const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
     try {
-      // Never reuse the picked file name (or a predictable timestamp) in the
-      // cache: it can leak the user's document name and collide with another
-      // staged import. Keep only a short extension for content detection.
-      // The display name is a separate field; FileUri.name returns the
-      // decoded name, with a basename fallback for older providers.
-      const raw = this.pickerDisplayName(uri);
-      const dot = raw.lastIndexOf('.');
-      const extension = dot > 0
-        ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
-        : '';
-      const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
-      try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
-      }
-      return { path: destination, name: raw };
-    } finally {
-      await fileIo.close(source);
+      const size = await copyFileBounded(fd, destination, maxBytes);
+      return { path: destination, name: name, size: size };
+    } catch (error) {
+      await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+        hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+          unlinkError.message ?? String(unlinkError));
+      });
+      throw new Error((error as BusinessError).message ?? String(error));
     }
   }
 }

@@ -2,9 +2,11 @@
 // the font size the desktop reports, so a height tuned for Slint's 12px
 // fallback cuts the bottom off glyphs where KDE reports 10pt (13.3px) or
 // GNOME 11pt (14.7px). This lays out the real window in each state below at
-// those base sizes, in English and the translations the bundled font covers.
+// those base sizes, in English and every finished translation.
 // Each text element must get the size its own content needs, no clipping
 // container may cut it, and a button's label must stay inside the button.
+// A text of the app's own must show whole, not end in an ellipsis. Names,
+// subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
 // spill out of a surface that held it or overlap its neighbors more, and an
 // input that keeps its width must still show its whole value.
@@ -13,15 +15,18 @@
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
 
 use flectar_mail::{
-    AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
-    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
-    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
-    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
-    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
-    SidebarVisibility, StorageUsageRow, ThreadMessageRow,
+    AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
+    CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay,
+    CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
+    CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
+    ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
+    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
+    ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
+    MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
+    OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -36,24 +41,34 @@ use i_slint_core::items::{
 use i_slint_core::layout::Orientation;
 use i_slint_core::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize};
 use i_slint_core::window::WindowInner;
+use slint::fontique_012::fontique::{Blob, FallbackKey, Script};
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::iter;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::Duration;
 
 // Slint's fallback, then KDE 10pt, GNOME 11pt and a 12pt desktop font.
-const BASE_FONT_SIZES: [f32; 4] = [12.0, 40.0 / 3.0, 44.0 / 3.0, 16.0];
-const WINDOWS: [(&str, u32, u32); 2] = [("desktop", 1320, 800), ("phone", 390, 844)];
-// Catalogs the bundled font covers, at the fallback and the largest size;
-// their longer strings mostly test widths. Russian and Chinese text falls
-// back to system fonts, which differ between machines.
-const TRANSLATIONS: [&str; 4] = ["de", "es", "fr", "tr"];
+const FALLBACK: f32 = 12.0;
+const KDE: f32 = 40.0 / 3.0;
+const GNOME: f32 = 44.0 / 3.0;
+const LARGEST: f32 = 16.0;
+// The second is the narrowest window with the wide layout.
+const WINDOWS: [(&str, u32, u32); 3] = [
+    ("desktop", 1320, 800),
+    ("narrow", 980, 700),
+    ("phone", 390, 844),
+];
+const EVERY_WINDOW: &[&str] = &["desktop", "narrow", "phone"];
+// `LayoutMetrics.sidebar-width` in the default look.
+const SIDEBAR_WIDTH: f32 = 230.0;
+const NARROW: &[&str] = &["narrow"];
 // Measured sizes are rounded up to whole logical pixels.
 const TOLERANCE: f32 = 0.5;
 // Line boxes leave room above capitals and below descenders, so stacked
@@ -64,6 +79,28 @@ thread_local! {
     // The platform clock; `settle` advances it so every animation and timer
     // completes before a layout is measured.
     static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The bundled font has no Cyrillic, Chinese, Japanese or Korean letters. These
+/// fonts draw them instead of the machine's, which differ in width.
+fn install_fallback_fonts() {
+    let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let mut fonts = slint::fontique_012::shared_collection();
+    for (file, scripts) in [
+        (
+            "fonts/noto-sans-sc/NotoSansSC-Regular.otf",
+            [*b"Cyrl", *b"Hani", *b"Hira", *b"Kana"].as_slice(),
+        ),
+        ("test-fonts/NotoSansKR-app.otf", [*b"Hang"].as_slice()),
+    ] {
+        let data = std::fs::read(resources.join(file)).unwrap();
+        let families = fonts.register_fonts(Blob::from(data), None);
+        for script in scripts {
+            let key = FallbackKey::new(Script::from_bytes(*script), None);
+            let set = fonts.set_fallbacks(key, families.iter().map(|(family, _)| *family));
+            assert!(set, "no fallback for {script:?}");
+        }
+    }
 }
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -110,6 +147,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        switches_to_jmap: false,
     }
 }
 
@@ -216,12 +254,17 @@ fn emails() -> Vec<EmailRow> {
         subject: subject.into(),
         preview: preview.into(),
         time: time.into(),
+        recipient: "Alex Morgan, Jamie Rivera +2".into(),
+        size: "24.6 KB".into(),
+        mailbox: "Inbox".into(),
+        mailbox_role: MailboxRole::Inbox,
         unread: id % 2 == 0,
         starred: id == 1,
         has_attachments: id == 2,
         message_count: if id == 1 { 3 } else { 1 },
         label_summary: if id == 3 { "Travel".into() } else { "".into() },
         selected: id == 1,
+        ignored: id == 3,
         ..Default::default()
     };
     vec![
@@ -254,6 +297,33 @@ fn emails() -> Vec<EmailRow> {
             "Sep 12",
         ),
     ]
+}
+
+/// Every column a list can have, at its first width.
+fn list_columns() -> Vec<ListColumn> {
+    let column = |(key, width): (&str, f32), trailing| ListColumn {
+        key: key.into(),
+        width,
+        trailing,
+    };
+    let leading = [
+        ("starred", 32.0),
+        ("importance", 32.0),
+        ("attachments", 32.0),
+        ("sender", 200.0),
+        ("recipient", 200.0),
+        ("subject", 0.0),
+    ];
+    let trailing = [
+        ("date", 120.0),
+        ("size", 80.0),
+        ("account", 140.0),
+        ("folder", 140.0),
+        ("labels", 140.0),
+    ];
+    let leading = leading.into_iter().map(|shown| column(shown, false));
+    let trailing = trailing.into_iter().map(|shown| column(shown, true));
+    leading.chain(trailing).collect()
 }
 
 fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
@@ -353,7 +423,7 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
         title: title.into(),
         detail: "Conference room 2 · Alex Morgan".into(),
         iso_date: format!("2026-10-{:02}", 19 + day_index).into(),
-        color_index: id % 4,
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
         provider: "CalDAV".into(),
         account: "alex.morgan@example.com".into(),
         calendar: "Work".into(),
@@ -364,6 +434,53 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
         status: "confirmed".into(),
         ..Default::default()
     }
+}
+
+fn calendar_events() -> [CalendarEventRow; 4] {
+    [
+        calendar_event(1, "Quarterly planning review", 0),
+        calendar_event(2, "Design critique", 1),
+        calendar_event(3, "Customer call with Northwind", 3),
+        CalendarEventRow {
+            all_day: true,
+            ..calendar_event(4, "Company offsite", 2)
+        },
+    ]
+}
+
+/// Lists these events in the agenda.
+fn show_agenda(app: &AppWindow, events: &[CalendarEventRow]) {
+    app.set_calendar_agenda_rows(model(
+        events
+            .iter()
+            .enumerate()
+            .flat_map(|(index, event)| {
+                [
+                    CalendarAgendaRow {
+                        key: format!("day-{index}").into(),
+                        kind: "day".into(),
+                        iso_date: event.iso_date.clone(),
+                        date_label: "Monday, October 19".into(),
+                        is_today: index == 0,
+                        count: 1,
+                        ..Default::default()
+                    },
+                    CalendarAgendaRow {
+                        key: format!("event-{index}").into(),
+                        kind: "event".into(),
+                        iso_date: event.iso_date.clone(),
+                        time_label: "9:00 AM".into(),
+                        end_label: "10:00 AM".into(),
+                        previous_event: index as i32 - 1,
+                        next_event: index as i32 + 1,
+                        event: event.clone(),
+                        ..Default::default()
+                    },
+                ]
+            })
+            .collect(),
+    ));
+    app.set_calendar_agenda_event_count(events.len() as i32);
 }
 
 fn work_profile() -> MailProfileRow {
@@ -388,11 +505,41 @@ fn show_profile_menu(app: &AppWindow) {
     menu.set_entries(model(entries));
 }
 
+/// The open conversation: a message, and the user's own after it.
+fn thread_messages() -> [ThreadMessageRow; 2] {
+    [
+        ThreadMessageRow {
+            index: 0,
+            sender: "Jamie Rivera".into(),
+            address: "jamie.rivera@example.com".into(),
+            initials: "JR".into(),
+            preview: "Here are the notes from today.".into(),
+            time: "Oct 18".into(),
+            to: "Alex Morgan".into(),
+            ..Default::default()
+        },
+        ThreadMessageRow {
+            index: 1,
+            sender: "Alex Morgan".into(),
+            address: "alex.morgan@example.com".into(),
+            initials: "AM".into(),
+            preview: "Thanks, I added two questions.".into(),
+            time: "9:41 AM".into(),
+            to: "Jamie Rivera".into(),
+            outgoing: true,
+            selected: true,
+            ..Default::default()
+        },
+    ]
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
     app.global::<AppIcon>().set_available(true);
     app.global::<AppIcon>().set_platform("linux".into());
+    // Phones don't have the page of AI agents.
+    app.global::<AgentAccess>().set_available(true);
     // Settings' Sidebar card, each mailbox with one of its longer choices.
     app.global::<SidebarViewsUi>().set_views(model(
         [
@@ -457,30 +604,26 @@ fn apply_fixture(app: &AppWindow) {
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
-    reader.set_thread_messages(model(vec![
-        ThreadMessageRow {
-            index: 0,
-            sender: "Jamie Rivera".into(),
-            address: "jamie.rivera@example.com".into(),
-            initials: "JR".into(),
-            preview: "Here are the notes from today.".into(),
-            time: "Oct 18".into(),
-            to: "Alex Morgan".into(),
-            ..Default::default()
-        },
-        ThreadMessageRow {
-            index: 1,
-            sender: "Alex Morgan".into(),
-            address: "alex.morgan@example.com".into(),
-            initials: "AM".into(),
-            preview: "Thanks, I added two questions.".into(),
-            time: "9:41 AM".into(),
-            to: "Jamie Rivera".into(),
-            outgoing: true,
-            selected: true,
-            ..Default::default()
-        },
-    ]));
+    // Every row the message's details can have.
+    let person = |name: &str, address: &str| MessagePerson {
+        name: name.into(),
+        address: address.into(),
+        text: format!("{name} <{address}>").into(),
+        offered: true,
+        saved: false,
+    };
+    reader.set_selected_details(MessageDetails {
+        from: person("Alex Morgan", "alex.morgan@example.com"),
+        to: model(vec![
+            person("Jamie Rivera", "jamie.rivera@example.com"),
+            person("Priya Shah", "priya.shah@example.org"),
+        ]),
+        cc: model(vec![person("Sam Okafor", "sam.okafor@example.net")]),
+        date: "Monday, October 19, 2026 at 9:41 AM".into(),
+        reply_to: model(vec!["Support Team <support@example.org>".into()]),
+        ..Default::default()
+    });
+    reader.set_thread_messages(model(thread_messages().into()));
     let labels: Vec<MailLabelRow> = [("Travel", "#22a06b"), ("Receipts", "#8b5cf6")]
         .into_iter()
         .enumerate()
@@ -502,7 +645,7 @@ fn apply_fixture(app: &AppWindow) {
     reader.set_mail_labels(model(labels));
     reader.set_selected_mail_label_count(1);
     app.set_sync_message(message("Local data ready."));
-    app.set_app_version("0.1.0-alpha.7".into());
+    app.set_app_version("0.1.0-alpha.10 (aaca1e02)".into());
     app.set_storage_loaded(true);
     app.set_storage_total("18.42 GB".into());
     app.set_storage_usage(model(
@@ -553,15 +696,7 @@ fn apply_fixture(app: &AppWindow) {
             })
             .collect(),
     ));
-    let events = [
-        calendar_event(1, "Quarterly planning review", 0),
-        calendar_event(2, "Design critique", 1),
-        calendar_event(3, "Customer call with Northwind", 3),
-        CalendarEventRow {
-            all_day: true,
-            ..calendar_event(4, "Company offsite", 2)
-        },
-    ];
+    let events = calendar_events();
     // Timed events by day column and start, and the offsite on Wednesday
     // and Thursday. Oct 19 starts the grid's fourth week.
     let timed = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
@@ -606,51 +741,54 @@ fn apply_fixture(app: &AppWindow) {
     ));
     app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
     app.set_calendar_selected_day_events(model(vec![events[0].clone()]));
-    app.set_calendar_agenda_rows(model(
-        events
-            .iter()
-            .enumerate()
-            .flat_map(|(index, event)| {
-                [
-                    CalendarAgendaRow {
-                        key: format!("day-{index}").into(),
-                        kind: "day".into(),
-                        iso_date: event.iso_date.clone(),
-                        date_label: "Monday, October 19".into(),
-                        is_today: index == 0,
-                        count: 1,
-                        ..Default::default()
-                    },
-                    CalendarAgendaRow {
-                        key: format!("event-{index}").into(),
-                        kind: "event".into(),
-                        iso_date: event.iso_date.clone(),
-                        time_label: "9:00 AM".into(),
-                        end_label: "10:00 AM".into(),
-                        previous_event: index as i32 - 1,
-                        next_event: index as i32 + 1,
-                        event: event.clone(),
-                        ..Default::default()
-                    },
-                ]
-            })
-            .collect(),
-    ));
-    app.set_calendar_agenda_event_count(events.len() as i32);
-    app.set_calendar_sources(model(vec![CalendarSourceRow {
+    show_agenda(app, &events);
+    app.set_calendar_sources(model(vec![
+        CalendarSourceRow {
+            id: 1,
+            account_id: 1,
+            group_start: true,
+            name: "Work".into(),
+            account_name: "Alex Morgan".into(),
+            email: "alex.morgan@example.com".into(),
+            provider: "CalDAV".into(),
+            color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+            color_here: true,
+            enabled: true,
+            is_default: true,
+            last_synced: "Synced 2 minutes ago".into(),
+            ..Default::default()
+        },
+        CalendarSourceRow {
+            id: 2,
+            group_start: true,
+            name: "Home games".into(),
+            provider: "subscription".into(),
+            read_only: true,
+            enabled: true,
+            last_synced: "Synced 2 hours ago".into(),
+            ..Default::default()
+        },
+    ]));
+    app.set_calendar_agenda_filters(model(vec![CalendarAgendaFilterRow {
         id: 1,
-        account_id: 1,
-        group_start: true,
         name: "Work".into(),
-        account_name: "Alex Morgan".into(),
-        email: "alex.morgan@example.com".into(),
-        provider: "CalDAV".into(),
-        color: "#3b82f6".into(),
-        enabled: true,
-        is_default: true,
-        last_synced: "Synced 2 minutes ago".into(),
-        ..Default::default()
+        account: "alex.morgan@example.com".into(),
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+        checked: true,
+        source: 0,
     }]));
+    let subscriptions = app.global::<CalendarSubscriptions>();
+    subscriptions.set_subscriptions(model(vec![CalendarSubscriptionRow {
+        id: 1,
+        name: "Home games".into(),
+        error: "needs_reauth".into(),
+        reminders: true,
+    }]));
+    subscriptions.set_error("Reading the subscriptions failed".into());
+    subscriptions.set_regions(model(vec![
+        "Vereinigtes Königreich".into(),
+        "Vereinigte Staaten".into(),
+    ]));
     app.set_calendar_month_title("October 2026".into());
     app.set_calendar_period_title("Oct 19 – 25, 2026".into());
     app.set_calendar_week_label("Week 43".into());
@@ -717,6 +855,11 @@ fn apply_fixture(app: &AppWindow) {
     app.set_contact_has_selection(true);
     app.set_contact_id(1);
     app.set_contact_name("Jamie Rivera".into());
+    let name = app.global::<ContactNameForm>();
+    name.set_given("Jamie".into());
+    name.set_surname("Rivera".into());
+    name.set_has_second_surname(true);
+    name.invoke_show_all();
     app.set_contact_emails(model(vec![
         ContactValueRow {
             value: "jamie.rivera@example.com".into(),
@@ -760,12 +903,17 @@ fn reset(app: &AppWindow) {
     }
     app.set_startup_ready(true);
     app.set_workspace_layout("default".into());
+    let columns = app.global::<ListColumnsUi>();
+    columns.set_columns(model(Vec::new()));
+    columns.set_tables(false);
     app.set_mail_list_entries(model(mail_entries(false)));
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
     app.set_active_mail_profile(MailProfileRow::default());
     show_profile_menu(app);
     app.invoke_close_settings();
+    // It stays open while another view shows.
+    app.global::<ProfileEditor>().invoke_close();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
@@ -773,14 +921,41 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<FindInText>().set_open(false);
+    app.global::<FindInText>().set_replaced(0);
+    app.global::<ReaderUi>().set_draft_beside(false);
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(thread_messages().into()));
+    let reply = app.global::<QuickReply>();
+    reply.set_offered(false);
+    reply.set_continues(false);
+    reply.set_ready(false);
+    reply.set_written(Default::default());
+    reply.set_recipients(0);
+    reply.set_to(Default::default());
+    reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
+    app.global::<CalendarFiles>().set_stage("".into());
+    app.global::<CalendarSubscriptions>().set_open(false);
+    app.global::<CalendarSubscriptions>().set_signs_in(false);
+    show_agenda(app, &calendar_events());
+    app.global::<CalendarEditorForm>()
+        .set_confirm_discard(false);
+    app.global::<UnsavedChanges>().set_asking(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<SyncUi>().set_state("off".into());
+    app.global::<SyncUi>().set_billing("".into());
+    app.global::<SyncUi>().set_held_sign_ins(false);
+    // The phone goes back to the message list.
+    app.global::<TabsUi>().set_shown_conversation(false);
+    app.global::<TabsUi>().set_shown(0);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
     app.global::<AppTheme>().set_preset("default".into());
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
+    app.global::<FilesUi>().set_transfers_open(false);
     WindowInner::from_pub(app.window()).close_all_popups();
 }
 
@@ -856,54 +1031,163 @@ fn open_import(app: &AppWindow, stage: &str) {
 thread_local! {
     // Translations of the current language, for finding controls by label.
     static CATALOG: RefCell<BTreeMap<String, String>> = RefCell::default();
+    static OWN_TEXTS: RefCell<OwnTexts> = RefCell::default();
 }
 
-/// Reads the source text to translation pairs of a bundled catalog.
-fn load_catalog(language: &str) -> BTreeMap<String, String> {
-    if language.is_empty() {
-        return BTreeMap::new();
-    }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("lang")
-        .join(language)
-        .join("LC_MESSAGES/flectar-mail.po");
+#[derive(Default)]
+struct Entry {
+    context: bool,
+    fuzzy: bool,
+    id: String,
+    /// The plural source text, if any, then the translations.
+    plural: String,
+    texts: Vec<String>,
+}
+
+/// Reads the entries of a catalog, or of the source texts for "".
+fn load_entries(language: &str) -> Vec<Entry> {
+    let lang = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
+    let path = if language.is_empty() {
+        lang.join("flectar-mail.pot")
+    } else {
+        lang.join(language).join("LC_MESSAGES/flectar-mail.po")
+    };
     let unquote = |line: &str| {
-        line.trim()
-            .trim_matches('"')
+        let line = line.trim();
+        let line = line.strip_prefix('"').unwrap_or(line);
+        line.strip_suffix('"')
+            .unwrap_or(line)
             .replace("\\\"", "\"")
             .replace("\\n", "\n")
             .replace("\\\\", "\\")
     };
-    let mut catalog = BTreeMap::new();
-    let (mut id, mut text, mut field) = (String::new(), String::new(), "");
-    // Slint skips fuzzy entries, so the app shows their source text.
-    let (mut fuzzy, mut next_fuzzy) = (false, false);
-    for line in std::fs::read_to_string(path).unwrap().lines() {
-        if let Some(rest) = line.strip_prefix("msgid ") {
-            if !id.is_empty() && !text.is_empty() && !fuzzy {
-                catalog.insert(std::mem::take(&mut id), std::mem::take(&mut text));
+    let mut entries = Vec::new();
+    let source = std::fs::read_to_string(path).unwrap();
+    for block in source.split("\n\n") {
+        let mut entry = Entry::default();
+        let mut field = "";
+        for line in block.lines() {
+            if let Some(flags) = line.strip_prefix("#,") {
+                entry.fuzzy |= flags.split(',').any(|flag| flag.trim() == "fuzzy");
+                continue;
             }
-            (id, text, field) = (unquote(rest), String::new(), "id");
-            fuzzy = std::mem::take(&mut next_fuzzy);
-        } else if let Some(flags) = line.strip_prefix("#,") {
-            next_fuzzy = flags.split(',').any(|flag| flag.trim() == "fuzzy");
-            field = "";
-        } else if let Some(rest) = line.strip_prefix("msgstr ") {
-            (text, field) = (unquote(rest), "text");
-        } else if line.starts_with('"') {
+            if line.starts_with('#') {
+                continue;
+            }
+            let value = if line.starts_with('"') {
+                line
+            } else {
+                let Some((name, value)) = line.split_once(' ') else {
+                    continue;
+                };
+                field = name;
+                if name.starts_with("msgstr") {
+                    entry.texts.push(String::new());
+                }
+                value
+            };
             match field {
-                "id" => id += &unquote(line),
-                "text" => text += &unquote(line),
-                _ => {}
+                "msgctxt" => entry.context = true,
+                "msgid" => entry.id += &unquote(value),
+                "msgid_plural" => entry.plural += &unquote(value),
+                _ => {
+                    if let Some(text) = entry.texts.last_mut() {
+                        *text += &unquote(value);
+                    }
+                }
             }
-        } else {
-            field = "";
+        }
+        if !entry.id.is_empty() {
+            entries.push(entry);
         }
     }
-    if !id.is_empty() && !text.is_empty() && !fuzzy {
-        catalog.insert(id, text);
+    entries
+}
+
+/// The source text to translation pairs of a bundled catalog.
+fn load_catalog(entries: &[Entry]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        // Slint skips fuzzy entries, so the app shows their source text.
+        // Entries with a context stay out too: the labels looked up here have
+        // none, and the same words may be translated differently in a context.
+        .filter(|entry| !entry.fuzzy && !entry.context)
+        .filter_map(|entry| {
+            let text = entry.texts.first().filter(|text| !text.is_empty())?;
+            Some((entry.id.clone(), text.clone()))
+        })
+        .collect()
+}
+
+/// The texts the app itself brings in the current language.
+#[derive(Default)]
+struct OwnTexts {
+    whole: HashSet<String>,
+    /// The parts around each value filled in.
+    filled: Vec<Vec<String>>,
+}
+
+impl OwnTexts {
+    fn new(entries: &[Entry]) -> Self {
+        let mut own = Self::default();
+        for entry in entries {
+            let texts: Vec<&String> = entry.texts.iter().filter(|text| !text.is_empty()).collect();
+            let shown = if entry.fuzzy || texts.is_empty() {
+                vec![&entry.id, &entry.plural]
+            } else {
+                texts
+            };
+            for text in shown {
+                let parts: Vec<String> = text
+                    .split('{')
+                    .enumerate()
+                    .map(|(index, part)| match part.split_once('}') {
+                        Some((_, after)) if index > 0 => after.into(),
+                        _ => part.into(),
+                    })
+                    .collect();
+                if parts.len() > 1 {
+                    own.filled.push(parts);
+                } else if !text.is_empty() {
+                    own.whole.insert(text.clone());
+                }
+            }
+        }
+        own
     }
-    catalog
+
+    /// Whether the app wrote all of this text. A number filled in is short,
+    /// but a name or an address can be of any length.
+    fn has(&self, text: &str) -> bool {
+        let number = |value: &str| {
+            !value.is_empty() && !value.chars().any(|character| character.is_alphabetic())
+        };
+        self.whole.contains(text)
+            || self.filled.iter().any(|parts| {
+                if !parts
+                    .iter()
+                    .any(|part| part.chars().any(|character| character.is_alphabetic()))
+                {
+                    return false;
+                }
+                let Some(mut rest) = text.strip_prefix(parts[0].as_str()) else {
+                    return false;
+                };
+                for (index, part) in parts.iter().enumerate().skip(1) {
+                    let end = if index + 1 == parts.len() {
+                        rest.ends_with(part.as_str())
+                            .then(|| rest.len() - part.len())
+                    } else {
+                        rest.find(part.as_str())
+                    };
+                    let Some(end) = end.filter(|end| number(&rest[..*end])) else {
+                        return false;
+                    };
+                    rest = &rest[end + part.len()..];
+                }
+                rest.is_empty()
+            })
+    }
 }
 
 /// The current language's text for a source string.
@@ -945,7 +1229,7 @@ fn press_labelled(app: &AppWindow, label: &str) {
 }
 
 /// The window's item tree and those of its open popups.
-fn roots(app: &AppWindow) -> Vec<ItemRc> {
+fn roots(app: &impl ComponentHandle) -> Vec<ItemRc> {
     let inner = WindowInner::from_pub(app.window());
     let mut roots = vec![ItemRc::new_root(inner.component())];
     roots.extend(
@@ -978,6 +1262,27 @@ fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
     }
 }
 
+/// Opens the conversation's first message, with the second one a draft.
+fn show_unsent_reply(app: &AppWindow) {
+    // The phone shows the message on a page of its own.
+    app.global::<TabsUi>().set_shown_conversation(true);
+    app.global::<TabsUi>().set_shown(1);
+    let [mut answered, mut draft] = thread_messages();
+    (answered.selected, draft.selected) = (true, false);
+    draft.draft = true;
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(vec![answered, draft]));
+    app.global::<ReaderUi>().set_draft_beside(true);
+    slint::platform::update_timers_and_animations();
+}
+
+/// What a screen reader says of that draft's card.
+fn unsent_reply() -> String {
+    let from = translate("Message from {}").replace("{}", &translate("You"));
+    let draft = translate("Draft");
+    format!("{from}, {draft}, Thanks, I added two questions.")
+}
+
 fn states() -> Vec<State> {
     let mut states = vec![
         state("mail", |_| {}),
@@ -987,6 +1292,32 @@ fn states() -> Vec<State> {
         state("mail minimal", |app| {
             app.set_workspace_layout("minimal".into())
         }),
+        State {
+            desktop_only: true,
+            ..state("mail table", |app| {
+                app.set_workspace_layout("minimal".into());
+                let columns = app.global::<ListColumnsUi>();
+                columns.set_columns(model(list_columns()));
+                columns.set_tables(true);
+                columns.set_longest_dates("Yesterday\nSep 12".into());
+                columns.set_longest_sizes("24.6 KB".into());
+                let mut entries = mail_entries(false);
+                // The name of a folder may end in "…", as any name.
+                for entry in &mut entries {
+                    entry.email.mailbox = "Projects".into();
+                    entry.email.mailbox_role = MailboxRole::None;
+                }
+                entries[1].email.high_importance = true;
+                entries[2].email.labels = model(vec![MailLabelRow {
+                    id: 1,
+                    name: "Travel".into(),
+                    color: slint::Color::from_rgb_u8(0x4a, 0x86, 0xe8),
+                    applied: true,
+                    ..Default::default()
+                }]);
+                app.set_mail_list_entries(model(entries));
+            })
+        },
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(
                 [
@@ -1007,7 +1338,70 @@ fn states() -> Vec<State> {
         }),
         State {
             desktop_only: true,
+            ..state("mail quick reply", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply to everyone", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_ready(true);
+                reply.set_recipients(1);
+                reply.set_to("Maya Chen, Ben Ortiz".into());
+                reply.set_from("alex.morgan@example.com".into());
+                // Large text leaves an empty field no room in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply continued", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_continues(true);
+                // It keeps the field in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+                reply.set_draft("Thanks, see you on Friday.".into());
+            })
+        },
+        // The mark of a draft, beside its text and on the open one.
+        state("mail with an unsent reply", |app| {
+            show_unsent_reply(app);
+            press_labelled(app, &unsent_reply());
+        }),
+        state("mail with its draft open", |app| {
+            show_unsent_reply(app);
+            let mut rows = thread_messages();
+            rows[1].draft = true;
+            app.global::<ReaderUi>().set_draft_beside(false);
+            app.global::<ReaderUi>()
+                .set_thread_messages(model(rows.into()));
+        }),
+        state("message details", |app| {
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+            slint::platform::update_timers_and_animations();
+            let label = translate("Message from {}").replace("{}", &translate("You"));
+            press_labelled(app, &format!("{label}, Thanks, I added two questions."));
+        }),
+        State {
+            desktop_only: true,
             ..state("mail labels", |app| press(app, "Manage labels"))
+        },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("mail labels", |app| {
+                app.global::<TabsUi>().set_shown_conversation(true);
+                app.global::<TabsUi>().set_shown(1);
+                slint::platform::update_timers_and_animations();
+                press(app, "Manage labels");
+            })
         },
         // The tab strip with the sidebar closed, its pill before the tabs.
         State {
@@ -1065,6 +1459,62 @@ fn states() -> Vec<State> {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
         }),
+        state("calendar subscription", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("".into());
+            form.set_holidays_in(-1);
+            form.set_asks_login(false);
+            form.set_form_error("not_public".into());
+            form.set_open(true);
+        }),
+        state("calendar subscription with a password", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("webcal://example.com/a.ics".into());
+            form.set_asks_login(true);
+            form.set_form_error("needs_reauth".into());
+            form.set_open(true);
+        }),
+        state("calendar subscription with another password", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("Home games".into());
+            form.set_asks_login(true);
+            form.set_signs_in(true);
+            form.set_form_error("needs_reauth".into());
+            form.set_open(true);
+        }),
+        state("calendar import", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec![
+                "Work · alex.morgan@example.com".into(),
+                "Local calendar".into(),
+            ]));
+            files.set_in_outlook(model(vec![true, false]));
+            files.set_event_count(1_250);
+            files.set_unreadable_count(12);
+            files.set_not_in_outlook_count(34);
+            files.set_stage("import".into());
+        }),
+        state("Outlook calendar export", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec!["Work · alex.morgan@example.com".into()]));
+            files.set_in_outlook(model(vec![true]));
+            files.set_stage("export".into());
+        }),
+        state("calendar agenda without events", |app| {
+            app.set_active_view("calendar".into());
+            app.set_calendar_view_mode("agenda".into());
+            show_agenda(app, &[]);
+        }),
+        state("discard event question", |app| {
+            app.set_active_view("calendar".into());
+            app.set_calendar_editor_open(true);
+            app.global::<CalendarEditorForm>().set_confirm_discard(true);
+        }),
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
@@ -1080,6 +1530,29 @@ fn states() -> Vec<State> {
                 app.set_calendar_view_mode("week".into());
                 let label =
                     translate("View details for {}").replace("{}", "Quarterly planning review");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            // A phone's calendar opens them from the filter, below.
+            desktop_only: true,
+            ..state("calendar details", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("week".into());
+                let label = translate("View details for {}").replace("{}", "Work");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("calendar details from the filter", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("month".into());
+                press(app, "Filter calendars");
+                slint::platform::update_timers_and_animations();
+                let label = translate("View details for {}").replace("{}", "Work");
                 press_labelled(app, &label);
             })
         },
@@ -1110,11 +1583,38 @@ fn states() -> Vec<State> {
             press(app, "New contact");
         }),
         state("files", |app| app.set_active_view("files".into())),
+        state("files transfers", |app| {
+            app.set_active_view("files".into());
+            let files = app.global::<FilesUi>();
+            files.set_operations(model(
+                ["queued", "uncertain"]
+                    .map(|state| OperationRow {
+                        id: "7".into(),
+                        action: "rename".into(),
+                        name: "Quarterly plan.pdf".into(),
+                        state: state.into(),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+            ));
+            files.set_transfers_open(true);
+        }),
         state("compose", |app| {
             let composer = app.global::<ComposerUi>();
             composer.set_to("jamie.rivera@example.com".into());
             composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_from_label("alex@flectar.com".into());
             composer.set_open(true);
+        }),
+        state("compose find", |app| {
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_open(true);
+            let find = app.global::<FindInText>();
+            find.set_query("the quarterly budget".into());
+            find.set_replaced(5_000);
+            find.set_open(true);
         }),
         state("rendering info", |app| {
             app.global::<ReaderUi>().set_rendering_info_open(true)
@@ -1125,6 +1625,14 @@ fn states() -> Vec<State> {
             app.set_settings_tab("General".into());
             app.invoke_open_settings();
         }),
+        State {
+            dismiss: Some("Cancel"),
+            ..state("settings gmail form", |app| {
+                app.set_settings_tab("Accounts".into());
+                app.invoke_open_settings();
+                press(app, "Add Gmail");
+            })
+        },
         state("settings profile editor", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();
@@ -1150,6 +1658,17 @@ fn states() -> Vec<State> {
             app.invoke_open_settings();
             press(app, "No profile");
         }),
+        State {
+            dismiss: Some("Done"),
+            ..state("settings account color", |app| {
+                app.set_settings_tab("Accounts".into());
+                app.set_settings_open_account(2);
+                app.invoke_open_settings();
+                press(app, "No profile");
+                slint::platform::update_timers_and_animations();
+                press(app, "Custom color…");
+            })
+        },
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();
@@ -1166,6 +1685,53 @@ fn states() -> Vec<State> {
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
     ];
+    for form in [
+        UnsavedForm::Contact,
+        UnsavedForm::Template,
+        UnsavedForm::Profile,
+        UnsavedForm::Rule,
+        UnsavedForm::Signature,
+    ] {
+        states.push(state(
+            &format!("discard {form:?} question").to_lowercase(),
+            move |app| {
+                let changes = app.global::<UnsavedChanges>();
+                changes.set_form(form);
+                changes.set_asking(true);
+            },
+        ));
+    }
+    // "settings Sync" shows the page while sync is off. While it's on, a
+    // subscription has its own card, or the plans to choose from.
+    for (name, billing) in [("subscribed", "active"), ("on trial", "trial")] {
+        states.push(state(&format!("settings Sync {name}"), move |app| {
+            let sync = app.global::<SyncUi>();
+            sync.set_devices(model(vec![
+                SyncDeviceRow {
+                    id: "laptop".into(),
+                    name: "Laptop".into(),
+                    platform: "linux".into(),
+                    this_device: true,
+                },
+                SyncDeviceRow {
+                    id: "phone".into(),
+                    name: "Phone".into(),
+                    platform: "android".into(),
+                    this_device: false,
+                },
+            ]));
+            sync.set_state("idle".into());
+            sync.set_billing(billing.into());
+            sync.set_billing_date("Nov 8, 2027".into());
+            sync.set_billing_renews(true);
+            sync.set_monthly_price("€4".into());
+            sync.set_yearly_price("€40".into());
+            sync.set_yearly_monthly_price("€3.33".into());
+            sync.set_held_sign_ins(true);
+            app.set_settings_tab("Sync".into());
+            app.invoke_open_settings();
+        }));
+    }
     // The first account's card on each tab of its mail settings. The tabs
     // are a row on a desktop and a column on a phone.
     for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
@@ -1191,17 +1757,42 @@ fn states() -> Vec<State> {
             app.invoke_open_settings();
         }));
     }
+    // The last cards of the Reading tab, with the calendar subscriptions.
+    states.push(state("settings General Reading end", |app| {
+        app.set_settings_tab("General".into());
+        app.set_settings_general_tab(1);
+        app.invoke_open_settings();
+        slint::platform::update_timers_and_animations();
+        let size = window_area(app).size;
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(size.width / 2.0, size.height / 2.0),
+            delta_x: 0.0,
+            delta_y: -10_000.0,
+        });
+    }));
     for tab in [
         "General",
         "Accounts",
+        "Sync",
         "Contacts",
+        "Rules",
+        "Translation",
+        "AI",
         "Notifications",
         "Shortcuts",
         "Data",
+        "Network",
+        "Agents",
         "Services",
         "About",
     ] {
         states.push(state(&format!("settings {tab}"), move |app| {
+            if tab == "Agents" {
+                // With access on, the page shows all its cards.
+                let agents = app.global::<AgentAccess>();
+                agents.set_enabled(true);
+                agents.set_install_label(translate("Add to LM Studio").into());
+            }
             app.set_settings_tab(tab.into());
             app.invoke_open_settings();
         }));
@@ -1210,12 +1801,20 @@ fn states() -> Vec<State> {
 }
 
 /// Runs change handlers and timers, and paints the frame when it is wanted.
-fn settle(app: &AppWindow, window: &MinimalSoftwareWindow, paint: bool) -> Option<image::RgbImage> {
+fn settle(
+    app: &impl ComponentHandle,
+    window: &MinimalSoftwareWindow,
+    paint: bool,
+) -> Option<image::RgbImage> {
     let size = app.window().size();
     let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
-    for _ in 0..2 {
+    for _ in 0..3 {
         CLOCK.set(CLOCK.get() + Duration::from_secs(1));
         slint::platform::update_timers_and_animations();
+        // What the state opens is created as it is first visited, and its
+        // change handlers run after that.
+        let root = WindowInner::from_pub(app.window()).component();
+        ItemRc::new_root(root).visit_descendants(|_| ControlFlow::<()>::Continue(()));
         if paint {
             app.window().request_redraw();
             window.draw_if_needed(|renderer| {
@@ -1444,6 +2043,7 @@ impl Sources {
 enum Problem {
     Height,
     Width,
+    Cut,
     Container,
     Spill,
     Overlap,
@@ -1586,6 +2186,72 @@ fn button(item: &ItemRc) -> Option<ItemRc> {
     None
 }
 
+/// Whether the text is the hint of an empty field, which is under the
+/// field's input. A field has one line, and its label says what it is for.
+fn is_hint(item: &ItemRc) -> bool {
+    let place = window_rect(item);
+    // What `visible` hides is inside a clip of its own.
+    let clip = item
+        .parent_item(ParentItemTraversalMode::StopAtPopups)
+        .filter(|parent| {
+            parent
+                .downcast::<Clip>()
+                .is_some_and(|clip| clip.as_pin_ref().is_visibility_clip())
+        });
+    let mut next = clip.as_ref().unwrap_or(item).next_sibling();
+    while let Some(sibling) = next {
+        let is_input = |item: &ItemRc| {
+            item.downcast::<TextInput>()
+                .is_some_and(|input| input.as_pin_ref().text().is_empty())
+                && window_rect(item).intersects(&place)
+        };
+        if is_input(&sibling)
+            || sibling
+                .visit_descendants(|item| {
+                    if is_input(item) {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .is_some()
+        {
+            return true;
+        }
+        next = sibling.next_sibling();
+    }
+    false
+}
+
+/// Whether the text is in a sidebar beside a page. Its width is fixed, and it
+/// lists folders and labels, whose names may be of any length.
+fn in_sidebar(item: &ItemRc) -> bool {
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        let size = ancestor.geometry().size;
+        if (size.width - SIDEBAR_WIDTH).abs() < 1.0 && size.height > 500.0 {
+            return true;
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
+/// Whether the text is the head of a column of the mail list, which gives way
+/// with its column. The pointer shows all of it.
+fn is_column_head(item: &ItemRc) -> bool {
+    let columns = translate("Columns");
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.accessible_role() == AccessibleRole::Groupbox {
+            let label = ancestor.accessible_string_property(AccessibleStringProperty::Label);
+            return label.as_deref() == Some(columns.as_str());
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 fn overlaps(inks: &[Ink]) -> Overlaps {
     let mut overlaps = Overlaps::new();
     for (index, ink) in inks.iter().enumerate() {
@@ -1614,7 +2280,7 @@ fn overlaps(inks: &[Ink]) -> Overlaps {
     overlaps
 }
 
-fn window_area(app: &AppWindow) -> LogicalRect {
+fn window_area(app: &impl ComponentHandle) -> LogicalRect {
     let size = app.window().size().to_logical(app.window().scale_factor());
     LogicalRect::new(
         LogicalPoint::default(),
@@ -1675,6 +2341,20 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                 };
                 if geometry.width() + TOLERANCE < needed {
                     report(Problem::Width, geometry.width(), needed);
+                }
+            }
+            if text.overflow == TextOverflow::Elide
+                && !is_hint(item)
+                && !in_sidebar(item)
+                && !is_column_head(item)
+                && OWN_TEXTS.with_borrow(|own| own.has(&text.text))
+            {
+                let (actual, needed) = match text.wrap {
+                    TextWrap::NoWrap => (geometry.width(), width.preferred),
+                    _ => (geometry.height(), vertical.preferred),
+                };
+                if actual + TOLERANCE < needed {
+                    report(Problem::Cut, actual, needed);
                 }
             }
             let instance = instances.entry(key.clone()).or_default();
@@ -1743,10 +2423,222 @@ struct Occurrence {
     count: usize,
 }
 
+// The languages are split between tests that run side by side. Each lays out
+// English at the fallback size first, to compare with. The largest size and the
+// narrow window cut the most, so every translation runs there, and only the
+// ones with the widest words everywhere else.
 #[test]
-fn text_fits_at_desktop_font_sizes() {
+fn english_fits_at_desktop_font_sizes() {
+    check_fit(&[
+        ("", KDE, &["desktop"]),
+        ("", GNOME, &["desktop"]),
+        ("", LARGEST, EVERY_WINDOW),
+    ]);
+}
+
+#[test]
+fn czech_danish_german_spanish_fit() {
+    check_fit(&[
+        ("cs", LARGEST, NARROW),
+        ("da", LARGEST, NARROW),
+        ("de", LARGEST, EVERY_WINDOW),
+        ("de", FALLBACK, &["desktop", "phone"]),
+        ("es", LARGEST, EVERY_WINDOW),
+    ]);
+}
+
+#[test]
+fn french_italian_japanese_korean_chinese_fit() {
+    check_fit(&[
+        ("fr", LARGEST, NARROW),
+        ("it", LARGEST, NARROW),
+        ("ja", LARGEST, EVERY_WINDOW),
+        ("ko", LARGEST, NARROW),
+        ("zh_Hans", LARGEST, NARROW),
+    ]);
+}
+
+#[test]
+fn dutch_portuguese_russian_turkish_fit() {
+    check_fit(&[
+        ("nl", LARGEST, EVERY_WINDOW),
+        ("pt_BR", LARGEST, NARROW),
+        ("ru", LARGEST, EVERY_WINDOW),
+        ("ru", FALLBACK, &["desktop", "phone"]),
+        ("tr", LARGEST, NARROW),
+    ]);
+}
+
+/// A message in a window of its own can be made as small as this.
+#[test]
+fn the_find_bar_fits_a_narrow_message_window() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    install_fallback_fonts();
+    let message = ComposerWindow::new().unwrap();
+    message.global::<ComposerUi>().set_open(true);
+    message.show().unwrap();
+    check_find_bar(
+        &message,
+        &message.global(),
+        &window,
+        &[(420, 480), (520, 480)],
+        &[FALLBACK, 1.5 * FALLBACK],
+    );
+}
+
+/// The main window can be made as narrow as some phones. On the lowest page the bar
+/// has one row.
+#[test]
+fn the_find_bar_fits_a_phone() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    install_fallback_fonts();
+    let app = AppWindow::new().unwrap();
+    apply_fixture(&app);
+    app.global::<ComposerUi>().set_open(true);
+    app.show().unwrap();
+    let sizes = [
+        (320, 700),
+        (340, 700),
+        (360, 700),
+        (400, 700),
+        (568, 320),
+        (568, 200),
+    ];
+    // The usual size and the largest on a computer, Android and an iPhone.
+    let bases = [FALLBACK, 14.0, 17.0, 18.0, 21.0, 25.5];
+    check_find_bar(&app, &app.global(), &window, &sizes, &bases);
+}
+
+const TRANSLATIONS: [&str; 13] = [
+    "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
+];
+
+/// All that the find bar shows has to be inside it, and what it says whole.
+fn check_find_bar(
+    app: &impl ComponentHandle,
+    find: &FindInText<'_>,
+    window: &MinimalSoftwareWindow,
+    sizes: &[(u32, u32)],
+    bases: &[f32],
+) {
+    let context = WindowInner::from_pub(app.window()).context().clone();
+    find.set_open(true);
+    let mut wrong = Vec::new();
+    for language in iter::once("").chain(TRANSLATIONS) {
+        slint::select_bundled_translation(language).unwrap();
+        CATALOG.set(load_catalog(&load_entries(language)));
+        for &base in bases {
+            context.set_platform_default_font_size(Some(LogicalLength::new(base)));
+            for &(width, height) in sizes {
+                app.window()
+                    .set_size(slint::PhysicalSize::new(width, height));
+                for (query, places, replaced) in
+                    [("", 0, 0), ("cat", 12, 0), ("cat", 0, 0), ("cat", 0, 5_000)]
+                {
+                    find.set_query(query.into());
+                    find.set_place(places.min(3));
+                    find.set_places(places);
+                    find.set_replaced(replaced);
+                    settle(app, window, false);
+                    let place = format!("{language} {base}px {width}x{height}");
+                    wrong.extend(
+                        find_bar_problems(app)
+                            .into_iter()
+                            .map(|problem| format!("{place}: {problem}")),
+                    );
+                }
+            }
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} problems:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// What runs past the edge of the find bar, or is cut.
+fn find_bar_problems(app: &impl ComponentHandle) -> Vec<String> {
+    let adapter = WindowInner::from_pub(app.window()).window_adapter();
+    let window = window_area(app);
+    let label = |item: &ItemRc| {
+        item.accessible_string_property(AccessibleStringProperty::Label)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let name = translate("Find and replace");
+    let bar = roots(app)
+        .into_iter()
+        .find_map(|root| {
+            root.visit_descendants(|item| {
+                if label(item) == name {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        })
+        .expect("no find bar");
+    let bounds = window_rect(&bar).inflate(TOLERANCE, TOLERANCE);
+    let mut problems = Vec::new();
+    let mut said = Vec::new();
+    bar.visit_descendants(|item| {
+        if paint_area(item, window).is_none() {
+            return ControlFlow::<()>::Continue(());
+        }
+        let rect = window_rect(item);
+        let text = text_item(item).filter(|text| !text.text.is_empty());
+        if text.is_some() || item.accessible_role() == AccessibleRole::Button {
+            let name = text
+                .as_ref()
+                .map_or_else(|| label(item), |text| text.text.clone());
+            if !bounds.contains_rect(&rect) {
+                problems.push(format!("{name:?} is at {rect:?} in {bounds:?}"));
+            }
+        }
+        // A field scrolls, and its hint may be cut.
+        let Some(text) = text.filter(|text| !text.input && !is_hint(item)) else {
+            return ControlFlow::Continue(());
+        };
+        let needs = |orientation, across| {
+            item.borrow()
+                .as_ref()
+                .layout_info(orientation, across, &adapter, item)
+        };
+        let width = needs(Orientation::Horizontal, -1.0);
+        let height = needs(Orientation::Vertical, rect.width()).preferred;
+        let least = match text.wrap {
+            TextWrap::NoWrap => width.preferred,
+            _ => width.min,
+        };
+        if rect.width() + TOLERANCE < least || rect.height() + TOLERANCE < height {
+            problems.push(format!(
+                "{:?} has {:?} and needs {least}x{height}",
+                text.text, rect.size
+            ));
+        }
+        if button(item).is_none() {
+            said.push(text.text);
+        }
+        ControlFlow::Continue(())
+    });
+    if said.len() > 1 {
+        problems.push(format!("it says {said:?} at once"));
+    }
+    problems
+}
+
+/// A translation, "" for English, the font size it runs at and the windows.
+type Run = (&'static str, f32, &'static [&'static str]);
+
+fn check_fit(translations: &[Run]) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    install_fallback_fonts();
     let app = AppWindow::new().unwrap();
     apply_fixture(&app);
     app.show().unwrap();
@@ -1761,20 +2653,29 @@ fn text_fits_at_desktop_font_sizes() {
     // fallback size. Translations are held to that design too.
     let mut fallback: BTreeMap<(&str, String), (Placements, Overlaps)> = BTreeMap::new();
     let context = WindowInner::from_pub(app.window()).context().clone();
-    let runs = BASE_FONT_SIZES.map(|base| ("", base)).into_iter().chain(
-        TRANSLATIONS.into_iter().flat_map(|language| {
-            [BASE_FONT_SIZES[0], BASE_FONT_SIZES[3]].map(|base| (language, base))
-        }),
-    );
-    for (language, base) in runs {
+    let runs: Vec<Run> = [("", FALLBACK, EVERY_WINDOW)]
+        .into_iter()
+        .chain(translations.iter().copied())
+        .collect();
+    for (language, base, windows) in runs {
         slint::select_bundled_translation(language).unwrap();
-        CATALOG.set(load_catalog(language));
+        let entries = load_entries(language);
+        CATALOG.set(if language.is_empty() {
+            BTreeMap::new()
+        } else {
+            load_catalog(&entries)
+        });
+        OWN_TEXTS.set(OwnTexts::new(&entries));
+        let started = std::time::Instant::now();
         context.set_platform_default_font_size(Some(LogicalLength::new(base)));
         for (window_name, width, height) in WINDOWS {
+            if !windows.contains(&window_name) {
+                continue;
+            }
             app.window()
                 .set_size(slint::PhysicalSize::new(width, height));
             for state in states() {
-                if state.desktop_only && window_name != "desktop"
+                if state.desktop_only && window_name == "phone"
                     || state.phone_only && window_name != "phone"
                 {
                     continue;
@@ -1817,9 +2718,11 @@ fn text_fits_at_desktop_font_sizes() {
                             });
                         }
                         // A field sized for its value must keep showing all of it.
-                        // Fields that give way to longer labels scroll instead.
+                        // Fields that give way to longer labels scroll instead, and
+                        // so do a contact's, which may hold any address.
                         if let (Some((width_before, hidden_before)), Some((width, hidden))) =
                             (before.input, now.input)
+                            && !state.name.starts_with("contact")
                             && (width - width_before).abs() <= TOLERANCE
                             && hidden_before <= TOLERANCE
                             && hidden > TOLERANCE
@@ -1888,6 +2791,11 @@ fn text_fits_at_desktop_font_sizes() {
                 }
             }
         }
+        println!(
+            "{} at {base:.1}px took {:.1}s",
+            if language.is_empty() { "en" } else { language },
+            started.elapsed().as_secs_f32()
+        );
     }
     slint::select_bundled_translation("").unwrap();
 
@@ -1898,6 +2806,7 @@ fn text_fits_at_desktop_font_sizes() {
             let problem = match problem {
                 Problem::Height => format!("height {actual:.1}px, needs {needed:.1}px"),
                 Problem::Width => format!("width {actual:.1}px, needs {needed:.1}px"),
+                Problem::Cut => format!("cut to {actual:.1}px of {needed:.1}px"),
                 Problem::Container => {
                     format!("its clipping container shows {actual:.1}px of {needed:.1}px")
                 }

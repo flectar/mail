@@ -188,7 +188,28 @@ pub fn retry_now(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Ends a transfer, done or failed.
+/// Ends a transfer that failed for `reason`. When it was to take mail out of
+/// Trash, an Empty Trash waiting for it fails with it.
+pub fn fail(conn: &Connection, id: i64, reason: &str) -> Result<()> {
+    let trash_of: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT t.source_account_id FROM mail_transfers t
+                 JOIN messages m ON m.id = t.source_message_id
+                 WHERE t.id = ?1 AND {}",
+                super::actions::COPYING_FROM_TRASH
+            ),
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(account_id) = trash_of {
+        super::actions::fail_empty_trash(conn, account_id, Some(reason))?;
+    }
+    finish(conn, id)
+}
+
+/// Ends a transfer.
 pub fn finish(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM mail_transfers WHERE id = ?1", params![id])?;
     Ok(())

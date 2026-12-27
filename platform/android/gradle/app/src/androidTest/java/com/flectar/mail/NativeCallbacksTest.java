@@ -18,7 +18,9 @@ import org.junit.runner.RunWith;
 public final class NativeCallbacksTest {
     // No Activity is launched: no mailbox, renderer or OAuth session is started.
     // An unknown request is safely ignored by the Rust callbacks. In particular,
-    // do NOT load the library in this test: that would conceal the regression.
+    // do NOT load the library in this test: FlectarApplication loads it for
+    // every class as the process starts, FlectarActivity asks it to where it
+    // didn't, and a load here would conceal that neither did.
     private static final long UNKNOWN_REQUEST = -1;
 
     private static Object invoke(String name, Class<?>[] types, Object... args)
@@ -91,7 +93,7 @@ public final class NativeCallbacksTest {
         invoke("nativeNotificationOpened", new Class<?>[]{String.class}, "unknown");
         invoke("nativeNotificationPermissionAnswered", new Class<?>[]{});
         // Google's answer to a request made without the activity, which
-        // FlectarActivity's class has loaded the library for by now.
+        // FlectarApplication has loaded the library for as well.
         Method result = GoogleAuthorization.class.getDeclaredMethod(
                 "nativeResult", long.class, String.class, long.class, String.class);
         result.setAccessible(true);
@@ -111,6 +113,20 @@ public final class NativeCallbacksTest {
         result.setAccessible(true);
         try {
             result.invoke(null, null, null);
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
+        }
+    }
+
+    @Test
+    public void networkChangesResolve() throws Throwable {
+        // No window follows the network, so Rust ignores what Android tells.
+        Method changed = NetworkWatch.class.getDeclaredMethod(
+                "nativeChanged", boolean.class, boolean.class, long.class);
+        changed.setAccessible(true);
+        try {
+            changed.invoke(null, true, false, 1L);
+            changed.invoke(null, false, false, 0L);
         } catch (InvocationTargetException error) {
             throw error.getCause();
         }

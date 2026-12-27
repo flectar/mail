@@ -67,6 +67,9 @@ mod platform {
     }
 }
 
+#[cfg(linux_desktop)]
+pub(crate) use platform::session_bus;
+
 /// The platform's notification service, if this system offers one the app
 /// can use. Called once, before the window is created.
 #[cfg(any(desktop, user_notifications))]
@@ -80,9 +83,10 @@ pub(crate) use platform::launched_for_click;
 /// click on a notification. Only Windows passes arguments of its own.
 #[cfg(target_os = "windows")]
 pub(crate) use platform::click_argument;
-/// The app id this copy's taskbar button and shortcuts carry.
+/// The app id this copy's taskbar button and shortcuts carry, and the picture
+/// its notifications show.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{Unpackaged, unpackaged};
+pub(crate) use platform::{Unpackaged, unpackaged, write_picture};
 #[cfg(all(desktop, not(target_os = "windows")))]
 pub(crate) fn click_argument(_argument: &std::ffi::OsStr) -> bool {
     false
@@ -144,6 +148,11 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// ([`Self::schedule_reminders`]).
     fn schedules_reminders(&self) -> bool {
         false
+    }
+    /// Whether the system shows the app's event reminders at all. Where it
+    /// doesn't, Settings leaves reminders out and nothing raises them.
+    fn shows_reminders(&self) -> bool {
+        true
     }
     /// Have the system show these reminders, each at its time in
     /// milliseconds, in place of the ones handed to it before. Answers with
@@ -464,6 +473,11 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
+    /// Start a message with what another app shared.
+    OpenShared(crate::mailto_links::Shared),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -567,7 +581,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
                 {
                     let sent = tokio::time::timeout(ACT_LIMIT, async {
                         core.start_accounts_now().await;
-                        core.sync_calendars_now().await;
+                        core.check_calendars_now().await;
                     })
                     .await;
                     if sent.is_err() {
@@ -726,6 +740,7 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
     flectar_mail_core::foreground::set_in_front(true);
+    crate::system_look::came_to_front();
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -742,6 +757,7 @@ pub(crate) fn app_became_active() {
 #[cfg(background_checks)]
 pub(crate) fn app_left_the_front() {
     flectar_mail_core::foreground::set_in_front(false);
+    crate::system_look::left_the_front();
 }
 
 /// The app came to the front before the window's store opened.
@@ -773,7 +789,7 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
         let core = Arc::clone(core);
         runtime.spawn(async move {
             let checked = tokio::select! {
-                checked = check_accounts(core) => checked,
+                checked = check_accounts(core, crate::platform::metered::cost()) => checked,
                 _ = cancelled.wait_for(|&cancelled| cancelled) => false,
             };
             done(checked);
@@ -783,7 +799,15 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
 }
 
 #[cfg_attr(not(background_checks), allow(dead_code))]
-async fn check_accounts(core: Arc<Core>) -> bool {
+async fn check_accounts(
+    core: Arc<Core>,
+    network: Option<flectar_mail_core::connectivity::Report>,
+) -> bool {
+    // The system tells of the network only while the app is in front, and
+    // downloads may wait on mobile data.
+    if let Some(network) = network {
+        core.network_report(network);
+    }
     core.start_accounts_now().await;
     // On the phones, where reminders come while the app is closed, the
     // calendars sync alongside the mail: an event moved or cancelled on
@@ -849,8 +873,38 @@ pub(crate) fn quit() {
     request(Request::Quit);
 }
 
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
+}
+
+/// Start a message with what another app shared, from any thread. It waits
+/// for the window as links do.
+pub(crate) fn open_shared(shared: crate::mailto_links::Shared) {
+    request(Request::OpenShared(shared));
+}
+
+/// Requests go to a handler while this is kept, and then wait for the next.
+/// Android can open another window in the same process, and what starts that
+/// one arrives before it can take requests.
+#[must_use]
+pub(crate) struct Serving(RequestHandler);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let mut requests = REQUESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        // The next window may be serving them already.
+        if let Some(handler) = &requests.handler
+            && Arc::ptr_eq(handler, &self.0)
+        {
+            requests.handler = None;
+        }
+    }
+}
+
 /// Take the requests from now on, starting with the ones that waited.
-pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) {
+pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) -> Serving {
     let handler: RequestHandler = Arc::new(handler);
     let queued = {
         let mut requests = REQUESTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -860,6 +914,7 @@ pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) 
     for request in queued {
         handler(request);
     }
+    Serving(handler)
 }
 
 /// The body of an account's summary of new mail: the first senders it
@@ -969,7 +1024,9 @@ pub(crate) fn spawn_dispatcher(
     // Android's alarm starts the app for the reminders due while it isn't
     // running, and iOS shows the ones handed to it ahead by itself.
     #[cfg(any(desktop, background_checks))]
-    if let Some(host) = &host {
+    if let Some(host) = &host
+        && host.shows_reminders()
+    {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
     dispatch_through(runtime, core, host, ui::Live);
@@ -1029,10 +1086,10 @@ fn dispatch_through(
                     }
                 }
             }
+            let remind_while_closed = cfg!(background_checks)
+                && host.as_deref().is_some_and(|host| host.shows_reminders());
             let wanted = host.is_some()
-                && (enabled
-                    || counting
-                    || reminders_want_checks(&core, cfg!(background_checks)).await);
+                && (enabled || counting || reminders_want_checks(&core, remind_while_closed).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)
@@ -1447,11 +1504,17 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
 fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
     let sender = mail.sender.trim();
     let subject = mail.subject.trim();
-    let delete = if mail.can_archive {
-        (Act::Archive, words.archive.clone())
-    } else {
-        (Act::Delete, words.delete.clone())
-    };
+    // What the message's folders allow. Mail that can't be archived can go
+    // to the Trash.
+    let mut actions = Vec::with_capacity(2);
+    if mail.can_mark_read {
+        actions.push((Act::MarkRead, words.mark_read.clone()));
+    }
+    if mail.can_archive {
+        actions.push((Act::Archive, words.archive.clone()));
+    } else if mail.can_delete {
+        actions.push((Act::Delete, words.delete.clone()));
+    }
     Alert {
         id: AlertId::Message {
             account_id: mail.account_id,
@@ -1479,7 +1542,7 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
             message_id: Some(mail.message_id),
             event: None,
         },
-        actions: vec![(Act::MarkRead, words.mark_read.clone()), delete],
+        actions,
     }
 }
 
@@ -1606,6 +1669,35 @@ mod tests {
     }
 
     #[test]
+    fn requests_wait_between_two_windows() {
+        let links = |name: &str| Request::OpenMailLinks(vec![name.to_owned()]);
+        let serve = || {
+            let (sender, received) = std::sync::mpsc::channel();
+            let sender = Mutex::new(sender);
+            let serving = serve_requests(move |request| {
+                let _ = sender.lock().unwrap().send(request);
+            });
+            (serving, received)
+        };
+        request(links("before the first"));
+        let (first, received) = serve();
+        assert_eq!(received.try_recv(), Ok(links("before the first")));
+
+        // The first window closed, and Android starts the next.
+        drop(first);
+        request(links("before the second"));
+        assert!(received.try_recv().is_err());
+        let (second, received) = serve();
+        assert_eq!(received.try_recv(), Ok(links("before the second")));
+
+        // One that closes late leaves the next alone.
+        let (_third, received) = serve();
+        drop(second);
+        request(links("to the third"));
+        assert_eq!(received.try_recv(), Ok(links("to the third")));
+    }
+
+    #[test]
     fn payloads_round_trip() {
         let route = Route {
             account_id: 3,
@@ -1701,6 +1793,8 @@ mod tests {
             account: None,
             sound: false,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         };
         let batch = [mail("Ann", 1), mail("Bo", 3), mail(" Ann ", 2), mail("", 4)];
         assert_eq!(senders(batch.iter()), vec!["Bo", "Ann"]);
@@ -1827,9 +1921,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (caught_up_at, arrived) = (now - 60 * minute, now - 10 * minute);
@@ -1897,6 +1989,40 @@ mod tests {
         assert_eq!(shown[0].title, "Ana");
     }
 
+    /// The device may have left its Wi-Fi since the app was in front.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_check_knows_what_the_connection_costs() {
+        use flectar_mail_core::connectivity::Report;
+        let profile = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            flectar_mail_core::config::Paths::for_tests(profile.path()),
+            Arc::new(
+                flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                    profile.path().join("credentials.json"),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        let core = Arc::new(core);
+        for metered in [true, false] {
+            let cost = Report {
+                metered: Some(metered),
+                ..Report::default()
+            };
+            // With no window to show anything, the check itself goes on.
+            let check = tokio::spawn(check_accounts(Arc::clone(&core), Some(cost)));
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while core.connection_metered() != metered {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the check read the cost");
+            check.abort();
+        }
+    }
+
     /// A button acts on the message its notification was shown for, and on
     /// no message that has that one's number since.
     #[tokio::test(flavor = "multi_thread")]
@@ -1905,9 +2031,7 @@ mod tests {
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let store = paths.db_file();
         // A POP3 account whose server refuses the connection.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let (port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let minute = 60_000;
         let now = now_ms();
         let (arrived, caught_up_at) = (now - 60 * minute, now - 10 * minute);
@@ -2150,6 +2274,8 @@ mod tests {
             account: None,
             sound,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         }
     }
 
@@ -2318,6 +2444,8 @@ mod tests {
             account: Some("me@example.com".into()),
             sound: true,
             can_archive: false,
+            can_delete: true,
+            can_mark_read: true,
         };
         let alert = message_alert(&mail, &words);
         assert_eq!(alert.title, "New message");
@@ -2329,6 +2457,22 @@ mod tests {
                 (Act::Delete, "Delete".into())
             ]
         );
+        // The buttons do only what the message's folders allow.
+        let buttons = |can_mark_read, can_archive, can_delete| {
+            let mail = NewMailNotification {
+                can_mark_read,
+                can_archive,
+                can_delete,
+                ..mail.clone()
+            };
+            let acts = message_alert(&mail, &words).actions.into_iter();
+            acts.map(|(act, _)| act).collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(true, true, true), [Act::MarkRead, Act::Archive]);
+        assert_eq!(buttons(true, false, false), [Act::MarkRead]);
+        assert_eq!(buttons(false, true, false), [Act::Archive]);
+        assert_eq!(buttons(false, false, true), [Act::Delete]);
+        assert!(buttons(false, false, false).is_empty());
         assert_eq!(
             alert.open,
             Route {

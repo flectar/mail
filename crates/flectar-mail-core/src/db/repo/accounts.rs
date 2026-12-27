@@ -2,11 +2,29 @@ use crate::accounts::{mailbox_key, same_mailbox};
 use crate::error::Result;
 use crate::models::*;
 use crate::pop3::Expire;
+use crate::removal_notes::IN_KEYRING;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
 
 pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
+
+/// Whether the account `a` is a shared mailbox, as
+/// [`AccountConfig::is_shared_mailbox`] says. Others use it too, so what the
+/// app does by itself to the mail of every account leaves it alone.
+pub(crate) const IS_SHARED: &str =
+    "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
+
+/// Whether the account is a shared mailbox.
+pub fn is_shared(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {IS_SHARED} FROM accounts a WHERE a.id = ?1"
+        ))?
+        .query_row(params![id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
 
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
@@ -29,7 +47,25 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
             }
         }),
         caught_up_at: row.get("caught_up_at")?,
+        shared: row.get("shared")?,
+        read_only: row.get("read_only")?,
     })
+}
+
+/// Reads accounts for [`account_from_row`], those that `rest` picks.
+fn select_accounts(rest: &str) -> String {
+    format!(
+        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
+                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
+                a.can_create_top_level_mailbox,
+                a.caught_up_at, s.expire, {IS_SHARED} AS shared,
+                COALESCE((SELECT MAX(f.can_add_mail OR f.can_remove_mail OR f.can_set_keywords) = 0
+                          FROM folders f
+                          WHERE f.account_id = a.id AND f.jmap_id IS NOT NULL
+                            AND f.selectable = 1), 0) AS read_only
+         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
+         {rest}"
+    )
 }
 
 fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
@@ -57,15 +93,9 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local'
-         ORDER BY a.sort_order, a.id",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local' ORDER BY a.sort_order, a.id",
+    ))?;
     let rows = stmt
         .query_map(params![CREDENTIAL_SETUP_STATE], account_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -87,6 +117,30 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// The accounts with a server, in their order, each with its sync state.
+pub fn sync_states(conn: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sync_state FROM accounts
+         WHERE sync_state <> ?1 AND mail_protocol <> 'local'
+         ORDER BY sort_order, id",
+    )?;
+    let rows = stmt
+        .query_map(params![CREDENTIAL_SETUP_STATE], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// When the account was added to this device.
+pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT created_at FROM accounts WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
@@ -98,14 +152,9 @@ pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
+    ))?;
     Ok(stmt.query_row(params![id], account_from_row).optional()?)
 }
 
@@ -137,27 +186,38 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
-/// The account whose OAuth sign-in `config` uses: its own, or for a
-/// Microsoft 365 shared mailbox, the Outlook account it was added from.
-/// That account keeps the only tokens, refreshed for both.
+/// The account whose sign-in `config` uses: its own, or for a shared
+/// mailbox, the account it was added from. That account keeps the only
+/// tokens, refreshed for both, or for JMAP the only password.
 pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    Ok(sign_in_owner(conn, config)?.map_or(config.id, |owner| owner.id))
+}
+
+/// For a shared mailbox, the account whose sign-in opens it, or `None` for
+/// any other account.
+pub fn sign_in_owner(conn: &Connection, config: &AccountConfig) -> Result<Option<AccountConfig>> {
     let Some(owner) = config.shared_mailbox_owner() else {
-        return Ok(config.id);
+        return Ok(None);
+    };
+    let kind = if config.mail_protocol == MailProtocol::Jmap {
+        "JMAP"
+    } else {
+        "Outlook"
     };
     list_configs(conn)?
-        .iter()
+        .into_iter()
         .find(|account| account.opens_shared_mailbox(config))
-        .map(|account| account.id)
+        .map(Some)
         .ok_or_else(|| {
             crate::error::CoreError::Other(format!(
-                "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
+                "{} opens with the {kind} account {owner}, which isn't on this device. Add {owner} to open it.",
                 config.email
             ))
         })
 }
 
-/// The shared mailboxes added from the Outlook account `owner`, which open
-/// with its sign-in, in the order of the account list.
+/// The shared mailboxes added from the account `owner`, which open with its
+/// sign-in, in the order of the account list.
 pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
     Ok(list_configs(conn)?
         .into_iter()
@@ -209,8 +269,9 @@ pub(crate) const NUMBERS_TAKEN: &str = "accounts.numbers_taken";
 
 /// The number a new account gets: the one above every account's, as SQLite
 /// would give it, above every number of an account that a start over could
-/// not keep, and above that of every account whose removal has not come to
-/// its end. What such an account left outside the store is named by its
+/// not keep, above that of every account whose removal has not come to its
+/// end, and above every number that the keyring may still hold something of
+/// (`crate::removal_notes`). What such an account left outside the store is named by its
 /// number until a launch has removed it, and what is left to do of a removal
 /// is done to whatever account has the number then.
 pub(super) fn next_id(conn: &Connection) -> Result<i64> {
@@ -219,8 +280,11 @@ pub(super) fn next_id(conn: &Connection) -> Result<i64> {
                     COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings
                               WHERE key = ?1), 0),
                     COALESCE((SELECT MAX(account_id) FROM cross_store_operations
-                              WHERE kind = 'remove_account'), 0)) + 1",
-        [NUMBERS_TAKEN],
+                              WHERE kind = 'remove_account'), 0),
+                    COALESCE((SELECT MAX(CAST(substr(key, length(?2) + 1) AS INTEGER))
+                              FROM app_settings
+                              WHERE substr(key, 1, length(?2)) = ?2), 0)) + 1",
+        [NUMBERS_TAKEN, IN_KEYRING],
         |row| row.get(0),
     )?)
 }
@@ -340,7 +404,9 @@ pub fn set_name(conn: &Connection, id: i64, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()> {
+/// Store how a password account connects from now on. Returns its sends that
+/// were under way and may have gone out.
+pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<Vec<i64>> {
     let (old_protocol, old_jmap_url, old_jmap_account_id, old_outgoing, old_incoming_host): (
         MailProtocol,
         String,
@@ -395,22 +461,24 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         old_outgoing.1,
         old_outgoing.2.as_str(),
     ) != (a.smtp_host, a.smtp_port, a.username);
-    // The caller has stopped the account workers before this transaction. A
-    // submission that was interrupted at that instant is inherently
-    // uncertain and must never be replayed automatically. Other same-account
-    // operations are safe to release back to the durable queue.
-    conn.execute(
-        "UPDATE pending_actions
-         SET state='failed',finished_at=?2,
-             last_error='account connection changed during submission; check Sent before retrying'
-         WHERE account_id=?1 AND kind='send' AND state='inflight'",
-        params![id, now_ms()],
-    )?;
-    conn.execute(
-        "UPDATE pending_actions SET state='pending',not_before=?2
-         WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
-        params![id, now_ms()],
-    )?;
+    let opened = match get_config(conn, id)? {
+        Some(config) => shared_mailboxes_of(conn, &config)?,
+        None => Vec::new(),
+    };
+    // The caller has stopped the account workers, and those of the shared
+    // mailboxes it opens, before this transaction. A submission that was
+    // interrupted at that instant is inherently uncertain and must never be
+    // replayed automatically. Other same-account operations are safe to
+    // release back to the durable queue.
+    let mut uncertain = Vec::new();
+    for account_id in std::iter::once(id).chain(opened.iter().map(|mailbox| mailbox.id)) {
+        uncertain.extend(super::actions::end_sends_elsewhere(conn, account_id)?);
+        conn.execute(
+            "UPDATE pending_actions SET state='pending',not_before=?2
+             WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
+            params![account_id, now_ms()],
+        )?;
+    }
     conn.execute(
         "UPDATE accounts SET email = ?2, display_name = COALESCE(?3, display_name),
                 avatar_url = ?4, provider = ?5,
@@ -511,38 +579,64 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             params![id],
         )?;
     }
+    let stays_jmap = old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap;
     if jmap_identity_changed {
-        conn.execute(
-            "UPDATE pending_actions
-             SET state='cancelled',finished_at=?2,
-                 last_error='remote mail account changed before this action completed'
-             WHERE account_id=?1 AND state IN ('pending','inflight')",
-            params![id, now_ms()],
-        )?;
-        conn.execute(
-            "DELETE FROM jmap_sync_state WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "UPDATE messages SET jmap_id=NULL,jmap_blob_id=NULL WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "UPDATE threads SET jmap_id=NULL WHERE account_id=?1",
-            params![id],
-        )?;
-        if old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap {
-            conn.execute(
-                "UPDATE folders SET jmap_id=NULL WHERE account_id=?1",
-                params![id],
-            )?;
-        }
+        forget_jmap_server(conn, id, stays_jmap)?;
         // The old server's contacts stay on this device.
         super::jmap_contacts::keep_contacts(conn, id)?;
+    }
+    // The shared mailboxes it opens move to another server with it, but
+    // their contacts are someone else's.
+    if stays_jmap && old_jmap_url != a.jmap_url {
+        for mailbox in opened {
+            super::messages::await_relink(conn, mailbox.id, None)?;
+            forget_jmap_server(conn, mailbox.id, true)?;
+            super::jmap_contacts::forget(conn, mailbox.id)?;
+            super::jmap_contacts::set_available(conn, mailbox.id, false)?;
+        }
+    } else if stays_jmap && (jmap_identity_changed || old_outgoing.2 != a.username) {
+        for mailbox in opened {
+            super::jmap_contacts::list_again(conn, mailbox.id)?;
+        }
+    }
+    Ok(uncertain)
+}
+
+/// Forgets what the JMAP server that account `id` read until now called its
+/// mail, and in its folders too when it reads another one, `stays_jmap`. The
+/// changes queued for the old server are dropped, and sync starts over.
+fn forget_jmap_server(conn: &Connection, id: i64, stays_jmap: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET state='cancelled',finished_at=?2,
+             last_error='remote mail account changed before this action completed'
+         WHERE account_id=?1 AND state IN ('pending','inflight')",
+        params![id, now_ms()],
+    )?;
+    conn.execute(
+        "DELETE FROM jmap_sync_state WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE messages SET jmap_id=NULL,jmap_blob_id=NULL WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE threads SET jmap_id=NULL WHERE account_id=?1",
+        params![id],
+    )?;
+    if stays_jmap {
+        conn.execute(
+            &format!(
+                "UPDATE folders SET {} WHERE account_id=?1",
+                super::folders::OFF_SERVER
+            ),
+            params![id],
+        )?;
     }
     Ok(())
 }
@@ -575,6 +669,8 @@ pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) ->
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
         return Ok(());
     }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
     set_settings(conn, id, &config.settings)
 }
@@ -640,18 +736,42 @@ pub fn set_signed_in_address(conn: &Connection, id: i64, email: &str) -> Result<
     Ok(())
 }
 
+/// Gives a shared mailbox the `address` it sends from now, in place of its
+/// account's name on the server or the address it had.
+pub fn set_shared_address(conn: &Connection, id: i64, address: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sender_identities
+         WHERE account_id = ?1 AND email = (SELECT email FROM accounts WHERE id = ?1)",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE accounts SET email = ?2 WHERE id = ?1",
+        params![id, address],
+    )?;
+    Ok(())
+}
+
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
-    // Search entries don't cascade, and a message stored later can be given
-    // the id of one of these.
+    // Search entries don't cascade.
     conn.execute(
         "DELETE FROM messages_fts
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
         params![id],
     )?;
-    // Its address books go with it, and their contacts stay on this device.
+    // Its address books go with it, and their contacts stay on this device,
+    // unless they are a shared mailbox's, which are someone else's. An account
+    // that doesn't read, as one a start over removes, isn't known to be one.
     super::carddav::note_kept_contacts(conn, id)?;
-    super::jmap_contacts::note_kept_contacts(conn, id)?;
+    if is_shared(conn, id).unwrap_or(false) {
+        super::jmap_contacts::forget(conn, id)?;
+    } else {
+        super::jmap_contacts::note_kept_contacts(conn, id)?;
+    }
+    super::graph_sends::forget(conn, id)?;
+    // What the user's other devices scheduled in it still goes out from them.
+    crate::device_sync::forget_sends_of_others(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+    crate::open_messages::forget_parts_without_message(conn)?;
     Ok(())
 }
 
@@ -667,6 +787,17 @@ pub fn set_sync_state_with_error(
 ) -> Result<()> {
     update_sync_state_with_error(conn, id, state, error, None)?;
     Ok(())
+}
+
+/// Where the account's sync stands.
+pub fn sync_state(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT sync_state FROM accounts WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Persist a state transition and report whether the observable state changed.
@@ -748,6 +879,22 @@ mod tests {
     use crate::db::testutil::account_settings as settings;
 
     #[test]
+    fn no_account_gets_a_number_the_keyring_may_hold_something_of() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        assert_eq!(next_id(&conn).unwrap(), 2);
+        // The app's own passwords are noted under 0.
+        for (number, next) in [(0, 2), (5, 6)] {
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, '{}')",
+                [format!("{IN_KEYRING}{number}")],
+            )
+            .unwrap();
+            assert_eq!(next_id(&conn).unwrap(), next, "{number}");
+        }
+    }
+
+    #[test]
     fn deleting_an_account_drops_its_search_entries() {
         let conn = crate::db::testutil::conn();
         crate::db::testutil::seed_account(&conn);
@@ -765,6 +912,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(entries, 0);
+    }
+
+    #[test]
+    fn a_shared_mailbox_is_read_only_while_no_folder_lets_mail_change() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let kind = || {
+            let account = get(&conn, 1).unwrap().unwrap();
+            let listed = &list(&conn).unwrap()[0];
+            assert_eq!(
+                (listed.shared, listed.read_only),
+                (account.shared, account.read_only)
+            );
+            (account.shared, account.read_only)
+        };
+        assert_eq!(kind(), (false, false));
+
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap',
+                 settings_json = json_set(settings_json, '$.connection.oauthLoginEmail', 'me@test.dev');
+             INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects');
+             UPDATE folders SET can_add_mail = 0, can_remove_mail = 0, can_set_keywords = 0;",
+        )
+        .unwrap();
+        assert_eq!(kind(), (true, false), "its folders aren't known yet");
+        conn.execute("UPDATE folders SET jmap_id = 'folder-' || id", [])
+            .unwrap();
+        assert_eq!(kind(), (true, true), "marking read is still allowed");
+        for right in ["can_add_mail", "can_remove_mail", "can_set_keywords"] {
+            let allow = |allowed: bool| {
+                conn.execute(
+                    &format!("UPDATE folders SET {right} = ?1 WHERE id = 2"),
+                    params![allowed],
+                )
+                .unwrap();
+            };
+            allow(true);
+            assert_eq!(kind(), (true, false), "{right}");
+            allow(false);
+        }
     }
 
     #[test]
@@ -1777,6 +1964,129 @@ mod tests {
                 .unwrap()
                 .backfill_done
         );
+    }
+
+    #[test]
+    fn a_jmap_shared_mailbox_moves_to_another_server_with_its_account() {
+        let conn = crate::db::testutil::conn();
+        let account = NewAccount {
+            email: "me@test.dev",
+            display_name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: AuthKind::Password,
+            mail_protocol: MailProtocol::Jmap,
+            username: "me@test.dev",
+            jmap_url: "https://old.test.dev",
+            jmap_account_id: Some("a1"),
+            ews_url: "",
+            incoming_host: "",
+            incoming_port: 993,
+            smtp_host: "",
+            smtp_port: 465,
+        };
+        let id = insert(&conn, &account, &settings()).unwrap();
+        let mut shared = settings();
+        shared.connection.oauth_login_email = Some(account.email.into());
+        let team = NewAccount {
+            email: "team@test.dev",
+            jmap_account_id: Some("t1"),
+            ..account
+        };
+        let team = insert(&conn, &team, &shared).unwrap();
+        let inbox =
+            super::super::folders::upsert_jmap(&conn, team, "m1", "Inbox", Some("inbox")).unwrap();
+        let received = seed_message(&conn, team, inbox, None, Some("e1"), false);
+        conn.execute(
+            "INSERT INTO jmap_sync_state (account_id, email_state) VALUES (?1, 's1')",
+            params![team],
+        )
+        .unwrap();
+        let actions = ["star", "send"].map(|kind| {
+            let payload = serde_json::json!({});
+            crate::db::repo::actions::enqueue(&conn, team, kind, None, None, &payload, None)
+                .unwrap()
+        });
+        conn.execute("UPDATE pending_actions SET state = 'inflight'", [])
+            .unwrap();
+        use super::super::jmap_contacts;
+        jmap_contacts::open(&conn, team, "t1").unwrap();
+        // What its contacts were last synced to, once they are.
+        let contacts = |conn: &Connection| {
+            let contacts = jmap_contacts::account(conn, team).unwrap().unwrap();
+            (contacts.book_state, contacts.card_state)
+        };
+        let sync_contacts = |conn: &Connection| {
+            jmap_contacts::set_book_state(conn, team, "b1").unwrap();
+            jmap_contacts::set_card_state(conn, team, Some("c1")).unwrap();
+        };
+        let mailbox = |conn: &Connection| {
+            let known: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM jmap_sync_state WHERE account_id = ?1)",
+                    params![team],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let folder = super::super::folders::get(conn, inbox).unwrap().unwrap();
+            let states = actions.map(|action| {
+                let action = crate::db::repo::actions::get(conn, action).unwrap();
+                action.unwrap().state
+            });
+            (known, folder.jmap_id, relink_state(conn, received), states)
+        };
+
+        // Another user of the same server may well see the same mailbox. What
+        // its worker was doing, stopped with the account's, waits again, but
+        // for mail that may have gone out.
+        let other_user = NewAccount {
+            username: "other@test.dev",
+            jmap_account_id: Some("a2"),
+            ..account
+        };
+        sync_contacts(&conn);
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(
+            mailbox(&conn),
+            (
+                true,
+                Some("m1".to_owned()),
+                (false, None),
+                ["pending".to_owned(), "failed".to_owned()]
+            )
+        );
+        // Which of its address books they see may differ, though. So may what
+        // someone sees whose name came from another device, but not what the
+        // same user does.
+        assert_eq!(contacts(&conn), (None, None));
+        sync_contacts(&conn);
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(contacts(&conn), (Some("b1".into()), Some("c1".into())));
+        conn.execute(
+            "UPDATE accounts SET jmap_account_id = 'a1' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(contacts(&conn), (None, None));
+
+        // Another server calls everything something else.
+        let moved = NewAccount {
+            jmap_url: "https://new.test.dev",
+            ..other_user
+        };
+        update_password(&conn, id, &moved).unwrap();
+        assert_eq!(
+            mailbox(&conn),
+            (
+                false,
+                None,
+                (true, None),
+                ["cancelled".to_owned(), "failed".to_owned()]
+            )
+        );
+        let config = get_config(&conn, team).unwrap().unwrap();
+        assert_eq!(config.jmap_account_id.as_deref(), Some("t1"));
     }
 
     /// An Outlook account and the shared mailboxes added from it, with the

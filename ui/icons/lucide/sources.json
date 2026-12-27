@@ -141,11 +141,23 @@
     "grip-vertical.svg": {
       "source": "grip-vertical"
     },
+    "heading.svg": {
+      "source": "heading"
+    },
     "highlight.svg": {
       "source": "highlighter"
     },
     "history.svg": {
       "source": "history"
+    },
+    "horizontal-rule.svg": {
+      "source": "minus"
+    },
+    "indent-decrease.svg": {
+      "source": "list-indent-decrease"
+    },
+    "indent-increase.svg": {
+      "source": "list-indent-increase"
     },
     "info.svg": {
       "source": "info"
@@ -523,6 +535,10 @@
       "path": "sources/grip-vertical.svg",
       "sha256": "4d677b409de9b5bb06084bfabb8da6ab04d8e1799f0eb5bac033588de6a66cdc"
     },
+    "heading": {
+      "path": "sources/heading.svg",
+      "sha256": "a71e84c9236ede458543ae56cfc19c1bdbf8329e8a55230d0ad1e8cac01d25fb"
+    },
     "highlighter": {
       "path": "sources/highlighter.svg",
       "sha256": "d71e283dc6768893a152fdf2a457cc01494c48e56865cb3efe61550261d2fc0d"
@@ -578,6 +594,14 @@
     "list-filter-plus": {
       "path": "sources/list-filter-plus.svg",
       "sha256": "49d9b588a89ff51134ff7297f84638504313afe1f6f9ed7da420eeb74591b2b8"
+    },
+    "list-indent-decrease": {
+      "path": "sources/list-indent-decrease.svg",
+      "sha256": "c6a36d8a9091ea4e2a6fbd70e3003eb86d0f49de7e801a71cd2e147eac5788a9"
+    },
+    "list-indent-increase": {
+      "path": "sources/list-indent-increase.svg",
+      "sha256": "7fffd2d50e8f0748d2bc5c648ac65a93c36aefa705bad700d3784bb1723347e5"
     },
     "list-ordered": {
       "path": "sources/list-ordered.svg",

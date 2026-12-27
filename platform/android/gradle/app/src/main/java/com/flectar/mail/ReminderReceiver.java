@@ -13,7 +13,7 @@ import android.content.Intent;
  */
 public final class ReminderReceiver extends BroadcastReceiver {
     static {
-        System.loadLibrary("flectar_mail_android");
+        FlectarApplication.loadIfNone();
     }
 
     /** Show what is due and set the next alarm; returns once done. */

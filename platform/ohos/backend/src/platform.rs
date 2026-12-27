@@ -224,9 +224,9 @@ impl OhosPlatform {
                     self.gate.acked(epoch);
                 }
             }
-            BackendEvent::Touch { x, y, phase } => {
+            BackendEvent::Touch { id, x, y, phase } => {
                 if let Some(w) = self.window.borrow().as_ref() {
-                    w.dispatch_touch(x, y, phase);
+                    w.dispatch_touch(id, x, y, phase);
                 }
             }
             BackendEvent::Scroll {

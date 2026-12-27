@@ -1,0 +1,151 @@
+import { Button } from "../../components/button.slint";
+import { StackedAnswers } from "../../components/stacked-answers.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { QuestionAnswers } from "question-answers.slint";
+
+// The buttons of a dialog that has a third one, besides the one that goes on
+// and the one that leaves, in the Windows look (docs/design-system.md, Looks):
+// a ContentDialog's three, on the strip the card draws under a line
+// (DialogSurface). The one that goes on is first and the one that leaves last,
+// they share the row, and one alone has its second half
+// (ContentDialog_themeresources.xaml). They have no icons, and WinUI has no
+// color for a button that destroys. A row too narrow for their labels, which a
+// ContentDialog cuts off, becomes a stack.
+export component ThreeAnswers inherits VerticalLayout {
+    // The one that goes on, the third one and the one that leaves the dialog.
+    // One without a label is left out.
+    in property <string> confirm-label;
+    in property <string> other-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm: true;
+    in property <bool> can-other: true;
+    // One under another, for a phone. That takes all three.
+    in property <bool> stacked;
+    // The third one destroys something, or goes back a step.
+    in property <bool> other-destroys;
+    in property <bool> other-goes-back;
+    // The default look's own.
+    in property <bool> fills;
+    in property <bool> grows;
+    in property <bool> other-starts;
+    in property <bool> confirm-leads;
+    in property <length> confirm-room;
+    in property <length> other-room;
+    in property <length> cancel-room;
+    in property <image> confirm-icon;
+    in property <image> other-icon;
+    in property <bool> has-icons;
+    // This look's own, or taller for a finger.
+    in property <length> button-height: LayoutMetrics.medium-control-height;
+    // The room the dialog leaves above them, and the room left below them.
+    in property <length> above;
+    in property <length> below;
+    // How wide they are in a row.
+    out property <length> row-width: root.needed;
+    // How much of the card's end is a strip of their own (DialogSurface): from
+    // 24 px over them down.
+    out property <length> foot: root.stacked ? 0px : root.height + root.above + root.below - 24px;
+    // For a dialog that takes the keys itself: the answer Return presses, and
+    // whether Tab moved there.
+    in property <int> chosen: -1;
+    in property <bool> tabbed;
+    // 0 leaves, 1 is the third one and 2 goes on, as for a question's answers.
+    callback answered(answer: int);
+
+    // The answer Tab moves to from this one, in the order they are seen.
+    public pure function after(answer: int, back: bool) -> int {
+        return back ? (answer == 2 ? 0 : answer + 1) : (answer == 0 ? 2 : answer - 1);
+    }
+
+    private property <length> confirm-least: root.confirm-label == "" ? 0px : max(64px, confirm.width + 2 * LayoutMetrics.button-padding);
+    private property <length> other-least: root.other-label == "" ? 0px : max(64px, other.width + 2 * LayoutMetrics.button-padding);
+    private property <length> cancel-least: root.cancel-label == "" ? 0px : max(64px, cancel.width + 2 * LayoutMetrics.button-padding);
+    private property <int> count: (root.confirm-label == "" ? 0 : 1) + (root.other-label == "" ? 0 : 1) + (root.cancel-label == "" ? 0 : 1);
+
+    private property <length> needed: root.confirm-least + root.other-least + root.cancel-least + (root.count - 1) * 8px;
+    private property <bool> narrow: root.width < root.needed;
+    private property <length> row-height: root.button-height >= LayoutMetrics.touch-target ? root.button-height : LayoutMetrics.medium-control-height;
+
+    min-width: 0px;
+
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; }
+        other := Text { text: root.other-label; font-size: TypeScale.body; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; }
+    }
+
+    if !root.stacked && !root.narrow : HorizontalLayout {
+        // 24 px on both sides of the line and at the card's end.
+        padding-top: 48px - root.above;
+        padding-bottom: max(0px, 24px - root.below);
+
+        row := Rectangle {
+            // One alone has a second column beside it, which stays empty.
+            private property <int> columns: max(2, root.count);
+            private property <length> column: (self.width - (self.columns - 1) * 8px) / self.columns;
+            // Columns as wide as one another, unless a label needs more than its own.
+            private property <bool> even: max(root.confirm-least, root.other-least, root.cancel-least) <= self.column;
+            private property <length> spare: (self.width - root.needed) / max(1, root.count);
+            private property <length> confirm-width: self.even ? self.column : root.confirm-least + self.spare;
+
+            height: root.row-height;
+
+            if root.confirm-label != "" : Button {
+                x: root.count == 1 ? row.width - self.width : 0px;
+                width: row.confirm-width;
+                height: row.height;
+                text: root.confirm-label;
+                primary: true;
+                enabled: root.can-confirm;
+                chosen: root.chosen == 2;
+                shows-focus: self.chosen && root.tabbed;
+                clicked => { root.answered(2); }
+            }
+            if root.other-label != "" : Button {
+                x: root.confirm-label != "" ? row.confirm-width + 8px : root.count == 1 ? row.width - self.width : 0px;
+                width: row.even ? row.column : root.other-least + row.spare;
+                height: row.height;
+                text: root.other-label;
+                enabled: root.can-other;
+                chosen: root.chosen == 1;
+                shows-focus: self.chosen && root.tabbed;
+                clicked => { root.answered(1); }
+            }
+            if root.cancel-label != "" : Button {
+                x: row.width - self.width;
+                width: row.even ? row.column : root.cancel-least + row.spare;
+                height: row.height;
+                text: root.cancel-label;
+                chosen: root.chosen == 0;
+                shows-focus: self.chosen && root.tabbed;
+                clicked => { root.answered(0); }
+            }
+        }
+    }
+    if !root.stacked && root.narrow : VerticalLayout {
+        padding-top: 48px - root.above;
+        padding-bottom: max(0px, 24px - root.below);
+        StackedAnswers {
+            button-height: root.row-height;
+            confirm-label: root.confirm-label;
+            can-confirm: root.can-confirm;
+            other-label: root.other-label;
+            can-other: root.can-other;
+            cancel-label: root.cancel-label;
+            answered(answer) => { root.answered(answer); }
+        }
+    }
+    if root.stacked : QuestionAnswers {
+        stacked: true;
+        confirm-label: root.confirm-label;
+        alternative-label: root.other-label;
+        cancel-label: root.cancel-label;
+        chosen: root.chosen;
+        tabbed: root.tabbed;
+        answered(answer) => { root.answered(answer); }
+    }
+}

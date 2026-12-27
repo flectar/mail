@@ -1,5 +1,7 @@
+import { FavoriteKey, FavoritesUi } from "../favorites.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
+import { CalendarColors } from "../calendar-colors.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { AccountProblem, AccountStatus, MailboxRole, MailDragApi, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { AccountStatusPanel, AccountStatusText } from "account-status.slint";
@@ -7,9 +9,9 @@ import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
-import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { PopupMenu } from "popup-menu.slint";
+import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
 import { Icons } from "../look.slint";
 
@@ -42,6 +44,9 @@ component SidebarRowHit inherits TouchArea {
     in property <bool> menu-enabled;
     callback activated();
     callback open-menu(Point);
+    // A finger is on the row. It scrolls the sidebar or holds the row for its
+    // menu, and drags nothing.
+    out property <bool> from-finger: false;
     private property <bool> holding: false;
     private property <bool> held: false;
     private property <length> hold-x;
@@ -50,6 +55,7 @@ component SidebarRowHit inherits TouchArea {
     pointer-event(event) => {
         if event.kind == PointerEventKind.down {
             self.held = false;
+            self.from-finger = event.touch-finger-id != 0;
             if event.button == PointerEventButton.right && root.menu-enabled {
                 root.open-menu({ x: self.mouse-x, y: self.mouse-y });
             } else if event.button == PointerEventButton.left && event.touch-finger-id != 0 && root.menu-enabled {
@@ -63,6 +69,7 @@ component SidebarRowHit inherits TouchArea {
             }
         } else {
             self.holding = false;
+            self.from-finger = false;
         }
     }
     clicked => {
@@ -102,14 +109,27 @@ component MailDropTarget inherits DropArea {
     out property <bool> targeted: self.has-drag && self.lands;
     // Mail is held over a closed row, which opens soon.
     out property <bool> opening: self.has-drag && !self.lands && self.opens;
+    // A folder dragged in the sidebar lands beside the row, among the
+    // favorites: this one, or those below their heading.
+    in property <bool> takes-folders: false;
+    in property <FavoriteKey> favorite: { folder_id: -1, label_id: -1 };
+    private property <bool> heading: self.favorite.folder_id < 0 && self.favorite.label_id < 0;
     callback open();
 
     private property <bool> lands: false;
+    private property <bool> places: false;
+    private property <bool> below: false;
 
     can-drop(event) => {
+        self.places = self.takes-folders && FavoritesUi.carries-folder(event.data);
+        if self.places {
+            self.lands = false;
+            self.below = self.heading || event.position.y > self.height / 2;
+            return DragAction.move;
+        }
         self.lands = self.takes-mail && MailDragApi.can-drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id);
         if self.lands {
-            return self.copies ? DragAction.copy : DragAction.move;
+            return self.copies || MailDragApi.copies-mail(event.data) ? DragAction.copy : DragAction.move;
         }
         // Slint tells a drop area that a drag left only while it takes the
         // drag, so a closed row takes the mail to time the wait. Letting go
@@ -117,15 +137,29 @@ component MailDropTarget inherits DropArea {
         return self.opens && MailDragApi.carries-mail(event.data) ? event.proposed-action : DragAction.none;
     }
     dropped(event) => {
+        if self.places {
+            return FavoritesUi.drop(event.data, self.favorite, self.below) ? DragAction.move : DragAction.none;
+        }
         if self.lands && MailDragApi.drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id) {
-            return self.copies ? DragAction.copy : DragAction.move;
+            return self.copies || MailDragApi.copies-mail(event.data) ? DragAction.copy : DragAction.move;
         }
         return DragAction.none;
     }
     changed has-drag => {
         if !self.has-drag {
             self.lands = false;
+            self.places = false;
         }
+    }
+
+    // Where the folder goes: a line between two rows.
+    if root.places && root.has-drag: Rectangle {
+        x: SidebarStyle.icon-left;
+        y: root.below ? parent.height - self.height : 0px;
+        width: parent.width - self.x;
+        height: 2px;
+        border-radius: self.height / 2;
+        background: AppTheme.accent;
     }
 
     Timer {
@@ -156,7 +190,6 @@ export component SidebarItem inherits SidebarRowSurface {
     // and whether they show.
     in property <bool> disclosure: false;
     in property <bool> disclosure-open: false;
-    in property <bool> label-has-emoji: false;
     in property <string> label-path: root.label;
     in property <length> row-height: SidebarStyle.row-height;
     in property <length> left-padding: SidebarStyle.icon-left;
@@ -172,6 +205,17 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> can-delete: false;
     // The folder can be hidden from the sidebar (#253).
     in property <bool> can-hide: false;
+    // The folder or label can go to the favorites or leave them, from the menu or
+    // dragged with the mouse.
+    in property <bool> can-favorite: false;
+    in property <bool> is-favorite: false;
+    // A row among the favorites, whose menu moves it, and the account its
+    // folder is in.
+    in property <bool> favorite-row: false;
+    in property <bool> first-favorite: false;
+    in property <bool> last-favorite: false;
+    in property <string> account-name;
+    private property <FavoriteKey> favorite-key: { folder_id: root.folder-id, label_id: root.label-id };
     in property <bool> can-empty-trash: false;
     // The row lists unread mail that "Mark all as read…" can mark (#234).
     in property <bool> can-mark-all-read: false;
@@ -223,7 +267,13 @@ export component SidebarItem inherits SidebarRowSurface {
     idle-background: root.sidebar-background;
     active-background: root.selection-background;
     hovered: row-hit.has-hover || mail-drop-target.opening;
+    pressed: row-hit.pressed;
+    press-x: row-hit.pressed-x;
+    press-y: row-hit.pressed-y;
     active: root.selected || mail-drop-target.targeted;
+    // In a contrast theme the chosen row is filled, and what is on it takes
+    // the ink that goes with the fill.
+    on-accent: ControlMetrics.contrast && root.selected;
     face-border-width: mail-drop-target.targeted ? 2px : 0px;
     face-border-color: root.accent-color;
 
@@ -232,9 +282,10 @@ export component SidebarItem inherits SidebarRowSurface {
         y: 0px;
         height: root.row-height;
         icon: root.icon;
-        // In a look with plain icons, an icon takes its label's color, or the
-        // accent in every row.
-        color: SidebarMetrics.icons-in-accent ? root.accent-color
+        // In a look with plain icons, an icon takes its label's color, or one
+        // tint in every row.
+        color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink
+            : SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint
             : SidebarMetrics.plain-icons ? (root.selected ? root.accent-color : root.body-color) : root.icon-color;
     }
 
@@ -251,26 +302,41 @@ export component SidebarItem inherits SidebarRowSurface {
             : root.expanded
             ? Icons.chevron-down
             : Icons.chevron-right;
-        colorize: root.muted-color;
+        colorize: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.muted-color;
         image-fit: contain;
         accessible-role: none;
     }
 
-    Text {
+    private property <length> label-room: max(0px, root.width - root.left-padding - SidebarStyle.label-offset
+        - (root.count == "" ? SidebarMetrics.label-end : count-badge.width + SidebarMetrics.count-room)
+        - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
+        - (root.refused ? 22px : 0px));
+
+    row-label := Text {
         x: root.left-padding + SidebarStyle.label-offset;
         y: 0px;
-        width: max(0px, parent.width - self.x
-            - (root.count == "" ? SidebarMetrics.label-end : count-badge.width + SidebarMetrics.count-room)
-            - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
-            - (root.refused ? 22px : 0px));
+        // Beside an account's name, a long one leaves it part of the room.
+        width: root.account-name == "" ? root.label-room : min(self.preferred-width, root.label-room * 0.6);
         height: root.row-height;
         text: root.label;
-        color: root.body-color;
+        color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.body-color;
         font-size: SidebarStyle.label-size;
         font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
-        font-family: root.label-has-emoji ? "Noto Emoji" : "";
         vertical-alignment: center;
         overflow: elide;
+    }
+
+    if root.account-name != "": Text {
+        x: row-label.x + row-label.width + 8px;
+        y: 0px;
+        width: max(0px, root.label-room - row-label.width - 8px);
+        height: root.row-height;
+        text: root.account-name;
+        color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.muted-color;
+        font-size: TypeScale.caption;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
 
     // The unread count, as the look draws it: a Badge, in the accent on the
@@ -295,21 +361,29 @@ export component SidebarItem inherits SidebarRowSurface {
         width: 16px;
         height: 16px;
         source: Icons.alert-circle;
-        colorize: AppTheme.destructive;
+        colorize: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : AppTheme.destructive;
         image-fit: contain;
         accessible-role: none;
     }
 
     // Folder and label actions. Rows without any keep the area disabled.
-    private property <bool> row-menu-enabled: root.interactive && (root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-empty-trash || root.label-manageable || root.saved-search || root.view.role != MailboxRole.none);
+    private property <bool> row-menu-enabled: root.interactive && (root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-favorite || root.can-empty-trash || root.label-manageable || root.saved-search || root.view.role != MailboxRole.none);
 
-    Rectangle {
+    DragArea {
         width: parent.width;
         height: parent.height;
+        enabled: root.interactive && root.can-favorite && !row-hit.from-finger;
+        allow-move: true;
+        data: FavoritesUi.make-transfer(root.favorite-key);
+        changed dragging => { MailDragApi.dragging = self.dragging; }
         row-menu := PopupMenu {
             label: root.accessible-name;
             entries: [
                 { id: "mark-all-read", title: @tr("Mark all as read…"), hidden: !root.can-mark-all-read },
+                { id: "add-favorite", title: @tr("Add to Favorites"), group: 1, hidden: !root.can-favorite || root.is-favorite },
+                { id: "remove-favorite", title: @tr("Remove from Favorites"), group: 1, hidden: !root.can-favorite || !root.is-favorite },
+                { id: "favorite-up", title: @tr("Move up"), group: 1, hidden: !root.favorite-row, disabled: root.first-favorite },
+                { id: "favorite-down", title: @tr("Move down"), group: 1, hidden: !root.favorite-row, disabled: root.last-favorite },
                 { id: "new-subfolder", title: @tr("New subfolder"), group: 1, hidden: !root.folder-menu-enabled, disabled: !root.can-create-child },
                 { id: "rename-folder", title: @tr("Rename folder"), group: 1, hidden: !root.folder-menu-enabled, disabled: !root.can-rename },
                 { id: "hide-folder", title: @tr("Hide folder"), group: 1, hidden: !root.can-hide },
@@ -362,6 +436,10 @@ export component SidebarItem inherits SidebarRowSurface {
             activated(id, index) => {
                 if id == "mark-all-read" {
                     root.mark-all-read(root.scope, root.label);
+                } else if id == "add-favorite" || id == "remove-favorite" {
+                    FavoritesUi.set-favorite(root.favorite-key, id == "add-favorite");
+                } else if id == "favorite-up" || id == "favorite-down" {
+                    FavoritesUi.move(root.favorite-key, id == "favorite-up" ? -1 : 1);
                 } else if id == "new-subfolder" {
                     root.new-subfolder(root.account-id, root.folder-id, root.label);
                 } else if id == "rename-folder" {
@@ -412,7 +490,7 @@ export component SidebarItem inherits SidebarRowSurface {
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -432,13 +510,15 @@ export component SidebarItem inherits SidebarRowSurface {
             root.toggled(root.folder-id, !root.expanded);
         }
         clicked => { root.toggled(root.folder-id, !root.expanded); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 
     mail-drop-target := MailDropTarget {
         width: parent.width;
         height: parent.height;
-        enabled: root.interactive && (root.mail-drop-enabled || root.opens-on-drag);
+        enabled: root.interactive && (root.mail-drop-enabled || root.opens-on-drag || root.favorite-row);
+        takes-folders: root.favorite-row;
+        favorite: root.favorite-key;
         takes-mail: root.mail-drop-enabled;
         copies: root.mail-drop-copies;
         scope: root.scope;
@@ -483,7 +563,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     // An account's heading offers that account's actions on right-click.
     in property <bool> account-menu: false;
     in property <bool> can-check-mail: true;
-    // A work or school Outlook account's menu adds shared mailboxes.
+    // A work or school Outlook account's or a JMAP account's menu adds
+    // shared mailboxes.
     in property <bool> can-add-shared-mailbox: false;
     // An account's checks: a spinner while one runs, and a button that
     // explains a problem that stops them.
@@ -492,6 +573,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     // Mail held over the heading while it's closed opens it, when mail can
     // land somewhere inside.
     in property <bool> opens-on-drag: false;
+    // The favorites' heading, below which a dragged folder can go.
+    in property <bool> takes-folders: false;
     // Headers and children share the same icon and text columns. The leading
     // gutter belongs to disclosure controls, not to an extra icon indent.
     private property <length> icon-left: root.left-padding + SidebarStyle.icon-left - 4px;
@@ -518,6 +601,9 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     height: root.folder-row-style || root.detail == "" ? root.row-height : 7px + max(20px, header-label.preferred-height) + header-detail.height;
     idle-background: root.sidebar-background;
     hovered: header-hit.has-hover || header-drop.opening;
+    pressed: header-hit.pressed;
+    press-x: header-hit.pressed-x;
+    press-y: header-hit.pressed-y;
 
     Image {
         x: SidebarMetrics.chevron-at-end
@@ -553,7 +639,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         y: (parent.height - self.height) / 2;
         height: 22px;
         icon: root.icon;
-        color: SidebarMetrics.icons-in-accent ? AppTheme.accent
+        color: SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint
             : SidebarMetrics.plain-icons ? root.body-color : root.icon-color;
     }
 
@@ -644,7 +730,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
                 root.toggled(!root.open);
             }
             open-menu(position) => { heading-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -675,7 +761,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
     status-popup := PopupWindow {
         x: 4px;
-        y: root.height + 2px;
+        y: PopupMenuSpace.clear-y(root.height + 2px, self.height, root.absolute-position.y, 0px);
         // On a desktop it may reach over the message list; in a phone drawer
         // it stays inside the drawer.
         width: root.touch-mode ? root.width - 8px : max(300px, root.width - 8px);
@@ -721,7 +807,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     header-drop := MailDropTarget {
         width: parent.width;
         height: parent.height;
-        enabled: root.interactive && root.opens-on-drag;
+        enabled: root.interactive && (root.opens-on-drag || root.takes-folders);
+        takes-folders: root.takes-folders;
         opens: root.opens-on-drag && !root.open;
         open => { root.toggled(true); }
     }
@@ -885,6 +972,8 @@ export component SidebarAccountHeading inherits Rectangle {
 // pointer area and the accessible check box.
 export component SidebarColorToggle inherits Rectangle {
     in property <color> calendar-color;
+    // The outline of an empty box.
+    in property <color> line-color;
     in property <bool> checked: true;
 
     width: SidebarStyle.icon-size;
@@ -896,7 +985,7 @@ export component SidebarColorToggle inherits Rectangle {
         border-radius: LayoutMetrics.check-radius;
         background: root.checked ? root.calendar-color : transparent;
         border-width: root.checked ? 0px : 1.5px;
-        border-color: root.calendar-color;
+        border-color: root.line-color;
 
         if root.checked : Image {
             x: (parent.width - self.width) / 2;
@@ -904,7 +993,7 @@ export component SidebarColorToggle inherits Rectangle {
             width: 12px;
             height: 12px;
             source: Icons.check;
-            colorize: white;
+            colorize: CalendarColors.check(root.calendar-color);
             image-fit: contain;
             accessible-role: none;
         }

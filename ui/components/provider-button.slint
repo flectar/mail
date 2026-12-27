@@ -61,6 +61,8 @@ export component ProviderButton inherits Button {
             shown: parent.has-hover && !ActionTooltip.keyboard;
             text: root.tooltip-text;
             above: true;
+            pointer-x: parent.mouse-x;
+            pointer-y: parent.mouse-y;
         }
     }
 }

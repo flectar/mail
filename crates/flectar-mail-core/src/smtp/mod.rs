@@ -146,6 +146,7 @@ pub(crate) async fn account_auth(
             SmtpAuth::None
         }
         AuthKind::Password => SmtpAuth::Password(password(ctx.credentials.clone(), config).await?),
+        AuthKind::Device => return Err(crate::sync::engine::device_sign_in_is_exchange_only()),
     })
 }
 
@@ -397,6 +398,20 @@ fn map_smtp_sign_in_error(
 ) -> CoreError {
     let (host, port, user) = (&cfg.smtp_host, cfg.smtp_port, cfg.smtp_username());
     match error.status().map(u16::from) {
+        // Only this AUTH reply can trigger the Microsoft fallback. A reply
+        // quoting the same code during RCPT or DATA must never switch transports.
+        Some(535)
+            if matches!(auth, SmtpAuth::XOAuth2(_))
+                && crate::graph_send::applies(cfg)
+                && std::error::Error::source(&error).is_some_and(|reply| {
+                    reply.to_string().split_ascii_whitespace().next() == Some("5.7.139")
+                }) =>
+        {
+            CoreError::SmtpAuthPolicy {
+                detail: format!("{host} refused Authenticated SMTP ({error})"),
+                refresh: !smtp_auth_turned_off(&error),
+            }
+        }
         // Not an Auth error, which holds a send until the account signs in
         // again. The 535 in its text fails the send for good instead.
         Some(535) if smtp_auth_turned_off(&error) => {
@@ -476,6 +491,7 @@ async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream
     let connector = net::tls::connector(
         &connection.trusted_certificate_pem,
         &connection.certificate_exceptions,
+        &connection.dhe_servers,
         &cfg.smtp_host,
         cfg.smtp_port,
     )?;
@@ -527,20 +543,35 @@ async fn connect(
             "OAuth sign-in needs an encrypted connection.".into(),
         ));
     }
-    let open = async {
-        let scheme = if security == ConnectionSecurity::Tls {
-            "smtps"
-        } else {
-            "smtp"
-        };
-        let tcp = net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port)
-            .await
-            .map_err(|error| {
-                CoreError::Smtp(format!(
-                    "could not connect to {}:{}: {error}",
-                    cfg.smtp_host, cfg.smtp_port
-                ))
-            })?;
+    let timeout = net::timeouts::stretch(SMTP_TIMEOUT, cfg.settings.connection.server_timeout());
+    let deadline = tokio::time::Instant::now() + timeout;
+    let timed_out = || {
+        CoreError::Smtp(format!(
+            "SMTP {}:{} connection timed out after {}s",
+            cfg.smtp_host,
+            cfg.smtp_port,
+            timeout.as_secs()
+        ))
+    };
+    let scheme = if security == ConnectionSecurity::Tls {
+        "smtps"
+    } else {
+        "smtp"
+    };
+    let tcp = tokio::time::timeout_at(
+        deadline,
+        net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port),
+    )
+    .await
+    .map_err(|_| CoreError::NotConnected(Box::new(timed_out())))?
+    .map_err(|error| {
+        let told = CoreError::Smtp(format!(
+            "could not connect to {}:{}: {error}",
+            cfg.smtp_host, cfg.smtp_port
+        ));
+        net::proxy::not_connected(&error, told)
+    })?;
+    let sign_in = async {
         let (stream, greeting) = match security {
             ConnectionSecurity::Tls => (tls_handshake(cfg, tcp).await?, b"".as_slice()),
             ConnectionSecurity::Starttls => (
@@ -590,15 +621,9 @@ async fn connect(
         Ok(connection)
     };
 
-    let timeout = net::timeouts::stretch(SMTP_TIMEOUT, cfg.settings.connection.server_timeout());
-    tokio::time::timeout(timeout, open).await.map_err(|_| {
-        CoreError::Smtp(format!(
-            "SMTP {}:{} connection timed out after {}s",
-            cfg.smtp_host,
-            cfg.smtp_port,
-            timeout.as_secs()
-        ))
-    })?
+    tokio::time::timeout_at(deadline, sign_in)
+        .await
+        .map_err(|_| timed_out())?
 }
 
 /// Send a fully built RFC 5322 message.

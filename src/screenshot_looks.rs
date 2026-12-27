@@ -2,27 +2,20 @@
 //!
 //! `scripts/generate-look-screenshots.sh` runs this ignored test with
 //! `FLECTAR_LOOK_SCREENSHOTS` set to the output directory, once for each look
-//! and on the system that look is made for, since its font, its icons and
-//! its window's ground may be the system's own. The real application window
+//! and on the system that look is made for, since its font and its icons may
+//! be the system's own. The real application window
 //! loads the fixture of the other screenshots and is rendered offscreen, as
 //! in `screenshot_frameless`, so the images follow the shipping layout.
 //!
 //! The module is part of a build that can take its look's pictures: the
-//! script refuses the others before it builds them.
+//! script refuses the others before it builds them. The Windows-style and the
+//! Apple-style look's are photographs of the released app
+//! (`scripts/photographs`).
 //!
 //! - Omarchy's look is the default build's on Linux. It shows two of the
 //!   themes Omarchy ships, read from a directory laid out as Omarchy keeps
 //!   the theme in use, through the code that follows the system's (`look`).
 //! - The Material-style look's font and icons are built in.
-//! - The Windows-style look's font is Windows', and its window stands on the
-//!   material Windows draws behind it. An offscreen frame has nothing behind
-//!   it, so `scripts/photograph-window-material.py` photographs the material
-//!   by itself, and the frame is laid over the photograph the way Windows
-//!   lays a window's frame over the material: `FLECTAR_LOOK_GROUNDS` names
-//!   the directory of the photographs.
-//! - The Apple-style look's font is the system's and its icons are the
-//!   system's symbols, which reach the window as at startup (`look::apple`).
-//!   macOS draws the window's buttons, which `screenshot_frameless` paints.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 use std::path::Path;
@@ -31,9 +24,9 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 /// The phone of the other screenshots.
-#[cfg(any(feature = "look-material", system_symbols))]
+#[cfg(feature = "look-material")]
 const PHONE_WIDTH: u32 = 390;
-#[cfg(any(feature = "look-material", system_symbols))]
+#[cfg(feature = "look-material")]
 const PHONE_HEIGHT: u32 = 844;
 
 #[test]
@@ -55,19 +48,11 @@ fn show_message(screen: &ScreenshotWindow) {
     screenshot_email::show(&screen.app, SCALE);
 }
 
-/// The frame around the window: the app's own as it draws it on `platform`,
-/// or none where the system draws the frame or has no frames.
-fn frame(app: &AppWindow, platform: Option<&str>) {
+/// Draw no frame around the window: the system draws it, or has none.
+fn without_frame(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
-    let preference = match platform {
-        Some(platform) => {
-            chrome.set_platform(platform.into());
-            "integrated"
-        }
-        None => "system",
-    };
-    chrome.set_preference(preference.into());
-    chrome.set_integrated(platform.is_some());
+    chrome.set_preference("system".into());
+    chrome.set_integrated(false);
 }
 
 /// The `colors.toml` of two themes Omarchy ships, as they are in its
@@ -130,7 +115,7 @@ color15 = "#6c6f85"
 #[cfg(all(linux_desktop, look_flectar))]
 fn pictures(screen: &ScreenshotWindow, out: &Path) {
     let app = &screen.app;
-    frame(app, None);
+    without_frame(app);
     // The theme is followed on this runtime, which nothing drives here: the
     // look is shown again for the second theme instead.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -173,7 +158,7 @@ fn pictures(screen: &ScreenshotWindow, out: &Path) {
 #[cfg(feature = "look-material")]
 fn pictures(screen: &ScreenshotWindow, out: &Path) {
     let app = &screen.app;
-    frame(app, None);
+    without_frame(app);
     // The mobile app checks mail by pulling the list down.
     app.global::<AppIcon>().set_platform("android".into());
     for theme in ["light", "dark"] {
@@ -189,116 +174,6 @@ fn pictures(screen: &ScreenshotWindow, out: &Path) {
         screen
             .capture(PHONE_WIDTH, PHONE_HEIGHT)
             .save(out.join(format!("material-mobile-{theme}.png")))
-            .unwrap();
-    }
-}
-
-/// The Windows-style look on Windows, on the material Windows draws behind
-/// the window.
-#[cfg(system_material)]
-fn pictures(screen: &ScreenshotWindow, out: &Path) {
-    let Some(grounds) = std::env::var_os("FLECTAR_LOOK_GROUNDS").map(PathBuf::from) else {
-        panic!(
-            "set FLECTAR_LOOK_GROUNDS to the photographs of scripts/photograph-window-material.py"
-        );
-    };
-    let app = &screen.app;
-    frame(app, Some("windows"));
-    // The window shows the material, as `look::windows` says once Windows
-    // draws it, and its ground is clear.
-    let material = app.global::<WindowMaterial>();
-    material.set_live(true);
-    for theme in ["light", "dark"] {
-        app.set_theme_mode(theme.into());
-        show_message(screen);
-        let window = capture_with_alpha(screen);
-        // The material the look names for this layout, as light or dark as
-        // the app is.
-        let name = if material.get_tabbed() {
-            "mica-alt"
-        } else {
-            "mica"
-        };
-        let path = grounds.join(format!("{name}-{theme}.png"));
-        let ground = image::open(&path)
-            .unwrap_or_else(|error| panic!("no photograph at {}: {error}", path.display()))
-            .into_rgb8();
-        over(&window, &ground)
-            .save(out.join(format!("windows-{theme}.png")))
-            .unwrap();
-    }
-}
-
-/// The window's frame with its alpha, each color multiplied by it: what a
-/// window whose ground is clear presents, for the system to lay over what it
-/// draws behind the window.
-#[cfg(system_material)]
-fn capture_with_alpha(screen: &ScreenshotWindow) -> image::RgbaImage {
-    use slint::platform::software_renderer::PremultipliedRgbaColor;
-    let (width, height, pixels) = screen.draw::<PremultipliedRgbaColor>(WIDTH, HEIGHT);
-    let bytes: Vec<u8> = pixels
-        .iter()
-        .flat_map(|pixel| [pixel.red, pixel.green, pixel.blue, pixel.alpha])
-        .collect();
-    image::RgbaImage::from_raw(width, height, bytes).unwrap()
-}
-
-/// `frame` over `ground`, as Windows lays a window's frame over the material
-/// behind it. The frame's colors are multiplied by its alpha already. The
-/// photograph is of a window the frame's size in logical pixels, and a
-/// material is the desktop's picture under a blur far wider than a pixel of
-/// either, so it is stretched to the frame's pixels.
-#[cfg(system_material)]
-fn over(frame: &image::RgbaImage, ground: &image::RgbImage) -> image::RgbImage {
-    assert_eq!(
-        u64::from(ground.width()) * u64::from(frame.height()),
-        u64::from(ground.height()) * u64::from(frame.width()),
-        "the photograph has another shape than the window"
-    );
-    let ground = image::imageops::resize(
-        ground,
-        frame.width(),
-        frame.height(),
-        image::imageops::FilterType::CatmullRom,
-    );
-    image::RgbImage::from_fn(frame.width(), frame.height(), |x, y| {
-        let [red, green, blue, alpha] = frame.get_pixel(x, y).0;
-        let behind = ground.get_pixel(x, y).0;
-        let shows = 255 - u32::from(alpha);
-        let mix = |front: u8, back: u8| {
-            (u32::from(front) + (u32::from(back) * shows + 127) / 255).min(255) as u8
-        };
-        image::Rgb([
-            mix(red, behind[0]),
-            mix(green, behind[1]),
-            mix(blue, behind[2]),
-        ])
-    })
-}
-
-/// The Apple-style look on a Mac, and as an iPhone shows it. The symbols and
-/// the font are the same on both.
-#[cfg(system_symbols)]
-fn pictures(screen: &ScreenshotWindow, out: &Path) {
-    let app = &screen.app;
-    look::apple::show(app);
-    frame(app, Some("macos"));
-    for theme in ["light", "dark"] {
-        app.set_theme_mode(theme.into());
-        show_message(screen);
-        let mut image = screen.capture(WIDTH, HEIGHT);
-        screenshot_frameless::paint_traffic_lights(app, &mut image);
-        image.save(out.join(format!("apple-{theme}.png"))).unwrap();
-    }
-    // An iPhone's app has no window frame, and checks mail by pulling the
-    // list down.
-    frame(app, None);
-    app.global::<AppIcon>().set_platform("ios".into());
-    for theme in ["light", "dark"] {
-        app.set_theme_mode(theme.into());
-        screen
-            .capture(PHONE_WIDTH, PHONE_HEIGHT)
-            .save(out.join(format!("apple-mobile-{theme}.png")))
             .unwrap();
     }
 }

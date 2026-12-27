@@ -107,7 +107,7 @@ impl Scripts for JmapScripts<'_> {
         let response = self.connected.get(url).send().await.map_err(|error| {
             CoreError::Network(format!(
                 "JMAP script download failed: {}",
-                super::client::transport_failure(&error)
+                super::client::transport_failure(error)
             ))
         })?;
         let status = response.status();
@@ -130,7 +130,7 @@ impl Scripts for JmapScripts<'_> {
             let chunk = chunk.map_err(|error| {
                 CoreError::Network(format!(
                     "JMAP script download failed: {}",
-                    super::client::transport_failure(&error)
+                    super::client::transport_failure(error)
                 ))
             })?;
             if bytes.len() + chunk.len() > MOST_BYTES {

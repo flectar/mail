@@ -2,7 +2,7 @@
 //! Gmail-style names, then common-name heuristics.
 
 use crate::imap::RemoteFolder;
-use crate::models::roles;
+use crate::models::{MailRights, roles};
 use crate::repo::folders::FolderPermissions;
 use std::collections::{HashMap, HashSet};
 
@@ -66,7 +66,8 @@ pub fn detect_role(folder: &RemoteFolder) -> Option<&'static str> {
         "drafts" | "draft" => Some(roles::DRAFTS),
         "trash" | "deleted" | "deleted items" | "deleted messages" | "bin" => Some(roles::TRASH),
         "spam" | "junk" | "junk mail" | "junk e-mail" => Some(roles::SPAM),
-        "archive" | "archives" | "all mail" => Some(roles::ARCHIVE),
+        "all mail" => Some(roles::ARCHIVE),
+        name if roles::names_archive(name) => Some(roles::ARCHIVE),
         _ => None,
     }
 }
@@ -105,6 +106,7 @@ pub fn permissions(folder: &RemoteFolder, role: Option<&str>) -> FolderPermissio
         can_create_children: has_delimiter && !no_inferiors,
         can_rename: selectable && role.is_none(),
         can_delete: selectable && role.is_none(),
+        mail: MailRights::ALL,
     }
 }
 

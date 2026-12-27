@@ -4,6 +4,7 @@
 //! archived or moved to Trash at once, with Undo.
 
 use super::*;
+use crate::mail::Acted;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::{Address, SaveDraftArgs, UnsubscribeOffer, UnsubscribeOutcome};
 use std::future::Future;
@@ -82,11 +83,10 @@ impl Controller {
         }
         let key = host.key();
         let row = crate::reader_host::row(&self.state, key);
+        // The message whose way to unsubscribe the button and the menu go by.
+        let target = crate::reader_host::shown_target(&self.state, key);
         let core = self.state.borrow().core.clone();
-        let (Some(core), Some(row)) = (core, row) else {
-            return;
-        };
-        let Some(target) = MailTarget::of(&row) else {
+        let (Some(core), Some(row), Some(target)) = (core, row, target) else {
             return;
         };
         let account_id = row.account_id;
@@ -295,21 +295,25 @@ impl Controller {
         } else {
             "archive"
         };
-        let count = inbox.len();
         self.spawn(
             host,
             async move { core.act_on_messages(inbox, kind).await },
             move |reader, result| match result {
-                Ok(action_ids) if !action_ids.is_empty() => crate::undo::gesture(
-                    reader.app(),
-                    action_ids,
-                    UndoableBatch {
+                Ok(Acted::Done { action_ids, partly }) if !action_ids.is_empty() => {
+                    let batch = UndoableBatch {
                         kind,
                         conversations: false,
-                        count,
-                    },
-                ),
-                Ok(_) => {}
+                        // One action moves one message.
+                        count: action_ids.len(),
+                        partly,
+                        labels: Vec::new(),
+                    };
+                    crate::undo::gesture(reader.app(), action_ids, batch);
+                }
+                Ok(Acted::Done { .. }) => {}
+                Ok(acted @ (Acted::NotAllowed | Acted::NoArchive(_) | Acted::Gone)) => {
+                    crate::undo::tell_refusals(reader.app(), &acted)
+                }
                 Err(error) => reader
                     .app()
                     .set_render_status(UiMessage::detail("Message action failed: {}", error)),

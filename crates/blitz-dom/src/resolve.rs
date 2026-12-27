@@ -91,6 +91,11 @@ impl BaseDocument {
             timer.record_time("mark_all");
         }
 
+        // Flush pending style images before propagating damage and constructing
+        // layout children so cached `content: url(...)` images participate in
+        // this frame's layout.
+        self.flush_pending_style_images();
+
         // Propagate damage flags (from mutation and restyles) up and down the tree
         self.propagate_damage_flags(root_node_id);
         timer.record_time("damage");
@@ -208,6 +213,9 @@ impl BaseDocument {
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
+        if let Some((top, bottom)) = self.nodes[node_id].inline_content_extent() {
+            overflow = overflow.union(Rect::new(0.0, top, w, bottom));
+        }
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 

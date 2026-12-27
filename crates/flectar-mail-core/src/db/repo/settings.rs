@@ -70,6 +70,8 @@ mod tests {
         assert!(d.active_mail_profile.is_none());
         assert!(!d.show_account_badges);
         assert!(d.download_directory.is_empty());
+        assert_eq!(d.swipe_left_action, crate::models::SwipeAction::Archive);
+        assert_eq!(d.swipe_right_action, crate::models::SwipeAction::ToggleRead);
 
         let mut s = d.clone();
         s.theme = "carbon".into();
@@ -86,6 +88,8 @@ mod tests {
         s.contact_suggest_all_accounts = true;
         s.theme_preset = "teal".into();
         s.download_directory = "/srv/downloads".into();
+        s.swipe_left_action = crate::models::SwipeAction::Trash;
+        s.swipe_right_action = crate::models::SwipeAction::ToggleStar;
         s.custom_theme.light_primary = "#006B7A".into();
         s.signature_list.push(crate::models::Signature {
             id: "a".into(),

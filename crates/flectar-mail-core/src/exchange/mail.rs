@@ -108,6 +108,9 @@ pub(crate) enum Delta<T> {
 pub(crate) struct MessagePage {
     pub(crate) page: ItemPage,
     pub(crate) items: HashMap<String, Item>,
+    /// Messages of the page that the server gave no good answer for. A change
+    /// to one of them is there only if the page also has an earlier state of it.
+    pub(crate) left_out: Vec<String>,
 }
 
 /// A page of changes to the items of a folder.
@@ -196,7 +199,8 @@ pub(crate) struct Item {
     pub(crate) has_attachments: bool,
     pub(crate) importance: Option<Importance>,
     pub(crate) is_draft: bool,
-    /// The version of a remote draft in Microsoft Graph.
+    /// The version the server gives a draft: its change key, over Exchange Web
+    /// Services as in Microsoft Graph.
     pub(crate) graph_draft_key: Option<String>,
     pub(crate) is_read: bool,
     pub(crate) flag: Option<FlagStatus>,
@@ -814,6 +818,10 @@ fn item(message: &Element) -> Outcome<Item> {
         .ok_or_else(|| Problem::malformed("no item"))?;
     let id = id_of(item, "ItemId").ok_or_else(|| Problem::malformed("an item without an id"))?;
     let flag = |text: &str| text == "true";
+    let is_draft = item.text_of("IsDraft").is_some_and(flag);
+    let version = item
+        .child("ItemId")
+        .and_then(|id| id.attribute("ChangeKey"));
     Ok(Item {
         folder_id: id_of(item, "ParentFolderId"),
         item_class: item.text_of("ItemClass").map(str::to_owned),
@@ -828,8 +836,8 @@ fn item(message: &Element) -> Outcome<Item> {
             "High" => Some(Importance::High),
             _ => None,
         }),
-        is_draft: item.text_of("IsDraft").is_some_and(flag),
-        graph_draft_key: None,
+        is_draft,
+        graph_draft_key: version.filter(|_| is_draft).map(str::to_owned),
         is_read: item.text_of("IsRead").is_some_and(flag),
         flag: item
             .grandchild("Flag", "FlagStatus")
@@ -864,7 +872,7 @@ fn item(message: &Element) -> Outcome<Item> {
 /// An address of a Mailbox element. Those without an internet address,
 /// such as an Exchange address of someone who left, are left out, as the
 /// MIME parser leaves out addresses without one.
-fn mailbox(mailbox: &Element) -> Option<Address> {
+pub(super) fn mailbox(mailbox: &Element) -> Option<Address> {
     let email = mailbox.text_of("EmailAddress")?;
     let routing = mailbox.text_of("RoutingType").unwrap_or("SMTP");
     if !routing.eq_ignore_ascii_case("SMTP") || !email.contains('@') {
@@ -896,13 +904,13 @@ pub(crate) fn date_ms(text: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
-fn sync_state(state: Option<&str>) -> String {
+pub(super) fn sync_state(state: Option<&str>) -> String {
     state
         .map(|state| format!("<m:SyncState>{}</m:SyncState>", xml::escape(state)))
         .unwrap_or_default()
 }
 
-fn folder_ids(ids: &[String]) -> String {
+pub(super) fn folder_ids(ids: &[String]) -> String {
     ids.iter()
         .map(|id| format!(r#"<t:FolderId Id="{}"/>"#, xml::escape(id)))
         .collect()

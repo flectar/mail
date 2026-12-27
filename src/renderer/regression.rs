@@ -8,6 +8,150 @@ fn renderer(html: &str) -> GpuEmailRenderer {
 
 const BODY: &str = "<body style='margin:0'><p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p></body>";
 
+fn assert_line_edge(doc: &HtmlDocument, selector: &str, rtl: bool) -> usize {
+    let node = doc
+        .get_node(doc.query_selector(selector).unwrap().unwrap())
+        .unwrap();
+    let text = node
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    assert_eq!(text.layout.is_rtl(), rtl, "{selector}: {:?}", text.text);
+    let width = node.final_layout().size.width;
+    for line in text.layout.lines() {
+        let metrics = line.metrics();
+        let gap = if rtl {
+            width - metrics.offset - metrics.advance
+        } else {
+            metrics.offset
+        };
+        assert!(
+            gap.abs() < 1.0,
+            "{selector}: {gap}px from the expected edge"
+        );
+    }
+    text.layout.len()
+}
+
+#[test]
+fn sanitized_newsletter_preserves_its_directions_links_and_reader_text() {
+    let html = flectar_mail_core::mime::sanitize_html(
+        "<body dir=ltr><div>مرحباً</div><div dir=auto><bdi>Ada</bdi> שלום \
+         (<a dir=ltr href='mailto:ada@example.org'>ada@example.org!</a>)</div></body>",
+    );
+    let mut r = renderer(&html);
+    let email = r.email.as_ref().unwrap();
+    assert_line_edge(&email.document, "body > div:first-child", false);
+    assert_line_edge(&email.document, "body > div[dir=auto]", true);
+    assert!(
+        email
+            .links
+            .iter()
+            .any(|link| link.url == "mailto:ada@example.org")
+    );
+    let text = "Ada שלום (ada@example.org!)";
+    assert_eq!(r.find(text, 0).1, 1);
+    assert_eq!(r.selected_text().as_deref(), Some(text));
+    let rich = r.selected_html();
+    assert!(rich.contains("mailto:ada@example.org"), "{rich}");
+    assert!(
+        !rich.contains(['\u{2066}', '\u{2067}', '\u{2069}']),
+        "{rich}"
+    );
+    assert!(r.reader_items().iter().all(|item| {
+        !item
+            .name
+            .as_str()
+            .contains(['\u{2066}', '\u{2067}', '\u{2069}'])
+    }));
+}
+
+#[test]
+fn plain_text_reads_and_copies_mixed_paragraphs_in_logical_order() {
+    use flectar_mail_core::mime::{TextSectionKind, decode_text_section};
+
+    let mut message = crate::mail::fixture_messages().remove(0);
+    message.html_part = false;
+    // Both versions decode to the same paragraph. Only the continuation
+    // contains a strong character. The first space on the wire is stuffing.
+    for (delsp, first) in [("yes", " ١٢ —  "), ("no", " ١٢ — ")] {
+        let header = format!(
+            "Content-Type: text/plain; charset=utf-8; format=flowed; delsp={delsp}\r\n\
+             Content-Transfer-Encoding: 8bit\r\n"
+        );
+        let wire = format!(
+            "{first}\r\nمرحباً يا سارة\r\n\r\n> See you at 12:30\r\n>> שלום ada@team.example"
+        );
+        let part = decode_text_section(
+            TextSectionKind::Plain,
+            None,
+            header.as_bytes(),
+            wire.as_bytes(),
+        )
+        .unwrap();
+        message.text = Some(part.content);
+        let mut r = renderer(&crate::plain_text_view::shown_html(&message).unwrap());
+        let email = r.email.as_ref().unwrap();
+        assert_line_edge(&email.document, "body > div:first-child", true);
+        assert_line_edge(&email.document, "body > blockquote > div", false);
+        assert_line_edge(&email.document, "blockquote blockquote > div", true);
+        assert!(
+            email
+                .links
+                .iter()
+                .any(|link| link.url == "mailto:ada@team.example")
+        );
+        assert!(r.select_all());
+        assert_eq!(
+            r.selected_text().as_deref(),
+            Some("١٢ — مرحباً يا سارة\n\nSee you at 12:30\nשלום ada@team.example")
+        );
+    }
+}
+
+#[test]
+fn plain_text_wraps_from_the_paragraph_edge_and_keeps_each_quote_bar() {
+    let text = format!(
+        "> \u{2066}Ada\u{2069} مرحباً {}\n> Hello\n>> See you\n-- \nשלום",
+        "English words ".repeat(12)
+    );
+    let html = crate::plain_text_view::document(
+        &text,
+        crate::plain_text_view::Look {
+            fixed_width: true,
+            ..Default::default()
+        },
+    );
+    let mut r = renderer(&html);
+    r.render_cpu_if_needed(360, 480, 1.0).unwrap();
+    let doc = &r.email.as_ref().unwrap().document;
+    assert!(assert_line_edge(doc, "blockquote > div:first-child", true) > 1);
+    assert_line_edge(doc, "blockquote > div:nth-child(2)", false);
+    assert_line_edge(doc, ".signature > div:last-child", true);
+    let bar = |selector| {
+        doc.get_node(doc.query_selector(selector).unwrap().unwrap())
+            .unwrap()
+            .final_layout()
+            .border
+    };
+    let outer = bar("body > blockquote");
+    let inner = bar("blockquote > blockquote");
+    assert!(outer.right > 0.0 && outer.left == 0.0);
+    assert!(inner.left > 0.0 && inner.right == 0.0);
+}
+
+#[test]
+fn plain_text_translations_keep_the_target_direction() {
+    for rtl in [false, true] {
+        let html = crate::mail::text_to_html_in("Ada مرحباً\n> שלום", rtl);
+        let email = prepare_email_html(&html).unwrap();
+        assert_line_edge(&email.document, "body > div", rtl);
+        assert_line_edge(&email.document, "blockquote > div", rtl);
+    }
+}
+
 fn font_ctx_with_color_emoji() -> (parley::FontContext, parley::fontique::Blob<u8>) {
     use parley::fontique::{Blob, GenericFamily};
     let mut ctx = create_email_font_ctx_with_system_fonts(false);
@@ -91,7 +235,7 @@ fn issue_23_missing_named_font_keeps_digits_out_of_emoji_fallback() {
         ctx,
     ).unwrap();
     let frame = render_prepared_cpu(&mut prepared, 300, 60, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let dark_pixels = pixels
         .as_slice()
         .iter()
@@ -204,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
     assert!(dark_pixels > 100);
 }
 
+/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
+/// Linux and Apple's systems are.
+fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ctx, _) = font_ctx_with_color_emoji();
+    let mut prepared = prepare_email_html_with_font_ctx(
+        &format!(
+            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
+        ),
+        ctx,
+    )
+    .unwrap();
+    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
+        .unwrap()
+        .picture()
+}
+
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
+    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
+    pixels.iter().filter(colored).count()
+}
+
+#[test]
+fn emoji_that_are_pictures_are_in_color() {
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
+    assert!(upright > 200, "{upright} pixels in color");
+    for (what, style, times) in [
+        ("large", "font-size:48px", 4.0),
+        (
+            "turned",
+            "transform:rotate(30deg);width:30px;margin:20px",
+            1.0,
+        ),
+        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
+        ("in italics", "font-style:italic", 1.0),
+        ("on black", "background:#000", 1.0),
+    ] {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
+        ));
+        let count = colored_pixels(picture.as_slice());
+        let share = count as f64 / upright as f64 / times;
+        assert!(
+            (0.75..1.33).contains(&share),
+            "{what}: {count} pixels in color, upright {upright}"
+        );
+    }
+    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
+}
+
+/// Neighbouring tiles are painted in passes, each with a scene of its own.
+#[test]
+fn an_emoji_between_two_passes_is_whole() {
+    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
+    let rows = |above: u32| {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:{above}px"></div><div>😀</div>"#
+        ));
+        let width = picture.width() as usize;
+        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
+    };
+    let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
+    assert!(rows(seam - 14) == whole);
+}
+
 /// Fonts built like Calibri, whose outlines come with monochrome bitmap
 /// strikes. See resources/test-fonts/README.md.
 fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
@@ -237,14 +447,62 @@ fn prepare_with_font(font: &parley::fontique::Blob<u8>, family: &str) -> Prepare
 }
 
 #[test]
+fn struck_text_has_its_line_through_the_middle() {
+    use parley::fontique::{Blob, FontInfoOverride};
+    // The first dark row of a text whose letters are transparent, with the ascent for Windows
+    // that its font gives.
+    let line = |win_ascent: u16, decoration: &str| {
+        let mut font = crate::compose_editor::UI_FONT_DATA.to_vec();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let os2 = (0..tables)
+            .map(|table| 12 + table * 16)
+            .find(|at| &font[*at..at + 4] == b"OS/2")
+            .map(|at| u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize)
+            .unwrap();
+        font[os2 + 74..os2 + 76].copy_from_slice(&win_ascent.to_be_bytes());
+        let mut ctx = create_email_font_ctx_with_system_fonts(false);
+        ctx.collection.register_fonts(
+            Blob::new(Arc::new(font)),
+            Some(FontInfoOverride {
+                family_name: Some("Struck"),
+                ..FontInfoOverride::default()
+            }),
+        );
+        let mut prepared = prepare_email_html_with_font_ctx(
+            &format!(
+                "<body style='margin:0;background:#fff'><p style='margin:0;font:60px/100px Struck;\
+                 color:transparent;text-decoration:{decoration} #000'>nnnn</p></body>"
+            ),
+            ctx,
+        )
+        .unwrap();
+        let frame = render_prepared_cpu(&mut prepared, 100, 100, 1.0).unwrap();
+        let pixels = frame.picture();
+        pixels
+            .as_slice()
+            .chunks(pixels.width() as usize)
+            .position(|row| row[20].a > 0 && row[20].r < 80)
+            .unwrap()
+    };
+    // The font's own ascent.
+    let ascent = 1932;
+    for decoration in ["line-through", "overline"] {
+        let (said, unsaid) = (line(ascent, decoration), line(0, decoration));
+        assert_eq!(
+            said, unsaid,
+            "{decoration} of a font without one for Windows"
+        );
+        assert!(unsaid + 15 < line(0, "underline"), "{decoration}");
+    }
+}
+
+#[test]
 fn issue_342_bitmap_strikes_draw_from_outlines() {
     for (font, family) in bitmap_strike_fonts() {
         let mut prepared = prepare_with_font(&font, family);
         let frame = render_prepared_cpu(&mut prepared, 120, 40, 1.0).unwrap();
-        let dark_pixels = frame.tiles[0]
-            .image
-            .to_rgba8()
-            .unwrap()
+        let dark_pixels = frame
+            .picture()
             .as_slice()
             .iter()
             .filter(|p| p.a > 0 && p.r < 100 && p.g < 100 && p.b < 100)
@@ -315,7 +573,7 @@ fn default_link_color_preserves_sender_styles() {
          <a style='color:white;background:#008000' href='https://example.com'>Button</a></body>",
     ).unwrap();
     let frame = render_prepared_cpu(&mut prepared, 520, 100, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     assert!(
         pixels
             .as_slice()
@@ -366,13 +624,37 @@ fn issue_16_digits_paint_with_a_deterministic_fallback() {
     )
     .unwrap();
     let frame = render_prepared_cpu(&mut prepared, 240, 60, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let dark_pixels = pixels
         .as_slice()
         .iter()
         .filter(|pixel| pixel.a > 0 && pixel.r < 100 && pixel.g < 100 && pixel.b < 100)
         .count();
     assert!(dark_pixels > 100, "digits produced no visible outlines");
+}
+
+#[test]
+fn reader_mode_keeps_directions_in_quotes_and_around_anonymous_blocks() {
+    let rows = |html| {
+        renderer(html)
+            .reader_items()
+            .into_iter()
+            .filter(|row| row.url.is_empty())
+            .map(|row| (row.name.to_string(), row.rtl))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows("<blockquote dir=rtl><p>123</p><p dir=ltr>News</p></blockquote>"),
+        [("123".to_owned(), true), ("News".to_owned(), false)],
+    );
+    assert_eq!(
+        rows("<div dir=rtl>مرحبا<p dir=ltr>News</p>123</div>"),
+        [
+            ("مرحبا".to_owned(), true),
+            ("News".to_owned(), false),
+            ("123".to_owned(), true)
+        ],
+    );
 }
 
 #[test]
@@ -429,7 +711,7 @@ fn scroll_latency_probe() {
                 r.render_cpu_if_needed(700, 700, 1.0).unwrap();
                 timings.push(start.elapsed().as_micros());
             }
-            assert!(r.tiles.len() <= 5);
+            assert!(r.tiles.len() <= 6);
         }
         assert_eq!(r.layout_count, layouts, "scrolling must never relayout");
         timings.sort_unstable();
@@ -458,14 +740,14 @@ fn scrolling_reuses_pixels_and_layout_with_a_bounded_cache() {
     assert!(!r.set_visible_region(30.0, 900.0));
     assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
     assert_eq!(r.tile_count, tiles);
-    r.set_visible_region(520.0, 900.0);
+    r.set_visible_region(300.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap().unwrap();
     assert_eq!(r.tiles[&1].image, first);
     assert_eq!(r.tile_count, tiles + 1);
     for y in [8000.0, 4000.0, 1000.0, 0.0] {
         r.set_visible_region(y, 900.0);
         r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-        assert!(r.tiles.len() <= 5);
+        assert!(r.tiles.len() <= 7);
         assert_eq!(r.layout_count, layouts);
     }
     r.clear();
@@ -475,12 +757,12 @@ fn scrolling_reuses_pixels_and_layout_with_a_bounded_cache() {
 #[test]
 fn exact_tile_boundary_has_only_one_overscan_tile() {
     assert_eq!(
-        desired_tile_range(0.0, 512.0, 4096.0, EMAIL_TILE_HEIGHT, EMAIL_TILE_OVERSCAN),
-        0..=1
+        desired_tile_range(0.0, 512.0, 4096.0, 256.0, EMAIL_TILE_OVERSCAN),
+        0..=2
     );
     assert_eq!(
-        desired_tile_range(512.0, 512.0, 4096.0, EMAIL_TILE_HEIGHT, EMAIL_TILE_OVERSCAN),
-        0..=2
+        desired_tile_range(512.0, 512.0, 4096.0, 256.0, EMAIL_TILE_OVERSCAN),
+        1..=4
     );
 }
 
@@ -493,23 +775,23 @@ fn memory_pressure_keeps_only_the_visible_tiles_until_it_passes() {
     let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
     r.set_visible_region(2000.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    // Tiles 3 to 5 show 2000-2900; 2 and 6 are overscan.
-    assert_eq!(tiles(&r), [2, 3, 4, 5, 6]);
+    // Tiles 7 to 11 show 2000-2900; 6 and 12 are overscan.
+    assert_eq!(tiles(&r), [6, 7, 8, 9, 10, 11, 12]);
 
     assert!(r.release_caches(Instant::now() + Duration::from_secs(600)));
-    assert_eq!(tiles(&r), [3, 4, 5]);
+    assert_eq!(tiles(&r), [7, 8, 9, 10, 11]);
     assert!(r.backend.borrow().cpu_painter.is_none());
-    assert_eq!(r.retained_tiles().len(), 3);
+    assert_eq!(r.retained_tiles().len(), 5);
     // Scrolling paints what it reveals, still without overscan.
-    r.set_visible_region(2100.0, 900.0);
+    r.set_visible_region(2200.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(tiles(&r), [4, 5]);
+    assert_eq!(tiles(&r), [8, 9, 10, 11, 12]);
 
     // Once the pressure window has passed, overscan comes back.
     r.release_caches(Instant::now());
-    assert!(r.set_visible_region(2100.0, 900.0));
+    assert!(r.set_visible_region(2200.0, 900.0));
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(tiles(&r), [3, 4, 5, 6]);
+    assert_eq!(tiles(&r), [7, 8, 9, 10, 11, 12, 13]);
 }
 
 #[test]
@@ -542,39 +824,46 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     assert_eq!(pixels(&r), painted);
 }
 
+/// Tiles meet on whole device pixels whatever the display scale and the zoom,
+/// so none is resampled and no seam shows between two.
 #[test]
-fn tiles_stay_near_512_device_pixels_at_every_scale() {
-    assert_eq!(email_tile_height(1.0), 512.0);
-    assert_eq!(email_tile_height(1.5), 512.0);
-    assert_eq!(email_tile_height(2.0), 256.0);
-    assert_eq!(email_tile_height(4.0), 128.0);
-    // Display scales up to 4 times zoom up to 3.
-    for step in 2..=48 {
-        let scale = step as f32 * 0.25;
-        let device_pixels = email_tile_height(scale) * scale;
-        assert!(
-            (256.0..=768.0).contains(&device_pixels),
-            "{scale}: {device_pixels}"
-        );
+fn tiles_are_whole_device_rows_at_every_scale_and_zoom() {
+    for scale in [1.0, 1.25, 2.0] {
+        for zoom in [0.5, 0.98, 1.2] {
+            let mut r = renderer(&long_message());
+            r.set_zoom(zoom);
+            r.set_visible_region(0.0, 900.0);
+            let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+            let device = |of_width: f32| of_width * r.layout_width * scale;
+            let mut top = 0;
+            for tile in &frame.tiles {
+                let rows = tile.image.size().height;
+                assert_eq!(rows, 256, "scale {scale}, zoom {zoom}");
+                assert!((device(tile.y) - top as f32).abs() < 0.01);
+                assert!((device(tile.height) - rows as f32).abs() < 0.01);
+                top += rows;
+            }
+            assert!(top as f32 >= 900.0 * scale, "scale {scale}, zoom {zoom}");
+        }
     }
 }
 
 #[test]
-fn hidpi_tiles_are_opaque_rgb_and_512_device_pixels_tall() {
+fn hidpi_tiles_are_opaque_rgb_and_as_tall_as_at_any_scale() {
     let mut r = renderer(&format!(
         "<body style='margin:0'>{}</body>",
         "<p style='height:110px;margin:0'>Scrollable words</p>".repeat(100)
     ));
     let frame = r.render_cpu_if_needed(520, 900, 2.0).unwrap().unwrap();
-    // 900 logical pixels need tiles 0 to 3 of 256; tile 4 is the overscan.
-    assert_eq!(frame.tiles.len(), 5);
+    // 900 logical pixels need tiles 0 to 7 of 128; tile 8 is the overscan.
+    assert_eq!(frame.tiles.len(), 9);
     for tile in &frame.tiles {
         let pixels = tile.image.to_rgb8().expect("tiles are RGB");
-        assert_eq!((pixels.width(), pixels.height()), (1040, 512));
+        assert_eq!((pixels.width(), pixels.height()), (1040, 256));
     }
     r.set_visible_region(2000.0, 900.0);
     let frame = r.render_cpu_if_needed(520, 900, 2.0).unwrap().unwrap();
-    assert!(frame.tiles.len() <= 7);
+    assert!(frame.tiles.len() <= 10);
 }
 
 #[test]
@@ -585,22 +874,198 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     ));
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     let layouts = r.layout_count;
+    let step = |r: &mut GpuEmailRenderer| {
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
+            .unwrap();
+        r.tiles.keys().copied().collect::<Vec<_>>()
+    };
+    // Tiles 19 to 23 show 5000-5900. How many a step paints depends on how
+    // long they take, but what shows comes first, from the top.
     r.set_visible_region(5000.0, 900.0);
-    let before = r.tile_count;
-    r.render_cpu_scroll_step(520, 900, 1.0).unwrap();
-    assert_eq!(r.tile_count, before + 1);
-    assert!(
-        r.tiles.contains_key(&9),
-        "the first visible tile precedes overscan tile 8"
-    );
     assert!(r.needs_repaint());
-    r.set_visible_region(0.0, 900.0);
-    for _ in 0..6 {
-        r.render_cpu_scroll_step(520, 900, 1.0).unwrap();
+    let mut held = Vec::new();
+    while r.needs_repaint() || r.needs_margin() {
+        let before = std::mem::replace(&mut held, step(&mut r));
+        assert!(held.len() > before.len(), "a step paints something");
+        assert!(
+            [19..=20, 19..=22, 19..=24, 18..=24]
+                .into_iter()
+                .any(|tiles| held.iter().copied().eq(tiles)),
+            "{held:?}"
+        );
     }
-    assert!(!r.needs_repaint());
-    assert!(r.tiles.keys().all(|index| *index <= 2));
+    assert!(r.is_settled());
+
+    // Back at the top before a step came, nothing is painted for in between.
+    r.set_visible_region(9000.0, 900.0);
+    r.set_visible_region(0.0, 900.0);
+    while r.needs_repaint() || r.needs_margin() {
+        step(&mut r);
+    }
+    assert!(r.tiles.keys().copied().eq(0..=4));
     assert_eq!(r.layout_count, layouts);
+}
+
+/// Two neighbours cost less in one pass than in two, but none of them may keep
+/// a tile that shows waiting.
+#[test]
+fn passes_start_with_what_shows_and_pair_neighbours() {
+    let passes = |missing: &[u32], in_view| {
+        tile_passes(missing.iter().copied().collect(), in_view)
+            .into_iter()
+            .map(|pass| (*pass.start(), *pass.end()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        passes(&[18, 19, 20, 21, 22, 23, 24], 19..=23),
+        [(19, 20), (21, 22), (23, 24), (18, 18)]
+    );
+    // A scroll down or up brings in the tile beyond along with the one in view.
+    assert_eq!(passes(&[24, 25], 20..=24), [(24, 25)]);
+    assert_eq!(passes(&[17, 18], 18..=22), [(17, 18)]);
+    assert_eq!(passes(&[0, 5], 0..=4), [(0, 0), (5, 5)]);
+    assert!(passes(&[], 0..=4).is_empty());
+}
+
+/// A message laid out again during a scroll, as a zoom does, is painted as far
+/// as it showed before, however long that keeps the step.
+#[test]
+fn a_step_paints_all_that_showed_before() {
+    let mut r = renderer(&long_message());
+    r.set_visible_region(0.0, 9000.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    r.set_zoom(1.1);
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
+        .unwrap()
+        .expect("the message is painted at its new zoom");
+    assert!(!r.needs_repaint());
+}
+
+/// The pane says in its own pixels what shows, whatever the zoom, and gets the
+/// same back.
+#[test]
+fn the_part_that_shows_follows_the_zoom() {
+    let mut r = renderer(&long_message());
+    r.set_visible_region(300.0, 700.0);
+    assert_eq!(r.visible_region(), (300.0, 700.0));
+    // The view keeps its height, and the top of the message it showed.
+    r.set_zoom(2.0);
+    assert_eq!(r.visible_region(), (600.0, 700.0));
+    r.set_visible_region(-300.0, 700.0);
+    assert_eq!(r.visible_region(), (0.0, 400.0));
+}
+
+/// A reader stays as large while its message zooms out to fit, and shows more
+/// of it. A quote shrinks whole to the width of its composer, so another width
+/// shows another part of it, which mustn't wait for the next scroll.
+#[test]
+fn fitting_a_message_keeps_what_shows() {
+    let wide = format!(
+        "<body style='margin:0'><table width='1040' style='width:1040px;max-width:none'>\
+         {}</table></body>",
+        "<tr><td height='400'>Newsletter</td></tr>".repeat(10)
+    );
+    let shows = |r: &GpuEmailRenderer, width: f32| {
+        let more = 1040.0 / width;
+        assert!((r.visible_scroll_y / (700.0 * more) - 1.0).abs() < 0.01);
+        assert!((r.visible_height / (500.0 * more) - 1.0).abs() < 0.01);
+        assert!(!r.needs_repaint());
+    };
+    let mut r = renderer(&wide);
+    r.set_auto_fit(true);
+    r.set_visible_region(700.0, 500.0);
+    r.render_cpu_if_needed(520, 500, 1.0).unwrap();
+    assert!(r.zoom < 0.6, "zoom {}", r.zoom);
+    shows(&r, 520.0);
+    let mut r = renderer(&wide);
+    r.set_auto_fit(true);
+    // The narrowest takes more than zooming out does.
+    for width in [520.0, 780.0, 400.0, 600.0] {
+        r.render_scaled_to_width(700.0, width, 500.0, 1.0)
+            .unwrap()
+            .expect("the quote is painted for its new width");
+        shows(&r, width);
+    }
+}
+
+/// The pane still reports what it shows once its message is closed. A frame
+/// asked for then can't paint anything, so it must not lead to another one.
+#[test]
+fn a_closed_message_leaves_nothing_to_paint() {
+    let mut r = renderer(BODY);
+    assert!(r.set_visible_region(0.0, 900.0));
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    r.clear();
+    for top in [0.0, 300.0] {
+        assert!(!r.set_visible_region(top, 900.0));
+        r.set_zoom(1.5);
+        assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
+        assert!(!r.needs_repaint() && !r.needs_margin());
+    }
+}
+
+/// A message that opens or changes paints what it shows first. The tiles
+/// around that follow once the reader rests.
+#[test]
+fn the_view_is_painted_before_the_tiles_around_it() {
+    let mut r = renderer(&long_message());
+    let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
+    r.set_visible_region(1000.0, 500.0);
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
+        .unwrap()
+        .expect("the message is painted");
+    assert_eq!(tiles(&r), [3, 4, 5]);
+    assert!(r.needs_margin() && !r.needs_repaint());
+    // Asked again, there is nothing to paint in view.
+    assert!(
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
+            .unwrap()
+            .is_none()
+    );
+    r.render_cpu_if_needed(520, 900, 1.0)
+        .unwrap()
+        .expect("the tiles around the view are painted");
+    assert_eq!(tiles(&r), [2, 3, 4, 5, 6]);
+    assert!(!r.needs_margin());
+}
+
+/// The body starts below the message's heading, so at the top less of it
+/// shows than the pane is tall.
+#[test]
+fn only_the_part_of_the_pane_the_body_covers_is_painted() {
+    let mut r = renderer(&long_message());
+    let mut tiles = |top: f32, height: f32| {
+        r.set_visible_region(top, height);
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
+            .unwrap();
+        r.tiles.keys().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(-300.0, 700.0), [0, 1]);
+    assert_eq!(tiles(0.0, 700.0), [0, 1, 2]);
+    // Out of view altogether, it keeps the tiles it starts with.
+    r.set_visible_region(-900.0, 700.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    assert!(r.tiles.keys().copied().eq(0..=1));
+}
+
+/// A pane that shows less of a message than before lets go of the pixels it
+/// no longer needs, and the view hears of it though nothing is painted.
+#[test]
+fn a_smaller_view_gives_its_tiles_back() {
+    let mut r = renderer(&long_message());
+    r.set_overlay_selection(true);
+    r.set_visible_region(0.0, 700.0);
+    r.render_cpu_if_needed(520, 700, 1.0).unwrap();
+    assert!(r.tiles.keys().copied().eq(0..=3));
+    let painted = r.tile_count;
+
+    assert!(r.set_visible_region(0.0, 440.0));
+    let frame = r
+        .render_cpu_if_needed(520, 700, 1.0)
+        .unwrap()
+        .expect("the view must drop the tile");
+    assert_eq!(frame.tiles.len(), 3);
+    assert_eq!(r.tile_count, painted);
 }
 
 #[derive(Default)]
@@ -650,7 +1115,7 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     assert_eq!(r.layout_count, layouts);
     assert_eq!(r.tile_count, tiles + 1);
     assert_eq!(r.tiles[&0].image, top);
-    let pixels = r.tiles[&1].image.to_rgba8().unwrap();
+    let pixels = r.tiles[&2].image.to_rgba8().unwrap();
     assert!(
         pixels
             .as_slice()
@@ -664,6 +1129,188 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
         layouts + 1,
         "intrinsic sizing must still trigger layout"
     );
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    png_of([0, 180, 0, 255], width, height)
+}
+
+fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// A message whose images arrive when `deliver` says so, shown `width` wide.
+fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+    let provider = Arc::new(DeferredImages::default());
+    let mut r = GpuEmailRenderer::default();
+    r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+    r.render_cpu_if_needed(width, 400, scale).unwrap();
+    (r, provider)
+}
+
+fn size_of(r: &GpuEmailRenderer, id: &str) -> (f32, f32) {
+    let doc = &r.email.as_ref().unwrap().document;
+    let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+    let size = node.final_layout().size;
+    (size.width, size.height)
+}
+
+#[test]
+fn a_css_image_takes_the_place_of_the_text_in_a_box_of_fixed_size() {
+    let html = "<style>#logo{width:200px;height:40px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    // Until the image is here, and if it never comes, the text stays.
+    assert!(r.text_at(10.0, 10.0));
+    images.deliver("logo.png", png(200, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+    assert!(!r.text_at(10.0, 10.0));
+    assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+    let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+    let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+    assert!(logo.all(|p| p.r < 10 && p.g > 150 && p.b < 10));
+
+    let (mut r, _) = deferred(html, 520, 1.0);
+    let document = &mut r.email.as_mut().unwrap().document;
+    document.fail_image("https://example.com/logo.png");
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn css_images_for_dense_screens_load_only_there() {
+    for (css, dense_size) in [
+        (
+            "@media (-webkit-min-device-pixel-ratio: 2) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        (
+            "@media (min-resolution: 2dppx) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        // The set says how dense each is, so both show at the same size.
+        (
+            "#logo { content: image-set(url(https://example.com/1x.png) 1x, 'https://example.com/2x.png' 2x) }",
+            (100.0, 40.0),
+        ),
+        (
+            "#logo { content: -webkit-image-set(url(https://example.com/1x.png) 1x, url(https://example.com/2x.png) 2x) }",
+            (100.0, 40.0),
+        ),
+    ] {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><img id='logo' src='https://example.com/1x.png'></body>"
+        );
+        let asked = |images: &DeferredImages, name: &str| {
+            let queued = images.0.lock().unwrap();
+            queued.iter().any(|(url, _)| url.ends_with(name))
+        };
+        let (mut r, images) = deferred(&html, 520, 1.0);
+        assert!(!asked(&images, "2x.png"), "{css}");
+        images.deliver("1x.png", png(100, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), (100.0, 40.0), "{css}");
+
+        let (mut r, images) = deferred(&html, 520, 2.0);
+        assert!(asked(&images, "2x.png"), "{css}");
+        images.deliver("2x.png", png(200, 80));
+        r.render_cpu_if_needed(520, 400, 2.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), dense_size, "{css}");
+    }
+}
+
+#[test]
+fn a_css_image_with_an_absurd_density_keeps_its_size() {
+    let logo = |density: &str| {
+        let html = format!(
+            "<style>#logo{{content:image-set(url(https://example.com/logo.png) {density})}}</style><body style='margin:0'><div id='logo'>Brand</div></body>"
+        );
+        deferred(&html, 520, 1.0)
+    };
+    let (mut r, images) = logo("1e-38x");
+    images.deliver("logo.png", png(100, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert_eq!(size_of(&r, "logo"), (100.0, 40.0));
+    // One of zero is no image, so none is asked for and the text stays.
+    let (r, images) = logo("0x");
+    assert!(images.0.lock().unwrap().is_empty());
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn a_table_gives_way_to_a_css_image_that_arrives_late() {
+    // Its borders would show over the image, and the row's color behind it.
+    let html = "<style>#logo{border-collapse:collapse;content:url(https://example.com/logo.png)}tr{background:#00f}td{border:6px solid #f00}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td><td>Name</td></tr></table></body>";
+    for (color, shown) in [
+        ([0, 180, 0, 255], [0, 180, 0]),
+        ([0, 0, 0, 0], [255, 255, 255]),
+    ] {
+        let (mut r, images) = deferred(html, 520, 1.0);
+        assert!(r.text_at(12.0, 12.0));
+        images.deliver("logo.png", png_of(color, 200, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+        assert!(!r.text_at(12.0, 12.0));
+        assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+        let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+        let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+        let other = logo.find(|p| {
+            let near = |a: u8, b: u8| a.abs_diff(b) < 10;
+            !(near(p.r, shown[0]) && near(p.g, shown[1]) && near(p.b, shown[2]))
+        });
+        assert_eq!(other, None, "{color:?}");
+    }
+}
+
+#[test]
+fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
+    let cell = |css: &str, content: &str| {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><table cellpadding='0' cellspacing='0'><tr><td id='cell'>{content}</td><td>{}</td></tr></table></body>",
+            "word".repeat(60)
+        );
+        let (mut r, images) = deferred(&html, 300, 1.0);
+        images.deliver("logo.png", png(180, 40));
+        r.render_cpu_if_needed(300, 400, 1.0).unwrap();
+        size_of(&r, "cell").0
+    };
+    // The reader lets its images shrink to their cell, a CSS image doesn't.
+    let ordinary = cell(
+        "img{max-width:none}",
+        "<img src='https://example.com/logo.png'>",
+    );
+    assert!(ordinary >= 180.0);
+    let url = "content:url(https://example.com/logo.png)";
+    assert_eq!(
+        cell(&format!("#logo{{{url}}}"), "<span id='logo'>Brand</span>"),
+        ordinary
+    );
+    for side in ["before", "after"] {
+        assert_eq!(
+            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            ordinary,
+            "{side}"
+        );
+    }
+}
+
+#[test]
+fn css_images_in_view_load_first() {
+    let html = "<style>#top{content:url(https://example.com/top.png)}#badge::before{content:url(https://example.com/badge.png)}#far{content:url(https://example.com/far.png)}</style><body style='margin:0'><div id='top'>Top</div><p id='badge'>Badge</p><div style='height:9000px'></div><div id='far'>Far</div></body>";
+    let (mut r, _) = deferred(html, 520, 1.0);
+    r.set_visible_region(0.0, 400.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    r.update_image_priorities();
+    let id = r.email.as_ref().unwrap().document.id();
+    let first = r.resource_priorities.lock().unwrap();
+    let is_first = |name: &str| {
+        let url = format!("https://example.com/{name}.png");
+        first.contains(&crate::remote::resource_key(id, &url))
+    };
+    assert!(is_first("top") && is_first("badge"));
+    assert!(!is_first("far"));
 }
 
 #[test]
@@ -713,7 +1360,7 @@ fn transformed_image_delivery_repaints_cached_tiles_without_relayout() {
     assert_eq!(r.layout_count, layouts);
     assert_eq!(r.tile_count, tiles + retained);
     assert!(
-        r.tiles[&0]
+        r.tiles[&1]
             .image
             .to_rgba8()
             .unwrap()
@@ -751,9 +1398,10 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         assert_eq!((decoded.width, decoded.height), (4096, 1100));
         assert!(decoded.pixel_width < decoded.width);
         assert!(u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height) <= 2048 * 2048);
+        // Two strips, which both hold the two rows where they meet.
         assert_eq!(
-            decoded.data.len(),
-            (decoded.pixel_width * decoded.pixel_height * 4) as usize
+            decoded.retained_bytes(),
+            (decoded.pixel_width * (decoded.pixel_height + 2) * 4) as usize
         );
         // The reader's UA stylesheet fits this auto-sized image to available width.
         // Its original aspect ratio must survive decoder scaling.
@@ -764,7 +1412,7 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
             .get_node(doc.get_element_by_id("background").unwrap())
             .unwrap();
         let sample_y = (background.absolute_position(0.0, 0.0).y + 50.0) as usize;
-        let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+        let pixels = frame.picture();
         let red = pixels.as_slice()[sample_y * pixels.width() as usize + 100];
         let blue = pixels.as_slice()[sample_y * pixels.width() as usize + 500];
         assert!(red.r > 180 && red.b < 30, "{format:?}: left background");
@@ -802,14 +1450,18 @@ fn culled_text_tiles_match_a_full_surface() {
         );
         for scale in [1.0, 1.25] {
             let mut email = prepare_email_html(&html).unwrap();
+            let canvas = email.appearance.colors.canvas();
             let tiled = render_prepared_cpu(&mut email, 520, 900, scale).unwrap();
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
+                    paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
-                        &mut cpu_scene::CpuScene(scene),
+                        &mut scene,
                         &mut email.document,
                         scale as f64,
                         tiled.width,
@@ -821,12 +1473,7 @@ fn culled_text_tiles_match_a_full_surface() {
                 tiled.width,
                 tiled.height,
             );
-            let full = flatten_over_canvas(
-                &full,
-                tiled.width,
-                tiled.height,
-                email.appearance.colors.canvas(),
-            );
+            let full = opaque_pixels(&full, tiled.width, tiled.height);
             let full = full.as_bytes();
             let mut offset = 0;
             for tile in &tiled.tiles {
@@ -1029,6 +1676,71 @@ fn images_name_the_attachment_they_show() {
 }
 
 #[test]
+fn only_an_image_that_was_loaded_and_is_missing_has_an_address_to_open() {
+    use crate::remote::{ResourceState, resource_key};
+    let states = [
+        ("https://a.example/large.png", Some(ResourceState::Limited)),
+        ("http://a.example/gone.png", Some(ResourceState::Failed)),
+        (
+            "https://a.example/blocked.png",
+            Some(ResourceState::Blocked),
+        ),
+        (
+            "https://a.example/loading.png",
+            Some(ResourceState::Loading),
+        ),
+        ("https://a.example/never.png", None),
+        ("data:image/png;base64,AQID", Some(ResourceState::Limited)),
+        ("cid:part@x", Some(ResourceState::Limited)),
+    ];
+    let mut html = String::from("<body style='margin:0'>");
+    for (url, _) in states {
+        // Its text covers the box, and mustn't hide it.
+        html += &format!(
+            "<img style='display:block;width:200px;height:20px' src='{url}' alt='A chart of the year'>"
+        );
+    }
+    let mut r = renderer(&(html + "<p style='margin:0'>Text</p></body>"));
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    for (url, state) in states {
+        if let Some(state) = state {
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, url), state);
+        }
+    }
+    for zoom in [1.0, 2.0] {
+        r.set_zoom(zoom);
+        r.render_cpu_if_needed(800, 600, 1.0).unwrap();
+        let found = |index: usize, x: f32| {
+            r.missing_image_url_at(x * zoom, (index as f32 * 20.0 + 10.0) * zoom)
+        };
+        assert_eq!(found(0, 10.0).as_deref(), Some(states[0].0));
+        assert_eq!(found(1, 10.0).as_deref(), Some(states[1].0));
+        for index in 2..=states.len() {
+            assert_eq!(found(index, 10.0), None, "{index}");
+        }
+        assert_eq!(found(0, 210.0), None);
+    }
+}
+
+#[test]
+fn the_messages_own_image_over_the_limits_is_counted_and_opens() {
+    let mut r = renderer(
+        "<body style='margin:0'><img style='display:block' width='200' height='40' src='cid:' data-attachment='7' alt='A chart of the year'><img style='display:block' width='200' height='40' src='cid:other@x'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+    assert_eq!(r.image_at(5.0, 10.0), Some(7));
+    assert_eq!(r.image_at(190.0, 35.0), Some(7));
+    assert_eq!(r.image_at(5.0, 50.0), None);
+    assert_eq!(r.missing_image_url_at(5.0, 10.0), None);
+}
+
+#[test]
 fn dragging_from_link_selects_without_navigation() {
     let mut r = renderer(BODY);
     let link = r.email.as_ref().unwrap().links[0].clone();
@@ -1049,6 +1761,124 @@ fn copy_preserves_inline_adjacency_blocks_pre_and_alt() {
         r.plain_text(),
         "hello, world\n\nSecond\nline\n\na  b\nc  d\n\nChart"
     );
+}
+
+#[test]
+fn rich_copy_resolves_directions_without_copying_sender_markup() {
+    let mut r = renderer(
+        r#"<body dir="rtl"><p>موعد <a dir="ltr" href="https://example.org/?x=1&amp;y=2"
+            style="color:red" onclick="untrusted()"><strong>Ada</strong> &amp; Ben!</a> اليوم</p>
+            <p dir="auto">Next <bdi><em>שלום</em>!</bdi><span style="visibility:hidden">secret</span></p>
+            <p dir="rtl" style="direction:ltr">123 <a href="javascript:untrusted()">safe</a></p>
+            <img src="https://example.org/image.png"></body>"#,
+    );
+    r.select_all();
+    let rich = r.selected_html();
+    assert_eq!(
+        rich,
+        concat!(
+            r#"<p dir="rtl" style="white-space:pre-wrap">موعد "#,
+            r#"<bdi dir="ltr"><a href="https://example.org/?x=1&amp;y=2"><strong>Ada</strong> &amp; Ben!</a></bdi> اليوم</p>"#,
+            r#"<p dir="ltr" style="white-space:pre-wrap">Next <bdi dir="rtl"><em>שלום</em>!</bdi></p>"#,
+            r#"<p dir="ltr" style="white-space:pre-wrap">123 safe</p>"#,
+        )
+    );
+    let mut pasted = renderer(&rich);
+    pasted.select_all();
+    assert_eq!(pasted.selected_text(), r.selected_text());
+
+    // Direction comes from the source paragraph and isolate even if the
+    // first strong character of the copied part would suggest otherwise.
+    r.find("da & ben!", 0);
+    assert_eq!(r.selected_text().as_deref(), Some("da & Ben!"));
+    let partial = r.selected_html();
+    assert!(
+        partial.starts_with(r#"<p dir="rtl" style="white-space:pre-wrap"><bdi dir="ltr">"#),
+        "{partial}"
+    );
+    assert!(
+        partial.contains("<strong>da</strong> &amp; Ben!"),
+        "{partial}"
+    );
+}
+
+#[test]
+fn mixed_find_and_handle_positions_survive_zoom_and_a_fresh_layout() {
+    const HTML: &str = "<body style='margin:0;font:20px/32px sans-serif'>\
+        <p dir=rtl style='margin:0;padding:12px;align-content:center;height:120px'>\
+        موعد <a dir=ltr href='https://example.org/'>Ada</a> اليوم</p>\
+        <p dir=ltr>Ada replied</p></body>";
+    let mut r = renderer(HTML);
+    r.set_overlay_selection(true);
+    r.set_zoom(1.25);
+    r.render_cpu_if_needed(540, 400, 1.5).unwrap();
+    let (index, count, y) = r.find("ada", 0);
+    assert_eq!((index, count), (1, 2));
+    let (start, end) = r.selection_carets();
+    assert!(start.x < end.x && start.y > 30.);
+    assert_eq!(y, Some(start.y));
+    let rects = r.selection_rects();
+    assert_eq!(rects.len(), 1);
+    assert!((rects[0].x - start.x).abs() < 1.);
+    assert!((rects[0].x + rects[0].width - end.x).abs() < 1.);
+    let x = (start.x + end.x) / 2.;
+    let y = start.y + start.height / 2.;
+    assert_eq!(r.link_at(x, y).as_deref(), Some("https://example.org/"));
+    let pointer = |r: &mut GpuEmailRenderer, x, y, kind| {
+        r.handle_pointer_event(x, y, kind, InputModifiers::default());
+    };
+    for (x, y) in [(x, 18.), (start.x - 3., y), (end.x + 3., y)] {
+        pointer(&mut r, x, y, "down");
+        pointer(&mut r, x, y, "up");
+        assert!(r.take_activation().is_none());
+    }
+    pointer(&mut r, x, y, "down");
+    pointer(&mut r, x, y, "up");
+    assert_eq!(r.take_activation().as_deref(), Some("https://example.org/"));
+
+    let (index, count, _) = r.find("ada", 1);
+    assert_eq!((index, count), (2, 2));
+    let bookmark = r.selection_bookmark();
+    r.set_email(prepare_email_html(HTML).unwrap());
+    r.render_cpu_if_needed(540, 400, 1.5).unwrap();
+    r.restore_selection(bookmark);
+    let (second, last) = r.selection_carets();
+    assert!(second.y > end.y && second.y == last.y);
+    assert_eq!(r.selected_text().as_deref(), Some("Ada"));
+    r.find("موعد", 0);
+    let (first, arabic_end) = r.selection_carets();
+    assert!(first.x > arabic_end.x);
+    let y = first.y + first.height / 2.;
+    pointer(&mut r, arabic_end.x + 1., y, "long-press");
+    pointer(&mut r, arabic_end.x + 1., y, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("موعد"));
+    let bottom = last.y + last.height / 2.;
+    pointer(&mut r, last.x - 1., bottom, "extend-end");
+    pointer(&mut r, last.x - 1., bottom, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("موعد Ada اليوم\n\nAda"));
+    pointer(&mut r, start.x + 1., y, "extend-start");
+    pointer(&mut r, start.x + 1., y, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("Ada اليوم\n\nAda"));
+    assert!(r.take_activation().is_none());
+}
+
+#[test]
+fn shift_arrows_extend_from_rtl_into_ltr_in_logical_copy_order() {
+    let mut r = renderer("<p dir=rtl>אב</p><p>CD</p>");
+    let shift = InputModifiers::new(false, true, false, false);
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("א"));
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב"));
+    let (_, end) = r.selection_carets();
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert!(r.focus_caret().y > end.y);
+    r.handle_key_event("\u{f703}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב\n\nC"));
+    r.handle_key_event("\u{f702}", true, false, shift);
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב"));
+    assert_eq!(r.focus_caret().y, end.y);
 }
 
 #[test]
@@ -1110,6 +1940,24 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
     assert!(!r.has_selection());
 }
 
+/// By the same rules as in a message being written (`text_search`).
+#[test]
+fn find_has_whole_characters_in_every_script() {
+    let mut r = renderer(
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน 👩\u{200d}💻</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
+    );
+    assert_eq!(r.find("strasse", 0).1, 3);
+    assert_eq!(r.selected_text().as_deref(), Some("Straße"));
+    assert_eq!(r.find("οδος", 0).1, 2);
+    assert_eq!(r.find("👩", 0).1, 0);
+    assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the marks its last letter has in the message.
+    assert_eq!(r.find("cafe", 0).1, 2);
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
+}
+
 #[test]
 fn blocked_images_keep_room_for_their_alt_text() {
     // Remote images are blocked by default. One without a size lays out with
@@ -1133,6 +1981,211 @@ fn blocked_images_keep_room_for_their_alt_text() {
     assert_eq!(placeholders.len(), 1);
     assert_eq!(placeholders[0].alt, "Weekly header");
     assert!(placeholders[0].width > 40.0 && placeholders[0].height >= 10.0);
+}
+
+#[test]
+fn limited_images_are_counted_separately_from_failed_images() {
+    use crate::remote::{ResourceState, resource_key};
+    use base64::Engine as _;
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::GrayImage::new(1, 16_385)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let data_url = format!("data:image/png;base64,{encoded}");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut e2e = GpuEmailRenderer::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let provider = crate::remote::email_image_provider_tracked(
+        Arc::new(move |_| {
+            let _ = tx.send(());
+        }),
+        false,
+        e2e.resources.clone(),
+    )
+    .unwrap();
+    e2e.set_email(
+        prepare_email_html_with_provider(
+            &format!(
+                "<body style='margin:0'><img src='{data_url}' width='100' height='100'></body>"
+            ),
+            Some(provider),
+        )
+        .unwrap(),
+    );
+    e2e.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("image provider did not wake");
+    let e2e_counts = e2e.missing_image_counts();
+    assert_eq!(e2e_counts.limited, 1);
+    assert_eq!(e2e_counts.failed, 0);
+    let e2e_placeholders = e2e.image_placeholders();
+    assert_eq!(e2e_placeholders.len(), 1);
+    assert_eq!(e2e_placeholders[0].state.as_str(), "limited");
+
+    let set_state = |r: &GpuEmailRenderer, url: &str, state: ResourceState| {
+        let id = r.email.as_ref().unwrap().document.id();
+        r.resources
+            .lock()
+            .unwrap()
+            .insert(resource_key(id, url), state);
+    };
+
+    let mut mixed = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/limited.png' width='100' height='100'>\
+         <img src='https://a.example/failed.png' width='100' height='100'>\
+         <img src='https://a.example/blocked.png' width='100' height='100'>\
+         <img src='https://a.example/loading.png' width='100' height='100'>\
+         </body>",
+    );
+    mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
+    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
+    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
+    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    let mixed_counts = mixed.missing_image_counts();
+    assert_eq!(mixed_counts.limited, 1);
+    assert_eq!(mixed_counts.failed, 1);
+}
+
+#[test]
+fn tiny_images_and_hidden_ones_are_not_missed() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/pixel.gif' width='1' height='1'>\
+         <img src='https://a.example/zero.gif' width='0' height='0'>\
+         <img src='https://a.example/styled.gif' style='width:1px;height:1px'>\
+         <img src='https://a.example/line.gif' width='600' height='1'>\
+         <div style='display:none'><img src='https://a.example/phone.png' width='300'></div>\
+         <img src='https://a.example/unsized.png'>\
+         <img src='https://a.example/wide.png' width='100%'>\
+         <img src='https://a.example/flat.png' width='300' style='height:auto;max-height:0'>\
+         <img src='https://a.example/narrow.png' width='300' height='200' style='max-width:1px'>\
+         <img src='https://a.example/widened.png' style='width:1px;min-width:300px;height:200px'>\
+         </body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let all = [
+        "pixel.gif",
+        "zero.gif",
+        "styled.gif",
+        "line.gif",
+        "phone.png",
+        "unsized.png",
+        "wide.png",
+        "flat.png",
+        "narrow.png",
+        "widened.png",
+    ];
+    for state in [ResourceState::Limited, ResourceState::Failed] {
+        let id = r.email.as_ref().unwrap().document.id();
+        for name in all {
+            let url = format!("https://a.example/{name}");
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, &url), state);
+        }
+        let counts = r.missing_image_counts();
+        // The one without a size, the wide one and the widened one, which
+        // someone would miss.
+        assert_eq!(counts.limited + counts.failed, 3, "{state:?}");
+        assert_eq!(counts.limited == 3, state == ResourceState::Limited);
+    }
+}
+
+#[test]
+fn an_image_is_known_by_its_address_as_loaded() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'><img src='HTTPS://A.example/tall chart.png' width='100' height='100'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    r.resources.lock().unwrap().insert(
+        resource_key(id, "https://a.example/tall%20chart.png"),
+        ResourceState::Limited,
+    );
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+}
+
+/// What is missing of a message with `count` embedded images, each `side`
+/// pixels wide and high. `last` says how the message shows the last one.
+fn limited_after(count: u32, side: u32, last: &str) -> MissingImageCounts {
+    use base64::Engine as _;
+    let picture = |index: u32| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let color = image::Rgba([index as u8, (index >> 8) as u8, 9, 255]);
+        image::RgbaImage::from_pixel(side, side, color)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        format!("data:image/png;base64,{data}")
+    };
+    let mut html = String::from("<body style='margin:0'>");
+    for index in 1..count {
+        html += &format!("<img src='{}' width='20' height='20'>", picture(index));
+    }
+    html += &format!("<img src='{}' {last}></body>", picture(count));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        r.set_zoom(if r.zoom == 1.0 { 1.01 } else { 1.0 });
+        r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+        let waiting = r
+            .resources
+            .lock()
+            .unwrap()
+            .values()
+            .any(|state| *state == crate::remote::ResourceState::Loading);
+        if !waiting {
+            r.set_zoom(1.02);
+            r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+            return r.missing_image_counts();
+        }
+        assert!(std::time::Instant::now() < deadline, "images still load");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_65th_image_is_over_the_limit_unless_nobody_sees_it() {
+    let over = MissingImageCounts {
+        failed: 0,
+        limited: 1,
+    };
+    let none = MissingImageCounts::default();
+    assert_eq!(limited_after(64, 2, "width='20' height='20'"), none);
+    assert_eq!(limited_after(65, 2, "width='20' height='20'"), over);
+    assert_eq!(limited_after(65, 2, "width='1' height='1'"), none);
+}
+
+#[test]
+fn images_too_large_together_are_over_the_limit() {
+    // Each is fine alone, and four fill the message's total of pixels.
+    let counts = limited_after(5, 2_048, "width='20' height='20'");
+    assert_eq!((counts.failed, counts.limited), (0, 1));
 }
 
 #[test]
@@ -1185,12 +2238,9 @@ fn find_highlights_every_match_until_find_ends() {
 #[test]
 fn premultiplied_alpha_matches_white_canvas() {
     let mut email=prepare_email_html("<body style='margin:0'><div style='width:50px;height:50px;background:rgba(255,0,0,0.5)'></div></body>").unwrap();
-    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| paint_scene(scene, &mut email.document, 1.0, 100, 100, 0, 0),
-        100,
-        100,
-    );
-    let pixels = flatten_over_canvas(&pixels, 100, 100, email.appearance.colors.canvas());
+    let pixels = render_prepared_cpu(&mut email, 100, 100, 1.0)
+        .unwrap()
+        .picture();
     let pixel = pixels.as_slice()[10 * 100 + 10];
     assert_eq!(pixel.r, 255);
     assert!((126..=129).contains(&pixel.g));
@@ -1364,7 +2414,7 @@ fn marketing_precision_templates_render_text_and_links_without_fallback() {
             .render_cpu_if_needed(700, 700, 1.0)
             .unwrap()
             .unwrap();
-        let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+        let pixels = frame.picture();
         let ink = pixels
             .as_slice()
             .iter()
@@ -1396,7 +2446,7 @@ fn complex_template_recovery_paints_text_in_the_first_viewport() {
         .render_cpu_if_needed(700, 700, 1.0)
         .unwrap()
         .unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     assert!(
         pixels
             .as_slice()
@@ -1506,7 +2556,7 @@ fn floated_inline_content_finishes_layout_and_remains_visible() {
                     aligned.abs() <= 1.0,
                     "{attributes} at {width}px: wrong float edge ({aligned})"
                 );
-                let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+                let pixels = frame.picture();
                 let green = pixels
                     .as_slice()
                     .iter()
@@ -1788,16 +2838,100 @@ fn a_message_that_depends_on_the_height_follows_it() {
 }
 
 #[test]
-fn a_message_fitted_below_full_size_is_fitted_again() {
-    let html =
-        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>";
-    let mut r = shown_at(html, EmailAppearance::default(), &[400]);
-    assert!(r.zoom < 1.0);
-    let layouts = r.layout_count;
-    r.set_visible_region(0.0, 361.0);
-    r.render_cpu_if_needed(520, 361, 1.0).unwrap();
-    assert!(r.layout_count > layouts);
-    assert!(view(&r) == view(&shown_at(html, EmailAppearance::default(), &[361])));
+fn a_message_zoomed_out_to_the_reader_follows_a_change_of_height() {
+    for (style, keeps_its_layout) in [("height:80px", true), ("height:20vh", false)] {
+        let html = format!(
+            "<body style='margin:0'><div style='width:900px;{style}'>Wide newsletter</div></body>"
+        );
+        for colors in [EmailAppearance::default(), adapted()] {
+            let mut r = shown_at(&html, colors, &[400]);
+            assert!(r.zoom < 1.0);
+            let layouts = r.layout_count;
+            r.set_visible_region(0.0, 361.0);
+            r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+            assert_eq!(r.layout_count == layouts, keeps_its_layout, "{style}");
+            assert!(
+                view(&r) == view(&shown_at(&html, colors, &[361])),
+                "{style}"
+            );
+        }
+    }
+}
+
+/// A message is painted with the pixels it shows with, whatever the zoom: one
+/// more would be squeezed out of it, with rows of the text (#1350).
+#[test]
+fn a_zoomed_message_is_painted_at_the_size_it_shows_at() {
+    let html = "<body style='margin:0'><p style='height:900px'>A message that wraps</p></body>";
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // A pane's width is whole in the screen's pixels, not in logical ones.
+        for screen_width in [593.0, 741.0, 890.0, 1003.0] {
+            let width: f32 = screen_width / scale;
+            for percent in [90, 100, 110, 120, 150, 200] {
+                let case = format!("{screen_width} pixels at scale {scale}, zoom {percent}%");
+                let mut r = renderer(html);
+                r.set_zoom(percent as f32 / 100.0);
+                r.set_visible_region(0.0, 445.0);
+                let frame = r
+                    .render_cpu(width, 445.3, scale, PaintExtent::Everything)
+                    .unwrap()
+                    .expect("the message is painted");
+                assert_eq!(frame.width, screen_width as u32, "{case}");
+                assert!((r.layout_width - width).abs() < 0.01, "{case}");
+                assert!(frame.tiles.len() > 1, "{case}");
+                for tile in &frame.tiles {
+                    let shown = tile.height * r.layout_width * scale;
+                    let painted = tile.image.size().height as f32;
+                    assert!(
+                        (shown - painted).abs() < 0.05,
+                        "{case}: {shown} of {painted}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A message shows with the layout it was prepared with. Only one that is
+/// wider than the reader is laid out a second time, zoomed out to it.
+#[test]
+fn opening_a_message_lays_it_out_once() {
+    let narrow = "<body><p>A message that wraps</p></body>";
+    let wide = "<body style='margin:0'><table width='600' style='width:600px;max-width:none'>\
+                <tr><td>Newsletter</td></tr></table></body>";
+    let mut r = GpuEmailRenderer::default();
+    r.set_auto_fit(true);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // The message before one doesn't pass its zoom on.
+        for (html, layouts) in [(narrow, 1), (wide, 2), (narrow, 1)] {
+            let before = r.layout_count;
+            r.prepare_for(593.0, 445.0, scale);
+            let email = r.prepare_email_html(html, false).unwrap();
+            r.set_email(email);
+            r.set_visible_region(0.0, 445.0);
+            r.render_cpu_if_needed(593, 445, scale)
+                .unwrap()
+                .expect("the message is painted");
+            assert_eq!(r.layout_count - before, layouts, "scale {scale}: {html}");
+            assert_eq!(r.zoom < 1.0, layouts == 2, "scale {scale}: {html}");
+        }
+    }
+}
+
+/// A reader that gets wider or narrower lays a message out once, too.
+#[test]
+fn a_message_that_fits_a_new_width_is_laid_out_once() {
+    let html = "<body style='margin:0'><p>A message that wraps</p>\
+                <a href='https://example.com'>A link</a></body>";
+    for colors in [EmailAppearance::default(), adapted()] {
+        let mut r = shown_at(html, colors, &[400]);
+        let layouts = r.layout_count;
+        r.render_cpu_if_needed(400, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 1);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 2);
+        assert!(view(&r) == view(&shown_at(html, colors, &[400])));
+    }
 }
 
 #[test]
@@ -1987,7 +3121,7 @@ fn italic_left_edges(
     )
     .unwrap();
     let frame = render_prepared_cpu(&mut prepared, 240, 200, scale).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let left_edges: Vec<usize> = pixels
         .as_slice()
         .chunks(pixels.width() as usize)
@@ -2037,6 +3171,45 @@ fn slant_axis_italics_lean_forward() {
             "the italic l doesn't lean forward at {scale}x, its left edge is at {top} near the top and {bottom} near the bottom"
         );
     }
+}
+
+#[test]
+fn message_text_shares_only_the_system_fonts_of_the_ui() {
+    use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily};
+    let names = |collection: &mut Collection| {
+        let mut names: Vec<_> = collection.family_names().map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
+    // As Slint makes the UI's: its clones see each other's changes.
+    let mut ui = Collection::new(CollectionOptions {
+        shared: true,
+        system_fonts: true,
+    });
+    let system = names(&mut ui);
+    let info = FontInfoOverride {
+        family_name: Some("Only in the UI"),
+        ..FontInfoOverride::default()
+    };
+    let added = ui.register_fonts(
+        Blob::new(Arc::new(crate::compose_editor::UI_FONT_DATA) as _),
+        Some(info),
+    )[0]
+    .0;
+    ui.set_generic_families(GenericFamily::Emoji, [added].into_iter());
+
+    let mut message = ui.with_same_system_fonts();
+    assert_eq!(names(&mut message), system);
+    assert!(
+        !message
+            .generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
+    message.set_generic_families(GenericFamily::Emoji, std::iter::empty());
+    assert!(
+        ui.generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
 }
 
 /// The names of the elements in a prepared message.
@@ -2225,8 +3398,8 @@ fn memory_pressure_through_one_renderer_stops_overscan_for_every_renderer() {
     assert!(!first.release_caches(Instant::now() + Duration::from_secs(600)));
     second.set_visible_region(2000.0, 900.0);
     second.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    // Tiles 3 to 5 show 2000-2900, with no overscan around them.
-    assert_eq!(second.tiles.keys().copied().collect::<Vec<_>>(), [3, 4, 5]);
+    // Tiles 7 to 11 show 2000-2900, with no overscan around them.
+    assert!(second.tiles.keys().copied().eq(7..=11));
 }
 
 #[test]
@@ -2248,4 +3421,282 @@ fn an_offscreen_message_holds_no_tiles_until_it_is_in_view_again() {
         .expect("in view, it is painted again");
     assert!(!r.tiles.is_empty());
     assert_eq!(r.displayed_height(), height);
+}
+
+/// Rows below `from` that show the red content of `body_with_red`.
+fn red_rows_below(html: &str, from: usize) -> usize {
+    let mut prepared = prepare_email_html(html).unwrap();
+    let pixels = render_prepared_cpu(&mut prepared, 520, 900, 1.0)
+        .unwrap()
+        .picture();
+    let width = pixels.width() as usize;
+    pixels
+        .as_slice()
+        .chunks(width)
+        .skip(from)
+        .filter(|row| row.iter().any(|p| p.r > 200 && p.g < 50 && p.b < 50))
+        .count()
+}
+
+/// A document whose html and body are one viewport tall and whose body sets
+/// `overflow`, with red content three viewports tall in it.
+fn body_with_red(root_style: &str, body_style: &str) -> String {
+    format!(
+        r#"<html style="{root_style}"><head><style>html, body {{ height: 100% !important; margin: 0 }}</style></head><body style="{body_style}"><div style="height:2700px;background:#ff0000">x</div></body></html>"#
+    )
+}
+
+#[test]
+fn issue_1490_body_overflow_goes_to_the_viewport() {
+    // As in the newsletter: the body's `overflow` applies to the viewport,
+    // so the body clips nothing and the whole message is painted.
+    let painted = red_rows_below(&body_with_red("", "overflow-x:hidden"), 1000);
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
+    let painted = red_rows_below(&body_with_red("", "overflow:hidden"), 1000);
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
+}
+
+#[test]
+fn issue_1490_body_keeps_its_overflow_when_contained() {
+    // A body with paint containment clips to its one viewport of height.
+    assert_eq!(
+        red_rows_below(&body_with_red("", "overflow:hidden;contain:paint"), 1000),
+        0
+    );
+    // Any other containment on either of the two does the same.
+    for (root, body) in [
+        ("", "overflow:hidden;contain:layout"),
+        ("", "overflow:hidden;contain:style"),
+        ("contain:layout", "overflow:hidden"),
+    ] {
+        assert_eq!(
+            red_rows_below(&body_with_red(root, body), 1000),
+            0,
+            "{root} {body}"
+        );
+    }
+}
+
+#[test]
+fn issue_1490_a_body_that_clips_nothing_reads_like_one_without_overflow() {
+    // Boxes outside the body on every side, some of them absolute and fixed,
+    // and a box that cuts its own content off.
+    let shown = |direction: &str, overflow: &str, scale: f32| {
+        let mut r = renderer(&format!(
+            r#"<html dir="{direction}"><head><style>html, body {{ height: 100%; margin: 0 }}</style></head>
+            <body style="background:#eef;{overflow}">
+            <div style="position:absolute;top:-20px;left:-30px;width:60px;height:60px;background:#080"></div>
+            <div style="position:fixed;top:40px;left:200px;width:60px;height:60px;background:#00f"></div>
+            <div style="height:300px;overflow:hidden"><div style="height:2000px;background:#f00">x</div></div>
+            <div style="height:1200px">x</div>
+            <a href="https://example.com/below">Below the first screen</a>
+            <div style="position:absolute;top:1700px;left:100px;width:900px;height:50px;background:#808">x</div>
+            <div style="position:absolute;top:1900px;left:10px;width:50px;height:50px;z-index:-1;background:#088">x</div>
+            </body></html>"#
+        ));
+        r.set_auto_fit(true);
+        r.set_visible_region(0.0, 2100.0);
+        r.render_cpu_if_needed(520, 700, scale).unwrap();
+        r
+    };
+    for direction in ["ltr", "rtl"] {
+        for scale in [1.0, 2.0] {
+            let plain = shown(direction, "", scale);
+            for overflow in ["hidden", "clip", "auto", "scroll"] {
+                let r = shown(direction, &format!("overflow:{overflow}"), scale);
+                assert!(
+                    view(&r) == view(&plain),
+                    "{direction} {overflow} at {scale} reads differently"
+                );
+                let link = &r.email.as_ref().unwrap().links[0];
+                assert_eq!(link.url, "https://example.com/below");
+                let (x, y) = (link.x + link.width / 2.0, link.y + link.height / 2.0);
+                let hit = r.link_at(x * 520.0, y * 520.0);
+                assert_eq!(hit.as_deref(), Some("https://example.com/below"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_root_with_overflow_does_not_leave_the_body_cut_off() {
+    // The body would scroll by itself, which nothing in the reader does.
+    for overflow in ["overflow-x:hidden", "overflow:auto", "overflow:hidden"] {
+        let painted = red_rows_below(&body_with_red(overflow, overflow), 1000);
+        assert!(painted >= 1600, "{overflow}: only {painted} red rows");
+    }
+}
+
+#[test]
+fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img id='tall' src='https://cdn.example/infographic' \
+                    style='display:block'></body>";
+        let mut r = GpuEmailRenderer::default();
+        r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+
+        // Over the 4.19 MP that are kept, so it is made smaller, and kept in
+        // strips of 1022 rows and one of each neighbour.
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(600, 9000, image::Rgb([15, 30, 210]))
+            .write_to(&mut bytes, format)
+            .unwrap();
+        provider.deliver("infographic", bytes.into_inner());
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap().unwrap();
+
+        let (pixel_w, pixel_h, seam_row, layout_size) = {
+            let doc = &r.email.as_ref().unwrap().document;
+            let node = doc
+                .get_node(doc.get_element_by_id("tall").unwrap())
+                .unwrap();
+            let decoded = node.element_data().unwrap().raster_image_data().unwrap();
+            assert_eq!((decoded.width, decoded.height), (600, 9000));
+            assert!(
+                decoded.pixel_width >= 300,
+                "{format:?}: narrow pixel_width {}",
+                decoded.pixel_width
+            );
+            assert_eq!(
+                decoded.strips.len(),
+                decoded.pixel_height.div_ceil(1022) as usize
+            );
+            assert!(decoded.strips.iter().all(|s| s.height <= 1024));
+            (
+                decoded.pixel_width,
+                decoded.pixel_height,
+                decoded.strips[1].y,
+                node.final_layout().size,
+            )
+        };
+        assert_eq!(layout_size.width, 557.0);
+        let expected_h = 557.0 * 15.0;
+        assert!((layout_size.height - expected_h).abs() <= 2.0);
+        assert!(u64::from(pixel_w) * u64::from(pixel_h) <= 2048 * 2048);
+
+        // Where the first two strips meet, at a scale that isn't whole, nothing
+        // of the white behind them shows.
+        let seam_y = (seam_row as f32 / pixel_h as f32) * layout_size.height;
+        r.set_visible_region(seam_y - 120.0, 240.0);
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap();
+
+        let start_row = (seam_y - 24.0).floor() as i32;
+        let end_row = (seam_y + 24.0).ceil() as i32;
+        let mut checked = 0;
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as i32;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let (tw, th) = (rgba.width() as i32, rgba.height() as i32);
+            for doc_y in start_row.max(tile_top)..end_row.min(tile_top + th) {
+                let local_y = (doc_y - tile_top) as usize;
+                let pixel = rgba.as_slice()[local_y * (tw as usize) + 200];
+                assert!(
+                    pixel.b > 170 && pixel.r < 30 && pixel.g < 45,
+                    "{format:?}: seam bleed at y={doc_y} (seam={seam_y}): {pixel:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 40,
+            "{format:?}: seam rows not covered ({checked})"
+        );
+    }
+}
+
+#[cfg(feature = "gpu-renderer")]
+fn painted<R: anyrender::ImageRenderer>(
+    email: &mut PreparedEmail,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> Vec<u8> {
+    let scale = f64::from(scale);
+    let document = &mut email.document;
+    render_to_buffer::<R, _>(
+        |scene| paint_scene(scene, document, scale, width, height, 0, 0),
+        width,
+        height,
+    )
+}
+
+#[cfg(feature = "gpu-renderer")]
+#[test]
+#[ignore = "requires a working WGPU adapter"]
+fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
+    // Rows that differ, so one painted twice, left out or moved would show.
+    let image = image::RgbaImage::from_fn(60, 3000, |x, y| {
+        let wave = (y / 8 % 32) as u8;
+        image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    for scale in [1.0_f32, 1.25, 1.5] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img src='https://cdn.example/tall' style='display:block;width:59px'></body>";
+        let mut prepared = prepare_email_html_with_provider(html, Some(provider.clone())).unwrap();
+        provider.deliver("tall", bytes.get_ref().clone());
+        let (width, height) = ((60.0 * scale) as u32, (1300.0 * scale) as u32);
+        prepared.document.set_viewport(Viewport::new(
+            width,
+            height,
+            scale,
+            prepared.appearance.colors.scheme(),
+        ));
+        prepared.appearance.resolve(&mut prepared.document);
+        // The part with the first edge between two strips.
+        prepared
+            .document
+            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 400.0 });
+        let on_gpu =
+            painted::<anyrender_vello::VelloImageRenderer>(&mut prepared, width, height, scale);
+        let on_cpu = painted::<VelloCpuImageRenderer>(&mut prepared, width, height, scale);
+        let row_bytes = width as usize * 4;
+        for (y, (gpu, cpu)) in on_gpu
+            .chunks(row_bytes)
+            .zip(on_cpu.chunks(row_bytes))
+            .enumerate()
+        {
+            let most = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(3), "row {y} at {scale}: {most:?} apart");
+        }
+    }
+}
+
+#[test]
+fn a_tall_css_image_shows_all_of_it() {
+    let html = "<style>#logo{width:300px;height:4500px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    images.deliver("logo.png", png(600, 9000));
+    let mut seen = std::collections::BTreeSet::new();
+    for top in (0..4500).step_by(400) {
+        r.set_visible_region(top as f32, 400.0);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as usize;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let rows = rgba.as_slice().chunks_exact(rgba.width() as usize);
+            for (y, row) in rows.enumerate().take_while(|(y, _)| tile_top + y < 4500) {
+                let pixel = row[150];
+                assert!(
+                    pixel.r < 10 && pixel.g > 150 && pixel.b < 10,
+                    "row {}: {pixel:?}",
+                    tile_top + y
+                );
+                seen.insert(tile_top + y);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 4500);
+    assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
 }

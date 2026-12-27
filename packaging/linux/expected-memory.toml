@@ -1,0 +1,22 @@
+# How much memory the app is expected to need after its start, in MB (1,000,000
+# bytes). CI measures it on the welcome screen in the job "Linux packages" and
+# compares the middle of three rounds with these figures. Above `at_most` the
+# run shows a warning. It never fails (scripts/check-expected-memory.py).
+#
+# own_memory: what the app allocates itself. `usual` is what main needed on
+# 25 December 2026, built with Rust 1.101.0. The same code differs by up to
+# 0.15 MB from run to run, and `at_most` leaves room for that and little more.
+# If a change is worth more memory, raise both in its pull request and say why.
+#
+# program_pages: the parts of the program and its libraries that are in memory.
+# They grow as packaging/linux/used-functions.txt ages, and a new Rust version
+# ages it a lot. `usual` is the figure right after that list was renewed, so
+# update it with the list. Above `at_most` a new list is due.
+
+[x64]
+own_memory = { usual = 9.6, at_most = 9.9 }
+program_pages = { usual = 41.7, at_most = 46.0 }
+
+[arm64]
+own_memory = { usual = 9.6, at_most = 9.8 }
+program_pages = { usual = 40.0, at_most = 44.0 }

@@ -1,7 +1,8 @@
 //! A fake Exchange server for tests: HTTPS with the test certificate, on
 //! HTTP/1.1, signing connections in with NTLM as IIS does with Extended
 //! Protection, requests with a Kerberos ticket from a test KDC, or with
-//! Basic or a Bearer token.
+//! Basic or a Bearer token, and Negotiate tokens as a test scripts them.
+//! An answer may come in parts over time, as streaming notifications do.
 
 use super::ntlm::server::{
     SignedIn, WINDOWS_FLAGS, challenge_message, message_type, verify, windows_target_info,
@@ -15,6 +16,7 @@ use sha2::{Digest as _, Sha256};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 pub(crate) const CERT: &str = crate::sieve::test_server::CERT;
 const KEY: &str = include_str!("../../tests/fixtures/tls/server-key.pem");
@@ -75,7 +77,25 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(&'static str, String)>,
     pub(crate) body: String,
+    /// The parts of a body sent as they come, with chunked transfer coding,
+    /// in place of `body`.
+    pub(crate) chunks: Option<Chunks>,
 }
+
+/// A part of a body sent as it comes.
+#[derive(Debug)]
+pub(crate) enum Chunk {
+    /// These bytes, as one chunk.
+    Data(String),
+    /// The end of the body. The connection stays open for the next request.
+    End,
+    /// The connection closes before the body ends.
+    HangUp,
+}
+
+/// The parts of a body, as the test hands them over, which the connection
+/// that sends it takes.
+pub(crate) type Chunks = Arc<Mutex<Option<mpsc::UnboundedReceiver<Chunk>>>>;
 
 impl Reply {
     pub(crate) fn new(status: u16, body: &str) -> Self {
@@ -83,6 +103,16 @@ impl Reply {
             status,
             headers: Vec::new(),
             body: body.to_owned(),
+            chunks: None,
+        }
+    }
+
+    /// A success whose body comes in the parts `chunks` hands over. The body
+    /// ends once its sender is dropped.
+    pub(crate) fn streamed(chunks: mpsc::UnboundedReceiver<Chunk>) -> Self {
+        Self {
+            chunks: Some(Arc::new(Mutex::new(Some(chunks)))),
+            ..Self::new(200, "")
         }
     }
 
@@ -130,6 +160,24 @@ pub(crate) struct Setup {
     /// Whether each success after a ticket carries the first AP-REP it
     /// sent, which answers none of the later tickets.
     pub(crate) replay_ap_rep: bool,
+    /// How it answers Negotiate tokens in place of `kerberos`, as the
+    /// tokens of a stand-in for the computer's Kerberos.
+    pub(crate) negotiate: Option<Acceptor>,
+}
+
+/// How a fake server answers a Negotiate token, given its bytes.
+pub(crate) type Acceptor = Arc<dyn Fn(&[u8]) -> Accepted + Send + Sync>;
+
+/// What a fake server makes of a Negotiate token.
+#[derive(Clone, Debug)]
+pub(crate) enum Accepted {
+    /// It wants another leg: a 401 that carries this token.
+    Continue(Vec<u8>),
+    /// It signs the request in. Its answer carries this last token when
+    /// the setup is `mutual`.
+    Done(Vec<u8>),
+    /// It turns the token down, offering what it offers again.
+    Refused,
 }
 
 /// Access tokens a fake server takes, which tests hand out and take back.
@@ -154,6 +202,7 @@ impl Setup {
             persistent_auth: None,
             mutual: true,
             replay_ap_rep: false,
+            negotiate: None,
         }
     }
 }
@@ -178,6 +227,11 @@ pub(crate) struct Seen {
     pub(crate) user_agent: Option<String>,
     pub(crate) content_type: Option<String>,
     pub(crate) content_length: Option<usize>,
+    /// The mailbox `X-AnchorMailbox` names.
+    pub(crate) anchor_mailbox: Option<String>,
+    /// What `X-PreferServerAffinity` says.
+    pub(crate) prefer_affinity: Option<String>,
+    pub(crate) cookie: Option<String>,
     pub(crate) body: String,
 }
 
@@ -249,7 +303,7 @@ impl FakeExchange {
     }
 }
 
-fn acceptor() -> tokio_rustls::TlsAcceptor {
+pub(crate) fn acceptor() -> tokio_rustls::TlsAcceptor {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -321,6 +375,24 @@ async fn serve<S>(
                     .as_ref()
                     .is_some_and(|taken| taken.lock().unwrap().iter().any(|taken| taken == token));
                 request.bearer = Some(token.to_owned());
+            } else if scheme == "Negotiate"
+                && offered(scheme)
+                && let Some(accept) = &setup.negotiate
+            {
+                let token = BASE64.decode(token).unwrap();
+                request.authorization = format!("Negotiate {}", String::from_utf8_lossy(&token));
+                match accept(&token) {
+                    Accepted::Continue(next) => {
+                        let offer = format!("Negotiate {}", BASE64.encode(next));
+                        reply = Some(unauthorized(&[offer.as_str()]));
+                    }
+                    Accepted::Done(last) => {
+                        authorized = true;
+                        signed_in = setup.persistent_auth == Some("true");
+                        ap_rep = Some(format!("Negotiate {}", BASE64.encode(last)));
+                    }
+                    Accepted::Refused => {}
+                }
             } else if scheme == "Negotiate" && offered(scheme) && is_kerberos(token) {
                 request.authorization = "Negotiate ticket".into();
                 let accepted = setup
@@ -396,6 +468,22 @@ async fn serve<S>(
         if close {
             head.push_str("Connection: close\r\n");
         }
+        let chunks = reply
+            .chunks
+            .as_ref()
+            .and_then(|chunks| chunks.lock().unwrap().take());
+        if let Some(chunks) = chunks {
+            head.push_str(
+                "Content-Type: text/xml; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n",
+            );
+            match send_chunks(stream, &head, chunks).await {
+                Some(kept) => {
+                    stream = kept;
+                    continue;
+                }
+                None => return,
+            }
+        }
         head.push_str(&format!(
             "Content-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
             reply.body.len()
@@ -412,6 +500,48 @@ async fn serve<S>(
             return;
         }
     }
+}
+
+/// Send the head of an answer, then its body in the parts `chunks` hands
+/// over (RFC 9112 7.1), until the client closes the connection. The
+/// connection back once the body ended, or `None` when it's done with.
+async fn send_chunks<S>(
+    stream: BufReader<S>,
+    head: &str,
+    mut chunks: mpsc::UnboundedReceiver<Chunk>,
+) -> Option<BufReader<S>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let ended = async {
+        if writer.write_all(head.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            return false;
+        }
+        let mut byte = [0; 1];
+        loop {
+            // The client sends nothing while the body comes, so anything
+            // read is the connection's end.
+            let chunk = tokio::select! {
+                chunk = chunks.recv() => chunk,
+                _ = reader.read(&mut byte) => return false,
+            };
+            let bytes = match chunk {
+                Some(Chunk::Data(data)) if data.is_empty() => continue,
+                Some(Chunk::Data(data)) => format!("{:x}\r\n{data}\r\n", data.len()),
+                Some(Chunk::End) | None => "0\r\n\r\n".to_owned(),
+                Some(Chunk::HangUp) => return false,
+            };
+            if writer.write_all(bytes.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                return false;
+            }
+            if bytes.starts_with("0\r\n") {
+                return true;
+            }
+        }
+    }
+    .await;
+    ended.then(|| reader.unsplit(writer))
 }
 
 /// Whether a Negotiate token is a GSS-API initial token (RFC 2743 3.1), as a
@@ -481,6 +611,9 @@ where
             "user-agent" => request.user_agent = Some(value),
             "content-type" => request.content_type = Some(value),
             "content-length" => request.content_length = value.parse().ok(),
+            "x-anchormailbox" => request.anchor_mailbox = Some(value),
+            "x-preferserveraffinity" => request.prefer_affinity = Some(value),
+            "cookie" => request.cookie = Some(value),
             _ => {}
         }
     }

@@ -1,0 +1,38 @@
+// Lookup state belongs to this window. Directory results are separate from
+// the editable contacts model and are discarded on close or account change.
+export struct DirectoryRow {
+    name: string,
+    given: string,
+    surname: string,
+    email: string,
+    detail: string,
+    job-title: string,
+    initials: string,
+    avatar-tone: int,
+    avatar: image,
+    has-avatar: bool,
+}
+
+export enum DirectoryStatus {
+    idle, searching, ready, denied, sign-in, offline, busy, failed, unsaved, composing
+}
+
+export global CompanyDirectory {
+    in property <[string]> accounts;
+    in property <int> account-id: -1;
+    in-out property <int> account-index;
+    in property <bool> connected;
+    in property <bool> can-compose;
+    in property <bool> saving;
+    in property <DirectoryStatus> status;
+    in property <[DirectoryRow]> rows;
+    in property <bool> more;
+    in-out property <string> query;
+    callback open-for(int);
+    callback switch-account(int);
+    callback set-enabled(bool);
+    callback search(string);
+    callback add(int);
+    callback compose(int);
+    callback close();
+}

@@ -27,6 +27,8 @@ use hashbrown::HashMap;
 use read_fonts::types::NameId;
 #[cfg(feature = "std")]
 use std::path::Path;
+#[cfg(feature = "system")]
+use std::sync::PoisonError;
 #[cfg(feature = "std")]
 use std::sync::{Mutex, atomic::Ordering};
 
@@ -83,6 +85,20 @@ impl Collection {
             inner: Inner::new(options),
             query_state: query::QueryState::default(),
         }
+    }
+
+    /// Creates an unshared collection with the system fonts of this one, and none of the fonts,
+    /// generic families and fallbacks set here.
+    ///
+    /// Both use what the system backend has already loaded, so unlike [`Collection::new`] this
+    /// doesn't look the system fonts up again.
+    pub fn with_same_system_fonts(&self) -> Self {
+        let mut collection = Self::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        collection.inner.system = self.inner.system.clone();
+        collection
     }
 
     /// Converts an unshared collection into a shared collection
@@ -345,7 +361,12 @@ impl Inner {
         } else {
             #[cfg(feature = "system")]
             if let Some(system) = &self.system {
-                let family = system.fonts.lock().unwrap().family(id);
+                // A lookup for another collection that panicked leaves the fonts usable.
+                let family = system
+                    .fonts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .family(id);
                 self.data.families.insert(id, family.clone());
                 family
             } else {
@@ -448,7 +469,10 @@ impl Inner {
             } else if let Some(system) = self.system.as_ref() {
                 // Some platforms don't need mut System
                 #[allow(unused_mut)]
-                let mut system = system.fonts.lock().unwrap();
+                let mut system = system
+                    .fonts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some(family) = system.fallback(selector) {
                     self.data.fallbacks.set(selector, core::iter::once(family));
                     self.fallback_cache.set(script, lang_key, &[family]);

@@ -1,7 +1,10 @@
 //! Local protocol fixtures exercise actual TLS handshakes without external accounts.
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/core.rs"]
 mod test_core;
 
+use closed_port::closed_loopback_port;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::*;
@@ -1034,7 +1037,7 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                 );
                 let tag = copy.split_whitespace().next().unwrap();
                 stream
-                    .write_all(format!("{tag} OK copied\r\n").as_bytes())
+                    .write_all(format!("{tag} OK [COPYUID 1 42 7] copied\r\n").as_bytes())
                     .await
                     .unwrap();
 
@@ -1057,6 +1060,17 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                 let tag = expunge.split_whitespace().next().unwrap();
                 stream
                     .write_all(format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n").as_bytes())
+                    .await
+                    .unwrap();
+
+                let fetch = line(&mut stream).await;
+                assert!(
+                    fetch.contains(" UID FETCH 42 (UID FLAGS)"),
+                    "unexpected command: {fetch:?}"
+                );
+                let tag = fetch.split_whitespace().next().unwrap();
+                stream
+                    .write_all(format!("{tag} OK fetched\r\n").as_bytes())
                     .await
                     .unwrap();
             }
@@ -1094,6 +1108,20 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                     .write_all(format!("{tag} OK stored\r\n").as_bytes())
                     .await
                     .unwrap();
+
+                let fetch = line(&mut stream).await;
+                assert!(
+                    fetch.contains(" UID FETCH 42 (UID FLAGS)"),
+                    "unexpected command: {fetch:?}"
+                );
+                let tag = fetch.split_whitespace().next().unwrap();
+                stream
+                    .write_all(
+                        format!("* 1 FETCH (UID 42 FLAGS (\\Deleted))\r\n{tag} OK fetched\r\n")
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
             }
         }
 
@@ -1125,7 +1153,8 @@ async fn run_imap_move(fixture: ImapMoveFixture) -> flectar_mail_core::error::Re
     .await
     .unwrap();
     imap::select(&mut session, "INBOX").await.unwrap();
-    let result = imap::uid_move(&mut session, 42, "Archive").await;
+    let server = imap::capabilities(&mut session).await.unwrap();
+    let result = imap::uid_move(&mut session, server, 42, "Archive").await;
     imap::logout(session).await;
     task.await.unwrap();
     result
@@ -2106,6 +2135,7 @@ async fn backup_import_preserves_transport_settings_and_rejects_private_keys() {
         mail_protocol: MailProtocol::Imap,
         username: "bridge-user".into(),
         jmap_url: String::new(),
+        jmap_account_id: None,
         ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: 1143,
@@ -2148,6 +2178,7 @@ async fn another_gmail_spelling_does_not_edit_a_password_account() {
         mail_protocol: MailProtocol::Imap,
         username: "johndoe@gmail.com".into(),
         jmap_url: String::new(),
+        jmap_account_id: None,
         ews_url: String::new(),
         incoming_host: "imap.gmail.com".into(),
         incoming_port: 993,
@@ -2302,7 +2333,7 @@ async fn a_proxy_that_turns_the_password_down_is_left_alone_for_a_while() {
 
 #[tokio::test]
 async fn a_proxy_that_cannot_be_reached_is_reported_not_bypassed() {
-    let (closed, _reserved) = closed_port().await;
+    let (closed, _port_in_use) = closed_loopback_port();
     own_proxy(
         9_004,
         net::proxy::ProxyKind::Socks5,
@@ -2323,13 +2354,4 @@ async fn a_proxy_that_cannot_be_reached_is_reported_not_bypassed() {
         "{error}"
     );
     net::proxy::set_account(9_004, None);
-}
-
-/// A loopback port nothing listens on, held so no other connection takes it.
-async fn closed_port() -> (u16, impl Sized) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let client = tokio::net::TcpStream::connect(address).await.unwrap();
-    let (server, _) = listener.accept().await.unwrap();
-    (address.port(), (client, server))
 }

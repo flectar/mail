@@ -1,0 +1,160 @@
+import { Button } from "../../components/button.slint";
+import { StackedAnswers } from "../../components/stacked-answers.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { QuestionAnswers } from "question-answers.slint";
+
+// The buttons of a dialog that has a third one, besides the one that goes on
+// and the one that leaves, in the default look (docs/design-system.md, Looks).
+// Each dialog has its own order. Where the row is too narrow for their labels
+// they fill it one under another, the one that goes on first.
+export component ThreeAnswers inherits VerticalLayout {
+    // The one that goes on, the third one and the one that leaves the dialog.
+    // One without a label is left out.
+    in property <string> confirm-label;
+    in property <string> other-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm: true;
+    in property <bool> can-other: true;
+    // One under another, for a phone. That takes all three.
+    in property <bool> stacked;
+    // The third one destroys something, or goes back a step.
+    in property <bool> other-destroys;
+    in property <bool> other-goes-back;
+    // They fill the row, or grow with it as the room between them does.
+    in property <bool> fills;
+    in property <bool> grows;
+    // The third one starts the row, and the one that goes on stands before the
+    // one that leaves.
+    in property <bool> other-starts;
+    in property <bool> confirm-leads;
+    // Each is as wide as its label, and this wide at least.
+    in property <length> confirm-room: 64px;
+    in property <length> other-room: 64px;
+    in property <length> cancel-room: 64px;
+    in property <image> confirm-icon;
+    in property <image> other-icon;
+    in property <bool> has-icons;
+    in property <length> button-height: LayoutMetrics.medium-control-height;
+    // The room the dialog leaves above them, and the room left below them.
+    in property <length> above;
+    in property <length> below;
+    // How wide they are in a row.
+    out property <length> row-width: root.confirm-least + root.other-least + root.cancel-least - (root.fills ? 8px : 0px);
+    // How much of the card's end is a strip of their own (DialogSurface).
+    out property <length> foot: 0px;
+    // For a dialog that takes the keys itself: the answer Return presses, and
+    // whether Tab moved there.
+    in property <int> chosen: -1;
+    in property <bool> tabbed;
+    // 0 leaves, 1 is the third one and 2 goes on, as for a question's answers.
+    callback answered(answer: int);
+
+    // The answer Tab moves to from this one, in the order they are seen when
+    // none of them starts or leads the row. A stack has the reverse of it.
+    public pure function after(answer: int, back: bool) -> int {
+        let forward = answer == 2 ? 0 : answer + 1;
+        let backward = answer == 0 ? 2 : answer - 1;
+        return back != root.stacked ? backward : forward;
+    }
+
+    private property <int> stretch: root.fills || root.grows ? 1 : 0;
+    // The least room each takes in a row, with 8 px to what is next to it.
+    private property <length> around: 2 * LayoutMetrics.button-padding + (root.has-icons ? LayoutMetrics.icon-size + 7px : 0px);
+    private property <length> confirm-least: root.confirm-label != "" ? max(root.confirm-room, confirm.width + root.around) + 8px : 0px;
+    private property <length> other-least: root.other-label != "" ? max(root.other-room, other.width + root.around) + 8px : 0px;
+    private property <length> cancel-least: root.cancel-label != "" ? max(root.cancel-room, cancel.width + 2 * LayoutMetrics.button-padding) + 8px : 0px;
+    private property <bool> narrow: root.width < root.row-width;
+
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; font-weight: 500; }
+        other := Text { text: root.other-label; font-size: TypeScale.body; font-weight: 500; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; font-weight: 500; }
+    }
+    if !root.stacked && !root.narrow : HorizontalLayout {
+        spacing: 8px;
+
+        if root.other-starts && root.other-label != "" : Button {
+            horizontal-stretch: root.stretch;
+            min-width: max(root.other-room, self.content-width);
+            height: root.button-height;
+            text: root.other-label;
+            icon: root.other-icon;
+            has-icon: root.has-icons;
+            destructive: root.other-destroys;
+            enabled: root.can-other;
+            chosen: root.chosen == 1;
+            shows-focus: self.chosen && root.tabbed;
+            clicked => { root.answered(1); }
+        }
+        if root.other-starts && !root.fills : Rectangle { horizontal-stretch: 1; }
+        if !root.confirm-leads && root.cancel-label != "" : Button {
+            // Alone before the one that goes on, it has the third one's share too.
+            horizontal-stretch: root.fills && root.other-label == "" ? 2 : root.stretch;
+            min-width: max(root.cancel-room, self.content-width);
+            height: root.button-height;
+            text: root.cancel-label;
+            chosen: root.chosen == 0;
+            shows-focus: self.chosen && root.tabbed;
+            clicked => { root.answered(0); }
+        }
+        if !root.other-starts && !root.fills : Rectangle { horizontal-stretch: 1; }
+        if !root.other-starts && root.other-label != "" : Button {
+            horizontal-stretch: root.stretch;
+            min-width: max(root.other-room, self.content-width);
+            height: root.button-height;
+            text: root.other-label;
+            icon: root.other-icon;
+            has-icon: root.has-icons;
+            destructive: root.other-destroys;
+            enabled: root.can-other;
+            chosen: root.chosen == 1;
+            shows-focus: self.chosen && root.tabbed;
+            clicked => { root.answered(1); }
+        }
+        if root.confirm-label != "" : Button {
+            horizontal-stretch: root.stretch;
+            min-width: max(root.confirm-room, self.content-width);
+            height: root.button-height;
+            text: root.confirm-label;
+            icon: root.confirm-icon;
+            has-icon: root.has-icons;
+            primary: true;
+            enabled: root.can-confirm;
+            chosen: root.chosen == 2;
+            shows-focus: self.chosen && root.tabbed;
+            clicked => { root.answered(2); }
+        }
+        if root.confirm-leads && root.cancel-label != "" : Button {
+            horizontal-stretch: root.stretch;
+            min-width: max(root.cancel-room, self.content-width);
+            height: root.button-height;
+            text: root.cancel-label;
+            chosen: root.chosen == 0;
+            shows-focus: self.chosen && root.tabbed;
+            clicked => { root.answered(0); }
+        }
+    }
+    if !root.stacked && root.narrow : StackedAnswers {
+        button-height: LayoutMetrics.touch-target;
+        confirm-label: root.confirm-label;
+        can-confirm: root.can-confirm;
+        other-label: root.other-label;
+        can-other: root.can-other;
+        other-destroys: root.other-destroys;
+        cancel-label: root.cancel-label;
+        answered(answer) => { root.answered(answer); }
+    }
+    if root.stacked : QuestionAnswers {
+        stacked: true;
+        confirm-label: root.confirm-label;
+        alternative-label: root.other-label;
+        cancel-label: root.cancel-label;
+        chosen: root.chosen;
+        tabbed: root.tabbed;
+        answered(answer) => { root.answered(answer); }
+    }
+}

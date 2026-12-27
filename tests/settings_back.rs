@@ -1,19 +1,22 @@
 //! Back closes what is open over Settings, a form, a picker, a question or a
 //! Sync dialog, one at a time as Escape closes it, and leaves Settings only
-//! once nothing is (#965).
+//! once nothing is (#965). Until then the wheel scrolls nothing behind it, as a
+//! click does nothing there (#1525).
 
 use flectar_mail::{
-    AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, MailRules, MotionSettings,
-    SharedMailboxes, Shortcuts, SyncUi,
+    AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, CalendarConnectionRow,
+    CalendarsUi, MailRules, MotionSettings, RemoteImageEntry, RemoteImages, SharedMailboxes,
+    Shortcuts, SyncUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -203,6 +206,51 @@ fn phone_back_closes_each_form_and_dialog_over_settings() {
     app.hide().unwrap();
 }
 
+/// Whether the wheel scrolls Settings' page there, down and back up.
+fn page_scrolls(app: &AppWindow, x: f32) -> bool {
+    let turn = |delta_y| {
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, 400.0),
+            delta_x: 0.0,
+            delta_y,
+        });
+        let tab = labelled(app, "Composing").expect("General has a tab for writing mail");
+        tab.map_to_window(tab.geometry().origin).y
+    };
+    turn(-60.0) < turn(60.0)
+}
+
+/// The wheel stops at each of them, on the card and beside it (#1525).
+#[test]
+fn the_wheel_scrolls_nothing_behind_a_form_or_a_dialog() {
+    let (app, draw) = settings(1320, 800);
+    // Both lie over the page, the first under a card.
+    let scrolls = || [688.0, 1200.0].map(|x| page_scrolls(&app, x));
+    for (name, open, _) in OVERLAYS {
+        assert_eq!(scrolls(), [true, true], "with nothing over the page");
+        open(&app);
+        draw();
+        assert_eq!(scrolls(), [false, false], "behind the {name}");
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert_eq!(app.get_active_view(), "settings", "the {name} was open");
+    }
+    app.hide().unwrap();
+}
+
+/// Beside the menu of a phone's sections it stops too.
+#[test]
+fn the_wheel_scrolls_nothing_beside_the_sections_menu() {
+    let (app, draw) = settings(390, 844);
+    assert!(page_scrolls(&app, 380.0));
+    shown(&app, "Settings sections")
+        .expect("a phone opens the sections from a menu")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(!page_scrolls(&app, 380.0));
+    app.hide().unwrap();
+}
+
 /// A question over Settings closes on Back without its answer, and Back
 /// leaves Settings next.
 #[test]
@@ -324,6 +372,55 @@ fn back_closes_the_sections_menu_first() {
     app.hide().unwrap();
 }
 
+/// Allowed senders read from a file wait for their review in the page itself,
+/// so a form or the sections menu over it closes on Back first, and the
+/// review next, without adding anyone.
+#[test]
+fn back_closes_what_covers_an_import_review_before_the_review() {
+    let (app, draw) = settings(390, 844);
+    let added = Rc::new(Cell::new(None));
+    let answer = added.clone();
+    let weak = app.as_weak();
+    let images = app.global::<RemoteImages>();
+    images.on_finish_import(move |confirmed| {
+        answer.set(Some(confirmed));
+        let app = weak.unwrap();
+        app.global::<RemoteImages>().set_preview(ModelRc::default());
+    });
+    images.set_preview(ModelRc::new(VecModel::from(vec![RemoteImageEntry {
+        key: "shop.example".into(),
+        domain: true,
+        ..Default::default()
+    }])));
+    draw();
+
+    let shared = app.global::<SharedMailboxes>();
+    shared.set_account_id(1);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shared.get_account_id() < 0, "Back closes the form");
+    assert_eq!(added.get(), None, "and keeps the review");
+
+    shown(&app, "Settings sections")
+        .expect("a phone opens the sections from a menu")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, "Network").is_none(), "Back closes the menu");
+    assert_eq!(added.get(), None, "and keeps the review");
+
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(added.get(), Some(false), "Back closes the review next");
+    assert_eq!(app.get_active_view(), "settings");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(app.get_active_view(), "mail");
+    app.hide().unwrap();
+}
+
 /// A JMAP account's address books close on Back as on Escape. A name asked
 /// over them goes first, once it is no longer being saved.
 #[test]
@@ -358,6 +455,149 @@ fn back_closes_the_address_books_and_a_name_asked_over_them() {
     draw();
     assert!(books.get_step().is_empty(), "Back leaves the name first");
     assert!(shown(&app, list).is_some(), "and keeps the address books");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, list).is_none(), "Back closes them next");
+    assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+/// Deleting an address book asks first. A server that refuses has it ask
+/// again with the reason, also for the same reason twice and for one that
+/// comes at once. Back leaves the question first.
+#[test]
+fn a_refused_deletion_asks_again_and_back_leaves_the_question_first() {
+    let (app, draw) = settings(390, 844);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "person@example.com".into(),
+        jmap_contacts: true,
+        jmap_contacts_enabled: true,
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Accounts".into());
+    draw();
+    labelled(&app, "Address books")
+        .expect("a JMAP account offers its address books")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    let list = "Address books of person@example.com";
+    let question = "Delete address book?";
+    let refused = "The server is busy.";
+
+    let books = app.global::<AddressBooksUi>();
+    let at_once = Rc::new(Cell::new(false));
+    let sent = Rc::new(Cell::new(0));
+    let (weak, answers, count) = (app.as_weak(), Rc::clone(&at_once), Rc::clone(&sent));
+    books.on_submit_step(move |_, _| {
+        count.set(count.get() + 1);
+        // As the app does it (src/address_books.rs).
+        let app = weak.unwrap();
+        let books = app.global::<AddressBooksUi>();
+        books.set_step_error(SharedString::default());
+        if answers.get() {
+            books.set_step_error(refused.into());
+        }
+    });
+    books.set_step_name("Customers".into());
+    books.set_step("delete".into());
+    draw();
+    assert!(shown(&app, question).is_some(), "it asks first");
+    assert!(shown(&app, refused).is_none());
+
+    let delete = |app: &AppWindow| {
+        shown(app, "Delete")
+            .expect("the question offers Delete")
+            .accessible_action(&AccessibilityAction::Default);
+    };
+    for times in 1..=2 {
+        delete(&app);
+        draw();
+        assert_eq!(sent.get(), times);
+        assert!(shown(&app, question).is_none(), "it goes with the answer");
+        books.set_step_error(refused.into());
+        draw();
+        assert!(shown(&app, question).is_some(), "a refusal asks again");
+        assert!(shown(&app, refused).is_some(), "and says why");
+    }
+    at_once.set(true);
+    delete(&app);
+    draw();
+    assert_eq!(sent.get(), 3);
+    assert!(
+        shown(&app, question).is_some(),
+        "so does one that comes at once"
+    );
+
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(
+        books.get_step().is_empty(),
+        "Back leaves the question first"
+    );
+    assert!(shown(&app, question).is_none());
+    assert!(shown(&app, list).is_some(), "and keeps the address books");
+    assert_eq!(sent.get(), 3, "without deleting anything");
+    app.hide().unwrap();
+}
+
+/// A JMAP account's calendars close on Back as on Escape. A step over them,
+/// such as a name or a color, goes first, once it is no longer being saved.
+#[test]
+fn back_closes_the_calendars_and_a_step_over_them() {
+    let (app, draw) = settings(390, 844);
+    let jmap = CalendarConnectionRow {
+        id: 1,
+        kind: "jmap".into(),
+        calendar_count: 2,
+        enabled: true,
+        ..Default::default()
+    };
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "person@example.com".into(),
+        calendar_connections: ModelRc::new(VecModel::from(vec![jmap])),
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Accounts".into());
+    draw();
+    // The button, not the heading of the account's calendars.
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.accessible_role() == AccessibleRole::Button
+                && label.as_deref() == Some("Calendars")
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("a JMAP account offers its calendars")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    let list = "Calendars of person@example.com";
+    assert!(shown(&app, list).is_some(), "the calendars open");
+
+    let calendars = app.global::<CalendarsUi>();
+    for step in ["create", "color"] {
+        calendars.set_step(step.into());
+        calendars.set_busy(true);
+        draw();
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert_eq!(calendars.get_step(), step, "a {step} being saved stays");
+        calendars.set_busy(false);
+        draw();
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert!(
+            calendars.get_step().is_empty(),
+            "Back leaves the {step} first"
+        );
+        assert!(shown(&app, list).is_some(), "and keeps the calendars");
+    }
     assert!(app.invoke_navigate_back());
     draw();
     assert!(shown(&app, list).is_none(), "Back closes them next");

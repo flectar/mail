@@ -4,6 +4,7 @@ mod callbacks;
 mod context;
 mod inner;
 mod input_method;
+mod spots;
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use self::context::ImeContext;
 pub use self::context::ImeContextCreationError;
 use self::inner::{close_im, ImeInner};
 use self::input_method::PotentialInputMethods;
+pub use self::spots::{ImeSpots, QuietSpot};
 use super::{ffi, util, XConnection, XError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -185,7 +187,9 @@ impl Ime {
         }
     }
 
-    pub fn send_xim_spot(&mut self, window: ffi::Window, x: i16, y: i16) {
+    /// Takes only a spot that `ImeSpots` gave out, since this waits for the input method's reply.
+    pub fn send_xim_spot(&mut self, spot: QuietSpot) {
+        let (window, x, y) = spot.into_parts();
         if self.is_destroyed() {
             return;
         }

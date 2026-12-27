@@ -1,5 +1,6 @@
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a RadioButton looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's radio button (RadioButtonTokens). A 20 px ring, 2 px
@@ -12,6 +13,9 @@ export component RadioButtonFace {
     in property <bool> checked;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     // Filling the control by percentage is what makes Slint build the face
     // into its control.
@@ -29,7 +33,17 @@ export component RadioButtonFace {
         width: 40px;
         height: 40px;
         border-radius: self.height / 2;
-        background: M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.pressed);
+        background: M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, false);
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.checked ? M3.primary : M3.on-surface;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y;
+            from-middle: true;
+            reach: 20px;
+        }
     }
 
     Rectangle {

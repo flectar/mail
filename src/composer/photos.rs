@@ -84,6 +84,15 @@ impl MessagePhotos {
         images.saturating_add(layouts)
     }
 
+    /// The photos that are attached once they're shrunk, as they are until then.
+    pub(super) fn waiting_files(&self) -> Vec<(PathBuf, String, u64)> {
+        self.waiting
+            .borrow()
+            .iter()
+            .map(|file| (file.path.clone(), file.filename.clone(), file.size))
+            .collect()
+    }
+
     /// Whether `path` waits to be attached once it's shrunk.
     pub(super) fn waiting_for(&self, path: &Path) -> bool {
         self.waiting.borrow().iter().any(|file| file.path == path)
@@ -433,8 +442,7 @@ impl ComposeSession {
             return;
         }
         if let Some(host) = self.host() {
-            let (notice, error) = attachments_notice(added, skipped);
-            host.ui().set_notice(notice, error);
+            say_attached(&host.ui(), added, skipped);
         }
     }
 }
@@ -442,8 +450,8 @@ impl ComposeSession {
 /// Show `summary` in the message's photo row.
 pub(super) fn apply_photos(ui: &ComposerUi<'_>, summary: &PhotoSummary) {
     ui.set_photo_count(i32::try_from(summary.count).unwrap_or(i32::MAX));
-    ui.set_photo_size(format_file_size(summary.size).into());
-    ui.set_photo_full_size(format_file_size(summary.full_size).into());
+    ui.set_photo_size(crate::number_format::bytes(summary.size).into());
+    ui.set_photo_full_size(crate::number_format::bytes(summary.full_size).into());
     ui.set_shrink_photos(summary.on);
     ui.set_shrinking_photos(summary.working);
 }

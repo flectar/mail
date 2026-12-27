@@ -5,17 +5,107 @@
 //! changes was read, so a test changes the mailbox and the next sync reads
 //! those changes.
 //!
+//! Calendar items answer with the properties a test gives them, as EWS
+//! writes them.
+//!
 //! It takes the changes the app makes too: items marked read or flagged,
 //! moved, deleted, found, sent and saved, read receipts taken back, and
 //! folders made, renamed and deleted. A test can have it turn a request
 //! down or hang up on one.
+//!
+//! It keeps streaming subscriptions to its events as Exchange does. A test's
+//! changes queue events for each, which go out on the connection open for
+//! its events, and a test can send status events, end connections or drop
+//! subscriptions.
 
-use super::test_server::{Answer, Reply};
+use super::test_server::{Answer, Chunk, Reply};
 use super::xml::{self, Element};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+/// The global id of a meeting without the date of an occurrence, as
+/// PidLidCleanGlobalObjectId has it ([MS-OXOCAL] 2.2.1.28): one made in
+/// Exchange, or one carrying the UID `vcal` of an invitation from outside.
+pub(crate) fn meeting_id(vcal: Option<&str>) -> Vec<u8> {
+    let mut id = vec![
+        0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xE0, 0x00, 0x74, 0xC5, 0xB7, 0x10, 0x1A, 0x82, 0xE0,
+        0x08,
+    ];
+    // No date, then when it was made, then eight reserved bytes.
+    id.extend([0; 4]);
+    id.extend([0x10, 0x9C, 0x3E, 0x5E, 0x7A, 0x64, 0xDB, 0x01]);
+    id.extend([0; 8]);
+    let data = match vcal {
+        Some(uid) => [
+            b"vCal-Uid\x01\x00\x00\x00".as_slice(),
+            uid.as_bytes(),
+            b"\x00".as_slice(),
+        ]
+        .concat(),
+        None => (1..=16).collect(),
+    };
+    id.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+    id.extend(data);
+    id
+}
+
+/// When a clock changes each year, on a Sunday: the month, which Sunday in
+/// it (-1 for the last), and the time on the clock.
+pub(crate) type SundayChange<'a> = (u32, i32, &'a str);
+
+/// The time zone of an event that Exchange knows by its rules alone, as
+/// for one a phone sent over ActiveSync: how far its clock is from UTC,
+/// counted from the clock, and for one with daylight saving time, how far
+/// it is then, and when that starts and ends.
+pub(crate) fn zone_by_rules(
+    standard: &str,
+    daylight: Option<(&str, [SundayChange<'_>; 2])>,
+) -> String {
+    let id = |name: &str| format!("trule:Microsoft/Registry/Customized Time Zone/1-{name}");
+    let period = |name: &str, bias: &str| {
+        format!(
+            r#"<t:Period Bias="{bias}" Name="{name}" Id="{}"/>"#,
+            id(name)
+        )
+    };
+    let to = |name: &str| format!(r#"<t:To Kind="Period">{}</t:To>"#, id(name));
+    let change = |name: &str, (month, week, time): SundayChange<'_>| {
+        format!(
+            concat!(
+                "<t:RecurringDayTransition>{}<t:TimeOffset>{}</t:TimeOffset>",
+                "<t:Month>{}</t:Month><t:DayOfWeek>Sunday</t:DayOfWeek>",
+                "<t:Occurrence>{}</t:Occurrence></t:RecurringDayTransition>",
+            ),
+            to(name),
+            time,
+            month,
+            week
+        )
+    };
+    let (periods, changes) = match daylight {
+        Some((daylight, [starts, ends])) => (
+            period("Standard", standard) + &period("Daylight", daylight),
+            change("Daylight", starts) + &change("Standard", ends),
+        ),
+        None => (
+            period("Standard", standard),
+            format!("<t:Transition>{}</t:Transition>", to("Standard")),
+        ),
+    };
+    format!(
+        concat!(
+            r#"<t:StartTimeZone Name="" Id="Customized Time Zone">"#,
+            "<t:Periods>{}</t:Periods><t:TransitionsGroups>",
+            r#"<t:TransitionsGroup Id="0">{}</t:TransitionsGroup></t:TransitionsGroups>"#,
+            r#"<t:Transitions><t:Transition><t:To Kind="Group">0</t:To></t:Transition>"#,
+            "</t:Transitions></t:StartTimeZone>",
+        ),
+        periods, changes
+    )
+}
 
 /// When the mailbox received something `days` ago, as EWS writes it.
 pub(crate) fn ago(days: i64) -> String {
@@ -63,6 +153,9 @@ pub(crate) struct Item {
     /// Whether it came through transport, so that the header block it came
     /// with is kept with it.
     pub(crate) delivered: bool,
+    /// The properties it answers with in place of a message's, as EWS
+    /// writes them, as a calendar item's.
+    pub(crate) properties: Option<String>,
 }
 
 impl Item {
@@ -90,6 +183,18 @@ impl Item {
             message_flags: None,
             flag_status: None,
             delivered: false,
+            properties: None,
+        }
+    }
+
+    /// A calendar item in the folder `folder`, which answers with
+    /// `properties` and changes with its change key.
+    pub(crate) fn event(id: &str, folder: &str, properties: &str) -> Self {
+        Self {
+            element: "CalendarItem",
+            mime: String::new(),
+            properties: Some(properties.to_owned()),
+            ..Self::message(id, folder, "", STAMP)
         }
     }
 
@@ -160,8 +265,21 @@ struct State {
     delivery_time_refused: bool,
     /// Requests to turn down, by operation, with the response code.
     refusals: Vec<(String, String)>,
+    /// Items whose next change is turned down, with the response code and
+    /// whether the server stops there.
+    refused_items: Vec<(String, String, bool)>,
+    /// The server stopped at an item of the current request.
+    stopped: bool,
+    /// The items that can't be read, by their ids.
+    damaged: HashMap<String, Damage>,
     /// Requests to hang up on, by operation, once read.
     hang_ups: Vec<String>,
+    /// Requests whose answer never arrives, by operation.
+    lost_answers: Vec<String>,
+    /// The operations that a gateway answers in the server's place.
+    away: Vec<String>,
+    /// The server fails over requests that hold one of these, without a word.
+    failing: Vec<String>,
     sent: Vec<Sent>,
     /// The read receipts the server sent itself, by item.
     receipts: Vec<String>,
@@ -171,7 +289,42 @@ struct State {
     deletions: Vec<(String, String)>,
     /// The ids given out so far.
     made: u32,
+    /// Streaming subscriptions to the mailbox's events, by id.
+    subscriptions: HashMap<String, Subscription>,
+    /// The subscriptions made so far.
+    subscribed: u32,
+    /// Nothing goes out on connections for events, as behind a proxy that
+    /// holds the answer back.
+    held_back: bool,
 }
+
+/// What is wrong with an item that can't be read.
+#[derive(Debug)]
+struct Damage {
+    /// The response code that turns down reading it. Without one, the server
+    /// fails every request that asks for it.
+    code: Option<String>,
+    /// The property it can't be read with, when it reads fine without.
+    property: Option<String>,
+    /// The server doesn't get to the items after it.
+    stops: bool,
+}
+
+/// A streaming subscription to the mailbox's events.
+#[derive(Debug, Default)]
+struct Subscription {
+    /// Events waiting to go out.
+    waiting: Vec<String>,
+    /// The connection open for its events.
+    stream: Option<mpsc::UnboundedSender<Chunk>>,
+}
+
+/// The cookie that keeps requests on the Mailbox server a subscription is
+/// on.
+pub(crate) const AFFINITY_COOKIE: &str = "X-BackEndOverrideCookie";
+
+/// When every event happened, as far as the mailbox says.
+const STAMP: &str = "2026-12-19T09:00:00Z";
 
 /// A mailbox the fake server answers from, shared with the test.
 #[derive(Clone, Debug)]
@@ -206,6 +359,7 @@ impl Mailbox {
             "CalendarFolder",
             "IPF.Appointment",
         );
+        mailbox.name("calendar", "f-calendar");
         mailbox
     }
 
@@ -240,6 +394,7 @@ impl Mailbox {
             hidden: false,
         });
         state.folder_log.push(Change::Created(id.into()));
+        state.notify(vec![folder_event("CreatedEvent", id, parent, None)]);
     }
 
     /// Changes the folder `id` with `change`.
@@ -252,26 +407,32 @@ impl Mailbox {
             .unwrap();
         change(folder);
         state.folder_log.push(Change::Updated(id.into()));
+        let counts = state.counts_event(id);
+        state.notify(vec![counts]);
     }
 
     /// Deletes the folder `id`, with its items.
     pub(crate) fn delete_folder(&self, id: &str) {
         let mut state = self.state();
+        let parent = state.parent_of(id);
         state.folders.retain(|folder| folder.id != id);
         state.items.retain(|item| item.folder != id);
         state.item_logs.remove(id);
         state.folder_log.push(Change::Deleted(id.into()));
+        state.notify(vec![folder_event("DeletedEvent", id, &parent, None)]);
     }
 
+    /// Delivers `item`, as new mail.
     pub(crate) fn add_item(&self, item: Item) {
         let mut state = self.state();
         let (folder, id) = (item.folder.clone(), item.id.clone());
-        state.items.push(item);
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Created(id));
+        state.insert_item(item);
+        let counts = state.counts_event(&folder);
+        state.notify(vec![
+            item_event("CreatedEvent", &id, &folder),
+            item_event("NewMailEvent", &id, &folder),
+            counts,
+        ]);
     }
 
     /// Changes the item `id` with `change`, as an update.
@@ -281,11 +442,9 @@ impl Mailbox {
         change(item);
         item.version += 1;
         let folder = item.folder.clone();
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Updated(id.into()));
+        state.log(&folder, Change::Updated(id.into()));
+        let counts = state.counts_event(&folder);
+        state.notify(vec![item_event("ModifiedEvent", id, &folder), counts]);
     }
 
     /// Marks the item `id` read or unread.
@@ -295,22 +454,16 @@ impl Mailbox {
         item.is_read = read;
         item.version += 1;
         let folder = item.folder.clone();
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Read(id.into(), read));
+        state.log(&folder, Change::Read(id.into(), read));
+        let counts = state.counts_event(&folder);
+        state.notify(vec![item_event("ModifiedEvent", id, &folder), counts]);
     }
 
     pub(crate) fn delete_item(&self, id: &str) {
         let mut state = self.state();
-        let index = state.items.iter().position(|item| item.id == id).unwrap();
-        let item = state.items.remove(index);
-        state
-            .item_logs
-            .entry(item.folder)
-            .or_default()
-            .push(Change::Deleted(id.into()));
+        let item = state.remove_item(id);
+        let counts = state.counts_event(&item.folder);
+        state.notify(vec![item_event("DeletedEvent", id, &item.folder), counts]);
     }
 
     /// Moves the item `id` to `folder` keeping its id, which the folder it
@@ -319,29 +472,27 @@ impl Mailbox {
         let mut state = self.state();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         let from = std::mem::replace(&mut item.folder, folder.into());
-        state
-            .item_logs
-            .entry(from)
-            .or_default()
-            .push(Change::Updated(id.into()));
+        state.log(&from, Change::Updated(id.into()));
+        let counts = [state.counts_event(&from), state.counts_event(folder)];
+        state.notify([vec![moved_event(id, folder, id, &from)], counts.to_vec()].concat());
     }
 
     /// Moves the item `id` to `folder`, where it gets the id `new_id`, as
     /// Exchange gives a moved item a new id.
     pub(crate) fn move_item(&self, id: &str, folder: &str, new_id: &str) {
-        let mut item = {
-            let state = self.state();
-            state
-                .items
-                .iter()
-                .find(|item| item.id == id)
-                .unwrap()
-                .clone()
-        };
-        self.delete_item(id);
+        let mut state = self.state();
+        let mut item = state.remove_item(id);
+        let from = std::mem::replace(&mut item.folder, folder.into());
         item.id = new_id.into();
-        item.folder = folder.into();
-        self.add_item(item);
+        state.insert_item(item);
+        let counts = [state.counts_event(&from), state.counts_event(folder)];
+        state.notify(
+            [
+                vec![moved_event(new_id, folder, id, &from)],
+                counts.to_vec(),
+            ]
+            .concat(),
+        );
     }
 
     /// Turns down every sync state given out so far, as a server does
@@ -429,9 +580,72 @@ impl Mailbox {
         self.state().refusals.push((operation.into(), code.into()));
     }
 
+    /// Turns down the next change to the item `id` with `code`, which may
+    /// have the server's words after it, as in "ErrorItemSave: It is locked.".
+    pub(crate) fn refuse_item(&self, id: &str, code: &str) {
+        let refused = (id.into(), code.into(), false);
+        self.state().refused_items.push(refused);
+    }
+
+    /// Turns down the next change to the item `id` with `code`, and doesn't
+    /// get to those after it.
+    pub(crate) fn stop_at(&self, id: &str, code: &str) {
+        let refused = (id.into(), code.into(), true);
+        self.state().refused_items.push(refused);
+    }
+
+    /// Turns down reading the item `id` with `code` from now on, or fails
+    /// every request that asks for it when there is none.
+    pub(crate) fn damage_item(&self, id: &str, code: Option<&str>) {
+        self.damage(id, None, code, false);
+    }
+
+    /// The same for the item `id` with `property`, as `item:Body`, without
+    /// which it reads fine.
+    pub(crate) fn damage_property(&self, id: &str, property: &str, code: Option<&str>) {
+        self.damage(id, Some(property), code, false);
+    }
+
+    /// Turns down reading the item `id` with `code` from now on, and doesn't
+    /// get to those after it.
+    pub(crate) fn stop_reading_at(&self, id: &str, code: &str) {
+        self.damage(id, None, Some(code), true);
+    }
+
+    fn damage(&self, id: &str, property: Option<&str>, code: Option<&str>, stops: bool) {
+        let damage = Damage {
+            code: code.map(str::to_owned),
+            property: property.map(str::to_owned),
+            stops,
+        };
+        self.state().damaged.insert(id.into(), damage);
+    }
+
+    /// The item `id` reads fine again.
+    pub(crate) fn mend_item(&self, id: &str) {
+        self.state().damaged.remove(id);
+    }
+
     /// Hangs up on the next request for `operation` once it's read.
     pub(crate) fn hang_up_on(&self, operation: &str) {
         self.state().hang_ups.push(operation.into());
+    }
+
+    /// Carries out the next request for `operation`, and hangs up instead of
+    /// answering it.
+    pub(crate) fn lose_answer_to(&self, operation: &str) {
+        self.state().lost_answers.push(operation.into());
+    }
+
+    /// The server is away for `operations`, and its gateway says so, until
+    /// this is called again.
+    pub(crate) fn go_away_for(&self, operations: &[&str]) {
+        self.state().away = operations.iter().map(|name| name.to_string()).collect();
+    }
+
+    /// The server answers 500 and no more to requests that hold `text`.
+    pub(crate) fn fail_over(&self, text: &str) {
+        self.state().failing.push(text.into());
     }
 
     /// What the mailbox sent.
@@ -454,6 +668,97 @@ impl Mailbox {
         self.state().deletions.clone()
     }
 
+    /// The streaming subscriptions the mailbox keeps, by id.
+    pub(crate) fn subscriptions(&self) -> Vec<String> {
+        let mut ids = self
+            .state()
+            .subscriptions
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    /// How many connections for events are open.
+    pub(crate) fn streams(&self) -> usize {
+        self.state()
+            .subscriptions
+            .values()
+            .filter(|subscription| {
+                subscription
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| !stream.is_closed())
+            })
+            .count()
+    }
+
+    /// Sends a status event on each connection for events, as Exchange does
+    /// while nothing happens.
+    pub(crate) fn heartbeat(&self) {
+        let status = "<t:StatusEvent><t:Watermark>AQAAAA==</t:Watermark></t:StatusEvent>";
+        for (id, subscription) in &self.state().subscriptions {
+            if let Some(stream) = &subscription.stream {
+                let _ = stream.send(Chunk::Data(notification(id, status)));
+            }
+        }
+    }
+
+    /// Ends each connection for events, as Exchange does once its time is
+    /// up.
+    pub(crate) fn close_streams(&self) {
+        self.end_streams(Some(&streamed(&success(
+            "GetStreamingEvents",
+            "<m:ConnectionStatus>Closed</m:ConnectionStatus>",
+        ))));
+    }
+
+    /// Drops each connection for events without a word.
+    pub(crate) fn hang_up_streams(&self) {
+        self.end_streams(None);
+    }
+
+    /// Tells each connection for events that events were lost, and ends it.
+    pub(crate) fn miss_events(&self) {
+        self.end_streams(Some(&streamed(&streaming_error(
+            "ErrorMissedNotificationEvents",
+        ))));
+    }
+
+    /// Lets nothing out on connections for events from now on, as a proxy
+    /// that holds the answer back until it ends.
+    pub(crate) fn hold_back_streams(&self) {
+        self.state().held_back = true;
+    }
+
+    /// Forgets every subscription and drops their connections, as a server
+    /// that restarted.
+    pub(crate) fn drop_subscriptions(&self) {
+        self.hang_up_streams();
+        self.state().subscriptions.clear();
+    }
+
+    /// Sends `last` on each connection for events and ends it, or drops it
+    /// without a word.
+    fn end_streams(&self, last: Option<&str>) {
+        let mut state = self.state();
+        for subscription in state.subscriptions.values_mut() {
+            let Some(stream) = subscription.stream.take() else {
+                continue;
+            };
+            match last {
+                Some(last) => {
+                    let _ = stream.send(Chunk::Data(last.to_owned()));
+                    let _ = stream.send(Chunk::End);
+                }
+                None => {
+                    let _ = stream.send(Chunk::HangUp);
+                }
+            }
+        }
+    }
+
     /// The fake server's answer to a request.
     pub(crate) fn answer(&self) -> Answer {
         let mailbox = self.clone();
@@ -471,6 +776,12 @@ impl Mailbox {
         state
             .requests
             .push((operation.name.clone(), body.to_owned()));
+        if state.away.contains(&operation.name) {
+            return Reply::new(503, "");
+        }
+        if state.failing.iter().any(|text| body.contains(text)) {
+            return Reply::new(500, "");
+        }
         if let Some(index) = state
             .hang_ups
             .iter()
@@ -490,11 +801,18 @@ impl Mailbox {
                 .collect::<String>();
             return Reply::new(200, &envelope_of(&operation.name, &messages));
         }
+        state.stopped = false;
         let messages = match operation.name.as_str() {
+            "Subscribe" => return state.subscribe(&operation),
+            "GetStreamingEvents" => return state.stream_events(&operation),
+            "Unsubscribe" => vec![state.unsubscribe(&operation)],
             "GetFolder" => state.get_folder(&operation),
             "SyncFolderHierarchy" => vec![state.sync_hierarchy(&operation)],
             "SyncFolderItems" => vec![state.sync_items(&operation)],
-            "GetItem" => state.get_item(&operation),
+            "GetItem" => match state.get_item(&operation) {
+                Some(messages) => messages,
+                None => return Reply::new(500, FAULT),
+            },
             "UpdateItem" => state.update_items(&operation),
             "MoveItem" => state.move_items(&operation),
             "DeleteItem" => state.delete_items(&operation),
@@ -506,6 +824,11 @@ impl Mailbox {
             "DeleteFolder" => vec![state.delete_folder(&operation)],
             other => panic!("the fake mailbox doesn't answer {other}"),
         };
+        let mut lost = state.lost_answers.iter();
+        if let Some(index) = lost.position(|name| *name == operation.name) {
+            state.lost_answers.remove(index);
+            return Reply::hang_up();
+        }
         Reply::new(200, &envelope_of(&operation.name, &messages.concat()))
     }
 }
@@ -581,6 +904,144 @@ impl State {
         format!("{prefix}-{}", self.made)
     }
 
+    fn insert_item(&mut self, item: Item) {
+        let (folder, id) = (item.folder.clone(), item.id.clone());
+        self.items.push(item);
+        self.log(&folder, Change::Created(id));
+    }
+
+    fn remove_item(&mut self, id: &str) -> Item {
+        let index = self.items.iter().position(|item| item.id == id).unwrap();
+        let item = self.items.remove(index);
+        self.log(&item.folder, Change::Deleted(id.into()));
+        item
+    }
+
+    /// The parent of the folder `id`, or the root.
+    fn parent_of(&self, id: &str) -> String {
+        self.folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .map_or_else(|| ROOT.to_owned(), |folder| folder.parent.clone())
+    }
+
+    /// Queues the events of one change for every subscription, and sends
+    /// what waits on the connections open for events.
+    fn notify(&mut self, events: Vec<String>) {
+        for subscription in self.subscriptions.values_mut() {
+            subscription.waiting.extend(events.iter().cloned());
+        }
+        self.flush();
+    }
+
+    /// The event that tells of the folder `id`'s counts, as Exchange sends
+    /// after each change of its items.
+    fn counts_event(&self, id: &str) -> String {
+        let unread = self
+            .items
+            .iter()
+            .filter(|item| item.folder == id && !item.is_read)
+            .count();
+        folder_event("ModifiedEvent", id, &self.parent_of(id), Some(unread))
+    }
+
+    /// Sends the events waiting on the connections open for them, at most 50
+    /// in one notification as Exchange sends them. Without one they wait for
+    /// the next.
+    fn flush(&mut self) {
+        if self.held_back {
+            return;
+        }
+        for (id, subscription) in &mut self.subscriptions {
+            let open = subscription.stream.as_ref();
+            let Some(stream) = open.filter(|stream| !stream.is_closed()) else {
+                continue;
+            };
+            for events in subscription.waiting.chunks(50) {
+                let _ = stream.send(Chunk::Data(notification(id, &events.concat())));
+            }
+            subscription.waiting.clear();
+        }
+    }
+
+    fn subscribe(&mut self, operation: &Element) -> Reply {
+        let request = operation
+            .child("StreamingSubscriptionRequest")
+            .expect("a streaming subscription");
+        assert_eq!(request.attribute("SubscribeToAllFolders"), Some("true"));
+        assert!(request.child("FolderIds").is_none());
+        let id = self.new_id("sub");
+        self.subscribed += 1;
+        self.subscriptions
+            .insert(id.clone(), Subscription::default());
+        let message = success(
+            "Subscribe",
+            &format!("<m:SubscriptionId>{id}</m:SubscriptionId>"),
+        );
+        // The Mailbox server it's on, which each subscription names anew.
+        let cookie = format!(
+            "{AFFINITY_COOKIE}=mbx{}.example.com~1942062522; path=/; secure; HttpOnly",
+            self.subscribed
+        );
+        Reply::new(200, &envelope_of("Subscribe", &message)).header("Set-Cookie", &cookie)
+    }
+
+    /// Opens a connection for the events of a subscription, which takes
+    /// over from the one open before.
+    fn stream_events(&mut self, operation: &Element) -> Reply {
+        let id = operation
+            .grandchild("SubscriptionIds", "SubscriptionId")
+            .map(Element::text)
+            .expect("a subscription id")
+            .to_owned();
+        let minutes = operation
+            .text_of("ConnectionTimeout")
+            .and_then(|minutes| minutes.parse::<u8>().ok())
+            .expect("a connection timeout");
+        assert!((1..=30).contains(&minutes));
+        let Some(subscription) = self.subscriptions.get_mut(&id) else {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let _ = sender.send(Chunk::Data(streamed(&streaming_error(
+                "ErrorSubscriptionNotFound",
+            ))));
+            return Reply::streamed(receiver);
+        };
+        let (sender, receiver) = mpsc::unbounded_channel();
+        if let Some(before) = subscription.stream.replace(sender.clone()) {
+            let replaced = streaming_error("ErrorNewEventStreamConnectionOpened");
+            let _ = before.send(Chunk::Data(streamed(&replaced)));
+            let _ = before.send(Chunk::End);
+        }
+        if self.held_back {
+            return Reply::streamed(receiver);
+        }
+        let open = success(
+            "GetStreamingEvents",
+            "<m:ConnectionStatus>OK</m:ConnectionStatus>",
+        );
+        let _ = sender.send(Chunk::Data(format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>{}"#,
+            streamed(&open)
+        )));
+        self.flush();
+        Reply::streamed(receiver)
+    }
+
+    fn unsubscribe(&mut self, operation: &Element) -> String {
+        let id = operation
+            .text_of("SubscriptionId")
+            .expect("a subscription id");
+        match self.subscriptions.remove(id) {
+            Some(subscription) => {
+                if let Some(stream) = subscription.stream {
+                    let _ = stream.send(Chunk::End);
+                }
+                success("Unsubscribe", "")
+            }
+            None => refused("Unsubscribe", "ErrorSubscriptionNotFound"),
+        }
+    }
+
     /// The folder the first child of `container` names, by id or as a
     /// well-known one, when the mailbox has it.
     fn folder_named(&self, container: Option<&Element>) -> Option<String> {
@@ -600,6 +1061,18 @@ impl State {
             .push(change);
     }
 
+    /// The response code that turns down a change to the item `id`, if any.
+    fn refusal_of(&mut self, id: &str) -> Option<String> {
+        if self.stopped {
+            return Some("ErrorBatchProcessingStopped".into());
+        }
+        let mut refused = self.refused_items.iter();
+        let at = refused.position(|(item, ..)| item == id)?;
+        let (_, code, stops) = self.refused_items.remove(at);
+        self.stopped = stops;
+        Some(code)
+    }
+
     fn update_items(&mut self, operation: &Element) -> Vec<String> {
         let suppress = operation.attribute("SuppressReadReceipts") == Some("true");
         operation
@@ -613,6 +1086,9 @@ impl State {
     fn update_item(&mut self, change: &Element, suppress: bool) -> String {
         let reference = change.child("ItemId").expect("an item id");
         let id = reference.attribute("Id").unwrap().to_owned();
+        if let Some(code) = self.refusal_of(&id) {
+            return error("UpdateItem", &code, "Items");
+        }
         let Some(index) = self.items.iter().position(|item| item.id == id) else {
             return error("UpdateItem", "ErrorItemNotFound", "Items");
         };
@@ -704,6 +1180,9 @@ impl State {
             .children_named("ItemId")
             .map(|reference| {
                 let id = reference.attribute("Id").unwrap();
+                if let Some(code) = self.refusal_of(id) {
+                    return error("MoveItem", &code, "Items");
+                }
                 let Some(to) = to.clone() else {
                     return error("MoveItem", "ErrorToFolderNotFound", "Items");
                 };
@@ -739,6 +1218,9 @@ impl State {
             .children_named("ItemId")
             .map(|reference| {
                 let id = reference.attribute("Id").unwrap();
+                if let Some(code) = self.refusal_of(id) {
+                    return error("DeleteItem", &code, "Items");
+                }
                 let Some(index) = self.items.iter().position(|item| item.id == id) else {
                     return error("DeleteItem", "ErrorItemNotFound", "Items");
                 };
@@ -911,6 +1393,7 @@ impl State {
             message_flags: None,
             flag_status: None,
             delivered: false,
+            properties: None,
         };
         match disposition {
             Some(how @ ("SendAndSaveCopy" | "SendOnly")) => {
@@ -1187,7 +1670,7 @@ impl State {
             None => self
                 .folders
                 .iter()
-                .map(|folder| create("Create", folder.element, "FolderId", &folder.id, ""))
+                .map(|folder| create("Create", folder.element, "FolderId", &folder.id, "c", ""))
                 .collect::<String>(),
             Some(from) => self.folder_log[from..]
                 .iter()
@@ -1203,7 +1686,7 @@ impl State {
                         } else {
                             "Update"
                         };
-                        create(name, element, "FolderId", id, "")
+                        create(name, element, "FolderId", id, "c", "")
                     }
                     Change::Deleted(id) => {
                         format!(
@@ -1266,6 +1749,11 @@ impl State {
                     let to = log.len().min(from + self.page);
                     let changes = log[from..to]
                         .iter()
+                        // Those that came since the state are no loss to it.
+                        .filter(|change| match change {
+                            Change::Deleted(id) => has_item(&log[..from], id),
+                            _ => true,
+                        })
                         .map(|change| self.item_change(change))
                         .collect::<String>();
                     (changes, format!("I{}:{to}", self.epoch), to == log.len())
@@ -1300,7 +1788,14 @@ impl State {
             .map(|item| {
                 let received =
                     format!("<t:DateTimeReceived>{}</t:DateTimeReceived>", item.received);
-                create("Create", item.listed(), "ItemId", &item.id, &received)
+                create(
+                    "Create",
+                    item.listed(),
+                    "ItemId",
+                    &item.id,
+                    &item.key(),
+                    &received,
+                )
             })
             .collect::<String>();
         if to == items.len() {
@@ -1330,7 +1825,7 @@ impl State {
                     Some(item) => {
                         let received =
                             format!("<t:DateTimeReceived>{}</t:DateTimeReceived>", item.received);
-                        create(name, item.listed(), "ItemId", id, &received)
+                        create(name, item.listed(), "ItemId", id, &item.key(), &received)
                     }
                     // Gone since, as the server's log keeps only the last
                     // change of each item.
@@ -1350,7 +1845,9 @@ impl State {
         }
     }
 
-    fn get_item(&self, operation: &Element) -> Vec<String> {
+    /// The messages that answer a GetItem request, or none when an item it
+    /// asks for makes the server fail.
+    fn get_item(&self, operation: &Element) -> Option<Vec<String>> {
         let shape = operation.child("ItemShape").expect("an item shape");
         let mime = shape.text_of("IncludeMimeContent") == Some("true");
         let asked = shape
@@ -1364,15 +1861,30 @@ impl State {
             })
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let described = asked.iter().any(|property| property == "item:Body");
+        let mut stopped = false;
         operation
             .child("ItemIds")
             .expect("item ids")
             .children_named("ItemId")
             .map(|id| {
+                if stopped {
+                    return Some(error("GetItem", "ErrorBatchProcessingStopped", "Items"));
+                }
                 let id = id.attribute("Id").unwrap();
                 let Some(item) = self.items.iter().find(|item| item.id == id) else {
-                    return error("GetItem", "ErrorItemNotFound", "Items");
+                    return Some(error("GetItem", "ErrorItemNotFound", "Items"));
                 };
+                if let Some(damage) = self.damaged.get(id)
+                    && damage
+                        .property
+                        .as_ref()
+                        .is_none_or(|property| asked.contains(property))
+                {
+                    let code = damage.code.as_deref()?;
+                    stopped = damage.stops;
+                    return Some(error("GetItem", code, "Items"));
+                }
                 // Properties an item of its kind lacks turn the request down.
                 let lacks = |property: &str| match item.element {
                     "Item" => property.starts_with("message:"),
@@ -1380,7 +1892,7 @@ impl State {
                     _ => false,
                 };
                 if asked.iter().any(|property| lacks(property)) {
-                    return error("GetItem", "ErrorInvalidPropertyRequest", "Items");
+                    return Some(error("GetItem", "ErrorInvalidPropertyRequest", "Items"));
                 }
                 let body = if mime {
                     format!(
@@ -1388,16 +1900,34 @@ impl State {
                         BASE64.encode(&item.mime),
                         xml::escape(&item.id)
                     )
+                } else if let Some(properties) = &item.properties {
+                    let (before, after) = match properties.split_once("<t:Body ") {
+                        Some((before, body)) if !described => {
+                            (before, body.split_once("</t:Body>").unwrap().1)
+                        }
+                        _ => (properties.as_str(), ""),
+                    };
+                    let folder = if asked.iter().any(|property| property == "item:ParentFolderId") {
+                        let id = xml::escape(&item.folder);
+                        format!(r#"<t:ParentFolderId Id="{id}" ChangeKey="c"/>"#)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{folder}{before}{after}"#,
+                        xml::escape(&item.id),
+                        item.key()
+                    )
                 } else {
                     item_properties(item, &asked)
                 };
-                success(
+                Some(success(
                     "GetItem",
                     &format!(
                         "<m:Items><t:{element}>{body}</t:{element}></m:Items>",
                         element = item.element
                     ),
-                )
+                ))
             })
             .collect()
     }
@@ -1477,10 +2007,18 @@ fn item_properties(item: &Item, asked: &[String]) -> String {
     properties
 }
 
-/// A change of a folder or item: `<t:Create><t:Message><t:ItemId/>…`.
-fn create(change: &str, element: &str, id_element: &str, id: &str, more: &str) -> String {
+/// A change of a folder or item: `<t:Create><t:Message><t:ItemId/>…`,
+/// with its change key.
+fn create(
+    change: &str,
+    element: &str,
+    id_element: &str,
+    id: &str,
+    key: &str,
+    more: &str,
+) -> String {
     format!(
-        r#"<t:{change}><t:{element}><t:{id_element} Id="{id}" ChangeKey="c"/>{more}</t:{element}></t:{change}>"#,
+        r#"<t:{change}><t:{element}><t:{id_element} Id="{id}" ChangeKey="{key}"/>{more}</t:{element}></t:{change}>"#,
         id = xml::escape(id),
     )
 }
@@ -1513,18 +2051,46 @@ fn refused(operation: &str, code: &str) -> String {
 }
 
 fn error(operation: &str, code: &str, empty: &str) -> String {
+    let (code, words) = code.split_once(": ").unwrap_or((code, code));
     format!(
         concat!(
             r#"<m:{operation}ResponseMessage ResponseClass="Error">"#,
-            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:MessageText>{words}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
             "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey><m:{empty}/>",
             "</m:{operation}ResponseMessage>",
         ),
         operation = operation,
+        words = words,
         code = code,
         empty = empty,
     )
 }
+
+/// Whether the folder of `log` had the item `id` at the end of it.
+fn has_item(log: &[Change], id: &str) -> bool {
+    log.iter()
+        .rev()
+        .find_map(|change| match change {
+            Change::Created(known) if known == id => Some(true),
+            Change::Deleted(known) if known == id => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// The answer of a server that failed.
+const FAULT: &str = concat!(
+    r#"<?xml version="1.0" encoding="utf-8"?>"#,
+    r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault>"#,
+    r#"<faultcode xmlns:a="http://schemas.microsoft.com/exchange/services/2006/types">"#,
+    "a:ErrorInternalServerError</faultcode>",
+    r#"<faultstring xml:lang="en-US">An internal server error occurred.</faultstring><detail>"#,
+    r#"<e:ResponseCode xmlns:e="http://schemas.microsoft.com/exchange/services/2006/errors">"#,
+    "ErrorInternalServerError</e:ResponseCode>",
+    r#"<e:Message xmlns:e="http://schemas.microsoft.com/exchange/services/2006/errors">"#,
+    "An internal server error occurred.</e:Message>",
+    "</detail></s:Fault></s:Body></s:Envelope>",
+);
 
 fn envelope_of(operation: &str, messages: &str) -> String {
     format!(
@@ -1538,5 +2104,110 @@ fn envelope_of(operation: &str, messages: &str) -> String {
         ),
         operation = operation,
         messages = messages,
+    )
+}
+
+/// One message of a stream of events, in its envelope as Exchange sends
+/// them one after another.
+fn streamed(message: &str) -> String {
+    format!(
+        concat!(
+            r#"<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<soap11:Header xmlns:soap11="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<ServerVersionInfo xmlns="http://schemas.microsoft.com/exchange/services/2006/types" "#,
+            r#"MajorVersion="15" MinorVersion="2" MajorBuildNumber="1748" MinorBuildNumber="10"/>"#,
+            "</soap11:Header>",
+            r#"<soap11:Body xmlns:soap11="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<m:GetStreamingEventsResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" "#,
+            r#"xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">"#,
+            "<m:ResponseMessages>{message}</m:ResponseMessages>",
+            "</m:GetStreamingEventsResponse></soap11:Body></Envelope>",
+        ),
+        message = message,
+    )
+}
+
+/// A message of a stream of events with `events` for the subscription `id`.
+fn notification(id: &str, events: &str) -> String {
+    streamed(&success(
+        "GetStreamingEvents",
+        &format!(
+            concat!(
+                "<m:Notifications><m:Notification>",
+                "<t:SubscriptionId>{id}</t:SubscriptionId>{events}",
+                "</m:Notification></m:Notifications>",
+            ),
+            id = xml::escape(id),
+            events = events,
+        ),
+    ))
+}
+
+/// A response message of a stream of events that reports `code` and ends
+/// the connection.
+fn streaming_error(code: &str) -> String {
+    format!(
+        concat!(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Error">"#,
+            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey>",
+            "<m:ConnectionStatus>Closed</m:ConnectionStatus>",
+            "</m:GetStreamingEventsResponseMessage>",
+        ),
+        code = code,
+    )
+}
+
+/// An event of the item `id` in `folder`, as `CreatedEvent`.
+fn item_event(kind: &str, id: &str, folder: &str) -> String {
+    format!(
+        concat!(
+            "<t:{kind}><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:ItemId Id="{id}" ChangeKey="c"/><t:ParentFolderId Id="{folder}" ChangeKey="AQAAAA=="/>"#,
+            "</t:{kind}>",
+        ),
+        kind = kind,
+        stamp = STAMP,
+        id = xml::escape(id),
+        folder = xml::escape(folder),
+    )
+}
+
+/// The move of an item from `old_folder`, where its id was `old_id`.
+fn moved_event(id: &str, folder: &str, old_id: &str, old_folder: &str) -> String {
+    format!(
+        concat!(
+            "<t:MovedEvent><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:ItemId Id="{id}" ChangeKey="c"/><t:ParentFolderId Id="{folder}" ChangeKey="AQAAAA=="/>"#,
+            r#"<t:OldItemId Id="{old_id}" ChangeKey="c"/>"#,
+            r#"<t:OldParentFolderId Id="{old_folder}" ChangeKey="AQAAAA=="/>"#,
+            "</t:MovedEvent>",
+        ),
+        stamp = STAMP,
+        id = xml::escape(id),
+        folder = xml::escape(folder),
+        old_id = xml::escape(old_id),
+        old_folder = xml::escape(old_folder),
+    )
+}
+
+/// An event of the folder `id` in `parent`, with its unread count when its
+/// counts changed.
+fn folder_event(kind: &str, id: &str, parent: &str, unread: Option<usize>) -> String {
+    let unread = unread
+        .map(|count| format!("<t:UnreadCount>{count}</t:UnreadCount>"))
+        .unwrap_or_default();
+    format!(
+        concat!(
+            "<t:{kind}><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:FolderId Id="{id}" ChangeKey="AQAAAA=="/>"#,
+            r#"<t:ParentFolderId Id="{parent}" ChangeKey="AQAAAA=="/>{unread}"#,
+            "</t:{kind}>",
+        ),
+        kind = kind,
+        stamp = STAMP,
+        id = xml::escape(id),
+        parent = xml::escape(parent),
+        unread = unread,
     )
 }

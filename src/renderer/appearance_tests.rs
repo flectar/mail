@@ -12,7 +12,13 @@ fn dark() -> EmailAppearance {
 }
 
 fn prepared(html: &str, appearance: EmailAppearance) -> PreparedEmail {
-    prepare_email_html_at(html, None, 520, 900, 1.0, appearance).unwrap()
+    prepare_email_html_at(
+        &ScannedHtml::new(html),
+        None,
+        initial_layout_size(),
+        appearance,
+    )
+    .unwrap()
 }
 
 fn colors(email: &PreparedEmail, selector: &str) -> (Color, Color) {
@@ -52,10 +58,7 @@ fn assert_color(actual: Color, expected: Color) {
 }
 
 fn pixels(email: &mut PreparedEmail) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    render_prepared_cpu(email, 520, 900, 1.0).unwrap().tiles[0]
-        .image
-        .to_rgba8()
-        .unwrap()
+    render_prepared_cpu(email, 520, 900, 1.0).unwrap().picture()
 }
 
 #[test]
@@ -128,6 +131,199 @@ fn dark_html_covers_legacy_tables_inline_important_buttons_and_gradients() {
             .count()
             > frame.as_slice().len() / 2
     );
+}
+
+fn hex(value: u32) -> Color {
+    let [r, g, b] = rgb(value);
+    Color::from_rgb8(r, g, b)
+}
+
+fn theme(dark: bool, background: u32, foreground: u32) -> EmailAppearance {
+    EmailAppearance {
+        original: false,
+        dark,
+        background: hex(background),
+        foreground: hex(foreground),
+        ..EmailAppearance::default()
+    }
+}
+
+fn text(email: &PreparedEmail, selector: &str) -> [u8; 3] {
+    let [r, g, b, _] = colors(email, selector).0.to_rgba8().to_u8_array();
+    [r, g, b]
+}
+
+fn rgb(value: u32) -> [u8; 3] {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
+}
+
+/// `text` with a fifth of `surface` in it, as softer text shows.
+fn softer(text: u32, surface: Color) -> [u8; 3] {
+    let [r, g, b, _] = hex(text).lerp_rect(surface, 0.2).to_rgba8().to_u8_array();
+    [r, g, b]
+}
+
+const DEMO: &str = include_str!("../../resources/screenshots/demo-email.html");
+
+#[test]
+fn a_theme_with_a_blue_background_keeps_its_text_color_on_gradients() {
+    // Omarchy's Retro 82.
+    let (background, foreground) = (0x05182e, 0xf6dcac);
+    let cream = rgb(foreground);
+    let email = prepared(DEMO, theme(true, background, foreground));
+    assert_eq!(text(&email, "h1"), cream, "the heading on the gradient");
+    assert_eq!(text(&email, "h1 + p"), cream, "the line under it");
+
+    let email = prepared(
+        r##"<body style="background:#fff">
+          <div style="background:linear-gradient(#fff,#ffedcc)">
+            <p id="soft" style="color:#7c7c7c">Softer text</p>
+            <p id="readable" style="color:#aaa">Text that reads as it is</p>
+          </div>
+          <p id="panel" style="background:#f8fafc;color:#344054">A tinted panel</p>
+        </body>"##,
+        theme(true, background, foreground),
+    );
+    assert_eq!(text(&email, "#panel"), cream, "the panel");
+    let soft = softer(foreground, hex(background));
+    assert_eq!(text(&email, "#soft"), soft, "softer text");
+    assert_eq!(text(&email, "#readable"), soft, "text of a light gray");
+}
+
+#[test]
+fn other_themes_keep_their_text_color_on_gradients() {
+    let html = r##"<body style="background:#fff">
+      <div style="background:linear-gradient(#fff,#ffedcc)">
+        <p id="black" style="color:#000">Text</p>
+        <p id="soft" style="color:#aaa">Softer text</p>
+      </div>
+    </body>"##;
+    for (name, background, foreground) in [
+        ("default", 0x18191a, 0xf3f3f2),
+        ("teal", 0x122026, 0xe5f0f2),
+        ("green", 0x182019, 0xe9f0e6),
+        ("purple", 0x201722, 0xf1e8f3),
+        ("catppuccin", 0x1e1e2e, 0xcdd6f4),
+        ("ethereal", 0x060b1e, 0xffcead),
+        ("everforest", 0x2d353b, 0xd3c6aa),
+        ("gruvbox", 0x282828, 0xd4be98),
+        ("lumon", 0x16242d, 0xf2fcff),
+        ("nord", 0x2e3440, 0xd8dee9),
+        ("tokyo-night", 0x1a1b26, 0xc0caf5),
+        ("vantablack", 0x000000, 0xffffff),
+    ] {
+        let email = prepared(html, theme(true, background, foreground));
+        assert_eq!(text(&email, "#black"), rgb(foreground), "{name}");
+        assert_eq!(
+            text(&email, "#soft"),
+            softer(foreground, hex(background)),
+            "softer text in {name}"
+        );
+    }
+    // A light theme leaves the gradient and the sender's dark text alone.
+    for (background, foreground) in [(0xffffff, 0x202120), (0xfaf4ed, 0x575279)] {
+        let email = prepared(html, theme(false, background, foreground));
+        assert_eq!(text(&email, "#black"), [0; 3]);
+    }
+}
+
+#[test]
+fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
+    let html = r##"<body style="background:#fff">
+      <p id="label" style="background:#4b5fff;color:#fff">A white label</p>
+      <p id="orange" style="background:#f6821f;color:#000">Black on orange</p>
+      <p id="blue" style="background:#4b5fff;color:#000">Black on blue</p>
+      <h1 id="title" style="background:#4b5fff;color:#000;font-size:24px">Large</h1>
+      <p id="header" style="background:#111;color:#fff">White on black</p>
+      <p id="gray" style="color:#9a9a9a">A soft gray</p>
+      <h1 id="heading" style="background:#4b8bff;color:#fff;font-size:32px">Large</h1>
+      <h1 id="navy" style="color:#1a2b6c;font-size:32px">Large</h1>
+      <p id="small" style="background:#4b8bff;color:#fff;font-size:16px">Small</p>
+      <p id="faint" style="background:#f5f5f5;color:#fff">Hardly seen</p>
+    </body>"##;
+    let (background, foreground) = (0x05182e, 0xf6dcac);
+    let cream = rgb(foreground);
+    let email = prepared(html, theme(true, background, foreground));
+    assert_eq!(text(&email, "#label"), [255; 3], "a label that reads stays");
+    assert_eq!(text(&email, "#orange"), cream, "black on orange");
+    // Black on this blue has 4.4:1, enough for large text only.
+    assert_eq!(text(&email, "#title"), [0; 3], "large text");
+    // Navy has to change here, and gets as light as ordinary text.
+    let navy = contrast(colors(&email, "#navy").0, hex(background));
+    assert!((4.5..4.7).contains(&navy), "a navy heading: {navy}");
+    let (shown, surface) = colors(&email, "#blue");
+    assert!(contrast(shown, surface) >= 4.5);
+    let [r, g, b] = text(&email, "#blue");
+    assert!(r > g && g > b, "no lighter cream: {r}, {g}, {b}");
+
+    let email = prepared(html, theme(false, 0xffffff, 0x202120));
+    assert_eq!(
+        text(&email, "#header"),
+        rgb(0x202120),
+        "white text whose background is light now"
+    );
+    // White on this blue has 3.3:1, enough for large text only.
+    assert_eq!(text(&email, "#heading"), [255; 3], "a large white heading");
+    let (shown, surface) = colors(&email, "#small");
+    assert_ne!(text(&email, "#small"), [255; 3], "the same in small");
+    assert!(contrast(shown, surface) >= 4.5);
+    let (shown, _) = colors(&email, "#gray");
+    let [r, g, b] = text(&email, "#gray");
+    assert!(r == g && g == b, "a soft gray stays gray");
+    assert!((4.5..4.7).contains(&contrast(shown, Color::WHITE)));
+    let (shown, surface) = colors(&email, "#faint");
+    assert!((4.5..4.7).contains(&contrast(shown, surface)), "faint text");
+}
+
+#[test]
+fn every_element_shows_its_color_and_few_need_a_rule_for_it() {
+    let light = EmailAppearance {
+        dark: false,
+        background: Color::from_rgb8(255, 248, 224),
+        foreground: Color::from_rgb8(48, 40, 24),
+        ..dark()
+    };
+    let has_rule = |email: &PreparedEmail, id| {
+        let element = email.document.get_node(id).unwrap().element_data().unwrap();
+        element
+            .attrs
+            .iter()
+            .any(|attr| attr.name.local.starts_with("data-flectar-appearance-"))
+    };
+    let short = r##"<body style="background:#fff">
+      <p>Inherited <b>all the way</b></p>
+      <div style="color:#111"><span id="own-style" style="letter-spacing:1px">Its own text style, the color of its parent</span></div>
+      <div style="background:#1a4fd0;color:#fff"><i>White on a color</i><i style="color:#000">Black on it</i></div>
+      <div style="color:#c22"><u>Red</u><u style="color:#c22;letter-spacing:1px">Red again</u></div>
+    </body>"##;
+    for html in [
+        short,
+        include_str!("../../resources/test-emails/revolut-precision.html"),
+        include_str!("../../resources/test-emails/mailersend-precision.html"),
+    ] {
+        for appearance in [dark(), light] {
+            let mut email = prepared(html, appearance);
+            let expected = email.appearance.text_colors(&mut email.document);
+            email.appearance.resolve(&mut email.document);
+            for (id, color) in expected {
+                let node = email.document.get_node(id).unwrap();
+                let shown = node.primary_styles().unwrap().clone_color();
+                // A rule holds its color in 8 bits.
+                assert_eq!(shown.as_color_color().to_rgba8(), color.to_rgba8());
+            }
+        }
+    }
+    let email = prepared(short, dark());
+    for (selector, needed) in [
+        ("html", true),
+        ("p", false),
+        ("b", false),
+        ("#own-style", true),
+    ] {
+        let id = email.document.query_selector(selector).unwrap().unwrap();
+        assert_eq!(has_rule(&email, id), needed, "{selector}");
+    }
 }
 
 #[test]

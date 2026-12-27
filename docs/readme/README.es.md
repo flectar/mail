@@ -45,11 +45,14 @@ una fracción de la memoria de un cliente de correo típico basado en tecnologí
 
 Flectar Mail tiene un estilo propio, el de la imagen de arriba y el de las demás
 imágenes de esta página. En Omarchy puede seguir el tema del sistema, desde
-**Estilo** en sus [ajustes de apariencia](../features.md#appearance). También se
-puede compilar con el diseño de Windows 11, de Android o de los sistemas de
-Apple, cada uno con la fuente, los iconos y la ventana de ese sistema. Por ahora
-esos tres son [opciones de compilación](../design-system.md#looks) y todavía no
-están en las descargas.
+**Estilo** en sus [ajustes de apariencia](../features.md#appearance). Desde la
+versión 0.1.0-beta.2, las descargas para Windows, macOS, iOS y Android incluyen
+además el estilo de su propio sistema, con el diseño de Windows 11, de los
+sistemas de Apple o de Android, cada uno con la fuente, los iconos y la ventana
+de ese sistema. **Estilo** también lo elige allí, y el estilo propio de Flectar
+Mail sigue siendo el predeterminado. Una compilación desde el código fuente
+tiene un solo estilo, que fija una
+[opción de compilación](../design-system.md#looks).
 
 <table>
   <thead>
@@ -145,7 +148,7 @@ están en las descargas.
 | Ventaja | Detalles |
 | --- | --- |
 | **Rápido desde el primer clic** | Una interfaz nativa y un acceso a los datos que prioriza el almacenamiento local te llevan a tu bandeja de entrada sin esperar a que se cargue un entorno de navegador. |
-| **Unos 20 MB de memoria privada en reposo** | Unos 110 MB contando su código y bibliotecas, y la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
+| **Unos 20 MB de memoria privada en reposo** | Unos 60 MB contando su código y bibliotecas, y menos de la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
 | **Todo en un mismo lugar** | Pasa del correo a los calendarios y contactos sin tener que combinar varias aplicaciones independientes. |
 | **Sin conexión por diseño** | Tu buzón y tu calendario se guardan localmente, así que los datos sincronizados siguen siendo útiles sin conexión. |
 | **Compatible con tus cuentas** | Conecta Gmail, Outlook y Microsoft 365, o servicios basados en los estándares IMAP, POP3, SMTP, JMAP, CalDAV y CardDAV. |
@@ -157,28 +160,62 @@ están en las descargas.
 
 ## ⚡ Rendimiento
 
-| En reposo, mismo buzón | Memoria privada | Con código y bibliotecas (PSS) | Renderiza el correo con |
-| --- | ---: | ---: | --- |
-| **Flectar Mail** | **18,2 – 18,3 MiB** | **102,9 – 102,9 MiB** | Blitz |
-| Geary 46 | 126,1 – 126,2 MiB (+592 %) | 309,6 – 311,4 MiB (+202 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 MiB (+952 %) | 395,0 – 395,9 MiB (+284 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 MiB (+1251 %) | 424,4 – 427,1 MiB (+314 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 MiB (+1249 %) | 411,9 – 419,7 MiB (+304 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 MiB (+1619 %) | 551,1 – 551,7 MiB (+436 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2258 %) | 660,4 – 678,0 MiB (+550 %) | WebKitGTK |
+<picture>
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="../../resources/charts/performance-dark.svg">
+  <source media="(prefers-color-scheme: light) and (min-width: 768px)" srcset="../../resources/charts/performance-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../../resources/charts/performance-narrow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../resources/charts/performance-narrow-light.svg">
+  <img src="../../resources/charts/performance-light.svg" alt="Gráficos de barras de la memoria privada, el inicio, la apertura de un mensaje y el tiempo de procesador en reposo de nueve clientes de correo, con Flectar Mail como el más bajo en todos">
+</picture>
 
-Mediciones realizadas en Linux con una cuenta IMAP (860 mensajes), la bandeja de
-entrada abierta y un boletín HTML en pantalla, 60 segundos después de abrir la
-aplicación y con el renderizador por CPU, que es el predeterminado. Cada rango
-abarca dos mediciones, y cada porcentaje indica cuánta más memoria usa una
-aplicación que Flectar Mail, comparando la media de esas mediciones. Se cuentan
-todos los procesos que inicia cada aplicación. La memoria privada es lo que el
-Administrador de tareas de Windows muestra como **Memoria**. En Windows, con 7
-cuentas reales y unos 69.000 mensajes sin leer, el Administrador de tareas
-mostró 37,8 MiB con la ventana abierta y 4,2 MiB al cerrarla a la bandeja del
-sistema. Consulta [cómo lo medimos y cómo comprobarlo por tu cuenta](../performance.md).
+Los gráficos comparan nueve clientes de correo en el mismo equipo Linux y con el
+mismo buzón: memoria privada, inicio hasta que aparece la lista de mensajes,
+clic hasta que se ve el mensaje completo y tiempo de procesador en reposo. Las
+barras más cortas son mejores, y cada porcentaje indica cuánta más memoria o
+cuánto más tiempo necesita una aplicación que Flectar Mail. Los tiempos de
+inicio y de clic son la mediana de varios intentos. La
+[página de rendimiento](../performance.md) contiene todas las cifras en tablas
+para copiar y explica cómo medimos.
 
 ### Comparación con otros clientes
+
+Los gráficos de arriba comparan la memoria y la velocidad. Esta tabla compara
+las funciones con las de Thunderbird 162, Evolution 3.62, Geary 51 y Mailspring
+2.0.3, a diciembre de 2026. Los cinco son de código abierto, funcionan en Linux
+y admiten IMAP.
+
+| Función | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows y macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone y iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Sincronización cifrada de cuentas y ajustes | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Funciona sin motor de navegador | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendario y libreta de direcciones | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tareas | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Bandeja de entrada unificada | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Posponer mensajes | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Programar el envío | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Imágenes remotas bloqueadas por defecto | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Estilos nativos en Windows y macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Complementos | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Versión estable | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Con un complemento. ¹ Mediante sideloading. ² [Flectar Mail
+Sync](../features.md#flectar-mail-sync), un extra de pago con prueba gratuita,
+también sincroniza firmas, mensajes pospuestos y envíos programados. ³ Como
+carpeta de búsqueda que creas tú. ⁴ Sin Pro, hasta 15 mensajes pospuestos y 5
+envíos programados por semana. ⁵ En el escritorio. ⁶ Se eligen en los ajustes,
+también en iOS y Android ([imágenes](#-estilos)).
+
+Esta otra tabla muestra cómo están hechos algunos clientes y cómo renderizan el
+correo.
 
 | Cliente de correo | Interfaz | Renderiza el correo con | Plataformas |
 | --- | --- | --- | --- |
@@ -426,6 +463,7 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-es.svg" height="56" alt="Disponible en Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store-es.svg" height="56" alt="Instalar desde Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -439,9 +477,9 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 
 | Plataforma | Descarga | Notas |
 | --- | --- | --- |
-| Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 o un paquete Flatpak | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
+| Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, un paquete Flatpak o el [snap](https://snapcraft.io/flectar-mail) | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
 | Windows x64 y arm64 | Instalador `.exe` o ZIP | Versiones de prueba sin firmar |
-| macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firma ad hoc, sin notarizar |
+| macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firmado con Developer ID y notarizado por Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) o APK firmado | Las versiones de prueba, las estables y Google Play comparten una misma identidad de aplicación. |
 | iOS 17+ (iPhone y iPad) | `.ipa` sin firmar | Se instala con AltStore, SideStore o Sideloadly usando tu ID de Apple. |
 | HarmonyOS y OpenHarmony | [Adaptación comunitaria](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | No forma parte de las publicaciones de GitHub; compílala desde el código fuente. |
@@ -474,7 +512,7 @@ compilar desde el código fuente con `cargo run --bin flectar-mail`.
 | 🌍 **Traducir** | Traduce la aplicación, mejora una traducción o revisa textos traducidos en [Weblate](https://translate.flectar.com/), sin necesidad de saber programar ni de tener experiencia con GitHub. Las traducciones llegan a este repositorio como solicitudes de cambios, con reconocimiento en GitHub para quienes contribuyen. Las traducciones del README se mantienen aquí; consulta la [guía para contribuir traducciones](../../CONTRIBUTING.md#translations). |
 | ♿ **Accesibilidad** | Navegación con teclado, temas claros y oscuros y diseños flexibles; seguimos trabajando en la accesibilidad. [ACCESSIBILITY.md](../../ACCESSIBILITY.md) explica las funciones actuales, las limitaciones de las pruebas y cómo informar de una barrera de accesibilidad. |
 | 🔒 **Seguridad** | Informa de las vulnerabilidades de forma privada como se indica en [SECURITY.md](../../SECURITY.md) y no publiques sus detalles en informes de problemas públicos. |
-| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE). La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
+| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE), con [permisos adicionales](../../LICENSING.md#additional-permissions) para la App Store de Apple y Slint. La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
 | 🛠️ **Contribuir** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explica cómo ayudar a dar forma al proyecto. |
 | 💬 **Chat** | Haz preguntas, comparte ideas y conversa con el equipo de desarrollo y la comunidad en [Discord](https://discord.gg/Jk5TUhwdUx). |
 

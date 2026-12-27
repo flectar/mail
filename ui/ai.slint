@@ -15,6 +15,8 @@ export struct AiPromptRow {
 // The AI server the app's AI features use (#241, src/ai_features.rs), and
 // translation by a model too. Nothing is preset.
 export global Ai {
+    // This build has AI features.
+    in property <bool> offered: true;
     // The server's address and model, as saved or being typed.
     in-out property <string> url;
     in-out property <string> model;
@@ -67,6 +69,7 @@ component Field inherits VerticalLayout {
     in property <bool> secret: false;
     in property <color> label-color;
     in-out property <string> text;
+    out property <bool> has-text: input.has-text;
     callback edited();
     spacing: 4px;
     Text {
@@ -75,7 +78,7 @@ component Field inherits VerticalLayout {
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
-    LineEdit {
+    input := LineEdit {
         height: LayoutMetrics.medium-control-height;
         text <=> root.text;
         input-label: root.label;
@@ -98,6 +101,8 @@ export component AiPage inherits VerticalLayout {
 
     private property <string> key: "";
     private property <bool> changed: false;
+    // An input method is still at a word in the model's name.
+    private property <bool> model-composing: false;
 
     // The page is built when it shows: what it lists comes up to date.
     init => {
@@ -131,7 +136,7 @@ export component AiPage inherits VerticalLayout {
                 font-size: TypeScale.secondary;
                 wrap: word-wrap;
             }
-            Field {
+            url-field := Field {
                 label: @tr("Server address");
                 placeholder: "http://localhost:11434/v1";
                 label-color: root.secondary-text;
@@ -165,13 +170,14 @@ export component AiPage inherits VerticalLayout {
                         text <=> Ai.model;
                         input-label: @tr("Model");
                         placeholder-text: @tr("The model's name on the server");
+                        changed composing => { root.model-composing = self.composing; }
                         edited => { root.changed = true; }
                     }
                     Button {
                         width: max(110px, self.content-width);
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("List models");
-                        enabled: Ai.url != "" && Ai.state != "checking";
+                        enabled: url-field.has-text && Ai.state != "checking";
                         clicked => { Ai.list-models(); }
                     }
                 }
@@ -206,7 +212,7 @@ export component AiPage inherits VerticalLayout {
                     width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save");
-                    enabled: Ai.state != "checking" && Ai.url != "" && Ai.model != "";
+                    enabled: Ai.state != "checking" && url-field.has-text && (Ai.model != "" || root.model-composing);
                     clicked => {
                         Ai.save(root.key);
                         root.key = "";
@@ -276,25 +282,30 @@ export component AiPage inherits VerticalLayout {
                     }
                 }
             }
-            HorizontalLayout {
+            // Buttons that don't fit side by side wrap onto the next line. The
+            // lines are measured from the `height` set on the buttons here.
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: start;
                 Button {
-                    width: max(110px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: max(110px, self.content-width);
                     text: @tr("Add a prompt");
                     clicked => { Ai.add-prompt(); }
                 }
                 Button {
-                    width: max(96px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save prompts");
                     clicked => { Ai.save-prompts(); }
                 }
-                Text {
-                    text: Ai.prompts-state == "saved" ? @tr("Prompts saved.") : "";
+                if Ai.prompts-state == "saved" : Text {
+                    text: @tr("Prompts saved.");
                     color: root.faint-text;
                     font-size: TypeScale.secondary;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }

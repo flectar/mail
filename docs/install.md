@@ -5,12 +5,12 @@ published on [GitHub Releases](https://github.com/flectar/mail/releases/latest)
 and [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail). The
 [README](../README.md#-get-flectar-mail) lists the files for each platform.
 
-The builds from GitHub Releases tell you when a newer version is out. Once a
-day, Flectar Mail asks GitHub for the list of releases, without any account or
-mail details, and a newer one shows up in the sidebar and in Settings → About,
-where you can also turn the check off. Copies that update another way, such as
-Google Play, the Microsoft Store package, Flathub or a distribution's package,
-don't ask.
+Except on iOS, the builds from GitHub Releases tell you when a newer version is
+out. Once a day, Flectar Mail asks GitHub for the list of releases, without any
+account or mail details, and a newer one shows up in the sidebar and in
+Settings → About, where you can also turn the check off. Copies that update
+another way, such as Google Play, the Microsoft Store package, Flathub or a
+distribution's package, don't ask.
 
 ## Signing in to Gmail and Outlook
 
@@ -19,8 +19,11 @@ Choose **Continue with Outlook or Microsoft 365** on the welcome screen, or
 Exchange Online mailboxes in Microsoft's global cloud. New accounts use
 Microsoft Graph to read and send mail, even if your organization has turned
 off IMAP or SMTP AUTH. Existing accounts keep their mail protocol, including
-when you choose **Reconnect** in Settings → Accounts. The separate
-**Exchange** setup still uses Exchange Web Services for Exchange Server.
+when you choose **Reconnect** in Settings → Accounts. If Microsoft blocks
+SMTP AUTH, [existing Microsoft IMAP accounts can send through Graph](features.md#microsoft-graph-mail).
+Exchange Server, which organizations run themselves, has no setup of its own
+yet. If yours offers IMAP or POP3 with SMTP, add it through
+**Connect another provider**.
 
 Downloads from GitHub Releases and Google Play include Flectar Mail's own
 Microsoft app registration. Microsoft may show Flectar as an unverified
@@ -29,8 +32,20 @@ can require an administrator to approve the app. Switching to Graph doesn't
 override that policy. For mail, Flectar requests the delegated Microsoft Graph
 permissions [`Mail.ReadWrite` and `Mail.Send`](https://learn.microsoft.com/en-us/graph/permissions-reference)
 and the sign-in scopes `openid`, `profile`, `email` and `offline_access`.
+**Connect Outlook Contacts** requests the delegated Microsoft Graph permission
+[`Contacts.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite)
+separately. If your organization manages consent centrally, include it in the
+app registration's delegated API permissions for users who need contact sync.
+For [company directory search](carddav-contacts.md#microsoft-365-company-directory),
+add the delegated Microsoft Graph permission
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall).
+Flectar Mail asks for that permission only when someone enables directory search.
+**Connect OneDrive** in Files, and links to large files kept in OneDrive, request
+the delegated Microsoft Graph permission
+[`Files.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#filesreadwrite).
+Organization policies may require administrator approval.
 Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
-can ask for additional permissions.
+can also ask for additional permissions.
 
 If you supply a Microsoft client ID, use an app registration you or your
 organization set up for Flectar Mail. On desktop, register
@@ -55,9 +70,11 @@ verification is funded and complete, a stable release with Gmail OAuth
 configured by default isn't possible. You can help by
 [sponsoring Flectar](https://github.com/sponsors/flectar).
 
-Choose **Continue with Gmail** for Google sign-in when it's configured.
-Otherwise the welcome screen offers **Use a Gmail app password** for IMAP
-and SMTP. [Google app passwords](https://support.google.com/accounts/answer/185833)
+Choose **Continue with Gmail**, or **Add Gmail** in Settings → Accounts, for
+Google sign-in when it's configured. Otherwise the welcome screen offers
+**Use a Gmail app password** for IMAP and SMTP, and **Add Gmail** asks for one
+too. This also works for a Google Workspace address on your own domain.
+[Google app passwords](https://support.google.com/accounts/answer/185833)
 require 2-Step Verification and are unavailable on some accounts. Flectar
 only needs your email address and the app password. Keep your regular
 Google password private.
@@ -83,13 +100,16 @@ add Gmail with a Google app password.
 
 ## Windows and macOS
 
-Windows previews are unsigned; macOS previews up to beta 1 are ad-hoc signed
-and not notarized, so operating-system security prompts are expected. Later
-macOS downloads are signed with a Developer ID and notarized once that is set
-up ([macOS signing](macos-signing.md)), and each release's notes say which
-signing it has. Install updates manually. On macOS, move Flectar Mail to the
-Applications folder and open it from there: macOS may not show notifications
-from a copy anywhere else, such as one in a temporary folder.
+Windows previews are unsigned, so expect security prompts from Windows. From
+0.1.0-beta.2 on, macOS downloads are signed with a Developer ID and notarized
+by Apple ([macOS signing](macos-signing.md)). If you used an earlier version,
+macOS asks once for each password or sign-in that Flectar Mail saved in the
+keychain, so an account with its own calendar or contacts password can ask more
+than once. Enter your Mac's password and choose **Always Allow**.
+
+Install updates manually. On macOS, move Flectar Mail to the Applications
+folder and open it from there: macOS may not show notifications from a copy
+anywhere else, such as one in a temporary folder.
 
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
@@ -165,8 +185,7 @@ there. If Discover reports a generic conflict, run the install command above
 and include its dependency error in your bug report.
 
 The older `0.1.0-alpha.7` RPM was built on Fedora 44 and cannot install on
-Fedora 43 because it requires glibc 2.43. Its Flatpak bundle is an alternative
-while waiting for an RPM release built with the compatibility checks above.
+Fedora 43 because it requires glibc 2.43. Install a newer release there.
 
 ### Flatpak preview
 
@@ -182,6 +201,17 @@ Starting automatically at sign-in goes through the same portal, and starts
 without a window while **Start in the background** is on. The app icon stays orange there,
 because the sandbox cannot change the launcher icon on the host.
 
+### Snap
+
+Flectar Mail is also on the [Snap Store](https://snapcraft.io/flectar-mail),
+which keeps it up to date. The snap can't reach your [keyring](#keyring) until
+you allow it, so do that before you add an account:
+
+```bash
+sudo snap install flectar-mail
+sudo snap connect flectar-mail:password-manager-service
+```
+
 ### Keyring
 
 On Linux, passwords, OAuth tokens, and API keys are kept in the system keyring
@@ -193,20 +223,33 @@ the provider to create one, and the provider asks you to choose its password.
 Without a provider, adding an account stops with an error that says what is
 missing, because Flectar Mail never stores secrets anywhere less safe.
 
+While the keyring is locked, its prompt comes up once. If you dismiss it, your
+accounts stay offline, and the prompt comes back when you check for mail, send
+or sign in.
+
+KeePassXC also asks before Flectar Mail may use what it saved there. With
+**Remember** ticked it asks once, and keeps your answer, a denial included,
+until you quit Flectar Mail or KeePassXC.
+
 The Flatpak doesn't reach into your keyring. It asks the desktop's Secret
 portal for a key that the keyring keeps for Flectar Mail alone, and keeps its
 secrets in a file sealed with that key, in
 `~/.var/app/com.flectar.mail/data`. GNOME Keyring and KWallet (KDE Frameworks
-6.2 and later) provide the portal. Desktops without it, such as sway, keep
-using the keyring directly once you allow it:
+6.3 and later) provide the portal. GNOME Keyring's gives no key until the login
+after your first keyring is created. Until then, and on desktops without the
+portal, such as sway, Flectar Mail uses the keyring directly once you allow it:
 
 ```bash
 flatpak override --user --talk-name=org.freedesktop.secrets com.flectar.mail
 ```
 
-The Flatpak bundle from GitHub can still reach the keyring, so accounts added
-with an earlier bundle move into the sealed file the first time they are used,
-and leave the keyring.
+The Flatpak bundle from GitHub already has that access. Accounts kept in the
+keyring move into the sealed file the first time they are used once the portal
+gives a key, and leave the keyring.
+
+If your keyring is reset, the sealed file can no longer be opened. Delete
+`~/.var/app/com.flectar.mail/data/flectar-mail/credentials.sealed` and sign in
+to your accounts again.
 
 ### Desktop portal
 

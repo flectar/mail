@@ -5,10 +5,11 @@
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::{
-    ActionKind, ActionTarget, MailGrouping, PerformActionArgs, SaveDraftArgs, View,
+    ActionKind, ActionTarget, MailGrouping, PerformActionArgs, SaveDraftArgs, View, now_ms,
 };
 use gmail_support::{Gmail, start_core, start_gmail, subjects, sync, trust_server};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[path = "support/gmail.rs"]
 mod gmail_support;
@@ -94,8 +95,19 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
         sync(&core).await;
         assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
 
-        // Opened from Trash and edited, as "Continue editing" there does, the
-        // draft goes back to Drafts. It stays one draft on Gmail.
+        // "Continue editing" takes it out of Trash before anything changes.
+        trash(&core, "invoice").await;
+        sync(&core).await;
+        let invoice = thread(&core, View::Trash, "invoice").await;
+        let outline = core.get_thread_outline(invoice).await.unwrap();
+        core.take_draft_back(outline.messages[0].id).await.unwrap();
+        assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+        sync(&core).await;
+        assert_eq!(labels("invoice"), ["DRAFT", "STARRED"]);
+        assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+
+        // Trashed while it is open and then saved, the draft goes back to
+        // Drafts, too. It stays one draft on Gmail.
         trash(&core, "invoice").await;
         sync(&core).await;
         assert_shows(&core, &["holiday", "report"], &["invoice"], [1, 1]).await;
@@ -116,9 +128,35 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
             "trash invoice",
             "untrash invoice",
             "trash invoice",
+            "untrash invoice",
+            "trash invoice",
             "update invoice",
             "untrash invoice",
         ];
         assert_eq!(calls, expected);
+
+        empty_trash_waits_for_undo(&core, &gmail).await;
     });
+}
+
+/// Undo takes a draft out of Trash, and Gmail fails at first. Emptying Trash
+/// waits for its next try, and then deletes only what is still there (#1336).
+async fn empty_trash_waits_for_undo(core: &Core, gmail: &Mutex<Gmail>) {
+    trash(core, "holiday").await;
+    let trashed = trash(core, "invoice").await;
+    sync(core).await;
+    gmail.lock().unwrap().calls.clear();
+    gmail.lock().unwrap().failing = Some("/untrash");
+    assert!(core.undo_actions(trashed).await.unwrap());
+    core.empty_trash(Some(1)).await.unwrap();
+    let deadline = now_ms() + 30_000;
+    while gmail.lock().unwrap().drafts.contains_key("holiday") && now_ms() < deadline {
+        // The pass that meets the error fails.
+        let _ = core.sync_accounts(Some(&[1])).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let calls = gmail.lock().unwrap().calls.clone();
+    assert_eq!(calls, ["untrash invoice", "delete holiday"]);
+    let drafts = Vec::from_iter(gmail.lock().unwrap().drafts.keys().cloned());
+    assert_eq!(drafts, ["invoice"]);
 }

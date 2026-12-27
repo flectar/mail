@@ -1,14 +1,16 @@
 import { AppTheme } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { Win } from "win.slint";
 
 // A sidebar row's unread count in the Windows look (docs/design-system.md,
 // Looks): a plain number in the accent at the row's end, where WinUI's
 // NavigationViewItem keeps its InfoBadge. It takes what a Badge takes.
 export component SidebarCount inherits Text {
-    // `neutral`, or `accent` on the selected row. This look draws both alike.
+    // `neutral`, or `accent` on the selected row. This look draws both alike
+    // but in a contrast theme, which fills that row.
     in property <string> tone;
 
-    color: AppTheme.accent;
+    color: Win.ink(root.tone == "accent", AppTheme.accent-text);
     font-size: TypeScale.caption;
     font-weight: 600;
     horizontal-alignment: right;

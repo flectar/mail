@@ -1,17 +1,19 @@
+use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
-use crate::models::AccountConfig;
+use crate::models::{AccountConfig, clean_account_name};
 use crate::net::{self, proxy::Owner};
 use jmap_client::URI;
 use jmap_client::blob::upload::UploadResponse;
 use jmap_client::client::{Client, Credentials};
 use jmap_client::core::changes::ChangesResponse;
+use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::{Filter, QueryResponse};
 use jmap_client::core::request::Request;
 use jmap_client::core::response::{
     EmailSetResponse, MailboxSetResponse, Response, SingleMethodResponse,
 };
 use jmap_client::core::session::{Capabilities, Session, URLPart};
-use jmap_client::core::set::SetObject;
+use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email::Email;
 use jmap_client::mailbox::{Mailbox, Role};
 use serde::de::DeserializeOwned;
@@ -53,10 +55,37 @@ pub struct ConnectedClient {
     /// fetched again before relying on it.
     session_changed: AtomicBool,
     pub account_id: String,
+    /// Whether the account is one shared with the user, of which they may
+    /// see only some mailboxes, and the mail in those.
+    pub shared: bool,
+    /// For a shared account, the user's own, which may have to take what
+    /// goes up for it (see [`ConnectedClient::upload`]).
+    own_account_id: Option<String>,
+    /// The server took no upload into the shared account.
+    uploads_to_own: AtomicBool,
+    /// How much mail from before the account's history each mailbox of a
+    /// shared account held when what is here of it was last looked up (see
+    /// [`super::shares::check`]).
+    pub(super) older_mail: Mutex<HashMap<String, usize>>,
     pub base_url: String,
+    /// Whether the user can send from the account.
     pub supports_submission: bool,
     pub may_create_top_level_mailbox: bool,
 }
+
+/// Which mail account of its Session a connection opens.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SessionAccount<'a> {
+    /// The user's own, to change and send from: the one opened before, or
+    /// else the Session's primary one.
+    Own(Option<&'a str>),
+    /// The one a shared mailbox shows, whatever the user may do in it.
+    Shared(&'a str),
+}
+
+/// What a failure to open a shared mailbox says when the Session no longer
+/// lists its mail account.
+pub(crate) const NO_LONGER_SHARED: &str = "the JMAP server no longer shares this mail account";
 
 /// What the server answered to one of [`ConnectedClient::calls`]: the
 /// arguments of its response, or a method error (RFC 8620 section 3.6.2).
@@ -67,6 +96,29 @@ pub enum Answer {
         kind: String,
         description: Option<String>,
     },
+}
+
+impl Answer {
+    /// Whether the server failed to answer just now, rather than turned the
+    /// call down.
+    pub(super) fn failed_for_now(&self) -> bool {
+        matches!(self, Self::Failed { kind, .. }
+            if matches!(kind.as_str(), "serverUnavailable" | "serverFail" | "serverPartialFail"))
+    }
+
+    /// Whether this is the server's word on what the user may do in the
+    /// account: an answer, or a refusal because the account has none of it
+    /// for them. Any other error may pass, as a client has to take one it
+    /// doesn't know for a failure of the server (RFC 8620 section 3.6.2).
+    pub(super) fn settles(&self) -> bool {
+        match self {
+            Self::Done(_) => true,
+            Self::Failed { kind, .. } => matches!(
+                kind.as_str(),
+                "accountNotFound" | "accountNotSupportedByMethod" | "forbidden" | "unknownMethod"
+            ),
+        }
+    }
 }
 
 /// Start a request that declares only capabilities the session advertises.
@@ -109,6 +161,7 @@ impl ConnectedClient {
         match session.await {
             Ok(session) => submission_delay(&session, &self.account_id),
             Err(error) => {
+                let error = error.without_url();
                 tracing::debug!(%error, "could not read the JMAP session's delayed send");
                 0
             }
@@ -151,22 +204,6 @@ impl ConnectedClient {
     ) -> jmap_client::Result<Option<Email>> {
         let mut request = self.request();
         request.set_email().update(id).keyword(keyword, set);
-        self.send_single::<EmailSetResponse>(request)
-            .await?
-            .updated(id)
-    }
-
-    pub async fn email_set_mailboxes<T, U>(
-        &self,
-        id: &str,
-        mailbox_ids: T,
-    ) -> jmap_client::Result<Option<Email>>
-    where
-        T: IntoIterator<Item = U>,
-        U: Into<String>,
-    {
-        let mut request = self.request();
-        request.set_email().update(id).mailbox_ids(mailbox_ids);
         self.send_single::<EmailSetResponse>(request)
             .await?
             .updated(id)
@@ -346,9 +383,74 @@ impl ConnectedClient {
         Ok(answers)
     }
 
-    /// Uploads a blob into the selected account.
+    /// How many calls the server takes in one request.
+    pub(super) fn calls_per_request(&self) -> usize {
+        self.client
+            .session()
+            .core_capabilities()
+            .map_or(16, |core| core.max_calls_in_request())
+            .max(1)
+    }
+
+    /// Calls `method` on each of `accounts`, by their ids, with `arguments`
+    /// besides the account, as many in a request as the server takes. None
+    /// for the accounts whose request failed.
+    async fn call_each(
+        &self,
+        capabilities: &[&str],
+        accounts: &[String],
+        method: &str,
+        arguments: serde_json::Value,
+    ) -> Vec<Option<Answer>> {
+        let mut answers = Vec::with_capacity(accounts.len());
+        for ids in accounts.chunks(self.calls_per_request()) {
+            let calls = ids
+                .iter()
+                .map(|id| {
+                    let mut arguments = arguments.clone();
+                    arguments["accountId"] = serde_json::json!(id);
+                    (method, arguments)
+                })
+                .collect();
+            match self.calls(capabilities, calls).await {
+                Ok(answered) => answers.extend(answered.into_iter().map(Some)),
+                Err(error) => {
+                    tracing::warn!(%error, method, "JMAP: shared accounts couldn't be read");
+                    answers.extend(ids.iter().map(|_| None));
+                }
+            }
+        }
+        answers
+    }
+
+    /// Uploads a blob for the selected account to use. One shared with the
+    /// user may not take it: Stalwart takes uploads only into the user's own
+    /// account, and lets what they file in a shared one use a blob of theirs.
     pub async fn upload(
         &self,
+        blob: Vec<u8>,
+        content_type: &str,
+    ) -> jmap_client::Result<UploadResponse> {
+        let Some(own) = &self.own_account_id else {
+            return self.upload_into(&self.account_id, blob, content_type).await;
+        };
+        if !self.uploads_to_own.load(Ordering::Relaxed) {
+            match self
+                .upload_into(&self.account_id, blob.clone(), content_type)
+                .await
+            {
+                Err(error) if has_status(&error, 403) => {
+                    self.uploads_to_own.store(true, Ordering::Relaxed);
+                }
+                uploaded => return uploaded,
+            }
+        }
+        self.upload_into(own, blob, content_type).await
+    }
+
+    async fn upload_into(
+        &self,
+        account_id: &str,
         blob: Vec<u8>,
         content_type: &str,
     ) -> jmap_client::Result<UploadResponse> {
@@ -356,13 +458,13 @@ impl ConnectedClient {
         for part in self.client.upload_url() {
             match part {
                 URLPart::Value(value) => url.push_str(value),
-                URLPart::Parameter(_) => url.push_str(&self.account_id),
+                URLPart::Parameter(_) => url.push_str(account_id),
             }
         }
         let response = self
             .http
             .post(url)
-            .timeout(self.timeout)
+            .timeout(net::timeouts::for_size(self.timeout, blob.len() as u64))
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(blob)
             .send()
@@ -405,15 +507,114 @@ impl ConnectedClient {
         url
     }
 
-    /// Starts a download over the session's connection.
+    /// Opens the Session's event source (RFC 8620 section 7.3) for changes
+    /// of `types`, which the server ends after the first change if
+    /// `close_after_state`, and pings every `ping` seconds while quiet.
+    /// `last_event_id` asks a server that keeps event ids for what changed
+    /// since that one. It has no deadline, as it stays open.
+    pub(crate) async fn event_source(
+        &self,
+        types: &[jmap_client::DataType],
+        close_after_state: bool,
+        ping: u32,
+        last_event_id: Option<&str>,
+    ) -> jmap_client::Result<reqwest::Response> {
+        use jmap_client::event_source::URLParameter;
+        let mut url = String::new();
+        for part in self.client.event_source_url() {
+            match part {
+                URLPart::Value(value) => url.push_str(value),
+                URLPart::Parameter(URLParameter::Types) => url.push_str(
+                    &types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                URLPart::Parameter(URLParameter::CloseAfter) => {
+                    url.push_str(if close_after_state { "state" } else { "no" });
+                }
+                URLPart::Parameter(URLParameter::Ping) => url.push_str(&ping.to_string()),
+            }
+        }
+        let mut request = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(id) = last_event_id
+            && let Ok(id) = reqwest::header::HeaderValue::from_str(id)
+        {
+            request = request.header("Last-Event-ID", id);
+        }
+        Client::handle_error(asked_to_wait(request.send().await?)?).await
+    }
+
+    /// Starts a small download over the session's connection.
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.http.get(url).timeout(self.timeout)
+    }
+
+    /// Starts the download of a message or a file in one, which may take as
+    /// long as it needs. It has no deadline: whoever reads it waits no more
+    /// than [`Self::timeout`] for the answer and for each piece.
+    pub(crate) fn get_large(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.http.get(url)
     }
 
     /// The server reported another Session state than this one: capabilities,
     /// accounts or endpoints may have changed.
     pub fn session_changed(&self) -> bool {
         self.session_changed.load(Ordering::Relaxed)
+    }
+
+    /// The account of the Session that holds what `capability` names, such
+    /// as calendars, of whom the connection is for, when the server offers
+    /// it: the user's primary one (RFC 8620 section 2), or for a mail
+    /// account shared with them, that account.
+    pub(super) fn account_for(&self, capability: &str) -> Option<String> {
+        let session = self.client.session();
+        if !session.has_capability(capability) {
+            return None;
+        }
+        let id = if self.shared {
+            &self.account_id
+        } else {
+            session
+                .primary_accounts()
+                .find(|(primary, _)| primary.as_str() == capability)?
+                .1
+        };
+        session.account(id)?.capability(capability)?;
+        Some(id.clone())
+    }
+
+    /// What the server calls the open account (RFC 8620 section 2), if
+    /// anything: Stalwart by its address, and Cyrus by its user's login.
+    pub(super) fn account_name(&self) -> Option<String> {
+        let session = self.client.session();
+        let name = session.account(&self.account_id)?.name();
+        Some(name.to_owned()).filter(|name| !name.is_empty())
+    }
+
+    /// Reads the Session again over this session's connection, and tells
+    /// whether anything in it changed since it was read. A server names
+    /// another state whenever anything in its Session does (RFC 8620 section
+    /// 2), which [`Self::session_changed`] catches from any response, but
+    /// Apache James keeps one state whatever accounts it lists.
+    pub async fn session_moved(&self) -> jmap_client::Result<bool> {
+        let body = Client::handle_error(asked_to_wait(
+            self.http
+                .get(self.client.session_url())
+                .timeout(self.timeout)
+                .send()
+                .await?,
+        )?)
+        .await?
+        .bytes()
+        .await?;
+        let fresh: Session = serde_json::from_slice(&body)?;
+        // Both as this crate reads them, so that only a change differs.
+        Ok(serde_json::to_value(&fresh)? != serde_json::to_value(&*self.client.session())?)
     }
 }
 
@@ -473,9 +674,13 @@ pub fn normalize_base_url(value: &str, email: &str) -> Result<String> {
 }
 
 pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedClient> {
+    let account = match config.jmap_account_id.as_deref() {
+        Some(id) if config.is_shared_mailbox() => SessionAccount::Shared(id),
+        opened_before => SessionAccount::Own(opened_before),
+    };
     // Every request waits as long as the account's server timeout says
     // (#252), wherever the client is used.
-    net::timeouts::scope(
+    let mut connected = net::timeouts::scope(
         config.settings.connection.server_timeout(),
         connect_as(
             config.proxy_owner(),
@@ -483,10 +688,249 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
             &config.username,
             secret,
             &config.jmap_url,
-            config.jmap_account_id.as_deref(),
+            account,
         ),
     )
-    .await
+    .await?;
+    // A server may let the user submit mail in an account shared with them,
+    // and give them no address there to send from.
+    connected.supports_submission &= config.sends_mail();
+    Ok(connected)
+}
+
+/// Connect `config` with the password it signs in with: its own, or for a
+/// shared mailbox, that of the account it was added from, whose login and
+/// server it takes too. A shared mailbox stays on its own account in that
+/// account's Session, and keeps no password of its own.
+pub(crate) async fn connect_signed_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<ConnectedClient> {
+    let (signs_in, secret) = sign_in(db, credentials, config).await?;
+    connect(&signs_in, &secret).await
+}
+
+/// How `config` signs in to its JMAP server: the account with the login and
+/// server it uses, and the password. A shared mailbox takes those of the
+/// account it was added from, and keeps its own address and shared account.
+pub(crate) async fn sign_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<(AccountConfig, String)> {
+    if !config.is_shared_mailbox() {
+        let secret =
+            credentials::load_async(credentials.clone(), config.id, Slot::Password).await?;
+        return Ok((config.clone(), secret));
+    }
+    // Without its own account, the Session's primary one would open: the
+    // owner's own mail.
+    if config.jmap_account_id.is_none() {
+        return Err(CoreError::Jmap(format!(
+            "the shared mailbox {} doesn't name its account on the server; add it again",
+            config.email
+        )));
+    }
+    let shared = config.clone();
+    let owner = db
+        .read(move |conn| crate::db::repo::accounts::sign_in_owner(conn, &shared))
+        .await?
+        .ok_or_else(|| CoreError::NotFound(format!("the account that opens {}", config.email)))?;
+    let secret = credentials::load_async(credentials.clone(), owner.id, Slot::Password).await?;
+    let signs_in = AccountConfig {
+        username: owner.username,
+        jmap_url: owner.jmap_url,
+        ..config.clone()
+    };
+    Ok((signs_in, secret))
+}
+
+/// The mail accounts of `connected`'s Session besides the one it opened, such
+/// as a team's, which the server shares with the user who signed in, with
+/// what they may do in each. Those they may change and send from are asked
+/// for their identities (RFC 8621 section 6), and those they can't send from
+/// for what they may do in their mailboxes (section 2).
+pub async fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
+    let (mut accounts, sending) = {
+        let session = connected.client.session();
+        let mut accounts = Vec::new();
+        let mut sending = Vec::new();
+        for id in session.accounts().filter(|id| **id != connected.account_id) {
+            let Some(account) = session.account(id) else {
+                continue;
+            };
+            if account.capability(MAIL_CAPABILITY).is_none() {
+                continue;
+            }
+            if account_is_eligible(&session, id) {
+                sending.push(id.clone());
+            }
+            accounts.push(SessionMailAccount {
+                id: id.clone(),
+                name: clean_account_name(account.name()).unwrap_or_default(),
+                personal: account.is_personal(),
+                access: Access::Nothing,
+            });
+        }
+        (accounts, sending)
+    };
+    let identities = connected
+        .call_each(
+            &[CORE_CAPABILITY, MAIL_CAPABILITY, SUBMISSION_CAPABILITY],
+            &sending,
+            "Identity/get",
+            serde_json::json!({ "ids": null, "properties": ["email"] }),
+        )
+        .await;
+    for (id, answer) in sending.iter().zip(identities) {
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+            account.access = match answer {
+                Some(answer) if answer.settles() => {
+                    match sending_addresses(&account.name, &answer) {
+                        none if none.is_empty() => Access::Nothing,
+                        addresses => Access::Sends(addresses),
+                    }
+                }
+                _ => Access::Unknown,
+            };
+        }
+    }
+    let reading = accounts
+        .iter()
+        .filter(|account| account.access == Access::Nothing)
+        .map(|account| account.id.clone())
+        .collect::<Vec<_>>();
+    let rights = connected
+        .call_each(
+            &[CORE_CAPABILITY, MAIL_CAPABILITY],
+            &reading,
+            "Mailbox/get",
+            serde_json::json!({ "ids": null, "properties": ["myRights"] }),
+        )
+        .await;
+    for (id, answer) in reading.iter().zip(rights) {
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+            account.access = match answer {
+                Some(Answer::Done(arguments)) if may_read_any(&arguments) => Access::Reads,
+                Some(answer) if answer.settles() => Access::Nothing,
+                _ => Access::Unknown,
+            };
+        }
+    }
+    accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    accounts
+}
+
+/// Whether the user may read the mail of any mailbox `Mailbox/get` answered
+/// with.
+fn may_read_any(arguments: &serde_json::Value) -> bool {
+    arguments["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|mailbox| mailbox["myRights"]["mayReadItems"] == true)
+}
+
+/// The addresses an account named `name` lets the user send from, as its
+/// identities in `answer` say: each mailbox once, as its first identity
+/// spells it, in the server's order but its name first when the user may
+/// send from that. None when the server refused to list them, as Stalwart
+/// up to 0.16 does for an account that only shared folders with the user,
+/// while it offers to submit mail there.
+fn sending_addresses(name: &str, answer: &Answer) -> Vec<String> {
+    let Answer::Done(arguments) = answer else {
+        return Vec::new();
+    };
+    let identities = arguments["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|identity| identity["email"].as_str())
+        .filter_map(crate::normalize_account_email)
+        .collect::<Vec<_>>();
+    let mut addresses = Vec::<String>::new();
+    // RFC 8621 §6: `*@domain` is no address of its own, but lets the user
+    // send from any address at the domain.
+    for address in identities.iter().filter(|email| !email.starts_with("*@")) {
+        if !addresses
+            .iter()
+            .any(|known| crate::accounts::same_mailbox(known, address))
+        {
+            addresses.push(address.clone());
+        }
+    }
+    if let Some(at) = addresses
+        .iter()
+        .position(|address| crate::accounts::same_mailbox(address, name))
+    {
+        let named = addresses.remove(at);
+        addresses.insert(0, named);
+    } else if let Some(named) = crate::normalize_account_email(name)
+        && identities
+            .iter()
+            .any(|email| super::sync::identity_matches(email, &named))
+    {
+        addresses.insert(0, named);
+    }
+    addresses
+}
+
+/// A mail account a JMAP Session lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMailAccount {
+    pub id: String,
+    /// What the server calls it. RFC 8620 makes it only a name to show:
+    /// Stalwart's is the account's address, Cyrus's the user's login.
+    pub name: String,
+    /// Whether it's the user's own, rather than shared with them.
+    pub personal: bool,
+    /// What the user may do in it.
+    pub access: Access,
+}
+
+/// What the user may do in a mail account a JMAP Session lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    /// Change it and send from it, from these addresses: at least one, and
+    /// its own first.
+    Sends(Vec<String>),
+    /// Read mail in it, but not send from it.
+    Reads,
+    /// Nothing with its mail: the server shares something else of it, such
+    /// as a calendar.
+    Nothing,
+    /// The server couldn't say just now.
+    Unknown,
+}
+
+impl SessionMailAccount {
+    /// Whether it can be a shared mailbox here.
+    pub fn opens(&self) -> bool {
+        matches!(self.access, Access::Sends(_) | Access::Reads)
+    }
+
+    /// The addresses the user may send from in it, its own first.
+    pub fn addresses(&self) -> &[String] {
+        match &self.access {
+            Access::Sends(addresses) => addresses,
+            _ => &[],
+        }
+    }
+
+    /// What its shared mailbox is called here, in place of an account's
+    /// address: the address it sends from, which is its name when the user
+    /// may send from that, as on Stalwart, or else its first identity's. One
+    /// that can't send has only its name, which needn't be an address: that
+    /// of a Cyrus account can be a login such as "user2".
+    pub fn address(&self) -> Option<String> {
+        match self.addresses().first() {
+            Some(address) => Some(address.clone()),
+            None => crate::normalize_account_email(&self.name)
+                .or_else(|| Some(self.name.clone()))
+                .filter(|name| !name.is_empty() && name.len() <= 320),
+        }
+    }
 }
 
 /// Connect through the app's proxy settings.
@@ -503,7 +947,7 @@ pub async fn connect_with(
         username,
         secret,
         server,
-        preferred_account_id,
+        SessionAccount::Own(preferred_account_id),
     )
     .await
 }
@@ -514,7 +958,7 @@ pub(crate) async fn connect_as(
     username: &str,
     secret: &str,
     server: &str,
-    preferred_account_id: Option<&str>,
+    account: SessionAccount<'_>,
 ) -> Result<ConnectedClient> {
     let base_url = normalize_base_url(server, email)?;
     let url = Url::parse(&base_url)
@@ -593,23 +1037,28 @@ pub(crate) async fn connect_as(
         ));
     }
     validate_session_endpoints(&session, &session_url)?;
-    if !session.has_capability(SUBMISSION_CAPABILITY) {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
-    }
-
-    let account_id = if let Some(preferred) = preferred_account_id {
-        if account_is_eligible(&session, preferred) {
-            preferred.to_owned()
-        } else {
-            return Err(CoreError::Auth(
-                "the selected JMAP Mail account is no longer writable or available; reconnect the account"
-                    .into(),
+    let account_id = match account {
+        SessionAccount::Shared(id) => {
+            if !lists_mail(&session, id) {
+                return Err(CoreError::Auth(NO_LONGER_SHARED.into()));
+            }
+            id.to_owned()
+        }
+        SessionAccount::Own(_) if !session.has_capability(SUBMISSION_CAPABILITY) => {
+            return Err(CoreError::Jmap(
+                "server does not advertise JMAP EmailSubmission".into(),
             ));
         }
-    } else {
-        session
+        SessionAccount::Own(Some(preferred)) => {
+            if !account_is_eligible(&session, preferred) {
+                return Err(CoreError::Auth(
+                    "the selected JMAP Mail account is no longer writable or available; reconnect the account"
+                        .into(),
+                ));
+            }
+            preferred.to_owned()
+        }
+        SessionAccount::Own(None) => session
             .primary_accounts()
             .find(|(capability, account_id)| {
                 capability.as_str() == MAIL_CAPABILITY && account_is_eligible(&session, account_id)
@@ -625,8 +1074,19 @@ pub(crate) async fn connect_as(
                 CoreError::Jmap(
                     "no writable JMAP Mail account with EmailSubmission is available".into(),
                 )
-            })?
+            })?,
     };
+    let shared = matches!(account, SessionAccount::Shared(_));
+    let own_account_id = shared
+        .then(|| {
+            session
+                .primary_accounts()
+                .find(|(capability, _)| capability.as_str() == MAIL_CAPABILITY)
+                .map(|(_, own)| own.clone())
+        })
+        .flatten()
+        .filter(|own| *own != account_id);
+    let supports_submission = account_is_eligible(&session, &account_id);
     let may_create_top_level_mailbox = session
         .account(&account_id)
         .and_then(|account| account.capability(MAIL_CAPABILITY))
@@ -668,8 +1128,12 @@ pub(crate) async fn connect_as(
         timeout: net::timeouts::scaled(REQUEST_TIMEOUT),
         session_changed: AtomicBool::new(false),
         account_id,
+        shared,
+        own_account_id,
+        uploads_to_own: AtomicBool::new(false),
+        older_mail: Mutex::default(),
         base_url,
-        supports_submission: true,
+        supports_submission,
         may_create_top_level_mailbox,
     })
 }
@@ -725,6 +1189,21 @@ async fn discover_session_url(base_url: &Url, owner: Owner) -> Result<Url> {
     resolve_session_url(start, base_url.scheme() == "http", owner).await
 }
 
+/// Why discovery failed at `host`, which the person may not have typed: it can
+/// come from the mail address or a redirect. A host such as
+/// connect.example.com is left out where its name alone would make the text
+/// read as a lost connection, which decides how the queue tries again.
+fn discovery_failure(host: &str, reason: &str) -> String {
+    let named = format!("JMAP discovery at {host} failed: {reason}");
+    let unnamed = format!("JMAP discovery failed: {reason}");
+    let lost = crate::queue::is_connection_failure;
+    if lost(&named) == lost(&unnamed) {
+        named
+    } else {
+        unnamed
+    }
+}
+
 async fn resolve_session_url(
     mut current: Url,
     allow_local_http: bool,
@@ -737,11 +1216,16 @@ async fn resolve_session_url(
         .map_err(|error| CoreError::Network(format!("JMAP discovery client failed: {error}")))?;
     for redirect_count in 0..=MAX_DISCOVERY_REDIRECTS {
         let response = http.get(current.clone()).send().await.map_err(|error| {
-            CoreError::Network(format!(
-                "JMAP discovery failed: {}",
-                transport_failure(&error)
-            ))
+            let host = current.host_str().unwrap_or_default();
+            CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
+        // jmap-client, which asks here next, doesn't pass on how long. A 429
+        // is for whoever asks without signing in, which servers count apart.
+        let response = if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            asked_to_wait(response).map_err(map_error)?
+        } else {
+            response
+        };
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(current);
         }
@@ -812,11 +1296,14 @@ async fn connect_authenticated(
 }
 
 fn is_authentication_rejection(error: &jmap_client::Error) -> bool {
+    has_status(error, 401) || has_status(error, 403)
+}
+
+/// Whether the server answered a request with the HTTP `status`.
+fn has_status(error: &jmap_client::Error, status: u32) -> bool {
     match error {
-        jmap_client::Error::Problem(problem) => matches!(problem.status(), Some(401 | 403)),
-        jmap_client::Error::Server(message) => {
-            message.starts_with("401 ") || message.starts_with("403 ")
-        }
+        jmap_client::Error::Problem(problem) => problem.status() == Some(status),
+        jmap_client::Error::Server(message) => message.starts_with(&format!("{status} ")),
         _ => false,
     }
 }
@@ -828,13 +1315,17 @@ pub fn is_timeout(error: &jmap_client::Error) -> bool {
 }
 
 fn is_unauthorized(error: &jmap_client::Error) -> bool {
-    match error {
-        jmap_client::Error::Problem(problem) => problem.status() == Some(401),
-        jmap_client::Error::Server(message) => message.starts_with("401 "),
-        _ => false,
-    }
+    has_status(error, 401)
 }
 
+/// Whether the Session lists the account with its mail.
+fn lists_mail(session: &Session, account_id: &str) -> bool {
+    session
+        .account(account_id)
+        .is_some_and(|account| account.capability(MAIL_CAPABILITY).is_some())
+}
+
+/// Whether the user can change the account's mail and send from it.
 fn account_is_eligible(session: &Session, account_id: &str) -> bool {
     session.account(account_id).is_some_and(|account| {
         !account.is_read_only()
@@ -955,9 +1446,9 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
                 )
             ) && problem.limit() == Some("maxConcurrentRequests");
             if too_many_at_once {
-                Some(limited(LimitKind::Connections, None, &problem.to_string()))
+                Some(limited(LimitKind::Connections, None, &shown(problem)))
             } else if problem.status() == Some(429) {
-                Some(limited(LimitKind::Requests, None, &problem.to_string()))
+                Some(limited(LimitKind::Requests, None, &shown(problem)))
             } else {
                 None
             }
@@ -966,11 +1457,17 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
     }
 }
 
+/// An error with the server's own words, on one line and no longer than a
+/// notice can take.
+pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
+    crate::http_body::single_line_excerpt(&error.to_string(), 512)
+}
+
 pub fn map_error(error: jmap_client::Error) -> CoreError {
     if let Some(limited) = limit(&error) {
         return limited;
     }
-    match &error {
+    match error {
         _ if is_authentication_rejection(&error) => {
             CoreError::Auth("JMAP rejected the password, app password, or API token".into())
         }
@@ -981,29 +1478,93 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
             ))
         }
         jmap_client::Error::Transport(source) => CoreError::Jmap(transport_failure(source)),
+        jmap_client::Error::Problem(_) => CoreError::Jmap(shown(&error)),
+        _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
     }
 }
 
+/// Whether the server couldn't be reached or dropped the connection, or the
+/// proxy in front of it said so (RFC 9110 sections 15.6.3 to 15.6.5). A 503
+/// that names how long to wait isn't here, see [`asked_to_wait`].
+pub(crate) fn is_unreached(error: &CoreError) -> bool {
+    match error {
+        CoreError::Network(_) => true,
+        CoreError::Jmap(message) => {
+            crate::queue::is_connection_failure(message)
+                || ["502", "503", "504"]
+                    .iter()
+                    .any(|status| message.starts_with(&format!("Server failed: {status} ")))
+        }
+        _ => error.never_connected(),
+    }
+}
+
+/// Whether the server doesn't let this account make the change, for the
+/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2), or
+/// can't take it as it is, for its size, its properties, a full quota or too
+/// many labels on the message (RFC 8621 section 4.6). A blob that isn't found
+/// is not among them, as the next try uploads it again.
+pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
+    match error {
+        jmap_client::Error::Set(error) => matches!(
+            error.type_,
+            SetErrorType::Forbidden
+                | SetErrorType::OverQuota
+                | SetErrorType::TooLarge
+                | SetErrorType::InvalidPatch
+                | SetErrorType::InvalidProperties
+                | SetErrorType::TooManyKeywords
+                | SetErrorType::TooManyMailboxes
+        ),
+        jmap_client::Error::Method(error) => matches!(
+            error.p_type,
+            MethodErrorType::Forbidden | MethodErrorType::AccountReadOnly
+        ),
+        _ => false,
+    }
+}
+
+/// The server's own words in an error for an object of a /set (RFC 8620
+/// section 5.3) or for the whole call (section 3.6.2): the description, which
+/// a server may leave out.
+pub(crate) fn server_words(reason: &str) -> Option<&str> {
+    let (what, error) = reason.split_once(" failed: ")?;
+    let (kind, words) = error.split_once(": ")?;
+    let object = what == "Set";
+    if !(object || what.contains('/')) || what.contains(' ') || kind.contains(' ') {
+        return None;
+    }
+    let words = match words.rsplit_once(" (properties: ") {
+        Some((words, rest)) if object && rest.ends_with(')') => words,
+        _ => words,
+    };
+    let words = words.trim();
+    (!words.is_empty()).then_some(words)
+}
+
 /// What went wrong in an HTTP exchange, in place of reqwest's generic "error
 /// sending request": no answer in time, or the innermost cause, such as a
-/// refused connection, a failed DNS lookup or an untrusted certificate.
-pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
-    let url = error
-        .url()
-        .map(|url| format!(" ({url})"))
-        .unwrap_or_default();
+/// refused connection, a failed DNS lookup or an untrusted certificate. A
+/// failed TLS handshake isn't worded as a failure to connect, which the
+/// reader would take for a connection problem (#1116). The address stays out:
+/// it may hold the ids of the account and its mail.
+pub(crate) fn transport_failure(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        return format!("the server did not answer in time{url}");
+        return "the server did not answer in time".into();
     }
-    let mut cause: &(dyn std::error::Error + 'static) = error;
+    let error = error.without_url();
+    let mut cause: &(dyn std::error::Error + 'static) = &error;
     let mut nested = false;
     while let Some(source) = cause.source() {
         cause = source;
         nested = true;
     }
-    if error.is_connect() {
-        format!("could not connect{url}: {cause}")
+    if crate::net::tls::is_handshake_failure(&error) {
+        // The server was reached: this isn't a failure to connect.
+        format!("the TLS handshake failed: {cause}")
+    } else if error.is_connect() {
+        format!("could not connect: {cause}")
     } else if nested {
         format!("{error}: {cause}")
     } else {
@@ -1036,6 +1597,75 @@ pub(crate) mod tests {
             SUBMISSION_CAPABILITY: {"maxDelayedSend": 0, "submissionExtensions": {}}
         }}}});
         assert_eq!(submission_delay(&none, "u1"), 0);
+    }
+
+    #[test]
+    fn a_shared_account_sends_from_its_identities_and_its_name_first() {
+        let identities = |emails: &[&str]| {
+            Answer::Done(serde_json::json!({
+                "list": emails
+                    .iter()
+                    .map(|email| serde_json::json!({ "email": email }))
+                    .collect::<Vec<_>>(),
+            }))
+        };
+        // Each mailbox once, as its first identity spells it.
+        assert_eq!(
+            sending_addresses(
+                "team@example.test",
+                &identities(&[
+                    "sales@example.test",
+                    "Team@Example.test",
+                    "Sales@example.test",
+                    "team@example.test"
+                ])
+            ),
+            ["Team@example.test", "sales@example.test"]
+        );
+        // `*@domain` is no address, but lets the name be one.
+        let wildcard = identities(&["*@example.test", "help@example.test"]);
+        assert_eq!(
+            sending_addresses("team@example.test", &wildcard),
+            ["team@example.test", "help@example.test"]
+        );
+        assert_eq!(
+            sending_addresses("team@other.test", &wildcard),
+            ["help@example.test"]
+        );
+        assert!(sending_addresses("IT team", &identities(&["*@example.test"])).is_empty());
+        let refused = Answer::Failed {
+            kind: "accountNotSupportedByMethod".into(),
+            description: None,
+        };
+        assert!(sending_addresses("team@example.test", &refused).is_empty());
+    }
+
+    /// A shared mailbox goes with its mail when the server shares nothing in
+    /// it any longer, so an error that may pass never says that.
+    #[test]
+    fn only_a_refusal_settles_what_an_account_allows() {
+        let failed = |kind: &str| Answer::Failed {
+            kind: kind.into(),
+            description: None,
+        };
+        for kind in [
+            "accountNotFound",
+            "accountNotSupportedByMethod",
+            "forbidden",
+            "unknownMethod",
+        ] {
+            assert!(failed(kind).settles(), "{kind}");
+        }
+        assert!(Answer::Done(serde_json::json!({ "list": [] })).settles());
+        for kind in [
+            "serverFail",
+            "serverPartialFail",
+            "serverUnavailable",
+            "requestTooLarge",
+            "aServersOwnError",
+        ] {
+            assert!(!failed(kind).settles(), "{kind}");
+        }
     }
 
     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
@@ -1474,6 +2104,120 @@ pub(crate) mod tests {
         );
     }
 
+    /// A connection to a server on a slow line, which waits a second where an
+    /// account waits 30. The blob it's asked for says how it answers, and so
+    /// does the content type of an upload.
+    async fn on_a_slow_line() -> (ConnectedClient, tokio::task::JoinHandle<()>) {
+        async fn answer(mut stream: tokio::net::TcpStream, session: String) {
+            const TENTH: &str = "ten bytes.";
+            let mut request = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            let (head, body) = loop {
+                let size = stream.read(&mut chunk).await.unwrap();
+                if size == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..size]);
+                if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let head = String::from_utf8(request[..end].to_vec()).unwrap();
+                    break (head.to_ascii_lowercase(), request.len() - end - 4);
+                }
+            };
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+            let mut left = length - body;
+            while left > 0 {
+                let size = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(size, 0, "the upload ended early");
+                left -= size;
+            }
+            let pause = std::time::Duration::from_millis;
+            let ok = |length: usize| {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+            };
+            let reply = if head.starts_with("post /upload/") {
+                tokio::time::sleep(pause(1500)).await;
+                r#"{"accountId":"mail-account","blobId":"b","type":"message/rfc822","size":1}"#
+                    .to_owned()
+            } else if head.starts_with("get /download/") {
+                if head.contains("/silent/") {
+                    std::future::pending::<()>().await;
+                }
+                stream.write_all(ok(100).as_bytes()).await.unwrap();
+                for _ in 0..10 {
+                    stream.write_all(TENTH.as_bytes()).await.unwrap();
+                    if head.contains("/stops/") {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(pause(200)).await;
+                }
+                return;
+            } else {
+                session
+            };
+            let reply = format!("{}{reply}", ok(reply.len()));
+            // One that gave up closed the connection.
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let session = session_body(&origin, true);
+        let task = tokio::spawn(async move {
+            let mut answers = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                answers.spawn(answer(stream, session.clone()));
+            }
+        });
+        let mut connected = connect_with("me@example.test", "", "secret", &origin, None)
+            .await
+            .unwrap();
+        connected.timeout = std::time::Duration::from_secs(1);
+        (connected, task)
+    }
+
+    /// A message on a slow line takes longer than a small request may, and
+    /// comes for as long as its data does (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_message_comes_for_as_long_as_data_does() {
+        use crate::jmap::sync::download_message_bounded;
+
+        let (connected, server) = on_a_slow_line().await;
+        // Two seconds in all, without a pause near the limit of one.
+        let whole = download_message_bounded(&connected, "slow").await.unwrap();
+        assert_eq!(whole.len(), 100);
+
+        // One that stops in the middle, or never starts, ends all the same.
+        for blob in ["stops", "silent"] {
+            let started = std::time::Instant::now();
+            let error = download_message_bounded(&connected, blob)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("did not answer in time"),
+                "{error}"
+            );
+            let took = started.elapsed();
+            assert!(took >= std::time::Duration::from_millis(900), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        }
+        server.abort();
+    }
+
+    /// What goes up gets time for its size (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_upload_gets_time_for_its_size() {
+        let (connected, server) = on_a_slow_line().await;
+        // The server answers after a second and a half. 256 KiB have four.
+        let large = vec![b'a'; 256 * 1024];
+        connected.upload(large, "message/rfc822").await.unwrap();
+        let small = connected.upload(b"mail".to_vec(), "message/rfc822").await;
+        assert!(is_timeout(&small.err().unwrap()));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn transport_failures_say_what_went_wrong() {
         let http = crate::net::tls::client_builder()
@@ -1489,21 +2233,17 @@ pub(crate) mod tests {
             std::future::pending::<()>().await;
         });
         let error = http.post(&silent_url).send().await.unwrap_err();
-        assert_eq!(
-            transport_failure(&error),
-            format!("the server did not answer in time ({silent_url})")
-        );
         assert!(matches!(
             map_error(jmap_client::Error::Transport(error)),
             CoreError::Network(message)
-                if message == format!("JMAP request failed: the server did not answer in time ({silent_url})")
+                if message == "JMAP request failed: the server did not answer in time"
         ));
         held.abort();
 
         // Nothing listens on this port. Windows retries a refused connection
         // for about two seconds before reporting it, longer than the client's
         // 200 ms timeout, so this request overrides it.
-        let (port, _port_in_use) = crate::net::closed_loopback_port().await;
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
         let closed_url = format!("http://127.0.0.1:{port}/jmap/");
         let error = http
             .post(&closed_url)
@@ -1511,7 +2251,6 @@ pub(crate) mod tests {
             .send()
             .await
             .unwrap_err();
-        let failure = transport_failure(&error);
         // The OS words the refusal in the system language, so check that the
         // message carries the root cause and that the cause is a refusal,
         // rather than looking for the English word.
@@ -1520,34 +2259,136 @@ pub(crate) mod tests {
             cause = source;
         }
         assert_eq!(
-            failure,
-            format!("could not connect ({closed_url}): {cause}")
-        );
-        assert_eq!(
             cause
                 .downcast_ref::<std::io::Error>()
                 .map(std::io::Error::kind),
             Some(std::io::ErrorKind::ConnectionRefused),
-            "{failure}"
+            "{error:?}"
+        );
+        let expected = format!("could not connect: {cause}");
+        assert_eq!(transport_failure(error), expected);
+    }
+
+    /// A TLS handshake that fails reached the server, so it isn't worded
+    /// as a failure to connect, and the reader doesn't say to check the
+    /// connection for it (#1116).
+    #[tokio::test]
+    async fn a_failed_tls_handshake_is_not_a_connection_problem() {
+        use crate::sync::body_failures::BodyFailure;
+        let error = crate::net::tls::failed_handshake().await;
+        assert!(crate::net::tls::is_handshake_failure(&error), "{error:?}");
+        let mapped = map_error(jmap_client::Error::Transport(error));
+        assert!(
+            mapped.to_string().contains("the TLS handshake failed: "),
+            "{mapped}"
+        );
+        assert_eq!(BodyFailure::of(&mapped), BodyFailure::Failed, "{mapped}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let error = crate::net::unanswered_request("jmap/A1/blob?accept=hidden").await;
+        let error = map_error(jmap_client::Error::Transport(error)).to_string();
+        assert!(error.contains("error sending request: "), "{error}");
+        assert!(
+            !error.contains("A1") && !error.contains("hidden"),
+            "{error}"
         );
     }
 
-    async fn answer_once(status: &'static str, headers: &'static str) -> String {
+    #[tokio::test]
+    async fn a_failed_discovery_names_the_host_but_no_path() {
+        // A server that takes the request and never answers it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/me/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_request_head(&mut stream).await;
+            }
+        });
+        let failed = discover_session_url(&base.parse().unwrap(), Owner::App).await;
+        let error = failed.unwrap_err().to_string();
+        server.abort();
+        assert!(
+            error.contains("JMAP discovery at 127.0.0.1 failed: error sending request"),
+            "{error}"
+        );
+        assert!(!error.contains("/me"), "{error}");
+    }
+
+    /// A server counts requests without a sign-in apart from the others, so a
+    /// limit on those says nothing of the account's.
+    #[tokio::test]
+    async fn a_limit_on_the_discovery_leaves_the_sign_in_to_try() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let body = session_body(&origin, true);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let request = read_request_head(&mut stream).await.to_lowercase();
+                let (status, body) = if request.contains("authorization: ") {
+                    ("200 OK", body.as_str())
+                } else {
+                    ("429 Too Many Requests\r\nRetry-After: 600", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let connected = connect_with(
+            "me@example.test",
+            "me@example.test",
+            "app-password",
+            &origin,
+            None,
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(connected.account_id, "mail-account");
+    }
+
+    /// The queue takes "connect", "closed" and "broken" in a text for a lost
+    /// connection, so a host with such a name must not bring them in.
+    #[test]
+    fn the_host_of_a_failed_discovery_decides_nothing() {
+        use crate::queue::is_connection_failure;
+        let refused = "could not connect: refused";
+        let silent = "the server did not answer in time";
+        for host in ["connect.example.com", "closed.example", "unbroken.example"] {
+            let error = discovery_failure(host, refused);
+            assert!(error.contains(host) && is_connection_failure(&error));
+            let error = discovery_failure(host, silent);
+            assert_eq!(error, format!("JMAP discovery failed: {silent}"));
+            assert!(!is_connection_failure(&error));
+        }
+        assert_eq!(
+            discovery_failure("mail.example.com", silent),
+            format!("JMAP discovery at mail.example.com failed: {silent}")
+        );
+    }
+
+    async fn answer_once(status: &'static str, headers: &'static str, body: &str) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             read_request_head(&mut stream).await;
-            let response = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
-            );
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         url
     }
 
-    async fn status_error(status: &'static str, headers: &'static str) -> CoreError {
-        let url = answer_once(status, headers).await;
+    async fn status_error(status: &'static str, headers: &'static str, body: &str) -> CoreError {
+        let url = answer_once(status, headers, body).await;
         let response = crate::net::tls::client_builder()
             .build()
             .unwrap()
@@ -1564,7 +2405,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_server_that_asks_to_wait_is_waited_for() {
-        match status_error("429 Too Many Requests", "Retry-After: 30\r\n").await {
+        match status_error("429 Too Many Requests", "Retry-After: 30\r\n", "").await {
             CoreError::RateLimited {
                 kind: LimitKind::Requests,
                 retry_after,
@@ -1577,14 +2418,14 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            status_error("429 Too Many Requests", "").await,
+            status_error("429 Too Many Requests", "", "").await,
             CoreError::RateLimited {
                 retry_after: None,
                 ..
             }
         ));
         assert!(matches!(
-            status_error("503 Service Unavailable", "Retry-After: 120\r\n").await,
+            status_error("503 Service Unavailable", "Retry-After: 120\r\n", "").await,
             CoreError::RateLimited {
                 kind: LimitKind::Busy,
                 retry_after: Some(wait),
@@ -1593,9 +2434,63 @@ pub(crate) mod tests {
         ));
         // Without a time, a 503 is any other server error.
         assert!(matches!(
-            status_error("503 Service Unavailable", "").await,
+            status_error("503 Service Unavailable", "", "").await,
             CoreError::Jmap(_)
         ));
+    }
+
+    /// Stalwart names the type of a refusal alone, and Cyrus adds a charset.
+    #[tokio::test]
+    async fn a_refusal_tells_its_reason_whatever_follows_its_type() {
+        for headers in [
+            "Content-Type: application/problem+json\r\n",
+            "Content-Type: application/problem+json; charset=utf-8\r\n",
+            "Content-Type: Application/Problem+JSON ;charset=UTF-8\r\n",
+        ] {
+            let too_large = r#"{"type":"urn:ietf:params:jmap:error:limit","status":413,
+                "title":"The request is too large","limit":"maxSizeRequest"}"#;
+            let error = status_error("413 Content Too Large", headers, too_large).await;
+            assert!(matches!(error, CoreError::Jmap(_)), "{headers}{error:?}");
+            let shown = error.to_string();
+            assert!(
+                shown.contains("The request is too large"),
+                "{headers}{shown}"
+            );
+            let at_once = r#"{"type":"urn:ietf:params:jmap:error:limit","status":400,
+                "limit":"maxConcurrentRequests"}"#;
+            let error = status_error("400 Bad Request", headers, at_once).await;
+            assert!(
+                matches!(
+                    error,
+                    CoreError::RateLimited {
+                        kind: LimitKind::Connections,
+                        ..
+                    }
+                ),
+                "{headers}{error:?}"
+            );
+        }
+        // The object may leave its status out, or not be one after all.
+        let headers = "Content-Type: application/problem+json; charset=utf-8\r\n";
+        let error = status_error("401 Unauthorized", headers, r#"{"type":"about:blank"}"#).await;
+        assert!(matches!(error, CoreError::Auth(_)), "{error:?}");
+        for body in [r#"{"title":"Not now"}"#, "Not now", ""] {
+            let error = status_error("400 Bad Request", headers, body).await;
+            assert!(error.to_string().contains("400 Bad Request"), "{error:?}");
+        }
+        // Its words stay on one line, and end.
+        let long = format!(
+            r#"{{"type":"about:blank","detail":"one\ntwo {}"}}"#,
+            "word ".repeat(500)
+        );
+        let error = status_error("400 Bad Request", headers, &long).await;
+        let shown = error.to_string();
+        assert!(shown.contains("one two word"), "{shown}");
+        assert!(shown.chars().count() < 600, "{shown}");
+        // Any other type is no problem details object, whatever it holds.
+        let headers = "Content-Type: text/html; note=application/problem+json\r\n";
+        let error = status_error("502 Bad Gateway", headers, "<p>Bad gateway</p>").await;
+        assert!(error.to_string().contains("502 Bad Gateway"), "{error:?}");
     }
 
     #[test]
@@ -1622,6 +2517,29 @@ pub(crate) mod tests {
             map_error(problem("maxSizeRequest")),
             CoreError::Jmap(_)
         ));
+    }
+
+    /// A rate limit may let the same change through later (RFC 8620 section
+    /// 5.3), and a blob that is gone can be uploaded again (RFC 8621 section
+    /// 4.6).
+    #[test]
+    fn a_change_that_the_server_cannot_take_is_refused() {
+        for (kind, refused) in [
+            ("forbidden", true),
+            ("overQuota", true),
+            ("tooLarge", true),
+            ("invalidPatch", true),
+            ("invalidProperties", true),
+            ("tooManyKeywords", true),
+            ("tooManyMailboxes", true),
+            ("rateLimit", false),
+            ("blobNotFound", false),
+        ] {
+            let error = serde_json::from_value(serde_json::json!({"type": kind})).unwrap();
+            let error = map_error(jmap_client::Error::Set(error));
+            let is_refused = matches!(error, CoreError::JmapRefused(_));
+            assert_eq!(is_refused, refused, "{kind}");
+        }
     }
 
     #[test]

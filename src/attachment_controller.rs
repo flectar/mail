@@ -3,6 +3,7 @@
 use crate::document_preview::{Preview, image_thumbnail, preview};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
 use crate::reader_host::{ReaderKey, ReaderRef};
+use crate::ui_message::translated;
 use crate::{
     EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
 };
@@ -417,6 +418,9 @@ pub(crate) fn register(
                     ui.set_is_image(true);
                 }
                 Ok(Some(Preview::Text(text))) => ui.set_text(text.into()),
+                Ok(Some(Preview::Notice(message))) => {
+                    ui.set_text(translated(reader.app(), &message))
+                }
                 Ok(None) => close(&ui, &current, session),
                 Err(error) => ui.set_status(error.into()),
             }
@@ -583,14 +587,12 @@ pub(crate) fn register(
                 let check = check.clone();
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
+            // As the list names it. Only this thread has the words for a message
+            // without a name.
+            let name = file_name(&selected).into_owned();
             if action != "page" {
-                ui.set_name(
-                    selected
-                        .filename
-                        .clone()
-                        .unwrap_or_else(|| "attachment".into())
-                        .into(),
-                );
+                core.ask_for_credentials_again();
+                ui.set_name(name.as_str().into());
                 ui.set_pages(0);
                 ui.set_image(Default::default());
                 ui.set_text("".into());
@@ -642,9 +644,7 @@ pub(crate) fn register(
                         documents
                             .export_with(
                                 path.into(),
-                                crate::documents::safe_name(
-                                    selected.filename.as_deref().unwrap_or("attachment"),
-                                ),
+                                crate::documents::safe_name(&name, selected.mime_type.as_deref()),
                                 dialog,
                             )
                             .await?;

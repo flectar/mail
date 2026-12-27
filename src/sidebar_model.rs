@@ -72,7 +72,8 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
         previous.get(row.key.as_str()).is_some_and(|old| {
             (matches!(
                 row.kind,
-                SidebarRowKind::UnifiedSection
+                SidebarRowKind::FavoritesSection
+                    | SidebarRowKind::UnifiedSection
                     | SidebarRowKind::Account
                     | SidebarRowKind::CategoriesSection
                     | SidebarRowKind::GlobalLabelsSection
@@ -139,7 +140,7 @@ impl SidebarModel {
     }
 }
 
-fn collapse_new_account_sections(
+pub(crate) fn collapse_new_account_sections(
     account_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<String>,
@@ -204,7 +205,7 @@ pub(super) fn toggle_all_accounts(state: &mut InboxState) {
     SidebarAccounts::for_view(state).toggle_all(&mut state.collapsed_sidebar_sections);
 }
 
-fn collapse_new_folder_sections(
+pub(crate) fn collapse_new_folder_sections(
     folder_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<i64>,
@@ -228,11 +229,13 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         expanded,
         role,
         is_selectable,
+        no_adding,
+        no_removing,
+        no_marking,
         can_create_children,
         can_rename,
         can_delete,
         can_hide,
-        label_has_emoji,
         label,
         scope,
         context,
@@ -248,6 +251,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         status,
         refused,
         opens_shared_mailboxes,
+        favorite,
     } = &a.mailbox;
     let other = &b.mailbox;
     a.key == b.key
@@ -265,11 +269,13 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *expanded == other.expanded
         && *role == other.role
         && *is_selectable == other.is_selectable
+        && *no_adding == other.no_adding
+        && *no_removing == other.no_removing
+        && *no_marking == other.no_marking
         && *can_create_children == other.can_create_children
         && *can_rename == other.can_rename
         && *can_delete == other.can_delete
         && *can_hide == other.can_hide
-        && *label_has_emoji == other.label_has_emoji
         && *label == other.label
         && *scope == other.scope
         && *context == other.context
@@ -284,6 +290,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *status == other.status
         && *refused == other.refused
         && *opens_shared_mailboxes == other.opens_shared_mailboxes
+        && *favorite == other.favorite
         && (!has_avatar || *avatar_image == other.avatar_image)
 }
 
@@ -377,6 +384,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         } else {
             &state.collapsed_folder_ids
         },
+        state.exclude_spam_trash_from_account_unread,
     );
     let statuses = crate::account_status::statuses(&state);
     for mailbox in mailboxes.iter_mut() {
@@ -418,21 +426,31 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
         })
     } else {
+        let mut unified = make_mailbox_rows(
+            &state.unified_mailboxes,
+            &state.profile_avatar_images,
+            &state.labels,
+            &no_collapsed_folders,
+            state.exclude_spam_trash_from_account_unread,
+        );
+        for row in &mut unified {
+            row.no_removing = row.role == MailboxRole::Trash
+                && crate::mail_limits::trash_kept(
+                    &state.mailboxes,
+                    Scope::Unified(StandardMailbox::Trash),
+                );
+        }
         make_sidebar_rows(
             &accounts,
             mailboxes,
-            make_mailbox_rows(
-                &state.unified_mailboxes,
-                &state.profile_avatar_images,
-                &state.labels,
-                &no_collapsed_folders,
-            ),
+            unified,
             labels,
             &gmail_account_ids,
             &state.collapsed_sidebar_sections,
         )
     };
     crate::sidebar_views::annotate(&mut rows, &state.sidebar_views);
+    crate::favorite_folders::mark(&mut rows, &state.favorites);
     if !filtering {
         crate::sidebar_views::place(
             &mut rows,
@@ -449,8 +467,17 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
                 .local_mail
                 .and_then(|local| i32::try_from(local.account_id).ok()),
         );
+        crate::favorite_folders::place(
+            &mut rows,
+            &state.favorites,
+            &state.mailboxes,
+            &state.labels,
+            |folder_id| state.folder_refusals.contains_key(&folder_id),
+            &state.collapsed_sidebar_sections,
+        );
     }
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
+    crate::sidebar_state::changed(&state);
     // Model notifications can synchronously inspect application state.
     let model = Rc::clone(&state.sidebar_rows);
     let animation = Rc::clone(&state.sidebar_animation);
@@ -499,7 +526,9 @@ fn set_label_badges(
                 let id = i64::from(row.label.id);
                 own(id).saturating_add(hidden.get(&id).copied().unwrap_or(0))
             }
-            SidebarRowKind::AccountLabel => own(row.label.id.into()),
+            SidebarRowKind::AccountLabel | SidebarRowKind::FavoriteLabel => {
+                own(row.label.id.into())
+            }
             _ => continue,
         };
         row.label.count = sidebar_badge_text(count as usize).into();
@@ -2607,11 +2636,14 @@ mod interaction_tests {
                 provider: "generic",
                 name: format!("Calendar {id}"),
                 color: String::new(),
+                color_here: false,
                 read_only: false,
                 enabled: true,
                 is_default: id == 1,
                 last_synced_at: None,
                 connection_id: 1,
+                plain_events_only: false,
+                shared_in: false,
             })
             .collect();
         let calendar = Rc::new(RefCell::new(calendar));

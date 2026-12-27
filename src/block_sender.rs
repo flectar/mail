@@ -4,6 +4,7 @@
 //! blocked addresses.
 
 use super::*;
+use flectar_mail_core::link_safety::shown_email;
 use std::future::Future;
 
 struct Controller {
@@ -45,6 +46,7 @@ pub(super) fn install(
 /// Block the sender of the message a reader shows, from its menu and dialog.
 pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<BlockSender>();
+    ui.on_shown_address(|address| shown_email(&address).into());
     let host = reader.host();
     ui.on_start(move || with_controller(|controller| controller.start(&host)));
     let host = reader.host();
@@ -74,6 +76,12 @@ impl Controller {
         self.state.borrow().core.clone()
     }
 
+    fn raw_address(&self, reader: &ReaderRef) -> String {
+        crate::reader_host::shown_message(&self.state, reader.key())
+            .map(|message| message.address)
+            .unwrap_or_else(|| reader.ui().get_selected_address().to_string())
+    }
+
     /// The menu: ask before blocking the sender of the open message, or
     /// unblock them.
     fn start(&self, host: &ReaderHost) {
@@ -84,7 +92,7 @@ impl Controller {
         if !ui.get_stage().is_empty() || !ui.get_available() {
             return;
         }
-        let address = reader.ui().get_selected_address().to_string();
+        let address = self.raw_address(&reader);
         if ui.get_blocked() {
             self.unblock(address, true);
             return;
@@ -173,7 +181,8 @@ impl Controller {
                 Ok(address) => {
                     with_controller(|controller| controller.changed(&address, false));
                     if tell {
-                        crate::undo::tell(&app, UiMessage::detail("Unblocked {}.", address));
+                        let shown = shown_email(&address);
+                        crate::undo::tell(&app, UiMessage::detail("Unblocked {}.", shown));
                     }
                 }
                 Err(error) => {
@@ -188,11 +197,7 @@ impl Controller {
     fn changed(&self, address: &str, blocked: bool) {
         if let Some(app) = self.app.upgrade() {
             crate::reader_host::for_each_reader(&app, |reader| {
-                if reader
-                    .ui()
-                    .get_selected_address()
-                    .eq_ignore_ascii_case(address)
-                {
+                if self.raw_address(reader).eq_ignore_ascii_case(address) {
                     reader.global::<BlockSender>().set_blocked(blocked);
                 }
             });
@@ -202,12 +207,16 @@ impl Controller {
         self.refresh_list();
     }
 
-    /// The loaded rows and the conversations the readers keep follow the
-    /// block list: `blocked` says what a message's sender is now, if it
-    /// changed.
+    /// The loaded rows, the conversations the readers keep and those read
+    /// ahead follow the block list: `blocked` says what a message's sender is
+    /// now, if it changed. An allowed sender's remote images load only while
+    /// they aren't blocked (#988).
     fn mark_blocked(&self, blocked: impl Fn(&MailMessage) -> Option<bool>) {
+        let mut redraw = false;
         let mut mark = |message: &mut MailMessage| {
             if let Some(blocked) = blocked(message) {
+                redraw |=
+                    message.sender_blocked != blocked && message.remote_image_sender.is_some();
                 message.sender_blocked = blocked;
             }
         };
@@ -217,6 +226,15 @@ impl Controller {
             .iter_mut()
             .for_each(&mut mark);
         crate::reader_host::each_kept_message(&self.state, &mut mark);
+        // Messages read ahead show only once opened, so they need no redraw.
+        crate::body_prefetch::each_message(&mut |message: &mut MailMessage| {
+            if let Some(blocked) = blocked(message) {
+                message.sender_blocked = blocked;
+            }
+        });
+        if redraw && let Some(app) = self.app.upgrade() {
+            crate::remote_images::refresh_readers(&app, &self.state, &self.runtime);
+        }
     }
 
     fn reload(&self) {
@@ -231,15 +249,15 @@ impl Controller {
                 };
                 // Kept lowercase, as the list compares them.
                 let blocked = |address: &str| addresses.contains(&address.to_ascii_lowercase());
-                crate::reader_host::for_each_reader(&app, |reader| {
-                    let selected = reader.ui().get_selected_address();
-                    if !selected.is_empty() {
-                        reader
-                            .global::<BlockSender>()
-                            .set_blocked(blocked(selected.as_str()));
-                    }
-                });
                 with_controller(|controller| {
+                    crate::reader_host::for_each_reader(&app, |reader| {
+                        let selected = controller.raw_address(reader);
+                        if !selected.is_empty() {
+                            reader
+                                .global::<BlockSender>()
+                                .set_blocked(blocked(selected.as_str()));
+                        }
+                    });
                     controller.mark_blocked(|message| Some(blocked(&message.address)));
                 });
                 app.global::<BlockSender>()

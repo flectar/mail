@@ -21,14 +21,15 @@ use crate::text::DrawTextContext;
 use crate::{ACTIVE_MATCH_COLOR, CustomWidgetSceneMap, MATCH_COLOR, SELECTION_COLOR};
 use anyrender::{PaintScene, Scene};
 use blitz_dom::node::{
-    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, SpecialElementData,
-    TextInputData, TextNodeData,
+    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, RasterImageStrip,
+    SpecialElementData, TextInputData, TextNodeData,
 };
 use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
 
 use style::values::computed::{BorderCornerRadius, ColorOrAuto};
 use style::{
+    computed_values::direction::T as Direction,
     dom::TElement,
     properties::{
         ComputedValues, generated::longhands::visibility::computed_value::T as StyloVisibility,
@@ -331,15 +332,15 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .and_then(|el| el.text_input_data())
             .is_some();
         // The root element's overflow is propagated to the viewport (which is clipped by the
-        // window/surface bounds), so the root element must not clip its own overflow.
+        // window/surface bounds), so the root element must not clip its own overflow. An HTML
+        // document's body passes its overflow on the same way when the root's is `visible`,
+        // and then keeps only the clips that aren't overflow's.
         let is_root_element = self.root_element_id == Some(node_id);
-        let should_clip = !is_root_element
-            && (is_image
-                || is_sub_doc
-                || is_text_input
-                || contain_paint
-                || !matches!(overflow_x, Overflow::Visible)
+        let overflow_clips = !node.overflow_applies_to_viewport()
+            && (!matches!(overflow_x, Overflow::Visible)
                 || !matches!(overflow_y, Overflow::Visible));
+        let should_clip = !is_root_element
+            && (is_image || is_sub_doc || is_text_input || contain_paint || overflow_clips);
 
         // Apply padding/border offset to inline root
         let taffy::Layout {
@@ -714,21 +715,110 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height: 
 /// shows up as a one pixel line of the far edge's colour along each side.
 /// Pad interpolates with the edge itself, as browsers do for `<img>`.
 /// (Backport of upstream #1201.)
-fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
+fn to_peniko_strip(
+    pixel_width: u32,
+    strip: &RasterImageStrip,
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: strip.data.clone(),
             format: peniko::ImageFormat::Rgba8,
-            width: image.pixel_width,
-            height: image.pixel_height,
+            width: pixel_width,
+            height: strip.height,
             alpha_type: peniko::ImageAlphaType::Alpha,
         },
         sampler: ImageSampler {
-            x_extend: peniko::Extend::Pad,
+            x_extend,
             y_extend: peniko::Extend::Pad,
             quality,
             alpha: 1.0,
         },
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StripPaint {
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+    /// The part of the scene that shows, `ElementCx::visible_scene`.
+    visible: Option<Rect>,
+    /// Where the first and the last row end in the scene, if another image
+    /// begins there.
+    edges: [Option<f64>; 2],
+}
+
+/// Paint `area`, in pixels of the image, from the strips that show.
+///
+/// Two smooth edges on one device pixel let what is behind them through, so
+/// strips meet between two device pixels. Each holds a row of its neighbour
+/// for the colours there. An image shown at less than half its size needs more
+/// rows than that at the edge, and gets the colour of a row or two away.
+fn paint_image_strips(
+    scene: &mut impl PaintScene,
+    image: &RasterImageData,
+    style: StripPaint,
+    transform: Affine,
+    area: Rect,
+) {
+    let brush = |strip| to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+    if let [strip] = &*image.strips {
+        scene.draw_image(brush(strip).as_ref(), transform);
+        return;
+    }
+
+    let [_, b, c, d, _, f] = transform.as_coeffs();
+    let upright = b == 0.0 && c == 0.0 && d != 0.0 && transform.is_finite();
+    // Edges of a turned image can't be moved to whole pixels. If it is opaque,
+    // each strip goes on for a pixel and a half under the next one instead. A
+    // faint line can stay between the strips of a translucent image, and
+    // between two repeats of a turned background, as each ends at its own edge.
+    let under = if !upright && image.opaque {
+        1.5 / c.hypot(d)
+    } else {
+        0.0
+    };
+    let visible = style.visible.map(|visible| visible.inflate(1.0, 1.0));
+    let ends = [
+        style.edges[0].unwrap_or(d * area.y0 + f),
+        style.edges[1].unwrap_or(d * area.y1 + f),
+    ];
+    // Where `row` begins in the scene.
+    let edge = |row: f64| {
+        if row <= area.y0 {
+            ends[0]
+        } else if row >= area.y1 {
+            ends[1]
+        } else {
+            let inside = (d * row + f).round();
+            inside.max(ends[0].min(ends[1])).min(ends[0].max(ends[1]))
+        }
+    };
+
+    for strip in &*image.strips {
+        let first = f64::from(strip.y);
+        let last = first + f64::from(strip.paint_height);
+        let part = Rect::new(
+            area.x0,
+            first.max(area.y0),
+            area.x1,
+            (last + under).min(area.y1),
+        );
+        let on_scene = transform.transform_rect_bbox(part);
+        if part.y1 <= part.y0 || visible.is_some_and(|visible| !visible.overlaps(on_scene)) {
+            continue;
+        }
+        let brush = brush(strip);
+        let rows = Affine::translate((0.0, f64::from(strip.first_row())));
+        if upright {
+            let (y0, y1) = (edge(part.y0), edge(part.y1));
+            let rect = Rect::new(on_scene.x0, y0.min(y1), on_scene.x1, y0.max(y1));
+            let rows = Some(transform * rows);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, brush.as_ref(), rows, &rect);
+        } else {
+            scene.fill(Fill::NonZero, transform, brush.as_ref(), Some(rows), &part);
+        }
     }
 }
 
@@ -756,6 +846,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
 }
 
 impl ElementCx<'_, '_> {
+    /// The viewport in scene space, where a sub-document (an iframe) is
+    /// painted at its offset in the parent's scene.
+    ///
+    /// None if the element or an ancestor has a filter, which can bring
+    /// offscreen source pixels into the viewport.
+    fn visible_scene(&self) -> Option<Rect> {
+        let mut ancestor = Some(self.node.id);
+        while let Some(node) = ancestor.and_then(|id| self.context.dom.get_node(id)) {
+            if node.primary_styles().is_some_and(|style| {
+                let effects = style.get_effects();
+                !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
+            }) {
+                return None;
+            }
+            ancestor = node.parent;
+        }
+        Some(Rect::new(
+            self.context.initial_x,
+            self.context.initial_y,
+            self.context.initial_x + self.context.width as f64,
+            self.context.initial_y + self.context.height as f64,
+        ))
+    }
+
     /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
     /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
     /// which scroll only programmatically). Thumbs appear on scroll and fade
@@ -898,30 +1012,7 @@ impl ElementCx<'_, '_> {
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
             // Render text
-            // Filters can bring offscreen source pixels into the viewport.
-            // Keep their source intact, including filters on ancestor boxes.
-            let mut ancestor = Some(self.node.id);
-            // In scene space, like the glyphs: a sub-document (an iframe) is
-            // painted at its offset in the parent's scene.
-            let mut viewport = Some(Rect::new(
-                self.context.initial_x,
-                self.context.initial_y,
-                self.context.initial_x + self.context.width as f64,
-                self.context.initial_y + self.context.height as f64,
-            ));
-            while let Some(id) = ancestor {
-                let Some(node) = self.context.dom.get_node(id) else {
-                    break;
-                };
-                if node.primary_styles().is_some_and(|style| {
-                    let effects = style.get_effects();
-                    !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
-                }) {
-                    viewport = None;
-                    break;
-                }
-                ancestor = node.parent;
-            }
+            let viewport = self.visible_scene();
             let mut cached = self
                 .context
                 .paint_cache
@@ -1045,7 +1136,6 @@ impl ElementCx<'_, '_> {
                     (line, rect, active)
                 })
                 .collect();
-            let layout_width = f64::from(text_layout.layout.full_width());
 
             let rtl = text_layout.layout.is_rtl();
             // Inline elements with `opacity` are painted as groups.
@@ -1094,16 +1184,6 @@ impl ElementCx<'_, '_> {
                     scene.fill(Fill::NonZero, transform, color, None, rect);
                     line_highlights.push(*rect);
                 }
-                let line_area = {
-                    let metrics = line.metrics();
-                    let margin = f64::from(metrics.line_height) * 2.0;
-                    Rect::new(
-                        -margin,
-                        f64::from(metrics.block_min_coord) - margin,
-                        layout_width + margin,
-                        f64::from(metrics.block_max_coord) + margin,
-                    )
-                };
                 let ungrouped = |id: NodeId| groups.group_of(id).is_none();
                 crate::text::stroke_highlighted_text(
                     scene,
@@ -1122,7 +1202,6 @@ impl ElementCx<'_, '_> {
                         text_color: None,
                     },
                     &line_highlights,
-                    line_area,
                 );
                 // Each group on the line, its decorations and text in a layer
                 // with its opacity.
@@ -1161,7 +1240,6 @@ impl ElementCx<'_, '_> {
                                     text_color: None,
                                 },
                                 &line_highlights,
-                                line_area,
                             );
                         },
                     );
@@ -1250,18 +1328,19 @@ impl ElementCx<'_, '_> {
             position: ListItemLayoutPosition::Outside(layout),
         }) = self.list_item
         {
-            // Right align and pad the bullet when rendering outside
+            // Pad a bullet on the side adjacent to the list item.
             let x_padding = match marker {
                 Marker::Char(_) => 8.0,
                 Marker::String(_) => 0.0,
             };
-            // Outside markers are placed outside the list item's border box
-            // (`pos` is the origin of its content box)
+            // Outside markers sit at inline-start of the border box. `pos`
+            // is always the top left of the content box, even in RTL.
             let item_layout = self.node.final_layout();
-            let x_offset = -(layout.full_width() / layout.scale()
-                + x_padding
-                + item_layout.padding.left
-                + item_layout.border.left);
+            let left_inset = item_layout.padding.left + item_layout.border.left;
+            let x_offset = match self.style.clone_direction() {
+                Direction::Ltr => -(left_inset + x_padding + layout.full_width() / layout.scale()),
+                Direction::Rtl => item_layout.size.width - left_inset + x_padding,
+            };
 
             // Align the marker with the baseline of the first line of text in the list item
             let y_offset = if let Some((text_layout, first_text_line)) = &self
@@ -1507,7 +1586,19 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
+                    let area = Rect::new(
+                        0.0,
+                        0.0,
+                        f64::from(image.pixel_width),
+                        f64::from(image.pixel_height),
+                    );
+                    let style = StripPaint {
+                        quality,
+                        x_extend: peniko::Extend::Pad,
+                        visible: self.visible_scene(),
+                        edges: [None; 2],
+                    };
+                    paint_image_strips(scene, image, style, transform, area);
                 },
             );
         }

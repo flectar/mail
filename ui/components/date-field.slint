@@ -1,10 +1,12 @@
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
+import { InputShield } from "input-shield.slint";
+import { ActionTooltipLayer } from "tooltip-bubble.slint";
 import { FocusRing, Icons, PopoverSurface } from "../look.slint";
 
 // A ghost button with a chevron, such as a picker's month heading, which
@@ -13,7 +15,10 @@ component PickerHeading inherits Rectangle {
     in property <string> text;
     in property <bool> expanded;
     in property <string> description;
+    // A long month goes on in a second line.
+    in property <bool> wraps;
     out property <length> content-width: label-row.preferred-width;
+    out property <length> content-height: label-row.preferred-height;
     out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
 
@@ -32,7 +37,8 @@ component PickerHeading inherits Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        background: touch.has-hover ? AppTheme.popover-hover : transparent;
+        background: ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-fill
+            : touch.has-hover ? AppTheme.popover-hover : transparent;
 
         label-row := HorizontalLayout {
             padding-left: 8px;
@@ -40,10 +46,11 @@ component PickerHeading inherits Rectangle {
             spacing: 4px;
             Text {
                 text: root.text;
-                color: AppTheme.heading;
+                color: ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-ink : AppTheme.heading;
                 font-size: TypeScale.body;
                 font-weight: 600;
                 vertical-alignment: center;
+                wrap: root.wraps ? word-wrap : no-wrap;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -52,7 +59,7 @@ component PickerHeading inherits Rectangle {
                 width: 16px;
                 height: 16px;
                 source: Icons.chevron-down;
-                colorize: AppTheme.secondary;
+                colorize: ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-ink : AppTheme.secondary;
                 image-fit: contain;
                 transform-rotation: root.expanded ? 180deg : 0deg;
                 accessible-role: none;
@@ -72,7 +79,7 @@ component PickerHeading inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
             keyboard.focus();
             keyboard.pointer-activated();
@@ -118,6 +125,7 @@ component PickerDay inherits Rectangle {
         height: root.size;
         border-radius: self.height / 2;
         background: root.selected ? AppTheme.accent
+            : ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-fill
             : touch.has-hover && !root.day.disabled ? AppTheme.popover-hover : transparent;
         border-width: root.focused || (root.day.today && !root.selected) ? 1px : 0px;
         border-color: root.focused ? AppTheme.focus-ring : AppTheme.accent;
@@ -126,9 +134,10 @@ component PickerDay inherits Rectangle {
             text: root.day.day;
             // Days of the months around stay readable, at 4.5:1; days the
             // field doesn't take are faint, as disabled controls are.
-            color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
+            color: root.selected || (ControlMetrics.contrast && touch.has-hover) ? AppTheme.on-accent
+                : ControlMetrics.contrast && root.day.disabled ? ControlMetrics.contrast-disabled
                 : root.day.disabled ? AppTheme.faint
-                : root.day.today ? AppTheme.accent
+                : root.day.today ? AppTheme.accent-text
                 : root.day.outside ? AppTheme.secondary : AppTheme.heading;
             font-size: TypeScale.body;
             font-weight: root.selected || root.day.today ? 600 : 400;
@@ -146,7 +155,7 @@ component PickerDay inherits Rectangle {
 
     touch := TouchArea {
         enabled: !root.day.disabled;
-        mouse-cursor: root.day.disabled ? default : pointer;
+        mouse-cursor: root.day.disabled ? default : ControlMetrics.press-cursor;
         clicked => { root.chosen(); }
     }
 }
@@ -176,14 +185,15 @@ component PickerMonth inherits Rectangle {
         height: root.pill-height;
         border-radius: self.height / 2;
         background: root.selected ? AppTheme.accent
+            : ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-fill
             : touch.has-hover ? AppTheme.popover-hover : transparent;
         border-width: root.focused || (root.current && !root.selected) ? 1px : 0px;
         border-color: root.focused ? AppTheme.focus-ring : AppTheme.accent;
 
         Text {
             text: root.name;
-            color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
-                : root.current ? AppTheme.accent : AppTheme.heading;
+            color: root.selected || (ControlMetrics.contrast && touch.has-hover) ? AppTheme.on-accent
+                : root.current ? AppTheme.accent-text : AppTheme.heading;
             font-size: TypeScale.body;
             font-weight: root.selected || root.current ? 600 : 400;
             horizontal-alignment: center;
@@ -200,12 +210,14 @@ component PickerMonth inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.chosen(); }
     }
 }
 
-// The picker's size, which its field needs before it opens.
+// The picker's size, which its field needs before it opens. A phone held
+// sideways is too low for the heading over the days. It goes beside them there
+// and their rows are lower, as in Android's own picker.
 global DatePickerSize {
     public pure function cell(compact: bool) -> length {
         return compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -216,13 +228,23 @@ global DatePickerSize {
     public pure function footer(compact: bool) -> length {
         return compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     }
-    public pure function width(compact: bool) -> length {
-        return 7 * self.cell(compact) + 2 * 12px;
+    // The room beside the days, for the month and its year.
+    out property <length> aside: 184px;
+    public pure function width(compact: bool, beside: bool) -> length {
+        return 7 * self.cell(compact) + 2 * 12px + (beside ? self.aside : 0px);
     }
-    // The heading, the weekdays, six weeks and Today, inside 12 px.
-    public pure function height(compact: bool) -> length {
-        return 12px + self.cell(compact) + 4px + self.weekdays(compact) + 6 * self.cell(compact)
-            + 8px + self.footer(compact) + 12px;
+    // The weekdays and six weeks inside 12 px, and the heading and Today unless
+    // they are beside them.
+    public pure function height(compact: bool, beside: bool, row: length) -> length {
+        return 2 * 12px + self.weekdays(compact) + 6 * row
+            + (beside ? 0px : self.cell(compact) + 4px + 8px + self.footer(compact));
+    }
+    // What suits a phone with that much room.
+    public pure function beside(width: length, height: length) -> bool {
+        return self.height(true, false, self.cell(true)) > height && self.width(true, true) <= width;
+    }
+    public pure function row-height(beside: bool, height: length) -> length {
+        return clamp(floor((height - self.height(true, beside, 0px)) / 6px) * 1px, 24px, self.cell(true));
     }
 }
 
@@ -242,6 +264,9 @@ export component DatePickerPanel inherits Rectangle {
     in property <string> latest;
     // Touch-sized days, as on phones.
     in property <bool> compact;
+    // The heading is beside the days, whose rows can be lower than wide.
+    in property <bool> beside;
+    in property <length> row-height: root.cell;
     // The day the keys are on, and the month shown.
     in-out property <string> focused;
     in-out property <int> shown;
@@ -255,8 +280,9 @@ export component DatePickerPanel inherits Rectangle {
     private property <length> inset: 12px;
     private property <length> weekdays-height: DatePickerSize.weekdays(root.compact);
     private property <length> footer-height: DatePickerSize.footer(root.compact);
-    private property <length> body-y: root.inset + root.cell + 4px;
-    private property <length> body-height: root.weekdays-height + 6 * root.cell;
+    private property <length> body-x: root.inset + (root.beside ? DatePickerSize.aside : 0px);
+    private property <length> body-y: root.inset + (root.beside ? 0px : root.cell + 4px);
+    private property <length> body-height: root.weekdays-height + 6 * root.row-height;
     private property <[DateGridDay]> days: DateTimeFields.month-days(root.shown, DateTimeFields.first-weekday, DateTimeFields.today, root.earliest, root.latest, DateTimeFields.revision);
     private property <int> focused-index: DateTimeFields.day-index(root.focused, root.shown, DateTimeFields.first-weekday);
     private property <int> year: floor(root.shown / 12);
@@ -274,8 +300,8 @@ export component DatePickerPanel inherits Rectangle {
         @tr("Sunday initial" => "S"),
     ];
 
-    width: DatePickerSize.width(root.compact);
-    height: DatePickerSize.height(root.compact);
+    width: DatePickerSize.width(root.compact, root.beside);
+    height: DatePickerSize.height(root.compact, root.beside, root.row-height);
     forward-focus: keys;
 
     // Shows the month of `iso` with the keys on it, in the days.
@@ -319,9 +345,10 @@ export component DatePickerPanel inherits Rectangle {
     heading := PickerHeading {
         x: root.inset - 8px;
         y: root.inset;
-        width: min(self.content-width, root.width - 2 * root.inset - 2 * previous.width - 4px);
-        height: root.cell;
+        width: min(self.content-width, root.beside ? DatePickerSize.aside : root.width - 2 * root.inset - 2 * previous.width - 4px);
+        height: root.beside ? max(root.cell, self.content-height) : root.cell;
         text: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        wraps: root.beside;
         expanded: root.months-view;
         description: root.months-view ? @tr("Show the days") : @tr("Choose a month");
         clicked => {
@@ -334,7 +361,7 @@ export component DatePickerPanel inherits Rectangle {
 
     previous := IconButton {
         x: next.x - self.width - 4px;
-        y: root.inset + (root.cell - self.height) / 2;
+        y: root.beside ? heading.y + heading.height + 4px : root.inset + (root.cell - self.height) / 2;
         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         height: self.width;
         icon: Icons.chevron-left;
@@ -349,7 +376,7 @@ export component DatePickerPanel inherits Rectangle {
     }
 
     next := IconButton {
-        x: root.width - root.inset - self.width;
+        x: root.beside ? heading.x + previous.width + 4px : root.width - root.inset - self.width;
         y: previous.y;
         width: previous.width;
         height: previous.height;
@@ -367,7 +394,7 @@ export component DatePickerPanel inherits Rectangle {
     // The days or the months, which hold the focus while the keys move
     // through them. Screen readers follow the day or month the keys are on.
     keys := FocusScope {
-        x: root.inset;
+        x: root.body-x;
         y: root.body-y;
         width: 7 * root.cell;
         height: root.body-height;
@@ -453,10 +480,10 @@ export component DatePickerPanel inherits Rectangle {
 
             for day[index] in root.days : PickerDay {
                 x: mod(index, 7) * root.cell;
-                y: root.weekdays-height + floor(index / 7) * root.cell;
+                y: root.weekdays-height + floor(index / 7) * root.row-height;
                 width: root.cell;
-                height: root.cell;
-                size: root.cell - 4px;
+                height: root.row-height;
+                size: root.row-height - 4px;
                 day: day;
                 index: index;
                 selected: day.iso == root.value;
@@ -471,7 +498,7 @@ export component DatePickerPanel inherits Rectangle {
                 y: floor(index / 3) * (parent.height / 4);
                 width: parent.width / 3;
                 height: parent.height / 4;
-                pill-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                pill-height: min(parent.height / 4, root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height);
                 name: DateTimeFields.month-name(index, DateTimeFields.revision);
                 label: DateTimeFields.month-title(root.year * 12 + index, DateTimeFields.revision);
                 index: index;
@@ -526,6 +553,10 @@ export component DateField inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     // The text isn't a date the field takes.
     out property <bool> invalid: root.problem != 0;
+    // The text says something that `value` doesn't: it isn't read yet, or
+    // can't be.
+    out property <bool> unread: root.invalid || input.composing
+        || (root.typed && DateTimeFields.parse-date(root.text, root.value != "" ? root.value : DateTimeFields.today, DateTimeFields.revision) != root.value);
     // What is wrong with the text, for the line under the field.
     out property <string> error: root.problem == 0 ? ""
         : root.problem == 2 ? root.range-error
@@ -551,12 +582,18 @@ export component DateField inherits Rectangle {
     private property <int> picker-month;
     private property <bool> picker-months-view;
     private property <bool> picker-keyboard;
-    private property <length> picker-width: DatePickerSize.width(root.compact);
-    private property <length> picker-height: DatePickerSize.height(root.compact);
     private property <bool> modal-picker: root.compact && PopupMenuSpace.window-width > 0px && PopupMenuSpace.window-height > 0px;
+    // What a phone's picker has, 8px clear of the edges.
+    private property <length> picker-room: PopupMenuSpace.bottom - PopupMenuSpace.covered-top - 16px;
+    private property <bool> picker-beside: root.modal-picker
+        && DatePickerSize.beside(PopupMenuSpace.right - PopupMenuSpace.covered-left - 16px, root.picker-room);
+    private property <length> picker-row: root.modal-picker ? DatePickerSize.row-height(root.picker-beside, root.picker-room)
+        : DatePickerSize.cell(root.compact);
+    private property <length> picker-width: DatePickerSize.width(root.compact, root.picker-beside);
+    private property <length> picker-height: DatePickerSize.height(root.compact, root.picker-beside, root.picker-row);
     private property <bool> picker-below: PopupMenuSpace.window-height <= 0px
-        || root.absolute-position.y + root.height + 4px + root.picker-height <= PopupMenuSpace.window-height
-        || root.absolute-position.y - 4px - root.picker-height < 0px;
+        || root.absolute-position.y + root.height + 4px + root.picker-height <= PopupMenuSpace.bottom
+        || root.absolute-position.y - 4px - root.picker-height < PopupMenuSpace.covered-top;
 
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     horizontal-stretch: 1;
@@ -693,10 +730,10 @@ export component DateField inherits Rectangle {
 
     picker := PopupWindow {
         x: root.modal-picker ? -root.absolute-position.x
-            : PopupMenuSpace.window-width <= 0px ? 0px
-            : max(8px - root.absolute-position.x, min(0px, PopupMenuSpace.window-width - root.absolute-position.x - root.picker-width - 8px));
+            : PopupMenuSpace.clear-x(0px, root.picker-width, root.absolute-position.x, 8px);
         y: root.modal-picker ? -root.absolute-position.y
-            : root.picker-below ? root.height + 4px : -root.picker-height - 4px;
+            : PopupMenuSpace.clear-y(root.picker-below ? root.height + 4px : -root.picker-height - 4px,
+                root.picker-height, root.absolute-position.y, 0px);
         width: root.modal-picker ? PopupMenuSpace.window-width : root.picker-width;
         height: root.modal-picker ? PopupMenuSpace.window-height : root.picker-height;
         close-policy: close-on-click-outside;
@@ -704,15 +741,15 @@ export component DateField inherits Rectangle {
 
         if root.modal-picker : Rectangle {
             background: AppTheme.scrim;
-            TouchArea { clicked => { picker.close(); } }
+            InputShield { clicked => { picker.close(); } }
         }
 
         card := PopoverSurface {
-            x: root.modal-picker ? (parent.width - self.width) / 2 : 0px;
-            y: root.modal-picker ? (parent.height - self.height) / 2 : 0px;
+            x: root.modal-picker ? (PopupMenuSpace.covered-left + PopupMenuSpace.right - self.width) / 2 : 0px;
+            y: root.modal-picker ? (PopupMenuSpace.covered-top + PopupMenuSpace.bottom - self.height) / 2 : 0px;
             width: root.picker-width;
             height: root.picker-height;
-            border-radius: root.modal-picker ? LayoutMetrics.container-radius : LayoutMetrics.corner-radius;
+            modal: root.modal-picker;
             // Clicks between the days stay in the picker.
             TouchArea { }
 
@@ -721,6 +758,8 @@ export component DateField inherits Rectangle {
                 earliest: root.earliest;
                 latest: root.latest;
                 compact: root.compact;
+                beside: root.picker-beside;
+                row-height: root.picker-row;
                 focused <=> root.picker-focused;
                 shown <=> root.picker-month;
                 months-view <=> root.picker-months-view;
@@ -733,6 +772,11 @@ export component DateField inherits Rectangle {
                     root.take(iso);
                 }
                 dismissed => { picker.close(); }
+            }
+
+            // The arrows' help, over the days.
+            ActionTooltipLayer {
+                popup: true;
             }
         }
     }

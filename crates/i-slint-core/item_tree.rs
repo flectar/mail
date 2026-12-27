@@ -233,27 +233,29 @@ pub fn register_item_tree(item_tree_rc: &ItemTreeRc, window_adapter: Option<Wind
 ///
 /// * `item_tree` - the item tree to unregister
 pub fn unregister_item_tree<Base>(
-    base: core::pin::Pin<&Base>,
+    _base: core::pin::Pin<&Base>,
     item_tree: ItemTreeRef,
-    item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
+    _item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
     window_adapter: &WindowAdapterRc,
 ) {
-    // Only resolving the items via `apply_pin` needs `Base`; keep the rest in a non-generic
-    // helper so it isn't duplicated per component. Each consumer walks the items once.
-    fn unregister_item_tree_impl(
-        item_tree: ItemTreeRef,
-        items_to_deinit: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        items_to_free: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        items_to_unregister: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        window_adapter: &WindowAdapterRc,
-    ) {
-        items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
-        window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
+    // Keep everything in a non-generic helper so it isn't duplicated per component. It walks the
+    // item tree, as an iterator over `_item_array` would have a vtable for each `Base`.
+    fn unregister_item_tree_impl(item_tree: ItemTreeRef, window_adapter: &WindowAdapterRc) {
+        let pinned = Pin::new(item_tree);
+        let nodes = pinned.as_ref().get_item_tree();
+        let items = || {
+            let nodes = nodes.iter().enumerate();
+            nodes
+                .filter(|(_, node)| matches!(node, ItemTreeNode::Item { .. }))
+                .map(|(tree_index, _)| pinned.as_ref().get_item_ref(tree_index as u32))
+        };
+        items().for_each(|item| item.as_ref().deinit(window_adapter));
+        window_adapter.renderer().free_graphics_resources(item_tree, &mut items()).expect(
             "Fatal error encountered when freeing graphics resources while destroying Slint component",
         );
 
         if let Some(w) = window_adapter.internal(crate::InternalToken) {
-            w.unregister_item_tree(item_tree, items_to_unregister);
+            w.unregister_item_tree(item_tree, &mut items());
         }
 
         // Close popups that were part of a component that just got deleted
@@ -268,8 +270,7 @@ pub fn unregister_item_tree<Base>(
         }
     }
 
-    let items = || item_array.iter().map(|item| item.apply_pin(base));
-    unregister_item_tree_impl(item_tree, &mut items(), &mut items(), &mut items(), window_adapter)
+    unregister_item_tree_impl(item_tree, window_adapter)
 }
 
 fn find_sibling_outside_repeater(
@@ -588,6 +589,23 @@ impl ItemRc {
         let geometry = transform.outer_transformed_rect(&self.geometry().cast()).cast();
 
         (clip, geometry)
+    }
+
+    /// The part of the window where this item can show, as far as its ancestors leave it
+    /// unclipped and no virtual keyboard covers it, in the coordinates of
+    /// [`Self::map_to_native_window`].
+    pub(crate) fn clip_rect_in_native_window(&self) -> LogicalRect {
+        let origin = LogicalPoint::default();
+        let popup_location = self.map_to_native_window(origin) - self.map_to_window(origin);
+        let mut clip = self.absolute_clip_rect_and_geometry().0.translate(popup_location);
+        if let Some((keyboard, _)) = self
+            .window_adapter()
+            .and_then(|adapter| adapter.window().virtual_keyboard(crate::InternalToken))
+        {
+            let room = keyboard.y as crate::Coord - clip.min_y();
+            clip.size.height = clip.size.height.min(room).max(0 as crate::Coord);
+        }
+        clip
     }
 
     pub fn is_accessible(&self) -> bool {
@@ -1163,30 +1181,54 @@ impl ItemRc {
     /// Scrolls every `Flickable` ancestor up to the nearest popup by the smallest amount that brings `self` into view.
     /// Does nothing if no such ancestor is a `Flickable`.
     pub fn try_scroll_into_visible(&self, scroll_behavior: ScrollBehavior) {
-        self.try_scroll_rect_into_visible(self.geometry(), scroll_behavior);
+        let geo = self.geometry();
+        self.try_scroll_rect_into_visible(geo, geo, scroll_behavior);
     }
 
-    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view.
-    /// `geo` is relative to the parent item, like [`Self::geometry`].
+    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view, and `least`
+    /// where a `Flickable` is too small for all of `geo`.
+    /// Both are relative to the parent item, like [`Self::geometry`].
     pub(crate) fn try_scroll_rect_into_visible(
         &self,
         geo: LogicalRect,
+        least: LogicalRect,
         scroll_behavior: ScrollBehavior,
     ) {
         let supports_transformations = self
             .window_adapter()
             .is_none_or(|adapter| adapter.renderer().supports_transformations());
-        let mut points = [geo.min(), geo.max()];
+        let mut points = [geo.min(), geo.max(), least.min(), least.max()];
+        let is_in_flickable = |item: &ItemRc| {
+            let mut item = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            while let Some(parent) = item {
+                if parent.downcast::<crate::items::Flickable>().is_some() {
+                    return true;
+                }
+                item = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            false
+        };
         let mut current = self.clone();
         while let Some(parent) = current.parent_item(ParentItemTraversalMode::StopAtPopups) {
             if let Some(flickable) =
                 vtable::VRef::downcast_pin::<crate::items::Flickable>(parent.borrow())
             {
+                // What a virtual keyboard covers of an inner Flickable, the outermost one scrolls
+                // above it, so only that one has less room.
+                let room = if is_in_flickable(&parent) {
+                    parent.geometry()
+                } else {
+                    crate::items::Flickable::geometry_without_virtual_keyboard(&parent)
+                };
                 let offset =
                     LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
                 let content_points = points.map(|p| p - offset);
-                let target = flickable.reveal_points(&parent, &content_points, scroll_behavior);
-                points = content_points.map(|p| p + target);
+                let (geo, least) = content_points.split_at(2);
+                let target =
+                    flickable.reveal_points(&parent, room.size, geo, least, scroll_behavior);
+                // The Flickables around this one can only bring into view what this one shows.
+                let shown = parent.geometry().size.to_vector().to_point();
+                points = content_points.map(|p| (p + target).clamp(LogicalPoint::default(), shown));
             }
             let step = parent.step_transform(supports_transformations);
             points = points.map(|p| step.transform_point(p.cast()).cast());

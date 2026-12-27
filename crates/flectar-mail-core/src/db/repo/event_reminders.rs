@@ -209,7 +209,8 @@ pub fn hand(conn: &mut Connection, held: &[Handed], now: i64) -> Result<()> {
 /// Where the reminders of an event come from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Source {
-    /// Its iCalendar text, with its alarms.
+    /// Its iCalendar text, with its alarms. None for an event of a calendar
+    /// subscription whose reminders are off.
     pub raw: Option<String>,
     /// The reminder Microsoft Graph gives it.
     pub reminder_minutes: Option<i64>,
@@ -220,6 +221,10 @@ pub struct Source {
     pub microsoft: bool,
     /// Its calendar's server has it, so its reminders are the ones there.
     pub on_server: bool,
+    /// It is in a shared mailbox's calendar on a JMAP server. A team's
+    /// members share its reminders, and whoever dismisses or snoozes one
+    /// does so for themselves, whatever the server's copy says.
+    pub shared: bool,
     /// The reminders chosen for it here, in minutes before it starts, while
     /// its calendar's server doesn't have them, or for good when it is on no
     /// server.
@@ -230,12 +235,21 @@ pub struct Source {
 pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Source>> {
     let ids = serde_json::to_string(event_ids)?;
     let mut statement = conn.prepare(
-        "SELECT e.id, e.ical_raw, e.reminder_minutes,
+        "SELECT e.id,
+                CASE WHEN NOT EXISTS (SELECT 1 FROM calendars c
+                                      JOIN calendar_subscriptions s
+                                        ON s.connection_id = c.connection_id
+                                      WHERE c.id = e.calendar_id AND s.reminders = 0)
+                     THEN e.ical_raw END,
+                e.reminder_minutes,
                 EXISTS (SELECT 1 FROM calendars c
                         JOIN calendar_connections k ON k.id = c.connection_id
                         WHERE c.id = e.calendar_id AND k.kind = 'microsoft'),
                 e.calendar_id IS NOT NULL AND e.caldav_href IS NOT NULL,
-                e.chosen_reminders
+                e.chosen_reminders,
+                EXISTS (SELECT 1 FROM calendars c
+                        JOIN calendar_connections k ON k.id = c.connection_id
+                        WHERE c.id = e.calendar_id AND k.kind = 'jmap' AND c.shared_in = 1)
          FROM calendar_events e
          WHERE e.id IN (SELECT value FROM json_each(?1))",
     )?;
@@ -249,6 +263,7 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
                     instance_minutes: HashMap::new(),
                     microsoft: row.get(3)?,
                     on_server: row.get(4)?,
+                    shared: row.get(6)?,
                     chosen: minutes_column(row.get(5)?),
                 },
             ))

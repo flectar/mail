@@ -6,10 +6,12 @@
 //! clicked, also after the app has quit. The Store package declares both in
 //! its manifest. The installer puts them on the installed copy's Start menu
 //! shortcut and registers the class, the way Microsoft documents it for
-//! desktop apps. A portable copy has no shortcut; it registers its app id and
-//! class for the current user, as Windows App SDK registers unpackaged apps.
-//! Each kind of copy has a class of its own: a packaged class would take over
-//! an unpackaged one's clicks.
+//! desktop apps. Installed and portable copies also register their app id and
+//! class for the current user at every start, as Windows App SDK registers
+//! unpackaged apps: Windows 11 26H2 accepted the installed copy's toasts but
+//! showed none until its AppUserModelId key existed. Each kind of copy has a
+//! class of its own: a packaged class would take over an unpackaged one's
+//! clicks.
 //!
 //! COM calls the class on a thread of the multithreaded apartment, which this
 //! module owns; winit keeps the window's thread in the single-threaded one.
@@ -98,15 +100,16 @@ const SHOWING_PAUSE: Duration = Duration::from_secs(2);
 /// its time.
 const SHOWN_WITHIN: i64 = 60_000;
 
-/// How this copy of Flectar Mail is installed, which decides who registers
-/// its app id and activator.
+/// How this copy of Flectar Mail is installed, which decides its app id and
+/// activator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Install {
     /// The Microsoft Store package; its manifest registers both.
     Packaged { aumid: String },
-    /// Installed by the setup program, which registered both.
+    /// Installed by the setup program, which also puts both on the Start menu
+    /// shortcut.
     Installed,
-    /// Run from the portable ZIP; it registers both itself.
+    /// Run from the portable ZIP, so without a Start menu shortcut.
     Portable,
 }
 
@@ -141,6 +144,16 @@ impl Install {
             Self::Packaged { .. } => PACKAGED_ACTIVATOR,
             Self::Installed => INSTALLED_ACTIVATOR,
             Self::Portable => PORTABLE_ACTIVATOR,
+        }
+    }
+
+    /// The app id and activator this copy registers for itself. The Store
+    /// package's manifest registers both.
+    fn registration(&self) -> Option<(&'static str, GUID)> {
+        match self {
+            Self::Packaged { .. } => None,
+            Self::Installed => Some((INSTALLED_AUMID, INSTALLED_ACTIVATOR)),
+            Self::Portable => Some((PORTABLE_AUMID, PORTABLE_ACTIVATOR)),
         }
     }
 }
@@ -198,10 +211,10 @@ pub(crate) fn host() -> Option<Arc<dyn NotificationHost>> {
             tracing::warn!(%error, "notifications: could not set the app id");
         }
     }
-    if install == Install::Portable
-        && let Err(error) = register_portable()
+    if let Some((aumid, activator)) = install.registration()
+        && let Err(error) = register_unpackaged(aumid, activator)
     {
-        tracing::warn!(%error, "notifications: could not register the portable copy");
+        tracing::warn!(%error, "notifications: could not register the app id");
     }
     let (jobs, inbox) = mpsc::channel::<Job>();
     let thread_install = install.clone();
@@ -979,25 +992,33 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
-/// The app icon a portable copy's toasts show, written where the registry
-/// can point at it.
-const PORTABLE_ICON: &[u8] = include_bytes!("../../resources/app-icon/flectar-mail-window.png");
+/// The current user's registration of an app id, where Windows looks for the
+/// name, icon and activator of an unpackaged app's notifications.
+fn app_model_id_key(aumid: &str) -> String {
+    format!(r"Software\Classes\AppUserModelId\{aumid}")
+}
 
-/// Register a portable copy's app id and activator for the current user,
-/// pointing at this executable: what the installer does for an installed
-/// copy, and Windows App SDK for unpackaged apps. Runs at every start, so a
-/// copy that moved registers its new place.
-fn register_portable() -> Result<(), String> {
+/// Register an unpackaged copy's app id and activator for the current user,
+/// pointing at this executable, as Windows App SDK registers unpackaged apps.
+/// Runs at every start for installed and portable copies alike: the installer's
+/// Start menu shortcut was not enough for Windows 11 26H2 to show the installed
+/// copy's toasts, and a portable copy that moved registers its new place.
+fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let activator = guid_text(PORTABLE_ACTIVATOR);
+    let activator = guid_text(activator);
     let app = windows_registry::CURRENT_USER
-        .create(format!(r"Software\Classes\AppUserModelId\{PORTABLE_AUMID}"))
+        .create(app_model_id_key(aumid))
         .map_err(|error| error.to_string())?;
     app.set_expand_string("DisplayName", "Flectar Mail")
         .and_then(|()| app.set_string("CustomActivator", &activator))
         .map_err(|error| error.to_string())?;
-    if let Some(icon) = portable_icon() {
-        app.set_expand_string("IconUri", icon.to_string_lossy())
+    // A picture already there has the color chosen in Settings, which aren't
+    // read yet; src/app_icon/taskbar.rs writes it once they are.
+    let default = crate::app_icon::notification_picture(Default::default());
+    if let Some(picture) = picture_file(aumid)
+        && (picture.exists() || write_picture(aumid, default).is_ok())
+    {
+        app.set_expand_string("IconUri", picture.to_string_lossy())
             .map_err(|error| error.to_string())?;
     }
     windows_registry::CURRENT_USER
@@ -1011,17 +1032,29 @@ fn register_portable() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The icon file for a portable copy's toasts, in the user's local app data.
-fn portable_icon() -> Option<std::path::PathBuf> {
+/// The file with the icon of an unpackaged copy's toasts, in the user's local
+/// app data. Each app id has its own, so uninstalling the installed copy
+/// (platform/windows/installer.iss) leaves a portable one's.
+fn picture_file(aumid: &str) -> Option<std::path::PathBuf> {
     let directory =
         std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("flectar-mail");
-    let icon = directory.join("notification-icon.png");
-    let current = std::fs::read(&icon).is_ok_and(|written| written == PORTABLE_ICON);
-    if !current {
-        std::fs::create_dir_all(&directory).ok()?;
-        std::fs::write(&icon, PORTABLE_ICON).ok()?;
+    Some(directory.join(format!("notification-icon-{aumid}.png")))
+}
+
+/// Make `picture` the icon of the toasts of the unpackaged copy with this app
+/// id. Windows reads the file anew for each toast, and never finds it half
+/// written.
+pub(crate) fn write_picture(aumid: &str, picture: &[u8]) -> std::io::Result<()> {
+    let file = picture_file(aumid).ok_or(std::io::ErrorKind::NotFound)?;
+    if std::fs::read(&file).is_ok_and(|written| written == picture) {
+        return Ok(());
     }
-    Some(icon)
+    let directory = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(directory)?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    std::io::Write::write_all(&mut staged, picture)?;
+    staged.persist(&file).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// The executable a registered activator class starts, from the user's or
@@ -1269,6 +1302,34 @@ mod tests {
         assert_eq!(
             guid_text(INSTALLED_ACTIVATOR),
             "{ED445996-CA23-4190-9817-4AABA2693036}"
+        );
+    }
+
+    #[test]
+    fn installed_and_portable_copies_register_their_own_app_ids() {
+        assert_eq!(
+            Install::Installed.registration(),
+            Some((INSTALLED_AUMID, INSTALLED_ACTIVATOR))
+        );
+        assert_eq!(
+            Install::Portable.registration(),
+            Some((PORTABLE_AUMID, PORTABLE_ACTIVATOR))
+        );
+        let packaged = Install::Packaged {
+            aumid: "Family!FlectarMail".into(),
+        };
+        assert_eq!(packaged.registration(), None);
+        assert_eq!(
+            app_model_id_key(INSTALLED_AUMID),
+            r"Software\Classes\AppUserModelId\Flectar.FlectarMail"
+        );
+        assert_eq!(
+            app_model_id_key(PORTABLE_AUMID),
+            r"Software\Classes\AppUserModelId\Flectar.FlectarMail.Portable"
+        );
+        assert_ne!(
+            guid_text(INSTALLED_ACTIVATOR),
+            guid_text(PORTABLE_ACTIVATOR)
         );
     }
 }

@@ -74,7 +74,7 @@ async fn handshake(certificate: &str, imported: &str) -> std::io::Result<()> {
             let _ = tls.shutdown().await;
         }
     });
-    let connector = net::tls::connector(imported, &[], "localhost", 0).unwrap();
+    let connector = net::tls::connector(imported, &[], &[], "localhost", 0).unwrap();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let result = match net::tls::handshake(&connector, tcp, "localhost").await {
         Ok(mut tls) => {

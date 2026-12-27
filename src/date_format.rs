@@ -741,6 +741,7 @@ pub(crate) fn reload(app: &AppWindow) {
             .weekday(regional_weekday.num_days_from_monday(), false)
             .into(),
     );
+    crate::auto_replies::words_changed();
     let changed = CURRENT.with(|current| {
         let mut current = current.borrow_mut();
         let changed = **current != formats;
@@ -897,7 +898,7 @@ fn time_locale() -> Option<String> {
             }
         }
     }
-    sys_locale::get_locale()
+    crate::platform::system_language()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

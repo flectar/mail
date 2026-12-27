@@ -1,6 +1,6 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppIcon, AppIconOption, AppIconVariant } from "../app-icon.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 
@@ -14,6 +14,7 @@ component AppIconChoice inherits FocusVisibleScope {
     horizontal-stretch: 1;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.option.name;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -40,21 +41,31 @@ component AppIconChoice inherits FocusVisibleScope {
             image-fit: contain;
         }
         choice-name := Text {
-            x: 8px;
+            x: 4px;
             y: 56px;
-            width: parent.width - 16px;
+            width: parent.width - 8px;
             height: max(18px, self.preferred-height);
             text: root.option.name;
-            color: root.selected ? AppTheme.accent : AppTheme.body;
-            font-size: TypeScale.caption;
+            color: root.selected ? AppTheme.accent-text : AppTheme.body;
+            // A name a little wider than its box gets smaller.
+            font-size: TypeScale.caption * clamp((root.width - 8px) / max(1px, name-width.preferred-width), 0.75, 1);
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
         }
+        name-width := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: root.option.name;
+            font-size: TypeScale.caption;
+            font-weight: 700;
+            accessible-role: none;
+        }
         choice-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -121,8 +132,17 @@ export component AppIconPicker inherits Rectangle {
             }
         }
 
-        if !root.compact : AppIconRow { options: AppIcon.options; }
-        if root.compact : AppIconRow { options: [AppIcon.options[0], AppIcon.options[1], AppIcon.options[2]]; }
-        if root.compact : AppIconRow { options: [AppIcon.options[3], AppIcon.options[4], AppIcon.options[5]]; }
+        if !root.two-rows : AppIconRow { options: AppIcon.options; }
+        if root.two-rows : AppIconRow { options: [AppIcon.options[0], AppIcon.options[1], AppIcon.options[2]]; }
+        if root.two-rows : AppIconRow { options: [AppIcon.options[3], AppIcon.options[4], AppIcon.options[5]]; }
+    }
+
+    // On a phone, and where a name doesn't fit under its icon.
+    private property <bool> two-rows: root.compact || root.width - 36px < 6 * (names.preferred-width + 16px) + 5 * 8px;
+    names := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        for option in AppIcon.options : Text { text: option.name; font-size: TypeScale.caption; font-weight: 700; accessible-role: none; }
     }
 }

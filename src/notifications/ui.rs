@@ -5,12 +5,14 @@
 #[cfg(any(desktop, background_checks))]
 use super::reminders;
 use super::{
-    Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Words,
+    Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Serving,
+    Words,
 };
 use crate::{
     AppWindow, EventReminders, I18n, InboxState, SystemNotifications, WindowChrome,
     calendar::LocalCalendarState,
     mail_scope::{Scope, StandardMailbox},
+    mail_view_model,
 };
 use chrono::TimeZone;
 #[cfg(any(desktop, background_checks))]
@@ -33,10 +35,16 @@ struct Window {
     runtime: tokio::runtime::Handle,
     /// Queue clicks through startup, until `core_ready` drains them in order.
     waiting: Option<Vec<Response>>,
+    /// Takes the platform's requests while the window is open.
+    serving: Option<Serving>,
 }
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// Whether the window has the stored settings. Until then it says that
+    /// notifications are on, whatever the user chose.
+    #[cfg(any(mobile, test))]
+    static SETTINGS_KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Give the dispatcher the window, and handle clicks and buttons on
@@ -70,7 +78,10 @@ pub(crate) fn attach(
     // doesn't (see super::reminders): Android starts the app for them, and
     // iOS, macOS and Windows are handed them ahead.
     let reminders = app.global::<EventReminders>();
-    reminders.set_supported(cfg!(any(desktop, background_checks)) && host.is_some());
+    reminders.set_supported(
+        cfg!(any(desktop, background_checks))
+            && host.as_ref().is_some_and(|host| host.shows_reminders()),
+    );
     reminders.set_while_closed(
         cfg!(background_engine) || host.as_ref().is_some_and(|host| host.schedules_reminders()),
     );
@@ -82,20 +93,35 @@ pub(crate) fn attach(
             host,
             runtime: runtime.clone(),
             waiting: Some(Vec::new()),
+            serving: None,
         });
     });
     refresh_availability();
     let app = app.as_weak();
-    super::serve_requests(move |request| {
+    let serving = super::serve_requests(move |request| {
         let _ = app.upgrade_in_event_loop(move |app| match request {
             Request::Respond(response) => respond(&app, response),
             Request::Raise(activation_token) => {
                 crate::window_controller::activate(&app, activation_token);
             }
-            Request::Quit => crate::window_controller::quit(&app),
+            Request::Quit => crate::window_controller::ask_to_quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
+            Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
+            Request::OpenShared(shared) => crate::mailto_links::open_from_share(&app, shared),
         });
     });
+    WINDOW.with(|window| {
+        if let Some(window) = window.borrow_mut().as_mut() {
+            window.serving = Some(serving);
+        }
+    });
+}
+
+/// The window's event loop ended: what the platform asks from now on waits
+/// for the next window.
+pub(crate) fn detach() {
+    let serving = WINDOW.with(|window| window.borrow_mut().as_mut()?.serving.take());
+    drop(serving);
 }
 
 /// Run `f` with the window on its thread, or `None` when there is no
@@ -296,15 +322,21 @@ pub(crate) fn came_to_front() {
 /// On a phone, ask the user to allow notifications while the app is in
 /// front with an account to tell of, rather than once mail arrives: a check
 /// in the background can't ask. Called when the accounts change, and as the
-/// app comes to the front where the system wakes it to check. Each system
-/// shows its prompt only until the user answers it.
-#[cfg(mobile)]
+/// app comes to the front where the system wakes it to check. The accounts
+/// saved from the last run show before the stored settings are read, so it
+/// waits for those. Each system shows its prompt only until the user answers
+/// it.
+#[cfg(any(mobile, test))]
 pub(crate) fn ask_for_permission(app: &AppWindow) {
     use slint::Model;
-    if !app.get_notifications_enabled()
+    if !SETTINGS_KNOWN.get()
+        || !app.get_notifications_enabled()
         || app.get_connected_accounts().row_count() == 0
-        || !crate::platform::app_is_active()
     {
+        return;
+    }
+    #[cfg(mobile)]
+    if !crate::platform::app_is_active() {
         return;
     }
     let Some((host, runtime)) = WINDOW.with(|window| {
@@ -320,6 +352,14 @@ pub(crate) fn ask_for_permission(app: &AppWindow) {
             let _ = slint::invoke_from_event_loop(refresh_availability);
         }
     });
+}
+
+/// The window has the stored settings: ask now if they and the accounts it
+/// already shows call for it.
+#[cfg(any(mobile, test))]
+pub(crate) fn settings_applied(app: &AppWindow) {
+    SETTINGS_KNOWN.set(true);
+    ask_for_permission(app);
 }
 
 /// The UI's language changed: relabel what the system keeps registered, and
@@ -432,9 +472,9 @@ struct Found {
 }
 
 /// Ask the store about a click on message `message_id` of `route`. A
-/// notification names its message by the number of its row, which is
-/// another message's once that row is gone, so nothing is read by that
-/// number unless the notification is still about its message. `reader` is
+/// notification names its message by the number of its row, which can be
+/// another message's once the mail store started over, so nothing is read by
+/// that number unless the notification is still about its message. `reader` is
 /// the conversation and the message for a window of their own.
 async fn look_up(
     core: &crate::mail::CoreMailSource,
@@ -599,7 +639,7 @@ pub(crate) fn core_ready(start_for_reader: bool) {
 /// and otherwise the account's Inbox, leaving a mail profile that leaves the
 /// account out. It opens once its page arrives, the way a restored tab
 /// opens its conversation.
-fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
+pub(crate) fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
     app.set_active_view("mail".into());
     // The active mail profile can leave the account out; every account's
     // mail shows without one.
@@ -627,18 +667,9 @@ fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
             && row.is_some_and(|row| state.messages.iter().any(|email| email.id == row));
         (scope, row, !state.query.trim().is_empty(), listed)
     };
-    if searching {
-        app.set_search_query("".into());
-        app.invoke_search_changed("".into());
-    } else if listed && let Some(row) = row {
-        app.invoke_select_email(row);
-        return;
-    }
-    app.invoke_select_scope(scope.to_string().into());
-    if let Some(row) = row {
-        let mut state = state.borrow_mut();
-        state.pending_selection = Some(row);
-        state.pending_selection_opens = true;
+    match row {
+        Some(row) if listed && !searching => app.invoke_select_email(row),
+        _ => mail_view_model::go_to(app, state, scope, "", row),
     }
 }
 
@@ -655,6 +686,7 @@ fn a_click_waits_with_its_token_and_a_failed_lookup_still_opens_the_mail() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: Some(Vec::new()),
+        serving: None,
     }));
     let click = Response {
         route: Route {
@@ -703,6 +735,7 @@ fn a_click_opens_only_the_message_its_notification_was_shown_for() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: None,
+        serving: None,
     }));
     let core = inbox.state.borrow().core.clone().unwrap();
     // The notification of message 1 is on screen. Message 2 has the number
@@ -780,6 +813,7 @@ fn a_click_during_a_start_over_brings_the_main_window_up() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: Some(Vec::new()),
+        serving: None,
     }));
     let click = Response {
         route: Route {

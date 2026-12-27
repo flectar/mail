@@ -1,0 +1,17 @@
+import { TypeScale } from "../../typography.slint";
+
+// The head of a question that asks for more than an answer, in the Apple-style
+// look (docs/design-system.md, Looks): a sheet's title, in bold at the size of
+// the text.
+export component QuestionHeading inherits VerticalLayout {
+    in property <string> title;
+    in property <image> icon;
+    // The icon's color, by what the answer does, and what it stands on.
+    in property <color> tone;
+    in property <color> ground: root.tone.with-alpha(0.14);
+    in property <color> title-color;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+
+    Text { text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: 700; wrap: word-wrap; }
+}
