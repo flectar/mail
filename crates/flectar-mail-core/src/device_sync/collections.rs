@@ -810,6 +810,9 @@ pub(crate) enum FollowUp {
 enum Outcome {
     /// Taken on: a later change of it here is a local edit.
     Applied,
+    /// Taken on with something only this device had, which the next run
+    /// uploads.
+    Joined,
     /// Needs something that has not arrived yet, such as its account; a
     /// later run tries again.
     Waiting,
@@ -987,7 +990,9 @@ pub(crate) fn apply(
             Outcome::Ignored
         });
         match outcome {
-            Outcome::Applied => set_local_hash(conn, &id, next.map(body_hash))?,
+            Outcome::Applied | Outcome::Joined => {
+                set_local_hash(conn, &id, next.map(body_hash))?;
+            }
             // Not this device's item: it never uploads or deletes it.
             Outcome::Ignored | Outcome::Kept => set_local_hash(conn, &id, None)?,
             Outcome::Waiting => {}
@@ -1001,11 +1006,11 @@ pub(crate) fn apply(
         let shares_own = next.is_some_and(|entry| entry.collection == ACCOUNT)
             && !applied.rejoined.is_empty()
             && rejoined(conn, &id, &applied)?;
-        let left_alone = matches!(
+        let unsettled = matches!(
             outcome,
-            Outcome::Waiting | Outcome::Kept | Outcome::Unreadable
+            Outcome::Joined | Outcome::Waiting | Outcome::Kept | Outcome::Unreadable
         );
-        if !left_alone && !shares_own {
+        if !unsettled && !shares_own {
             applied.settled.push(id);
         }
     }
@@ -1244,6 +1249,7 @@ fn apply_account(
         )
         .optional()?;
     let mut rejoins = false;
+    let mut outcome = Outcome::Applied;
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
         // become one account, under one id every device agrees on.
@@ -1307,7 +1313,11 @@ fn apply_account(
                 name = name.or_else(|| current.name.clone());
                 applied.rejoined.push(local_id);
             }
-            let settings_json = merged_account_settings(&current.settings, &config.settings);
+            let synced = own_where_none_chosen(&current.settings, &config.settings, body)?;
+            if synced != config.settings {
+                outcome = Outcome::Joined;
+            }
+            let settings_json = merged_account_settings(&current.settings, &synced);
             let elsewhere = current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
@@ -1436,7 +1446,7 @@ fn apply_account(
         }
     }
     applied.accounts_changed = true;
-    Ok(Outcome::Applied)
+    Ok(outcome)
 }
 
 /// Create or update a template from another device. Shortcuts are unique:
@@ -1872,6 +1882,28 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
     merged.connection.proxy = current.connection.proxy.clone();
     merged.connection.server_timeout_secs = current.connection.server_timeout_secs;
     merged
+}
+
+/// The settings `synced` of an account's record `body`, with this device's own
+/// for those that the record lacks: nobody in the group has chosen there (see
+/// [`leave_out_defaults`]), so a choice made here stays, and goes up.
+fn own_where_none_chosen(
+    own: &AccountSettings,
+    synced: &AccountSettings,
+    body: &Value,
+) -> Result<AccountSettings> {
+    let own = serde_json::to_value(own)?;
+    let mut settings = serde_json::to_value(synced)?;
+    // One that is left out when empty isn't among them.
+    for (key, value) in settings.as_object_mut().into_iter().flatten() {
+        if body["settings"].get(key).is_none()
+            && !PER_DEVICE_ACCOUNT_SETTINGS.contains(&key.as_str())
+            && let Some(own) = own.get(key)
+        {
+            *value = own.clone();
+        }
+    }
+    Ok(serde_json::from_value(settings)?)
 }
 
 /// After a run's records are applied: each record taken on or left alone
@@ -2795,6 +2827,56 @@ mod tests {
         settings.archive_by = ArchiveBy::Year;
         repo::accounts::set_settings(&conn, local, &settings).unwrap();
         assert_eq!(goes_up(&conn, id), (1, Some(json!("year"))));
+    }
+
+    /// A device joins a group in which nobody has chosen how to archive.
+    #[test]
+    fn a_joining_device_keeps_and_shares_a_choice_the_group_doesnt_have() {
+        use crate::archive_by_date::ArchiveBy;
+        let conn = testutil::conn();
+        let (local, id, chosen) = updated_device(&conn);
+        let config = || repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        let mut settings = config().settings;
+        settings.archive_by = ArchiveBy::Month;
+        settings.archived_by_date = true;
+        settings.sender_name = Some("Mine".into());
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        let mut group = chosen.clone();
+        let theirs = group.body["settings"].as_object_mut().unwrap();
+        theirs.remove("archiveBy");
+        theirs.remove("archivedByDate");
+        let take_on = |record: &Entry| {
+            mirror_row(&conn, &id, record);
+            let next = Some(record.clone());
+            let previous = None;
+            let applied = apply_incoming(&conn, id, Incoming { previous, next });
+            settle(
+                &conn,
+                &applied.settled,
+                &BTreeMap::from([(id, own_record(&conn, id, Some(record)))]),
+            )
+            .unwrap();
+            config().settings
+        };
+
+        // What the group has counts, and what it lacks goes up.
+        let joined = take_on(&group);
+        assert_eq!(joined.archive_by, ArchiveBy::Month);
+        assert_eq!(joined.sender_name, None);
+        assert_eq!(goes_up(&conn, id), (1, Some(json!("month"))));
+        conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+
+        // Once somebody in the group has chosen, that counts.
+        let mut back = chosen.clone();
+        back.body["settings"]["archiveBy"] = json!("oneFolder");
+        assert_eq!(take_on(&back).archive_by, ArchiveBy::OneFolder);
+        assert_eq!(goes_up(&conn, id), (0, None));
+        // Without a choice on either side nothing goes up.
+        settings.archive_by = ArchiveBy::OneFolder;
+        settings.archived_by_date = false;
+        repo::accounts::set_settings(&conn, local, &settings).unwrap();
+        take_on(&group);
+        assert_eq!(goes_up(&conn, id), (0, None));
     }
 
     /// An account that this device keeps its own way, as the group's record
