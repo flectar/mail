@@ -98,9 +98,15 @@ does on Windows. Four things stay as they were.
   files.
 
 The test in `src/backend/coretext.rs` compares every name, family and fallback
-with a scan of all files. It needs a Mac.
+with a scan of all files. It needs a Mac. The crate's own tests use two fonts
+of Parley's repository that the published archive leaves out. Remove them
+afterwards.
 
 ```sh
+for font in Roboto-Regular RobotoFlex-VariableFont; do
+  curl --fail --create-dirs --output crates/parley_dev/assets/fonts/roboto_fonts/$font.ttf \
+    https://raw.githubusercontent.com/linebender/parley/6e1143dda817360dd3a2a64f9133c6e5dfabd881/parley_dev/assets/fonts/roboto_fonts/$font.ttf
+done
 cargo test --manifest-path crates/fontique/Cargo.toml --lib
 ```
 
