@@ -37,7 +37,7 @@ struct InKeyring {
     /// account, so only [`APP`] has some.
     #[serde(default)]
     link_services: BTreeSet<i64>,
-    /// The calendar subscriptions, by their connections. They belong to no
+    /// The calendar subscriptions, by their `address_key`. They belong to no
     /// account either.
     #[serde(default)]
     calendar_subscriptions: BTreeSet<i64>,
@@ -288,10 +288,10 @@ pub(crate) fn empty_settings(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The calendar subscriptions of this device, by their connections.
+/// The calendar subscriptions of this device, by their `address_key`.
 pub(crate) fn calendar_subscriptions(conn: &Connection) -> Result<BTreeSet<i64>> {
     Ok(conn
-        .prepare("SELECT connection_id FROM calendar_subscriptions")?
+        .prepare("SELECT address_key FROM calendar_subscriptions")?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }

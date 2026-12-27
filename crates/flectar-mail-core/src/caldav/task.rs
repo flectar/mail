@@ -782,6 +782,10 @@ pub fn error_text(error: &CoreError) -> String {
         CoreError::NeedsReauth
         | CoreError::Offline
         | CoreError::NotACalendar
+        | CoreError::CalendarTooLarge
+        | CoreError::CalendarBreaksOff
+        | CoreError::CalendarNotSent { .. }
+        | CoreError::NotPublic
         | CoreError::NoSecureConnection
         | CoreError::AlreadySubscribed
         | CoreError::NoStoredAddress => error.code().to_owned(),

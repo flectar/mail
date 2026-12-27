@@ -2,6 +2,8 @@
 //! follow from it. Whoever has the address can read the calendar, so nothing
 //! here gives it away: it has no `Debug`, and no error repeats any of it.
 
+use std::net::IpAddr;
+
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::{Host, Url};
 
@@ -44,9 +46,8 @@ impl Address {
     /// device.
     pub(super) fn of(entered: &str, login: Option<Login>, public_only: bool) -> Result<Self> {
         let (entered, own) = without_login(entered);
-        let not_an_address = || CoreError::Network("this isn't the address of a server".into());
         if entered.len() > MAX_BYTES {
-            return Err(not_an_address());
+            return Err(CoreError::NotACalendar);
         }
         let (scheme, rest) = entered
             .split_once("://")
@@ -54,14 +55,15 @@ impl Address {
         let made_secure = match scheme.to_ascii_lowercase().as_str() {
             "https" | "webcals" => false,
             "http" | "webcal" => true,
-            _ => return Err(not_an_address()),
+            _ => return Err(CoreError::NotACalendar),
         };
         let scheme = if made_secure { "http" } else { "https" };
-        let mut url = Url::parse(&format!("{scheme}://{rest}")).map_err(|_| not_an_address())?;
+        let mut url =
+            Url::parse(&format!("{scheme}://{rest}")).map_err(|_| CoreError::NotACalendar)?;
         url.set_fragment(None);
         let made_secure = made_secure && !on_this_device(&url);
         if made_secure && url.set_scheme("https").is_err() {
-            return Err(not_an_address());
+            return Err(CoreError::NotACalendar);
         }
         Ok(Self {
             url,
@@ -101,27 +103,23 @@ impl Address {
         if secure && (entered || (local && !self.public_only)) {
             return Ok(Way::Entered);
         }
+        if url.scheme() != "https" {
+            return Err(CoreError::NoSecureConnection);
+        }
         public_https::url_on_any_port(url.as_str()).map(|_| Way::Public)
     }
 
-    /// Whether its server is in the network the device is in. Behind a proxy
-    /// only an address without a name says so: the proxy looks names up.
-    pub(super) async fn is_local(&self) -> bool {
-        match self.url.host() {
-            Some(Host::Ipv4(address)) => !public_ip(address.into()),
-            Some(Host::Ipv6(address)) => !public_ip(address.into()),
-            Some(Host::Domain(_)) if proxy::http_proxy(proxy::Owner::App, &self.url).is_some() => {
-                false
-            }
-            Some(Host::Domain(name)) => {
-                let port = self.url.port_or_known_default().unwrap_or(443);
-                match tokio::net::lookup_host((name, port)).await {
-                    Ok(mut found) => found.any(|address| !public_ip(address.ip())),
-                    Err(_) => false,
-                }
-            }
-            None => false,
-        }
+    /// Whether its server, whose answer came from `answered`, is in the
+    /// network the device is in. A name doesn't say so: whoever has it can
+    /// give it an address there beside the one that answers. Behind a proxy
+    /// only an address without a name says so, as the answer is the proxy's.
+    pub(super) fn is_local(&self, answered: Option<IpAddr>) -> bool {
+        let server = match self.url.host() {
+            Some(Host::Ipv4(address)) => Some(address.into()),
+            Some(Host::Ipv6(address)) => Some(address.into()),
+            _ => answered.filter(|_| proxy::http_proxy(proxy::Owner::App, &self.url).is_none()),
+        };
+        server.is_some_and(|address| !public_ip(address))
     }
 }
 
@@ -272,5 +270,31 @@ mod tests {
         ] {
             assert_eq!(way(address, to, local), expected, "{to}");
         }
+        let refused = |to: &str| {
+            let refused = club.way_to(&Url::parse(to).unwrap(), false);
+            refused.err().map(|error| error.code())
+        };
+        let insecure = refused("http://cdn.example/a.ics");
+        assert_eq!(insecure, Some("no_secure_connection"));
+        assert_eq!(refused("https://192.168.1.4/a.ics"), Some("not_public"));
+    }
+
+    /// Whoever has a name can give it an address in the local network beside
+    /// the one that answers.
+    #[test]
+    fn a_server_is_where_its_answer_came_from() {
+        let (there, here) = (
+            Some(IpAddr::from([93, 184, 215, 14])),
+            Some(IpAddr::from([192, 168, 1, 4])),
+        );
+        // This name leads to this device, whatever answers.
+        let named = typed("https://localhost/a.ics");
+        assert!(!named.is_local(there) && named.is_local(here));
+        assert!(!named.is_local(None));
+        let club = typed("https://club.example/a.ics");
+        assert!(!club.is_local(there) && club.is_local(here));
+        // An address without a name is its own word.
+        assert!(typed("https://192.168.1.4/a.ics").is_local(there));
+        assert!(!typed("https://93.184.215.14/a.ics").is_local(here));
     }
 }

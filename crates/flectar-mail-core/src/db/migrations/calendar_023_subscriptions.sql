@@ -80,6 +80,10 @@ END;
 CREATE TABLE calendar_subscriptions (
   connection_id INTEGER PRIMARY KEY
     REFERENCES calendar_connections(id) ON DELETE CASCADE,
+  -- Names its address in the credential store. It is random, as the number of
+  -- a connection that is gone may come again, and a calendar in a restored
+  -- backup must not find the address of another there.
+  address_key INTEGER NOT NULL UNIQUE,
   -- The address comes from a link, so it may only lead to the public
   -- internet.
   public_only INTEGER NOT NULL DEFAULT 0 CHECK (public_only IN (0, 1)),

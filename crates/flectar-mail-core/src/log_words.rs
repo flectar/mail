@@ -37,6 +37,13 @@ const KINDS: &[(&str, &str)] = &[
     ("caldav error: ", "caldav"),
     ("carddav error: ", "carddav"),
     ("the address doesn't lead to a calendar", "not_a_calendar"),
+    ("the calendar is too large", "calendar_too_large"),
+    ("the calendar breaks off", "calendar_breaks_off"),
+    (
+        "the calendar's server sent no calendar: ",
+        "calendar_not_sent",
+    ),
+    ("the address isn't on the public internet", "not_public"),
     (
         "the calendar can't be reached over a secure connection",
         "no_secure_connection",
@@ -977,6 +984,13 @@ mod tests {
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
             CoreError::NotACalendar,
+            CoreError::CalendarTooLarge,
+            CoreError::CalendarBreaksOff,
+            CoreError::CalendarNotSent {
+                retry_after: None,
+                detail: text(),
+            },
+            CoreError::NotPublic,
             CoreError::NoSecureConnection,
             CoreError::AlreadySubscribed,
             CoreError::NoStoredAddress,
@@ -1041,6 +1055,10 @@ mod tests {
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
             | CoreError::NotACalendar
+            | CoreError::CalendarTooLarge
+            | CoreError::CalendarBreaksOff
+            | CoreError::CalendarNotSent { .. }
+            | CoreError::NotPublic
             | CoreError::NoSecureConnection
             | CoreError::AlreadySubscribed
             | CoreError::NoStoredAddress

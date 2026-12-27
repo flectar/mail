@@ -1352,7 +1352,7 @@ fn states() -> Vec<State> {
             form.set_address("".into());
             form.set_holidays_in(-1);
             form.set_asks_login(false);
-            form.set_form_error("no_secure_connection".into());
+            form.set_form_error("not_public".into());
             form.set_open(true);
         }),
         state("calendar subscription with a password", |app| {

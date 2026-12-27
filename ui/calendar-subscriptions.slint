@@ -59,6 +59,10 @@ export global CalendarSubscriptions {
     public pure function explained(error: string) -> string {
         return error == "needs_reauth" ? @tr("The server did not accept the username or app password.")
             : error == "not_a_calendar" ? @tr("This address doesn't lead to a calendar.")
+            : error == "calendar_too_large" ? @tr("This calendar is too large for Flectar Mail. Look for one with fewer events.")
+            : error == "calendar_breaks_off" ? @tr("The file of this calendar isn't complete. Try again later.")
+            : error == "calendar_not_sent" ? @tr("The calendar's server didn't send the calendar. Try again later.")
+            : error == "not_public" ? @tr("This address leads into a local network. Subscribe in Settings with the server's own address.")
             : error == "no_secure_connection" ? @tr("This calendar can't be reached over a secure connection (https).")
             : error == "already_subscribed" ? @tr("You already subscribe to this calendar.")
             : error == "no_stored_address" ? @tr("The address of this calendar isn't on this device any more. Remove the calendar and subscribe again.")

@@ -1635,8 +1635,9 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO calendar_connections (id, account_id, kind, base_url)
              VALUES (3, 0, 'subscription', ''), (4, 0, 'subscription', '');
-             INSERT INTO calendar_subscriptions (connection_id, refresh_ms, next_check_at)
-             VALUES (3, 1000, 0), (4, 1000, 0);",
+             INSERT INTO calendar_subscriptions
+               (connection_id, address_key, refresh_ms, next_check_at)
+             VALUES (3, 30, 1000, 0), (4, 40, 1000, 0);",
         )
         .unwrap();
         for refused in [

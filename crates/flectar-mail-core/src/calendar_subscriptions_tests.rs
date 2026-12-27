@@ -175,7 +175,7 @@ async fn a_server_may_ask_for_a_password_or_to_wait() {
 
     let (url, _) = server("HTTP/1.1 503 Busy\r\nRetry-After: 7200\r\n\r\n").await;
     let busy = answer(url, &Version::default()).await.err();
-    let Some(CoreError::RateLimited { retry_after, .. }) = busy else {
+    let Some(CoreError::CalendarNotSent { retry_after, .. }) = busy else {
         panic!("{busy:?}");
     };
     assert_eq!(retry_after, Some(Duration::from_secs(7_200)));
@@ -208,6 +208,64 @@ async fn a_server_without_https_is_told_from_one_that_is_away() {
         address.made_secure = made_secure;
         let answer = ask(&client(), &address, url.clone(), &Version::default()).await;
         assert_eq!(answer.err().unwrap().code(), code);
+    }
+}
+
+/// Only the server a login was entered for gets it.
+#[tokio::test]
+async fn a_file_is_followed_to_another_server_without_the_login() {
+    let (target, second) = server(format!(
+        "HTTP/1.1 200 OK\r\nETag: \"two\"\r\n\r\n{}",
+        calendar("", &[])
+    ))
+    .await;
+    let redirect = format!("HTTP/1.1 302 Found\r\nLocation: {target}#games\r\n\r\n");
+    let (url, first) = server(redirect.clone()).await;
+    let login = Login {
+        username: "ann".into(),
+        password: SECRET.into(),
+    };
+    let address = Address::of(url.as_str(), Some(login), false).unwrap_or_else(|_| panic!());
+    let sent = fetch(&address, &version("one")).await.unwrap().unwrap();
+    assert!(file::read(&sent.text).unwrap().events.is_empty());
+    assert_eq!(sent.version, version("two"));
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    assert!(first.contains("Basic YW5uOnMzY3JldA=="), "{first}");
+    // A packed file could unpack to any size, so none is asked for.
+    assert!(!first.to_lowercase().contains("accept-encoding"));
+    assert!(!second.contains("Basic"), "{second}");
+    assert!(second.starts_with("GET /s3cret/basic.ics?key=s3cret HTTP"));
+
+    let (url, _) = server(redirect).await;
+    let Ok(Answer::Moved { target, from }) = answer(url, &Version::default()).await else {
+        panic!("no redirect");
+    };
+    assert_eq!(target.fragment(), None);
+    assert_eq!(from, Some(IpAddr::from([127, 0, 0, 1])));
+}
+
+/// What a server doesn't send reads the same, whatever it says.
+#[tokio::test]
+async fn a_server_that_sends_no_calendar_is_told_from_one_that_is_away() {
+    for (response, code) in [
+        ("403 Forbidden\r\n\r\n", "calendar_not_sent"),
+        (
+            "429 Slow down\r\nRetry-After: 9\r\n\r\n",
+            "calendar_not_sent",
+        ),
+        ("500 Internal Server Error\r\n\r\n", "calendar_not_sent"),
+        ("302 Found\r\n\r\n", "calendar_not_sent"),
+        (
+            "302 Found\r\nLocation: http://club.example/a.ics\r\n\r\n",
+            "no_secure_connection",
+        ),
+        ("404 Not Found\r\n\r\n", "not_a_calendar"),
+    ] {
+        let (url, _) = server(format!("HTTP/1.1 {response}")).await;
+        let sent = fetch(&address(url.as_str()), &Version::default()).await;
+        let error = sent.err().expect("an error");
+        assert_eq!(error.code(), code, "{response}");
+        assert_eq!(crate::caldav::task::error_text(&error), code);
     }
 }
 
@@ -339,7 +397,10 @@ fn a_file_is_asked_for_as_often_as_it_says() {
     }
 
     let later = now_ms() + HOUR;
-    assert_eq!(due(&conn, later), Some((version("2"), false)));
+    assert_eq!(due(&conn, later), Some(version("2")));
+    // The clock was years ahead when it was read, and is right again.
+    let years_ago = now_ms() - 1_000 * 24 * HOUR;
+    assert_eq!(due(&conn, years_ago), Some(version("2")));
     // Nobody sees a hidden calendar.
     let calendar = repo::caldav::connection_calendars(&conn, connection_id).unwrap()[0].id;
     repo::caldav::set_calendar_enabled(&conn, calendar, false).unwrap();
@@ -421,6 +482,13 @@ fn cup() -> Published {
     }
 }
 
+/// Where the credential store has the subscription's address.
+async fn slot_of(core: &Core, subscription: &CalendarSubscription) -> (i64, Slot) {
+    let id = subscription.connection_id;
+    let slot = core.calendar_db.read(move |conn| slot(conn, id)).await;
+    (THIS_DEVICE, slot.unwrap())
+}
+
 /// Whether a file under `folder` has the secret in it.
 fn written(folder: &std::path::Path) -> bool {
     std::fs::read_dir(folder).unwrap().any(|entry| {
@@ -449,10 +517,10 @@ async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscriptio
     let [first, second] = &subscriptions[..] else {
         panic!("{subscriptions:?}");
     };
-    let slot =
-        |of: &CalendarSubscription| (THIS_DEVICE, Slot::CalendarSubscription(of.connection_id));
+    let first_slot = slot_of(&core, first).await;
+    let second_slot = slot_of(&core, second).await;
     let kept = || passwords.kept.lock().unwrap().clone();
-    assert_eq!(kept()[&slot(first)], unreachable("first").secret());
+    assert_eq!(kept()[&first_slot], unreachable("first").secret());
     assert!(
         core.cal_tasks.is_running(THIS_DEVICE).await,
         "the files are read again"
@@ -473,16 +541,16 @@ async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscriptio
     core.remove_calendar_connection(first.connection_id)
         .await
         .unwrap();
-    assert!(!kept().contains_key(&slot(first)));
-    assert!(kept().contains_key(&slot(second)));
+    assert!(!kept().contains_key(&first_slot));
+    assert!(kept().contains_key(&second_slot));
     // A locked keyring stops nothing: what is left there goes next time.
     passwords.locked.store(true, Ordering::SeqCst);
     assert!(core.delete_all_local_data().await.unwrap().is_some());
     assert!(core.calendar_subscriptions().await.unwrap().is_empty());
-    assert!(kept().contains_key(&slot(second)));
+    assert!(kept().contains_key(&second_slot));
     passwords.locked.store(false, Ordering::SeqCst);
     assert!(core.finish_removals().await.unwrap().is_none());
-    assert!(!kept().contains_key(&slot(second)));
+    assert!(!kept().contains_key(&second_slot));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -519,4 +587,26 @@ async fn a_subscription_whose_address_cannot_be_kept_goes_again() {
         .await
         .unwrap();
     assert!(events.is_empty());
+}
+
+/// A calendar in a restored backup has the number of its connection, which
+/// another subscription may have had since.
+#[tokio::test]
+async fn a_number_that_comes_again_finds_no_address_of_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let passwords = Arc::new(Passwords::default());
+    let core = core(dir.path(), &passwords).await;
+    let mut seen = Vec::new();
+    for name in ["first", "second"] {
+        core.keep_subscription(unreachable(name), String::new(), cup())
+            .await
+            .unwrap();
+        let subscription = core.calendar_subscriptions().await.unwrap().remove(0);
+        let id = subscription.connection_id;
+        seen.push((id, slot_of(&core, &subscription).await));
+        core.remove_calendar_connection(id).await.unwrap();
+    }
+    assert_eq!(seen[0].0, seen[1].0);
+    assert_ne!(seen[0].1, seen[1].1);
+    assert!(passwords.kept.lock().unwrap().is_empty());
 }

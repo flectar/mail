@@ -2760,12 +2760,11 @@ impl Core {
         let connection_id = connection.id;
         let account_id = connection.account_id;
         if connection.kind == CalendarConnectionKind::Subscription {
-            return credentials::delete_async(
-                self.credentials.clone(),
-                account_id,
-                Slot::CalendarSubscription(connection_id),
-            )
-            .await;
+            let slot = self
+                .calendar_db
+                .read(move |conn| calendar_subscriptions::slot(conn, connection_id))
+                .await?;
+            return credentials::delete_async(self.credentials.clone(), account_id, slot).await;
         }
         if connection.kind != CalendarConnectionKind::Generic {
             return Ok(());

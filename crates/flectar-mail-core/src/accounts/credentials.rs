@@ -54,7 +54,7 @@ pub enum Slot {
     /// The app password of the CalDAV connection with this id. Google and
     /// Microsoft connections ride the account's OAuth tokens instead.
     CaldavPassword(i64),
-    /// The address of the calendar subscription with this connection id,
+    /// The address of the calendar subscription with this `address_key`,
     /// under account id 0 as it belongs to no account. Whoever has the
     /// address can read the calendar.
     CalendarSubscription(i64),
@@ -100,8 +100,8 @@ impl Slot {
             Slot::CaldavPassword(connection_id) => {
                 format!("caldav_password:{connection_id}").into()
             }
-            Slot::CalendarSubscription(connection_id) => {
-                format!("calendar_subscription:{connection_id}").into()
+            Slot::CalendarSubscription(address_key) => {
+                format!("calendar_subscription:{address_key}").into()
             }
             Slot::CarddavPassword => "carddav_password".into(),
             Slot::DeviceSync => "device_sync".into(),

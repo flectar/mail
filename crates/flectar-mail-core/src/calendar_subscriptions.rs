@@ -9,7 +9,7 @@
 mod address;
 pub mod holidays;
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, net::IpAddr, time::Duration};
 
 use reqwest::{StatusCode, header};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -20,7 +20,7 @@ use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::calendar::file::{self, CalendarFile};
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::db::{Db, repo};
-use crate::error::{CoreError, LimitKind, Result};
+use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{CalendarConnectionKind, now_ms};
 use crate::net::{proxy, public_https, retry_after, tls};
@@ -74,9 +74,11 @@ impl Core {
         if self.subscribes_to(&address).await? {
             return Err(CoreError::AlreadySubscribed);
         }
-        let published = fetch(&address, &Version::default())
-            .await?
-            .ok_or_else(|| CoreError::Network("the server sent no calendar".into()))?;
+        let sent = fetch(&address, &Version::default()).await?;
+        let published = sent.ok_or_else(|| CoreError::CalendarNotSent {
+            retry_after: None,
+            detail: "unchanged".into(),
+        })?;
         // Someone may give up while the file comes. From here on it finishes.
         let core = self.clone();
         tokio::spawn(async move { core.keep_subscription(address, name, published).await })
@@ -87,16 +89,9 @@ impl Core {
     /// Whether this device subscribes to the calendar at `address` already.
     async fn subscribes_to(&self, address: &Address) -> Result<bool> {
         for subscription in self.calendar_subscriptions().await? {
-            let kept = credentials::load_async(
-                self.credentials.clone(),
-                THIS_DEVICE,
-                Slot::CalendarSubscription(subscription.connection_id),
-            )
-            .await;
-            if kept
-                .and_then(|kept| Address::of(&kept, None, false))
-                .is_ok_and(|kept| kept.url == address.url)
-            {
+            let id = subscription.connection_id;
+            let kept = kept_address(&self.calendar_db, &self.credentials, id).await;
+            if kept.is_ok_and(|(_, kept)| kept.url == address.url) {
                 return Ok(true);
             }
         }
@@ -111,20 +106,16 @@ impl Core {
     ) -> Result<()> {
         let file = parse(published.text).await?;
         let public_only = address.public_only;
-        // It may get the number of one that is gone, whose address may be on
-        // its way out just now.
-        let _cleanup = self.removal_cleanup_lock.lock().await;
-        let connection_id = self
+        let (connection_id, slot) = self
             .calendar_db
-            .write(move |conn| add(conn, &name, &file, &published.version, public_only))
+            .write(move |conn| {
+                let id = add(conn, &name, &file, &published.version, public_only)?;
+                Ok((id, slot(conn, id)?))
+            })
             .await?;
-        if let Err(error) = credentials::store_async(
-            self.credentials.clone(),
-            THIS_DEVICE,
-            Slot::CalendarSubscription(connection_id),
-            address.secret(),
-        )
-        .await
+        let credentials = self.credentials.clone();
+        if let Err(error) =
+            credentials::store_async(credentials, THIS_DEVICE, slot, address.secret()).await
         {
             self.calendar_db
                 .write(move |conn| {
@@ -190,12 +181,27 @@ struct Published {
 enum Answer {
     /// The file is still the version named in the request.
     Unchanged,
-    Moved(Url),
+    Moved {
+        target: Url,
+        /// Where the answer came from: the server, or the proxy.
+        from: Option<IpAddr>,
+    },
     Sent(Published),
 }
 
 /// The file at `address`, or None when it is still `version`.
 async fn fetch(address: &Address, version: &Version) -> Result<Option<Published>> {
+    follow(address, version).await.map_err(|error| match error {
+        CoreError::Network(detail) => CoreError::CalendarNotSent {
+            retry_after: None,
+            detail,
+        },
+        error => error,
+    })
+}
+
+/// Ask for the file at `address`, and wherever its server redirects to.
+async fn follow(address: &Address, version: &Version) -> Result<Option<Published>> {
     let mut url = address.url.clone();
     let mut local = None;
     for _ in 0..=MAX_REDIRECTS {
@@ -206,10 +212,10 @@ async fn fetch(address: &Address, version: &Version) -> Result<Option<Published>
         match ask(&client, address, url, version).await? {
             Answer::Unchanged => return Ok(None),
             Answer::Sent(published) => return Ok(Some(published)),
-            Answer::Moved(target) => url = target,
-        }
-        if local.is_none() {
-            local = Some(address.is_local().await);
+            Answer::Moved { target, from } => {
+                url = target;
+                local = local.or_else(|| Some(address.is_local(from)));
+            }
         }
     }
     Err(CoreError::Network(
@@ -271,10 +277,15 @@ async fn ask(
         return Ok(Answer::Unchanged);
     }
     if status.is_redirection() {
-        let target = sent(header::LOCATION)
+        let mut target = sent(header::LOCATION)
             .and_then(|target| url.join(&target).ok())
             .ok_or_else(|| CoreError::Network("the server redirects to nowhere".into()))?;
-        return Ok(Answer::Moved(target));
+        // It may have one (RFC 9110 section 10.2.2), which no server gets.
+        target.set_fragment(None);
+        return Ok(Answer::Moved {
+            target,
+            from: response.remote_addr().map(|from| from.ip()),
+        });
     }
     if status == StatusCode::UNAUTHORIZED {
         return Err(CoreError::NeedsReauth);
@@ -282,9 +293,7 @@ async fn ask(
     if !status.is_success()
         && let Some(wait) = retry_after::of(response.headers())
     {
-        return Err(CoreError::RateLimited {
-            service: "the calendar's server".into(),
-            kind: LimitKind::Requests,
+        return Err(CoreError::CalendarNotSent {
             retry_after: Some(wait),
             detail: format!("HTTP {}", status.as_u16()),
         });
@@ -293,7 +302,7 @@ async fn ask(
         return Err(CoreError::NotACalendar);
     }
     if !status.is_success() {
-        return Err(CoreError::Network(format!("the server answered {status}")));
+        return Err(CoreError::Network(format!("HTTP {}", status.as_u16())));
     }
     let version = Version {
         etag: sent(header::ETAG),
@@ -303,7 +312,7 @@ async fn ask(
     let bytes = crate::http_body::bytes(response, MAX_FILE_BYTES, "calendar file")
         .await
         .map_err(|error| match error {
-            CoreError::ResponseTooLarge { .. } => file::too_large(),
+            CoreError::ResponseTooLarge { .. } => CoreError::CalendarTooLarge,
             error => error,
         })?;
     Ok(Answer::Sent(Published {
@@ -350,14 +359,14 @@ pub(crate) async fn sync(
     let due = db
         .read(move |conn| due(conn, connection_id, now_ms(), returned))
         .await?;
-    let Some((version, public_only)) = due else {
+    let Some(version) = due else {
         return Ok(None);
     };
-    match refresh(db, credentials, connection_id, version, public_only).await {
+    match refresh(db, credentials, connection_id, version).await {
         Ok(changed) => Ok(Some(changed)),
         Err(error) => {
             let named = match &error {
-                CoreError::RateLimited { retry_after, .. } => *retry_after,
+                CoreError::CalendarNotSent { retry_after, .. } => *retry_after,
                 _ => None,
             };
             db.write(move |conn| failed(conn, connection_id, now_ms(), named))
@@ -367,24 +376,55 @@ pub(crate) async fn sync(
     }
 }
 
+/// The subscription's address, and where the credential store has it.
+async fn kept_address(
+    db: &Db,
+    credentials: &CredentialStoreHandle,
+    connection_id: i64,
+) -> Result<(Slot, Address)> {
+    let (slot, public_only) = db
+        .read(move |conn| {
+            let public_only = conn.query_row(
+                "SELECT public_only FROM calendar_subscriptions WHERE connection_id = ?1",
+                [connection_id],
+                |row| row.get(0),
+            )?;
+            Ok((slot(conn, connection_id)?, public_only))
+        })
+        .await?;
+    let address = credentials::load_async(credentials.clone(), THIS_DEVICE, slot)
+        .await
+        .map_err(|error| match credentials::is_missing(&error) {
+            true => CoreError::NoStoredAddress,
+            false => error,
+        })?;
+    Ok((slot, Address::of(&address, None, public_only)?))
+}
+
+/// Where the credential store has the subscription's address.
+pub(crate) fn slot(conn: &Connection, connection_id: i64) -> Result<Slot> {
+    let key = conn.query_row(
+        "SELECT address_key FROM calendar_subscriptions WHERE connection_id = ?1",
+        [connection_id],
+        |row| row.get(0),
+    )?;
+    Ok(Slot::CalendarSubscription(key))
+}
+
 async fn refresh(
     db: &Db,
     credentials: &CredentialStoreHandle,
     connection_id: i64,
     version: Version,
-    public_only: bool,
 ) -> Result<bool> {
-    let address = credentials::load_async(
-        credentials.clone(),
-        THIS_DEVICE,
-        Slot::CalendarSubscription(connection_id),
-    )
-    .await
-    .map_err(|error| match credentials::is_missing(&error) {
-        true => CoreError::NoStoredAddress,
-        false => error,
-    })?;
-    let published = fetch(&Address::of(&address, None, public_only)?, &version).await?;
+    let (_, address) = kept_address(db, credentials, connection_id).await?;
+    read(db, connection_id, &address, version).await
+}
+
+/// Read the subscription's file at `address`, unless it is still `version`.
+/// Whether an event changed.
+async fn read(db: &Db, connection_id: i64, address: &Address, version: Version) -> Result<bool> {
+    let published = fetch(address, &version).await?;
     let (file, version) = match published {
         Some(published) => (Some(parse(published.text).await?), published.version),
         None => (None, version),
@@ -448,38 +488,40 @@ fn add(
     let placeholder = format!("subscription:{}", connection.id);
     repo::caldav::upsert_calendar(&tx, &connection, &placeholder, name, None, true)?;
     tx.execute(
-        "INSERT INTO calendar_subscriptions (connection_id, public_only, refresh_ms, next_check_at)
-         VALUES (?1, ?2, ?3, 0)",
-        params![connection.id, public_only, USUAL_REFRESH_MS],
+        "INSERT INTO calendar_subscriptions
+           (connection_id, address_key, public_only, refresh_ms, next_check_at)
+         VALUES (?1, ?2, ?3, ?4, 0)",
+        params![
+            connection.id,
+            rand::random_range(1..i64::MAX),
+            public_only,
+            USUAL_REFRESH_MS
+        ],
     )?;
     keep(&tx, connection.id, Some(file), version)?;
     tx.commit()?;
     Ok(connection.id)
 }
 
-/// The version of the subscription's file that is here, and whether its
-/// address may only lead to the public internet, when its calendar shows and
-/// the file is to be asked for again by `now`. One that could not be read is
-/// once the network is back (`returned`).
-fn due(
-    conn: &Connection,
-    connection_id: i64,
-    now: i64,
-    returned: bool,
-) -> Result<Option<(Version, bool)>> {
+/// The version of the subscription's file that is here, when its calendar
+/// shows and the file is to be asked for again by `now`. One that could not be
+/// read is once the network is back (`returned`). A time further ahead than any
+/// wait is from a clock that was wrong, and counts as over.
+fn due(conn: &Connection, connection_id: i64, now: i64, returned: bool) -> Result<Option<Version>> {
     Ok(conn
         .query_row(
-            "SELECT c.ctag, c.sync_token, s.public_only FROM calendar_subscriptions s
+            "SELECT c.ctag, c.sync_token FROM calendar_subscriptions s
              JOIN calendars c ON c.connection_id = s.connection_id
-             WHERE s.connection_id = ?1 AND c.enabled = 1 AND s.not_before <= ?2
-               AND (s.next_check_at <= ?2 OR (?3 AND s.failures > 0))",
-            params![connection_id, now, returned],
+             WHERE s.connection_id = ?1 AND c.enabled = 1
+               AND s.not_before NOT BETWEEN ?2 + 1 AND ?2 + ?4
+               AND (s.next_check_at NOT BETWEEN ?2 + 1 AND ?2 + ?4
+                    OR (?3 AND s.failures > 0))",
+            params![connection_id, now, returned, LONGEST_REFRESH_MS],
             |row| {
-                let version = Version {
+                Ok(Version {
                     etag: row.get(0)?,
                     last_modified: row.get(1)?,
-                };
-                Ok((version, row.get(2)?))
+                })
             },
         )
         .optional()?)

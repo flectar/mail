@@ -1253,10 +1253,10 @@ doesn't offer them, as Google can't be reached where its devices are sold.
 The calendar shows under **Subscriptions** in the calendar's sidebar, and its
 events can't be changed. Flectar Mail asks for the file as often as the calendar
 suggests, every 6 hours when it doesn't, and at once when you choose **Check
-now** in Settings or pull the calendar down on a phone. It downloads the file
-only when it has changed. While the server can't be reached or refuses, the
-events stay, and Flectar Mail asks after 15 minutes at first and then less and
-less often, up to once a day.
+now** in Settings or pull the calendar down on a phone. When the server can
+tell, it downloads the file only if it has changed. While the server can't be
+reached or refuses, the events stay, and Flectar Mail asks after 15 minutes at
+first and then less and less often, up to once a day.
 
 A subscription belongs to this device, so it isn't part of an account or of
 Flectar Mail Sync, and another device or a restored backup needs a subscription
@@ -1264,8 +1264,8 @@ of its own. Anyone who has the address of a private calendar can read it, so the
 address is kept in your system's keyring, with the username and password, and
 never shows up in the log or in an error. Flectar Mail reads such a file over
 HTTPS only, also at a `webcal://` or `http://` address, and up to 8 MB in size.
-The server may be one at home, but a link in a message leads only to one on the
-public internet.
+Only a server on this device itself is asked over HTTP. The server may be one at
+home, but a link in a message leads only to one on the public internet.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file

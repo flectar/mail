@@ -40,7 +40,7 @@ pub(crate) fn url_on_any_port(value: &str) -> Result<Url> {
         return Err(not_allowed());
     }
     if literal_address(&url).is_some_and(|address| !public_ip(address)) {
-        return Err(not_public());
+        return Err(CoreError::NotPublic);
     }
     Ok(url)
 }
@@ -71,9 +71,9 @@ pub(crate) async fn client(url: &Url) -> Result<reqwest::Client> {
                     .map_err(|_| CoreError::Offline)?
                     .collect();
                 if addresses.iter().any(|address| !public_ip(address.ip())) {
-                    return Err(not_public());
+                    return Err(CoreError::NotPublic);
                 }
-                let address = addresses.first().ok_or_else(not_public)?;
+                let address = addresses.first().ok_or(CoreError::NotPublic)?;
                 client = client.resolve(host, *address);
             }
         }
@@ -94,10 +94,6 @@ fn literal_address(url: &Url) -> Option<IpAddr> {
 
 fn not_allowed() -> CoreError {
     CoreError::Network("only a credential-free https address is allowed here".into())
-}
-
-fn not_public() -> CoreError {
-    CoreError::Network("the address isn't on the public internet".into())
 }
 
 #[cfg(test)]

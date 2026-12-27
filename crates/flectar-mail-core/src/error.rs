@@ -95,6 +95,25 @@ pub enum CoreError {
     /// as a web page.
     #[error("the address doesn't lead to a calendar")]
     NotACalendar,
+    /// The file of a calendar subscription, or what it leaves here, is larger
+    /// than the app takes.
+    #[error("the calendar is too large")]
+    CalendarTooLarge,
+    /// The file of a calendar subscription ends in the middle.
+    #[error("the calendar breaks off")]
+    CalendarBreaksOff,
+    /// The server of a calendar subscription answered, but not with a
+    /// calendar.
+    #[error("the calendar's server sent no calendar: {detail}")]
+    CalendarNotSent {
+        /// How long it asked to be left alone, if it did.
+        retry_after: Option<std::time::Duration>,
+        detail: String,
+    },
+    /// An address that may only lead to the public internet leads into a
+    /// local network.
+    #[error("the address isn't on the public internet")]
+    NotPublic,
     /// The server of a calendar subscription takes no https, or its
     /// certificate isn't one this device trusts.
     #[error("the calendar can't be reached over a secure connection")]
@@ -171,6 +190,10 @@ impl CoreError {
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
             CoreError::NotACalendar => "not_a_calendar",
+            CoreError::CalendarTooLarge => "calendar_too_large",
+            CoreError::CalendarBreaksOff => "calendar_breaks_off",
+            CoreError::CalendarNotSent { .. } => "calendar_not_sent",
+            CoreError::NotPublic => "not_public",
             CoreError::NoSecureConnection => "no_secure_connection",
             CoreError::AlreadySubscribed => "already_subscribed",
             CoreError::NoStoredAddress => "no_stored_address",
