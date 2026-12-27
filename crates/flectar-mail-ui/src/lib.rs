@@ -2,7 +2,9 @@
 //! compiles. It is a crate of its own so that a change to the app's code doesn't
 //! compile it again, and so that it can be built for size.
 
-slint::include_modules!();
+pub mod languages;
+
+include!(concat!(env!("OUT_DIR"), "/app.rs"));
 
 pub mod tray_ui {
     include!(concat!(env!("OUT_DIR"), "/tray.rs"));
