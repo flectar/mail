@@ -10,7 +10,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FindInText } from "composer-find.slint";
 import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
-import { TranslationWords } from "../translation.slint";
+import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { FormCard } from "form-card.slint";
@@ -2179,6 +2179,8 @@ export component TranslateEditor inherits Rectangle {
     in property <[string]> choices: [];
     in-out property <int> choice-index: 0;
     in property <bool> busy: false;
+    // Google Translate is the service.
+    in property <bool> with-google: false;
     // Why the last try failed, as Translation.failure names it, and what the
     // service said.
     in property <string> failure: "";
@@ -2247,9 +2249,16 @@ export component TranslateEditor inherits Rectangle {
             accessible-label: @tr("Translate into");
         }
 
+        translate-badge := GoogleTranslateBadge {
+            visible: root.with-google;
+            x: 20px;
+            y: translate-into.y + translate-into.height + self.clear-space;
+        }
+
         translate-error := Text {
             x: 20px;
-            y: translate-into.y + translate-into.height + 8px;
+            y: translate-badge.visible ? translate-badge.y + translate-badge.height + translate-badge.clear-space
+                : translate-into.y + translate-into.height + 8px;
             width: parent.width - 40px;
             height: root.error == "" ? 0px : max(18px, self.preferred-height);
             visible: root.error != "";
@@ -2268,7 +2277,7 @@ export component TranslateEditor inherits Rectangle {
             below: 20px;
             cancel-label: @tr("Cancel");
             cancel-room: 78px;
-            confirm-label: root.busy ? @tr("Translating…") : @tr("Translate");
+            confirm-label: root.busy ? @tr("Translating…") : root.with-google ? @tr("Translate with Google") : @tr("Translate");
             confirm-room: 96px;
             can-confirm: !root.busy && root.choices.length > 0;
             cancelled => { root.cancel(); }

@@ -16,6 +16,7 @@ entry when changing an icon.
 - `025e05c1f4c5` [Zoho Mail](https://www.zoho.com/mail/) publishes [its product icon](https://www.zohowebstatic.com/sites/zweb/images/producticon/mail.svg).
 - `e45b2c9032b5` [Yandex Mail](https://mail.yandex.com/) supplies the [mail service icon](https://yastatic.net/s3/passport-static/pwl-yandex/_/vite/assets/bYVTqeYM.svg) on its sign-in page.
 - `982255f767a5` [Proton Mail](https://proton.me/) supplies the [transparent mail icon](https://pmecdn.protonweb.com/image-transformation/?s=c&image=image/upload/v1776940263/static/logos/mail/mail-icon.svg). Its background follows the chooser's theme. Only desktop clients can use [Proton Mail Bridge](https://proton.me/support/imap-smtp-and-pop3-setup).
+- `13ba2624dd65` `google-translate-color.png` (`png/color-regular@2x.png`) and `1fdfd41d1528` `google-translate-white.png` (`png/white-regular@2x.png`) come unmodified from Google's [Cloud Translation attribution badges](https://docs.cloud.google.com/static/translate/images/google-translate-attribution.zip) per the [Cloud Translation Attribution Requirements](https://cloud.google.com/translate/attribution).
 
 ## Rights and notices
 
@@ -29,3 +30,5 @@ and the [attribution in the third-party notices](../../../THIRD_PARTY_NOTICES.md
 Inclusion in this repository grants no additional rights to the marks.
 
 The chooser lists iCloud Mail by name. [Apple’s guidelines](https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html) restrict use of its marks.
+
+The Google Translate attribution badges are governed by the [Cloud Translation Attribution Requirements](https://cloud.google.com/translate/attribution) and Google's [Brand Features guidelines](https://www.google.com/permissions/guidelines.html).

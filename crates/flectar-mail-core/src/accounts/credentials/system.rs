@@ -504,6 +504,7 @@ mod tests {
             | Slot::SyncTrial
             | Slot::DeeplKey
             | Slot::MicrosoftTranslateKey
+            | Slot::GoogleTranslateKey
             | Slot::LibreTranslateKey => Of::App,
             Slot::ProxyPassword => Of::Both,
             Slot::Password
@@ -537,6 +538,7 @@ mod tests {
                 Slot::SyncTrial,
                 Slot::DeeplKey,
                 Slot::MicrosoftTranslateKey,
+                Slot::GoogleTranslateKey,
                 Slot::LibreTranslateKey,
             ]
         );
