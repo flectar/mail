@@ -109,7 +109,7 @@ impl Core {
 
     /// Forgets the actions of every account that finished too long ago to
     /// undo.
-    async fn forget_finished_actions(&self) -> Result<()> {
+    pub(crate) async fn forget_finished_actions(&self) -> Result<()> {
         let before = now_ms() - repo::actions::KEEP_FINISHED_MS;
         // Each part is a write of its own, so others get their turn between.
         while self
