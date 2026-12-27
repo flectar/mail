@@ -2347,12 +2347,14 @@ impl WinitWindowAdapter {
 
             // X11 and Windows discard what is drawn into a window that isn't mapped,
             // which the buffer age a software surface reports doesn't account for.
-            self.renderer().as_core_renderer().mark_dirty_region(
-                LogicalRect::from_size(logical_size_from_api(
-                    self.size.get().to_logical(scale_factor as f32),
-                ))
-                .into(),
-            );
+            if !self.renderer().present_again() {
+                self.renderer().as_core_renderer().mark_dirty_region(
+                    LogicalRect::from_size(logical_size_from_api(
+                        self.size.get().to_logical(scale_factor as f32),
+                    ))
+                    .into(),
+                );
+            }
 
             // Refresh the SlintContext color-scheme now that the window is mapped: on some platforms
             // `winit_window.theme()` only reports a real value once the window is shown.

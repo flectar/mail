@@ -99,6 +99,13 @@ mod renderer {
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
 
+        // The window system has discarded what was presented, as when a window is mapped. Returns
+        // whether the renderer sees to it that the next frame shows the whole window. Otherwise
+        // the whole window has to be marked as changed.
+        fn present_again(&self) -> bool {
+            false
+        }
+
         // The application took the window off the screen a while ago. Unlike a covered or minimized
         // one, no window list shows its picture, and the next frame is drawn before the window is
         // shown.

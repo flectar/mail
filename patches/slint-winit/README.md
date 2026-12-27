@@ -547,6 +547,14 @@ in 18 closing windows empty for a frame. A covered or minimized window keeps its
 picture, which Mission Control and the Dock show. The frame before the window is
 shown again is drawn whole, as the first one is.
 
+`0045-present-a-shown-window-without-drawing.patch` presents the first picture
+of a window on X11 again once the window is mapped, instead of drawing it a
+second time. The X server discards what is presented before, but softbuffer keeps
+the picture. It does the same for a window that was minimized or covered. Where
+the buffer lost the picture, with another size or with the pages that patch 0041
+gives back at rest, everything is drawn as before. So it is with a swap chain on
+Windows and with IOSurfaces on macOS.
+
 ## Verification and removal
 
 ```sh
@@ -627,4 +635,6 @@ Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
 patch 0004, and patch 0044 with patch 0042. Patch 0048 goes with the core's
 0048.
+patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves time, and
+its test is in `tests/window_buffers.rs`.
 Remove the vendored crate when none is left.
