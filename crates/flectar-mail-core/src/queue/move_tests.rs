@@ -1873,6 +1873,27 @@ async fn a_conversation_with_nothing_in_the_folder_moves_only_out_of_the_inbox()
     assert!(!there.gone && there.action_ids.is_empty());
 }
 
+/// Which folders' lists still have some of a conversation, or a message.
+#[tokio::test]
+async fn a_folder_lists_what_it_has_of_a_conversation() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let seeded = seed_places(&core, &[&[&[8], &[6]]]).await;
+    let (thread, ids) = &seeded[0];
+    let whole = ActionTarget::Threads(vec![*thread]);
+    let reply = ActionTarget::Messages(vec![ids[1]]);
+    for (mail, folder, lists) in [
+        (&whole, 6, true),
+        (&whole, 7, true),
+        (&whole, 8, true),
+        (&whole, 1, false),
+        (&reply, 6, true),
+        (&reply, 7, false),
+    ] {
+        let found = core.folder_lists(mail.clone(), folder).await.unwrap();
+        assert_eq!(found, lists, "{mail:?} in {folder}");
+    }
+}
+
 /// A JMAP message in several mailboxes leaves the one whose list is open, and
 /// a message that isn't in that one stays.
 #[tokio::test]

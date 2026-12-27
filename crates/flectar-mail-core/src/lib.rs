@@ -9314,6 +9314,25 @@ impl Core {
             .await
     }
 
+    /// Whether the list of folder `folder_id` has any of `mail`.
+    pub async fn folder_lists(&self, mail: ActionTarget, folder_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| {
+                let folders = listed_folders(conn, folder_id)?;
+                for (thread_id, only) in scopes(conn, &mail)? {
+                    let listed = mail_in(conn, thread_id, &folders)?;
+                    if listed
+                        .iter()
+                        .any(|id| only.as_ref().is_none_or(|only| only.contains(id)))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
+    }
+
     /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
     /// a folder inside them, for the user to go on with it. The message itself
     /// moves, here and then on its server, so there is always one of it. A

@@ -485,6 +485,25 @@ fn listed_mail(
         .collect()
 }
 
+/// Whether the mailbox `from`, if it is a folder, still has any of the mail of
+/// each of `rows`.
+fn still_lists(
+    state: &InboxState,
+    runtime: &tokio::runtime::Handle,
+    from: Scope,
+    rows: &[MailMessage],
+) -> bool {
+    rows.iter().all(|row| {
+        let folder = listed_folder(state, row.account_id, Some(from));
+        match (&state.core, MailTarget::of(row), folder) {
+            (Some(core), Some(mail), Some(folder)) => {
+                runtime.block_on(core.folder_lists(mail, folder))
+            }
+            _ => true,
+        }
+    })
+}
+
 pub(super) fn register(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -556,6 +575,11 @@ pub(super) fn attach(
             return;
         }
         let from = crate::reader_host::listed_in(&request_state, reader.key());
+        // A window shows its conversation, wherever that went since.
+        let from = from.filter(|from| {
+            reader.key() == ReaderKey::Main
+                || still_lists(&request_state.borrow(), &request_runtime, *from, &mail)
+        });
         let (core, listed) = {
             let state = request_state.borrow();
             let listed = listed_mail(&state, &mail, from, past_loaded);

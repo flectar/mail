@@ -2892,6 +2892,15 @@ impl CoreMailSource {
             .unwrap_or_default()
     }
 
+    /// Whether the list of folder `folder_id` still has any of `mail`.
+    pub async fn folder_lists(&self, mail: MailTarget, folder_id: i64) -> bool {
+        self.core
+            .folder_lists(mail.taken_target(), folder_id)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell where mail is"))
+            .unwrap_or(true)
+    }
+
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
