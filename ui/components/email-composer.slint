@@ -529,13 +529,14 @@ export component EmailComposer inherits Rectangle {
         root.templates-open = true;
     }
     // The cursor goes back to its field, unless another message opened or a
-    // question about this one. One in a tool goes to the text.
+    // question about this one. One in a tool goes to the text, but doesn't
+    // bring up a phone's keyboard.
     changed templates-open => {
         if root.templates-open || !root.open || root.templates-opening != root.openings || root.confirm-discard {
             return;
         }
         FormFocus.question-closed(root.templates-place, true);
-        if body-input.has-focus || !TextInputInterface.text-input-focused {
+        if body-input.has-focus || (!TextInputInterface.text-input-focused && !FormFocus.on-screen-keyboard) {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
         }

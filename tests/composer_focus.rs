@@ -311,3 +311,28 @@ fn the_cursor_is_back_as_the_templates_close() {
     writing.key(Key::Escape);
     assert_eq!(writing.focused(), TEXT);
 }
+
+/// The text gets a cursor back on a phone too, but no keyboard comes up where
+/// none was.
+#[test]
+fn closing_the_templates_brings_up_no_keyboard() {
+    let writing = Writing::new("new");
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(true);
+    writing.click("Insert");
+    writing.choose("Email template…");
+    assert_eq!(writing.focused(), "Email templates");
+    writing.key(Key::Escape);
+    assert_eq!(writing.focused(), TEXT);
+    writing.key(Key::Backtab);
+    while writing.focused() != "Insert" {
+        writing.key(Key::RightArrow);
+    }
+    writing.key(Key::Return);
+    writing.choose("Email template…");
+    assert_eq!(writing.focused(), "Email templates");
+    writing.key(Key::Escape);
+    assert_eq!(writing.focused(), "Insert");
+}
