@@ -5,13 +5,9 @@
 //! with the colors and the default this device has.
 
 use super::*;
-use crate::calendar::calendar_color_index;
+use crate::theme::color_to_hex;
 use flectar_mail_core::models::{CalendarChange, JmapCalendar, JmapCalendars};
 use slint::SharedString;
-
-/// The colors the calendar view draws calendars in, in the order of
-/// `CalendarAgendaStyle.color` (see [`calendar_color_index`]).
-const COLORS: [&str; 4] = ["#3478f6", "#8b5cf6", "#e87924", "#26a269"];
 
 pub(super) fn install(
     app: &AppWindow,
@@ -56,15 +52,10 @@ pub(super) fn install(
             let change = match ui.get_step().as_str() {
                 "create" => CalendarChange::Create { name },
                 "rename" => CalendarChange::Rename { id, name },
-                "color" => {
-                    let Some(color) = color_of(ui.get_step_color()) else {
-                        return;
-                    };
-                    CalendarChange::Recolor {
-                        id,
-                        color: color.to_owned(),
-                    }
-                }
+                "color" => CalendarChange::Recolor {
+                    id,
+                    color: color_to_hex(ui.get_step_color()),
+                },
                 "delete" => CalendarChange::Delete { id },
                 _ => return,
             };
@@ -95,14 +86,6 @@ pub(super) fn install(
             make(&app, &state, &runtime, account_id, change);
         }
     });
-}
-
-/// The color of `index` in [`COLORS`], as the color step chose it.
-fn color_of(index: i32) -> Option<&'static str> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|index| COLORS.get(index))
-        .copied()
 }
 
 /// Makes `change` to account `account_id`'s calendars, if the dialog still
@@ -235,7 +218,7 @@ fn rows(calendars: &JmapCalendars) -> Vec<CalendarRow> {
         .map(|calendar| CalendarRow {
             id: calendar.id.as_str().into(),
             name: calendar.name.as_str().into(),
-            color_index: color_index(calendar),
+            color: color(calendar),
             is_default: calendar.is_default,
             subscribed: calendar.is_subscribed,
             here: calendar.calendar_id.is_some(),
@@ -246,14 +229,14 @@ fn rows(calendars: &JmapCalendars) -> Vec<CalendarRow> {
         .collect()
 }
 
-/// The color a calendar shows in, as the calendar view draws it while it's
-/// here, else its color on the server, or -1 while it has none.
-fn color_index(calendar: &JmapCalendar) -> i32 {
+/// The color a calendar shows in, as the calendar view has it while it's
+/// here, else its color on the server, or transparent while it has none.
+fn color(calendar: &JmapCalendar) -> slint::Color {
     let color = calendar.color.as_deref().unwrap_or_default();
     match calendar.calendar_id {
-        Some(id) => calendar_color_index(color, id),
-        None if !color.is_empty() => calendar_color_index(color, 0),
-        None => -1,
+        Some(id) => calendar_colors::shown(color, id),
+        None if !color.is_empty() => calendar_colors::shown(color, 0),
+        None => slint::Color::default(),
     }
 }
 
@@ -288,7 +271,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!((row.id.as_str(), row.name.as_str()), ("c1", "Team"));
-        assert_eq!(row.color_index, 1);
+        assert_eq!(row.color, slint::Color::from_rgb_u8(0x8b, 0x5c, 0xf6));
         assert!(row.is_default && !row.subscribed && row.here && row.writable);
         assert!(!row.deletable && row.shared);
         let delete = CalendarChange::Delete { id: "c1".into() };
@@ -302,18 +285,12 @@ mod tests {
 
     /// A calendar here without a color shows in the one the calendar view
     /// gives it, one elsewhere in its server's, and one with none in none.
-    /// The colors to choose from are those the calendar view draws.
     #[test]
     fn calendars_show_in_the_colors_the_calendar_view_draws() {
-        assert_eq!(color_index(&calendar(None, Some(6))), 2);
-        assert_eq!(color_index(&calendar(Some("#26a269"), None)), 3);
-        assert_eq!(color_index(&calendar(None, None)), -1);
-        for (index, color) in COLORS.iter().enumerate() {
-            let index = i32::try_from(index).unwrap();
-            assert_eq!(calendar_color_index(color, 9), index);
-            assert_eq!(color_of(index), Some(*color));
-        }
-        assert_eq!(color_of(-1), None);
-        assert_eq!(color_of(4), None);
+        let here = color(&calendar(None, Some(6)));
+        assert_eq!(here, calendar_colors::shown("", 6));
+        let elsewhere = color(&calendar(Some("#26a269"), None));
+        assert_eq!(elsewhere, slint::Color::from_rgb_u8(0x26, 0xa2, 0x69));
+        assert_eq!(color(&calendar(None, None)).alpha(), 0);
     }
 }

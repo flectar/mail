@@ -2,7 +2,7 @@ import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
@@ -31,6 +31,12 @@ export global Translation {
     in property <string> language-name;
     // The language the translation is in, as a sentence names it.
     in property <string> target-name;
+    // Google Translate made the translation that shows, whichever service is
+    // set up now, so its badge shows too.
+    in property <bool> google-attribution;
+    // Google Translate is the service that would translate it. What starts a
+    // translation says so then, as Google asks.
+    in property <bool> with-google;
     // The message's language is on the Always list.
     in property <bool> always;
     // Why it failed: "not-set-up", "key", "quota", "busy", "offline",
@@ -48,8 +54,8 @@ export global Translation {
 
     // ---- Settings → Translation ----
 
-    // 0 for none, 1 DeepL, 2 Microsoft Translator, 3 LibreTranslate,
-    // 4 a model on a server.
+    // 0 for none, 1 DeepL, 2 Microsoft Translator, 3 Google Translate,
+    // 4 LibreTranslate, 5 a model on a server.
     in-out property <int> service-index;
     in-out property <string> libretranslate-url;
     in-out property <string> microsoft-region;
@@ -97,6 +103,36 @@ export global TranslationWords {
     }
 }
 
+// Google's badge, which stands beside whatever Google Translate translated, as
+// Google made it (docs.cloud.google.com/translate/attribution): in color on
+// light grounds and white on dark ones, whatever the theme calls them, since a
+// custom theme picks its surface freely. Around it stays room as wide as its G.
+export component GoogleTranslateBadge inherits Image {
+    out property <length> clear-space: 12px;
+    private property <bool> on-dark: AppTheme.surface.to-oklch().lightness < 0.65;
+    width: 176px;
+    height: 16px;
+    source: self.on-dark
+        ? @image-url("icons/brand/google-translate-white.png")
+        : @image-url("icons/brand/google-translate-color.png");
+    image-fit: contain;
+    accessible-role: image;
+    accessible-label: "Powered by Google Translate";
+}
+
+// A button of the bar, as wide as its label. One too long for the bar, as with
+// large text on a phone, wraps.
+component BarButton inherits Button {
+    // The most it can have, and how tall one line makes it.
+    in property <length> room;
+    in property <length> line-height;
+    out property <length> whole-width: max(96px, self.content-width);
+    width: min(self.whole-width, root.room);
+    height: self.whole-width > root.room ? max(root.line-height, self.label-height + 8px) : root.line-height;
+    wrap-label: true;
+    label-overflow: elide;
+}
+
 // Above the message, beside the mailing list's way out: the message's
 // language and the way to translate it, then what it was translated from
 // and the way back, as Gmail and Outlook put theirs.
@@ -112,26 +148,39 @@ export component TranslationBar {
         : Translation.state == "partial" ? TranslationWords.failure("partial", "", "", false)
         : TranslationWords.failure(Translation.failure, Translation.detail, Translation.target-name, false);
     private property <length> button-height: root.compact ? 36px : 26px;
+    private property <bool> has-badge: Translation.google-attribution;
+    // Beside the text, or under it.
+    private property <length> badge-beside: root.has-badge ? badge.clear-space + badge.width : 0px;
+    private property <length> badge-below: root.has-badge ? badge.clear-space + badge.height + 4px : 0px;
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown" || Translation.state == "partial";
     // A partial translation has the way back beside the way on.
     private property <bool> has-original: Translation.partial && (Translation.state == "partial" || Translation.state == "failed");
-    private property <length> original-width: root.has-original ? 8px + original.width : 0px;
+    private property <length> original-width: root.has-original ? 8px + original.whole-width : 0px;
     private property <length> menu-width: root.has-menu ? 8px + more-area.width : 0px;
-    private property <length> buttons-width: action.width + root.original-width + root.menu-width;
+    private property <length> buttons-width: action.whole-width + root.original-width + root.menu-width;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    private property <length> content-width: label-probe.preferred-width + root.badge-beside;
+    // What the buttons under the text have.
+    private property <length> room: root.width - root.text-left;
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
-    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - root.buttons-width - 8px;
+    private property <bool> inline: root.content-width <= root.room - root.buttons-width - 8px;
     // The way back goes under the way on where both don't fit.
-    private property <bool> stacked: !root.inline && root.has-original && root.buttons-width > root.width - root.text-left;
+    private property <bool> stacked: !root.inline && root.has-original && root.buttons-width > root.room;
+    // The menu goes to the end of the text where it doesn't fit beside the last button.
+    private property <bool> menu-up: !root.inline && root.has-menu && root.menu-width > root.room
+        - (root.stacked ? original.whole-width : action.whole-width + root.original-width);
+    private property <length> text-height: max(LayoutMetrics.icon-size, label.preferred-height, root.menu-up ? root.button-height : 0px);
 
     accessible-role: groupbox;
     accessible-label: root.message;
     height: root.inline
         ? (root.compact ? 44px : 32px)
-        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + 8px + root.button-height + (root.stacked ? 8px + root.button-height : 0px) + 4px;
+        : 4px + root.text-height + root.badge-below + 8px + action.height + (root.stacked ? 8px + original.height : 0px) + 4px;
 
+    // At a place of its own, so the bar needn't be as wide as the text.
     label-probe := Text {
+        x: 0px;
         visible: false;
         text: root.message;
         font-size: TypeScale.body;
@@ -139,7 +188,7 @@ export component TranslationBar {
 
     Image {
         x: 0px;
-        y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
+        y: root.inline ? (parent.height - self.height) / 2 : label.y + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
         source: Translation.state == "failed" || Translation.state == "partial" ? Icons.alert : Icons.languages;
@@ -150,8 +199,10 @@ export component TranslationBar {
 
     label := Text {
         x: root.text-left;
-        y: root.inline ? 0px : 4px;
-        width: root.inline ? parent.width - self.x - root.buttons-width - 8px : parent.width - self.x;
+        y: root.inline ? 0px : root.menu-up ? 4px + (root.text-height - self.height) / 2 : 4px;
+        width: root.inline
+            ? parent.width - self.x - root.buttons-width - 8px - root.badge-beside
+            : parent.width - self.x - (root.menu-up ? root.menu-width : 0px);
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
         color: root.text-color;
@@ -161,14 +212,23 @@ export component TranslationBar {
         overflow: elide;
     }
 
-    action := Button {
+    badge := GoogleTranslateBadge {
+        visible: root.has-badge;
+        x: root.inline ? root.text-left + label-probe.preferred-width + self.clear-space : root.text-left;
+        y: root.inline ? (parent.height - self.height) / 2 : 4px + root.text-height + self.clear-space;
+    }
+
+    action := BarButton {
         x: root.inline ? parent.width - root.buttons-width : root.text-left;
-        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
-        width: max(96px, self.content-width);
-        height: root.button-height;
+        y: root.inline
+            ? (parent.height - self.height) / 2
+            : 4px + root.text-height + root.badge-below + 8px;
+        room: root.room;
+        line-height: root.button-height;
         text: Translation.state == "shown" ? @tr("Show original")
             : Translation.state == "translating" ? @tr("Cancel")
             : Translation.state == "failed" && (Translation.failure == "not-set-up" || Translation.failure == "key" || Translation.failure == "address") ? @tr("Settings")
+            : Translation.with-google ? @tr("Translate with Google")
             : Translation.state == "failed" || Translation.state == "partial" ? @tr("Try again")
             : @tr("Translate");
         accessible-id: "message-translate";
@@ -185,12 +245,12 @@ export component TranslationBar {
         }
     }
 
-    original := Button {
+    original := BarButton {
         visible: root.has-original;
         x: root.stacked ? root.text-left : action.x + action.width + 8px;
         y: root.stacked ? action.y + action.height + 8px : action.y;
-        width: max(96px, self.content-width);
-        height: root.button-height;
+        room: root.room;
+        line-height: root.button-height;
         text: @tr("Show original");
         accessible-id: "message-show-original";
         clicked => { Translation.show-original(); }
@@ -198,8 +258,9 @@ export component TranslationBar {
 
     more-area := Rectangle {
         visible: root.has-menu;
-        x: (root.has-original ? original.x + original.width : action.x + action.width) + 8px;
-        y: root.has-original ? original.y : action.y;
+        x: root.menu-up ? parent.width - self.width
+            : (root.has-original ? original.x + original.width : action.x + action.width) + 8px;
+        y: root.menu-up ? 4px + (root.text-height - self.height) / 2 : root.has-original ? original.y : action.y;
         width: root.button-height;
         height: root.button-height;
         ToolbarIconButton {
@@ -300,8 +361,6 @@ component LanguageList inherits VerticalLayout {
 // Settings → Translation: the service, then what is translated into what.
 export component TranslationPage inherits VerticalLayout {
     in property <bool> compact: false;
-    // The page shows, which brings what it lists up to date.
-    in property <bool> shown: false;
     in property <color> surface;
     in property <color> border-subtle;
     in property <color> heading;
@@ -311,22 +370,21 @@ export component TranslationPage inherits VerticalLayout {
     in property <color> error-color;
 
     private property <string> key: "";
-    private property <bool> needs-key: Translation.service-index == 1 || Translation.service-index == 2;
-    private property <bool> has-own-settings: Translation.service-index >= 1 && Translation.service-index <= 3;
+    private property <bool> needs-key: Translation.service-index >= 1 && Translation.service-index <= 3;
+    private property <bool> has-own-settings: Translation.service-index >= 1 && Translation.service-index <= 4;
     // Opens Settings → AI, where a model's server is set up.
     callback open-ai();
     private property <bool> service-changed: false;
 
-    changed shown => {
-        if self.shown {
-            Translation.refresh();
-        }
+    // The page is built when it shows: what it lists comes up to date.
+    init => {
+        Translation.refresh();
     }
 
     spacing: 14px;
 
     Text {
-        text: @tr("Translate messages in other languages with a service you choose. Nothing is sent until you translate a message, or ask for a language to be translated always.");
+        text: @tr("Translate messages in other languages with a service you choose. None of your mail is sent until you translate a message, or ask for a language to be translated always.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -352,11 +410,13 @@ export component TranslationPage inherits VerticalLayout {
                     : Translation.service-index == 2
                     ? @tr("Microsoft Translator translates with your Azure Translator key and receives the text you translate. It doesn't store the text or use it for training.")
                     : Translation.service-index == 3
-                    ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
+                    ? @tr("Google Translate works with your Cloud Translation API key and receives the text you translate. Google holds it in memory only while it translates, and doesn't share it or use it for training.")
                     : Translation.service-index == 4
+                    ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
+                    : Translation.service-index == 5
                     ? @tr("The AI server in Settings → AI translates, and receives the text you translate. Ollama or LM Studio on this computer keeps it here.")
                     : @tr("Messages aren't translated.");
-                choices: Ai.offered ? [@tr("None"), "DeepL", "Microsoft Translator", "LibreTranslate", @tr("AI model")] : [@tr("None"), "DeepL", "Microsoft Translator", "LibreTranslate"];
+                choices: Ai.offered ? [@tr("None"), "DeepL", "Microsoft Translator", @tr("Google Translate"), "LibreTranslate", @tr("AI model")] : [@tr("None"), "DeepL", "Microsoft Translator", @tr("Google Translate"), "LibreTranslate"];
                 selected-index <=> Translation.service-index;
                 title-color: root.body-text;
                 description-color: root.faint-text;
@@ -373,7 +433,13 @@ export component TranslationPage inherits VerticalLayout {
                 text <=> Translation.microsoft-region;
                 edited => { root.service-changed = true; }
             }
-            if Translation.service-index == 3 : Field {
+            if Translation.service-index == 3 : Text {
+                text: "THIS SERVICE MAY CONTAIN TRANSLATIONS POWERED BY GOOGLE. GOOGLE DISCLAIMS ALL WARRANTIES RELATED TO THE TRANSLATIONS, EXPRESS OR IMPLIED, INCLUDING ANY WARRANTIES OF ACCURACY, RELIABILITY, AND ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.";
+                color: root.faint-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if Translation.service-index == 4 : Field {
                 label: @tr("Server address");
                 placeholder: "https://libretranslate.com";
                 label-color: root.secondary-text;
@@ -381,7 +447,7 @@ export component TranslationPage inherits VerticalLayout {
                 edited => { root.service-changed = true; }
             }
             // A model is the AI server's, set up in its own section.
-            if Translation.service-index == 4 : HorizontalLayout {
+            if Translation.service-index == 5 : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, Ai.url)
@@ -427,7 +493,7 @@ export component TranslationPage inherits VerticalLayout {
                     text: @tr("Save");
                     enabled: Translation.settings-state != "saving"
                         && (!root.needs-key || Translation.key-saved || root.key != "")
-                        && (Translation.service-index != 3 || Translation.libretranslate-url != "");
+                        && (Translation.service-index != 4 || Translation.libretranslate-url != "");
                     clicked => {
                         Translation.save(root.key);
                         root.key = "";

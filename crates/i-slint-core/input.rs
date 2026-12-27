@@ -229,6 +229,20 @@ pub struct TouchHistory {
     pub history: Vec<(LogicalPoint, crate::animations::Instant)>,
 }
 
+/// How content glides on after a swipe on a touchpad under Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SwipeGlide {
+    /// As in GTK 4, a quarter of what the swipe covers in a second.
+    #[default]
+    Gtk,
+    /// As in KDE's Kirigami, from 2.5 times the speed of the fingers and 10,000 pixels a second
+    /// slower each second.
+    Kirigami {
+        /// How far the content goes for each pixel of the fingers.
+        scale: f32,
+    },
+}
+
 /// The mouse events a backend can deliver to the runtime.
 #[allow(missing_docs)]
 #[repr(C, u8)]

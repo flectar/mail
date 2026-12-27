@@ -12,7 +12,7 @@ fn endpoints() -> &'static Mutex<HashMap<String, String>> {
     ENDPOINTS.get_or_init(Default::default)
 }
 
-pub(super) fn endpoint(token: &str) -> Option<String> {
+pub(crate) fn endpoint(token: &str) -> Option<String> {
     endpoints().lock().unwrap().get(token).cloned()
 }
 

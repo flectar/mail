@@ -238,6 +238,7 @@ def event_defaults:
     | .body_extra = (.body_extra // 0)
     | .aspect_above = (.aspect_above // 0)
     | .extra_above = (.extra_above // 0)
+    | .by_google = (.by_google // false)
     | .width_ratio = (.width_ratio // 1)
     | .tiles = (.tiles // [])
   )
