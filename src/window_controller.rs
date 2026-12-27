@@ -461,6 +461,9 @@ fn release_hidden(app: &AppWindow) {
     }
     // A menu that was open goes with the view it belongs to.
     if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+        // Rows that came or went since the window hid move the list first, so
+        // that the place it is left at counts them.
+        instantiate(app);
         app.invoke_release_view();
         instantiate(app);
         app.invoke_product_changed("".into());
@@ -1183,11 +1186,11 @@ mod tests {
         assert!(!tray_click_counts(&last, after(700), double_click));
     }
 
-    /// The mail view takes the keys when it comes back, but not from
-    /// something outside it, such as a tab.
-    #[test]
-    fn the_keys_stay_outside_the_mail_view_that_comes_back() {
-        use i_slint_core::{input::FocusReason, window::WindowInner};
+    /// The app's window, showing mail. The second one draws it.
+    fn mail_window() -> (
+        crate::AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
         use slint::ComponentHandle;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
@@ -1213,12 +1216,82 @@ mod tests {
         app.set_active_view("mail".into());
         app.show().unwrap();
         for _ in 0..3 {
-            slint::platform::update_timers_and_animations();
-            app.window().request_redraw();
-            window.draw_if_needed(|renderer| {
-                renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
-            });
+            draw(&app, &window);
         }
+        (app, window)
+    }
+
+    fn draw(
+        app: &crate::AppWindow,
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    ) {
+        slint::platform::update_timers_and_animations();
+        app.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
+        });
+    }
+
+    /// A hidden window gets no layout. Mail that comes before its view goes
+    /// still counts in the place the list is left at.
+    #[test]
+    fn the_list_is_left_at_the_rows_it_showed() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        let entry = |id| crate::MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = std::rc::Rc::new(slint::VecModel::from(
+            (1..=60).map(entry).collect::<Vec<_>>(),
+        ));
+        app.set_email_count(60);
+        app.set_mail_list_entries(entries.clone().into());
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(900.0);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        let began = Instant::now();
+        while (ui.get_list_offset() - 900.0).abs() > 1.0
+            && began.elapsed() < Duration::from_secs(20)
+        {
+            draw(&app, &window);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ui.set_list_restore(-1.0);
+        draw(&app, &window);
+        let left = ui.get_list_offset();
+        assert!((left - 900.0).abs() < 2.0, "the list is at {left}");
+        let height = ui.get_list_content_height() / 60.0;
+
+        app.hide().unwrap();
+        entries.insert(0, entry(61));
+        super::release_hidden(&app);
+        assert!(app.get_view_released());
+        let moved = ui.get_list_offset() - left;
+        assert!((moved - height).abs() < 2.0, "{moved} for {height}");
+        let whole = ui.get_list_content_height();
+        assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
+    }
+
+    /// The mail view takes the keys when it comes back, but not from
+    /// something outside it, such as a tab.
+    #[test]
+    fn the_keys_stay_outside_the_mail_view_that_comes_back() {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
         let inner = WindowInner::from_pub(app.window());
         let focused = || inner.focus_item.borrow().upgrade();
         assert!(focused().is_some());
