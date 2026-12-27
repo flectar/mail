@@ -1069,7 +1069,7 @@ fn a_smaller_view_gives_its_tiles_back() {
 }
 
 #[derive(Default)]
-struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
+pub(super) struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
 impl blitz_traits::net::NetProvider for DeferredImages {
     fn fetch(
         &self,
@@ -1084,7 +1084,7 @@ impl blitz_traits::net::NetProvider for DeferredImages {
     }
 }
 impl DeferredImages {
-    fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
+    pub(super) fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
         let mut queued = self.0.lock().unwrap();
         let index = queued
             .iter()
@@ -1131,7 +1131,7 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     );
 }
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png(width: u32, height: u32) -> Vec<u8> {
     png_of([0, 180, 0, 255], width, height)
 }
 
@@ -1144,7 +1144,7 @@ fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A message whose images arrive when `deliver` says so, shown `width` wide.
-fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+pub(super) fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
     let provider = Arc::new(DeferredImages::default());
     let mut r = GpuEmailRenderer::default();
     r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());

@@ -295,6 +295,8 @@ pub(crate) struct AppearanceDocument {
     overrides: Option<UserAgentStylesheet>,
     /// The elements that have the name of a rule of `overrides` on them.
     named: Vec<NodeId>,
+    /// The colors the message was last adapted to, if it hasn't changed since.
+    adapted_to: Option<EmailAppearance>,
 }
 
 impl AppearanceDocument {
@@ -322,7 +324,22 @@ impl AppearanceDocument {
         }
     }
 
+    /// Have the rules made again with the next `resolve`, as the reader changed
+    /// what is in the message.
+    pub fn page_changed(&mut self) {
+        self.adapted_to = None;
+    }
+
+    /// Style the message, in its colors, and lay it out. While its own styles
+    /// stay as they are, as when a picture arrives, so do the rules for them.
     pub fn resolve(&mut self, document: &mut HtmlDocument) {
+        if !self.colors.original
+            && self.adapted_to == Some(self.colors)
+            && !document.restyles_next()
+        {
+            document.resolve(0.0);
+            return;
+        }
         self.take_off(document);
         let base = if self.colors.original {
             String::new()
@@ -347,6 +364,8 @@ impl AppearanceDocument {
         if !self.colors.original && self.adapt_styles(document) {
             document.resolve(0.0);
         }
+        // With a style sheet still to come, nothing was styled yet.
+        self.adapted_to = (!document.has_pending_critical_resources()).then_some(self.colors);
     }
 
     /// Adapt the sender's styles, once they are worked out. Returns whether
@@ -527,6 +546,7 @@ impl AppearanceDocument {
     #[cfg(test)]
     pub fn text_colors(&mut self, document: &mut HtmlDocument) -> Vec<(NodeId, Color)> {
         self.take_off(document);
+        self.adapted_to = None;
         document.resolve(0.0);
         let mut colors = Vec::new();
         self.adapt(document, |id, color, _| colors.push((id, color)));

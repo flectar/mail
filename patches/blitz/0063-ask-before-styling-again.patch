@@ -1,0 +1,165 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 9c2c1eb8c..19ebda372 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -55,6 +55,7 @@ use style::servo_arc::Arc as ServoArc;
+ use style::values::GenericAtomIdent;
+ use style::values::computed::UserSelect;
+ use style::values::computed::ui::CursorKind;
++use style::values::specified::length::ViewportVariant;
+ use style::{
+     device::Device,
+     dom::{TDocument, TNode},
+@@ -441,6 +442,8 @@ pub struct BaseDocument {
+     /// Whether an `image-set()` in `content` picked its image for the screen's
+     /// density, so another density needs the styles again.
+     pub(crate) content_image_sets: bool,
++    /// Whether the scale changed since `restyles_next` was last asked.
++    pub(crate) rescaled: bool,
+ 
+     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
+     // keyed by request id
+@@ -591,6 +594,7 @@ impl BaseDocument {
+             pending_images: HashMap::new(),
+             pending_style_image_nodes: Vec::new(),
+             content_image_sets: false,
++            rescaled: false,
+             pending_critical_resources: HashSet::new(),
+             controls_to_form: HashMap::new(),
+             net_provider,
+@@ -2398,6 +2402,7 @@ impl BaseDocument {
+         // Text is shaped at a specific scale factor, so cached inline layouts
+         // must be invalidated when the scale changes.
+         if changes.contains(DeviceChanges::SCALE) {
++            self.rescaled = true;
+             self.invalidate_inline_contexts();
+         }
+ 
+@@ -2441,6 +2446,11 @@ impl BaseDocument {
+         let old_device = self.stylist.device();
+         let viewport_size_changed = old_device.au_viewport_size() != device.au_viewport_size();
+         let styles_use_viewport_units = old_device.used_viewport_size();
++        if styles_use_viewport_units {
++            // The new device only learns of the units from styles worked out
++            // again, and these may all stay as they are until the next size.
++            device.au_viewport_size_for_viewport_unit_resolution(ViewportVariant::UADefault);
++        }
+ 
+         let origins = {
+             let guard = &self.guard;
+diff --git a/crates/blitz-dom/src/stylo.rs b/crates/blitz-dom/src/stylo.rs
+index 80a04cda3..b6c9a18d7 100644
+--- a/crates/blitz-dom/src/stylo.rs
++++ b/crates/blitz-dom/src/stylo.rs
+@@ -176,6 +176,73 @@ impl crate::document::BaseDocument {
+         style::thread_state::exit(ThreadState::LAYOUT);
+     }
+ 
++    /// Whether the next `resolve` styles any element again for more than a new
++    /// scale, for an embedder with style sheets of its own that follow from the
++    /// message's styles. While it says no, these sheets still fit.
++    ///
++    /// Handles resource events and device changes first, as `resolve` does. A
++    /// new scale alone only changes how wide borders and outlines are, which
++    /// Stylo rounds to device pixels, so it has just the elements with one
++    /// styled again, with the rules they have.
++    pub fn restyles_next(&mut self) -> bool {
++        self.handle_messages();
++        if self.has_pending_critical_resources() || self.try_root_element().is_none() {
++            return true;
++        }
++        self.flush_pending_device_changes();
++        let rescaled = std::mem::take(&mut self.rescaled);
++        self.has_pending_styles() || (rescaled && self.restyle_for_scale())
++    }
++
++    /// Whether `resolve_stylist` would style any element.
++    fn has_pending_styles(&self) -> bool {
++        let root = self.root_element();
++        self.stylist.stylesheets_have_changed()
++            || !self.snapshots.is_empty()
++            || !self.animations.sets.read().is_empty()
++            || root.has_dirty_descendants()
++            || root
++                .try_stylo_element_data()
++                .and_then(|data| data.get())
++                .is_none_or(|data| !data.has_styles() || !data.hint.is_empty())
++    }
++
++    /// Have the elements styled again whose styles depend on the scale. Returns
++    /// whether that may change more than the width of their lines, as where an
++    /// `image-set()` picks another image.
++    fn restyle_for_scale(&mut self) -> bool {
++        let mut lined = Vec::new();
++        let mut image_set = false;
++        for (id, node) in self.nodes.iter() {
++            if !node.is_element() || node.is_anonymous() || !node.flags.is_in_document() {
++                continue;
++            }
++            let Some(data) = node.try_stylo_element_data().and_then(|data| data.get()) else {
++                continue;
++            };
++            let styles = || {
++                let pseudos = data.styles.pseudos.as_array().iter().flatten();
++                data.styles.get_primary().into_iter().chain(pseudos)
++            };
++            if styles().any(|style| has_image_set(style)) {
++                image_set = true;
++                break;
++            }
++            if styles().any(|style| has_lines(style)) {
++                lined.push(id);
++            }
++        }
++        if image_set {
++            let root = self.root_element().id;
++            self.nodes[root].set_restyle_hint(RestyleHint::recascade_subtree());
++            return true;
++        }
++        for id in lined {
++            self.nodes[id].set_restyle_hint(RestyleHint::RECASCADE_SELF);
++        }
++        false
++    }
++
+     /// Compute the style of an element which the regular style traversal
+     /// skipped because it lives inside a `display: none` subtree.
+     ///
+@@ -1152,6 +1219,37 @@ pub(crate) fn content_image_url(style: &ComputedValues) -> Option<&style::url::C
+     content_image(style).map(|(url, _)| url)
+ }
+ 
++/// Whether an image of `style` is an `image-set()`, which picks one by the
++/// scale.
++fn has_image_set(style: &ComputedValues) -> bool {
++    use style::values::computed::image::Image;
++
++    let border = style.get_border();
++    let list = style.get_list();
++    let backgrounds = style.get_background().background_image.0.iter();
++    let masks = style.get_svg().mask_image.0.iter();
++    is_content_image_set(style)
++        || backgrounds
++            .chain(masks)
++            .chain([&border.border_image_source, &list.list_style_image])
++            .any(|image| matches!(image, Image::ImageSet(_)))
++}
++
++/// Whether `style` draws a border or an outline.
++fn has_lines(style: &ComputedValues) -> bool {
++    let border = style.get_border();
++    let outline = style.get_outline();
++    [
++        (border.border_top_style, &border.border_top_width),
++        (border.border_right_style, &border.border_right_width),
++        (border.border_bottom_style, &border.border_bottom_width),
++        (border.border_left_style, &border.border_left_width),
++    ]
++    .into_iter()
++    .any(|(line, width)| !line.none_or_hidden() && width.0.0 > 0)
++        || !outline.outline_style.none_or_hidden() && outline.outline_width.0.0 > 0
++}
++
+ pub(crate) fn is_content_image_set(style: &ComputedValues) -> bool {
+     use style::values::computed::{Content, ContentItem, image::Image};
+ 
