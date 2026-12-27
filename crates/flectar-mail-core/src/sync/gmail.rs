@@ -14,6 +14,7 @@ use super::engine::{
     check_interval, current_settings, note_limit, set_state, set_state_error, wait_for_turn,
     wait_out_pause,
 };
+use super::fetched_attachment::FetchedAttachment;
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
 use crate::error::{CHANGED_ELSEWHERE, CoreError, LimitKind, Result};
@@ -29,6 +30,7 @@ use futures::{StreamExt, stream};
 use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -304,6 +306,10 @@ impl GmailApi {
     }
 
     async fn get_json(&self, url: &str, units: u32) -> Result<Value> {
+        read_json(&self.get_text(url, units).await?)
+    }
+
+    async fn get_text(&self, url: &str, units: u32) -> Result<String> {
         for attempt in 0..2 {
             let token = self.token().await?;
             self.spend(units);
@@ -314,7 +320,7 @@ impl GmailApi {
                 .send()
                 .await
                 .map_err(network_error)?;
-            let result = google_json(response).await;
+            let result = google_text(response).await;
             if attempt == 0 && matches!(&result, Err(CoreError::NeedsReauth)) {
                 self.ctx.tokens.invalidate(self.account.id).await;
                 continue;
@@ -973,34 +979,28 @@ impl GmailApi {
         message_id: &str,
         attachment_id: &str,
     ) -> Result<Vec<u8>> {
-        let value = self
-            .get_json(
-                &format!(
-                    "{base}/messages/{}/attachments/{}",
-                    urlencode(message_id),
-                    urlencode(attachment_id)
-                ),
-                cost::MESSAGES_ATTACHMENTS_GET,
-            )
+        let answer = self
+            .attachment_answer(base, message_id, attachment_id)
             .await?;
-        let encoded = value
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| CoreError::Other("Gmail attachment omitted data".into()))?;
-        if encoded.len() > MAX_GMAIL_ATTACHMENT_BYTES.saturating_mul(4).div_ceil(3) + 4 {
-            return Err(CoreError::Other(format!(
-                "Gmail attachment exceeds the {} MiB safety limit",
-                MAX_GMAIL_ATTACHMENT_BYTES / (1024 * 1024)
-            )));
-        }
-        let bytes = decode_gmail_data(encoded)?;
-        if bytes.len() > MAX_GMAIL_ATTACHMENT_BYTES {
-            return Err(CoreError::Other(format!(
-                "Gmail attachment exceeds the {} MiB safety limit",
-                MAX_GMAIL_ATTACHMENT_BYTES / (1024 * 1024)
-            )));
-        }
-        Ok(bytes)
+        attachment_bytes(&attachment_data(&answer)?)
+    }
+
+    /// Gmail's whole answer for an attachment, for [`attachment_data`].
+    async fn attachment_answer(
+        &self,
+        base: &str,
+        message_id: &str,
+        attachment_id: &str,
+    ) -> Result<String> {
+        self.get_text(
+            &format!(
+                "{base}/messages/{}/attachments/{}",
+                urlencode(message_id),
+                urlencode(attachment_id)
+            ),
+            cost::MESSAGES_ATTACHMENTS_GET,
+        )
+        .await
     }
 
     async fn create_label(&self, name: &str, color: Option<&str>) -> Result<GmailLabel> {
@@ -1375,15 +1375,24 @@ pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
 }
 
 async fn google_json(response: reqwest::Response) -> Result<Value> {
+    read_json(&google_text(response).await?)
+}
+
+fn read_json(answer: &str) -> Result<Value> {
+    if answer.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(answer)
+        .map_err(|error| CoreError::Network(format!("invalid Gmail JSON: {error}")))
+}
+
+/// Google's answer as it came, or what it says went wrong.
+async fn google_text(response: reqwest::Response) -> Result<String> {
     let status = response.status();
     let named_wait = crate::net::retry_after::of(response.headers());
     let body = http_body::text(response, MAX_GMAIL_JSON_BODY_BYTES, "Gmail JSON response").await?;
     if status.is_success() {
-        if status == StatusCode::NO_CONTENT || body.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        return serde_json::from_str(&body)
-            .map_err(|error| CoreError::Network(format!("invalid Gmail JSON: {error}")));
+        return Ok(body);
     }
     let value = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
     let reason = value
@@ -1609,6 +1618,63 @@ fn decode_gmail_data(value: &str) -> Result<Vec<u8>> {
     URL_SAFE_NO_PAD
         .decode(value.trim_end_matches('='))
         .map_err(|error| CoreError::Mime(format!("invalid Gmail base64url data: {error}")))
+}
+
+/// The encoded content in Gmail's answer for an attachment, where it is in the
+/// answer, so that a large one isn't in memory twice.
+fn attachment_data(answer: &str) -> Result<Cow<'_, str>> {
+    #[derive(serde::Deserialize)]
+    struct Attachment<'a> {
+        #[serde(borrow)]
+        data: Cow<'a, str>,
+    }
+    let data = match serde_json::from_str::<Attachment<'_>>(answer) {
+        // A list would do for the fields too.
+        Ok(attachment) if answer.trim_start().starts_with('{') => attachment.data,
+        // Says what is wrong, and takes an answer that names it twice.
+        _ => match read_json(answer)?.get_mut("data").map(Value::take) {
+            Some(Value::String(data)) => Cow::Owned(data),
+            _ => return Err(CoreError::Other("Gmail attachment omitted data".into())),
+        },
+    };
+    if data.len() > MAX_GMAIL_ATTACHMENT_BYTES.saturating_mul(4).div_ceil(3) + 4 {
+        return Err(attachment_too_large());
+    }
+    Ok(data)
+}
+
+fn attachment_too_large() -> CoreError {
+    CoreError::Other(format!(
+        "Gmail attachment exceeds the {} MiB safety limit",
+        MAX_GMAIL_ATTACHMENT_BYTES / (1024 * 1024)
+    ))
+}
+
+/// What [`attachment_data`] holds.
+fn attachment_bytes(data: &str) -> Result<Vec<u8>> {
+    let bytes = decode_gmail_data(data)?;
+    if bytes.len() > MAX_GMAIL_ATTACHMENT_BYTES {
+        return Err(attachment_too_large());
+    }
+    Ok(bytes)
+}
+
+/// Writes [`attachment_bytes`] to `out` in pieces. False when only that one
+/// can say what is wrong with them. What was written is worth nothing then.
+fn write_attachment(data: &str, out: &mut impl std::io::Write) -> std::io::Result<bool> {
+    // Whole groups of four letters, which decode by themselves.
+    const PIECE: usize = 96 * 1024;
+    let data = data.trim_end_matches('=').as_bytes();
+    if data.len() / 4 * 3 + data.len() % 4 * 3 / 4 > MAX_GMAIL_ATTACHMENT_BYTES {
+        return Ok(false);
+    }
+    for piece in data.chunks(PIECE) {
+        let Ok(bytes) = URL_SAFE_NO_PAD.decode(piece) else {
+            return Ok(false);
+        };
+        out.write_all(&bytes)?;
+    }
+    Ok(true)
 }
 
 fn contrasting_text(background: &str) -> &'static str {
@@ -6626,7 +6692,7 @@ async fn answer_reader_command(
             let result =
                 while_not_paused(ctx, config.id, || fetch_attachment(ctx, api, attachment_id))
                     .await;
-            let _ = complete.send(result.map(Into::into));
+            let _ = complete.send(result);
         }
         PriorityFetchCmd::Search {
             tree,
@@ -6901,28 +6967,196 @@ async fn search_server(
     })
 }
 
-async fn fetch_attachment(ctx: &SyncCtx, api: &GmailApi, attachment_id: i64) -> Result<Vec<u8>> {
-    let (message_id, provider_attachment_id): (String, Option<String>) = ctx
+async fn fetch_attachment(
+    ctx: &SyncCtx,
+    api: &GmailApi,
+    attachment_id: i64,
+) -> Result<FetchedAttachment> {
+    fetch_attachment_at(ctx, api, GMAIL_API, attachment_id).await
+}
+
+/// [`fetch_attachment`] from the mailbox API at `base`.
+async fn fetch_attachment_at(
+    ctx: &SyncCtx,
+    api: &GmailApi,
+    base: &str,
+    attachment_id: i64,
+) -> Result<FetchedAttachment> {
+    let (account_id, message_id, gm_msgid, provider_attachment_id) = ctx
         .db
         .read(move |conn| {
             conn.query_row(
-                "SELECT m.gm_msgid, a.provider_attachment_id
+                "SELECT m.account_id, m.id, m.gm_msgid, a.provider_attachment_id
                  FROM attachments a JOIN messages m ON m.id = a.message_id
                  WHERE a.id = ?1",
                 params![attachment_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .map_err(Into::into)
         })
         .await?;
     let provider_attachment_id = provider_attachment_id
         .ok_or_else(|| CoreError::NotFound("Gmail attachment resource".into()))?;
-    api.attachment(&message_id, &provider_attachment_id).await
+    let dir =
+        crate::attachment_cache_dir(&ctx.db, &ctx.paths, account_id, message_id, attachment_id)
+            .await?;
+    let answer = api
+        .attachment_answer(base, &gm_msgid, &provider_attachment_id)
+        .await?;
+    crate::waiting::blocking(|| {
+        let data = attachment_data(&answer)?;
+        match FetchedAttachment::in_file(&dir, |out| write_attachment(&data, out)) {
+            Some(fetched) => Ok(fetched),
+            None => attachment_bytes(&data).map(Into::into),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What an answer for an attachment held before it was read in place.
+    fn attachment_as_a_whole(answer: &str) -> Result<Vec<u8>> {
+        let value = read_json(answer)?;
+        let encoded = value
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::Other("Gmail attachment omitted data".into()))?;
+        if encoded.len() > MAX_GMAIL_ATTACHMENT_BYTES.saturating_mul(4).div_ceil(3) + 4 {
+            return Err(attachment_too_large());
+        }
+        attachment_bytes(encoded)
+    }
+
+    /// The same bytes, or the same error, come of an answer read in place and
+    /// of its content decoded in pieces.
+    fn assert_reads_as_a_whole(answer: &str) -> bool {
+        let whole = attachment_as_a_whole(answer).map_err(|error| error.to_string());
+        let shown = || answer.chars().take(120).collect::<String>();
+        let data = attachment_data(answer).map_err(|error| error.to_string());
+        let read = data
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|data| attachment_bytes(data).map_err(|error| error.to_string()));
+        assert!(read == whole, "{}", shown());
+        let mut pieces = Vec::new();
+        let written = data.is_ok_and(|data| write_attachment(&data, &mut pieces).unwrap());
+        assert_eq!(written, whole.is_ok(), "{}", shown());
+        assert!(!written || whole.is_ok_and(|whole| whole == pieces));
+        written
+    }
+
+    #[test]
+    fn an_attachment_read_in_place_is_the_one_read_as_a_whole() {
+        use rand::{Rng, RngCore, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+        let mut rng = StdRng::seed_from_u64(20_261_227);
+        let (mut written, mut refused) = (0, 0);
+        for _ in 0..2_000 {
+            let most = *[4, 300, 300, 5_000, 5_000, 5_000, 5_000, 200_000]
+                .choose(&mut rng)
+                .unwrap();
+            let mut bytes = vec![0; rng.random_range(0..most)];
+            rng.fill_bytes(&mut bytes);
+            let mut data = URL_SAFE_NO_PAD.encode(&bytes);
+            // As they are in JSON, where a letter can be written as a code.
+            if rng.random_bool(0.3) {
+                data.push_str(["=", "==", "===", "\\u003d"].choose(&mut rng).unwrap());
+            }
+            if rng.random_bool(0.4) {
+                let odd = [
+                    "=", "==", "+", "/", " ", "\\n", "\\r\\n", "\\u0041", "\\/", "A", "AB", "*",
+                    "é", "\\u0000", "\\ud800", "\"", "\n",
+                ];
+                let at = rng.random_range(0..=data.len());
+                data.insert_str(at, odd.choose(&mut rng).unwrap());
+            }
+            let answer = match rng.random_range(0..20) {
+                0 => format!("{{\"data\": \"QQ\", \"data\": \"{data}\"}}"),
+                1 => format!("{{\"data\": \"{data}\"}} more"),
+                2 => format!("{{\"data\": \"{data}"),
+                3 => format!("{{\"part\": {{\"data\": \"{data}\"}}}}"),
+                4..=9 => format!("{{\n  \"size\": 7,\n  \"data\": \"{data}\"\n}}\n"),
+                _ => format!("{{\"attachmentId\":\"a\",\"size\":7,\"data\":\"{data}\"}}"),
+            };
+            if assert_reads_as_a_whole(&answer) {
+                written += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(written > 700 && refused > 300, "{written} {refused}");
+
+        for answer in [
+            "",
+            " \n",
+            "null",
+            "[]",
+            "[\"QUJD\"]",
+            "\"QUJD\"",
+            "{}",
+            "{\"data\": null}",
+            "{\"data\": 7}",
+            "{\"data\": [\"QUJD\"]}",
+        ] {
+            assert_reads_as_a_whole(answer);
+        }
+        assert!(assert_reads_as_a_whole("{\"data\": \"\"}"));
+    }
+
+    /// One that is too large is refused before anything is written.
+    #[test]
+    fn an_attachment_over_the_limit_isnt_written() {
+        let longest = MAX_GMAIL_ATTACHMENT_BYTES / 3 * 4 + MAX_GMAIL_ATTACHMENT_BYTES % 3 + 1;
+        for more in [1, 3, 8] {
+            let data = "A".repeat(longest + more);
+            let mut out = Vec::new();
+            assert!(!write_attachment(&data, &mut out).unwrap(), "{more}");
+            assert!(out.is_empty());
+        }
+        let answer = format!("{{\"data\": \"{}\"}}", "A".repeat(longest + 8));
+        assert!(attachment_data(&answer).is_err());
+    }
+
+    /// An attachment that is opened comes in a file of its cache directory.
+    #[tokio::test]
+    async fn an_opened_attachment_is_written_straight_to_a_file() {
+        let (_dir, ctx, config) = super::label_list_tests::signed_in().await;
+        let account_id = config.id;
+        ctx.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages(id, account_id, gm_msgid, date) VALUES(7, ?1, 'M7', 1)",
+                    [account_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO attachments(id, message_id, filename, provider_attachment_id)
+                     VALUES(8, 7, 'plan.pdf', 'A8')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let api = GmailApi::new(ctx.clone(), config).unwrap();
+        let (origin, requests) = super::search_tests::stand_in(|_| {
+            let answer = json!({"size": 4, "data": URL_SAFE_NO_PAD.encode("plan")});
+            ("application/json".into(), answer.to_string())
+        })
+        .await;
+        let fetched = fetch_attachment_at(&ctx, &api, &origin, 8).await.unwrap();
+        assert!(matches!(fetched, FetchedAttachment::File(_)));
+        assert_eq!(fetched.into_bytes(), b"plan");
+        let (_, target, _) = requests.lock().unwrap().pop().unwrap();
+        assert_eq!(target, "/messages/M7/attachments/A8");
+    }
 
     /// Gmail's `format=full` converts text to UTF-8 but leaves the part's
     /// header naming the charset the sender used.
