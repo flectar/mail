@@ -140,7 +140,7 @@ const SESSION_REREAD_INTERVAL: std::time::Duration = std::time::Duration::from_s
 
 /// Reads the account's automatic replies back, so that replies set in
 /// webmail show in the app too.
-async fn sync_auto_reply(
+pub(crate) async fn sync_auto_reply(
     ctx: &SyncCtx,
     account_id: i64,
     connected: &ConnectedClient,

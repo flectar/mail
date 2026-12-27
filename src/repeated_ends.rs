@@ -20,9 +20,11 @@ use flectar_mail_core::Core;
 use flectar_mail_core::models::MessageDetail;
 use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 /// What is found is kept for this many messages, and up to this many bytes.
@@ -82,6 +84,56 @@ impl Drop for Stop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
     }
+}
+
+/// The thread that compares messages, from the first comparison on. It stays
+/// until the app quits: for each thread that styles a page, the style engine
+/// keeps 35 KB that it never frees, not even when the thread ends.
+#[cfg_attr(test, derive(Default))]
+struct ComparingThread(Mutex<Option<mpsc::Sender<Comparison>>>);
+
+type Comparison = Box<dyn FnOnce() + Send>;
+
+static COMPARING: ComparingThread = ComparingThread(Mutex::new(None));
+
+impl ComparingThread {
+    /// What `compare` returns, or nothing where it panics.
+    async fn run<T: Send + 'static>(
+        &self,
+        compare: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (sender, result) = oneshot::channel();
+        self.start(Box::new(move || {
+            if let Ok(result) = catch_unwind(AssertUnwindSafe(compare)) {
+                let _ = sender.send(result);
+            }
+        }));
+        result.await.ok()
+    }
+
+    fn start(&self, comparison: Comparison) {
+        let mut thread = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if thread.is_none() {
+            let (sender, comparisons) = mpsc::channel::<Comparison>();
+            let started = std::thread::Builder::new()
+                .name("compare-quotes".into())
+                .spawn(move || comparisons.iter().for_each(|compare| compare()));
+            if let Err(error) = started {
+                tracing::warn!(%error, "messages can't be compared");
+                return;
+            }
+            *thread = Some(sender);
+        }
+        if let Some(thread) = thread.as_ref() {
+            let _ = thread.send(comparison);
+        }
+    }
+}
+
+/// Whether messages were compared on that thread.
+#[cfg(test)]
+pub(crate) fn compared() -> bool {
+    COMPARING.0.lock().unwrap().is_some()
 }
 
 fn bytes(end: &RepeatedEnd) -> usize {
@@ -240,7 +292,7 @@ impl RepeatedEnds {
             let stop = Stop::default();
             let stopped = Arc::clone(&stop.0);
             // It ends with nothing where the engine can't take a message.
-            let end = tokio::task::spawn_blocking(move || {
+            let compared = COMPARING.run(move || {
                 let mut end = RepeatedEnd::default();
                 let mut late = false;
                 // The sender's own colors are always compared as well.
@@ -265,9 +317,8 @@ impl RepeatedEnds {
                     end.shown = shown;
                 }
                 end
-            })
-            .await
-            .unwrap_or_default();
+            });
+            let end = compared.await.unwrap_or_default();
             ends.keep(id, body, &end);
             ends.if_read(&core, end).await
         }))
@@ -353,5 +404,21 @@ impl RepeatedEnds {
         {
             found.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn every_comparison_runs_on_the_same_thread() {
+        let thread = ComparingThread::default();
+        let id = || std::thread::current().id();
+        let first = thread.run(id).await.unwrap();
+        assert_ne!(first, id());
+        assert_eq!(thread.run(id).await, Some(first));
+        assert!(thread.run(|| panic!("a comparison fails")).await.is_none());
+        assert_eq!(thread.run(id).await, Some(first));
     }
 }

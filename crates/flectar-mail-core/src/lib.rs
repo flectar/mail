@@ -96,6 +96,7 @@ pub mod unshared_drafts;
 pub mod unsubscribe;
 pub mod verification_code;
 mod waiting;
+pub mod wall_clock;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -1995,6 +1996,10 @@ impl Core {
             let bus = bus.clone();
             store.on_damage(move || bus.emit(CoreEvent::StoreDamaged { store: kind }));
         }
+        // Before anything reads or saves an account's settings.
+        if let Err(error) = db.write(device_sync::take_on_new_settings).await {
+            tracing::warn!(%error, "could not take on account settings new to this version");
+        }
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
@@ -2369,7 +2374,7 @@ impl Core {
     /// received messages that mention a code their subject and preview do
     /// not show. Gmail and JMAP read bodies only when a message is opened,
     /// and IMAP's background reading can be far behind, while a code is
-    /// wanted now.
+    /// wanted now. When it missed events, it looks through all recent mail.
     async fn code_body_loop(&self) {
         use tokio::sync::broadcast::error::RecvError;
         // Older codes have expired.
@@ -2378,32 +2383,33 @@ impl Core {
         const LIMIT: usize = 32;
         let mut rx = self.bus.subscribe();
         loop {
-            match rx.recv().await {
-                Ok(CoreEvent::MailUpdated { thread_ids }) => {
-                    let since = now_ms() - RECENT_MS;
-                    let pending = self
-                        .db
-                        .read(move |conn| {
-                            repo::messages::pending_code_bodies(conn, &thread_ids, since)
-                        })
-                        .await
-                        .unwrap_or_else(|error| {
-                            tracing::warn!(%error, "finding bodies for verification codes failed");
-                            Vec::new()
-                        });
-                    for (message_id, account_id, _, _) in pending
-                        .into_iter()
-                        .filter(|(_, _, subject, snippet)| {
-                            verification_code::mentioned(subject, snippet)
-                        })
-                        .take(LIMIT)
-                    {
-                        let _ = self.request_body(account_id, message_id, false).await;
-                    }
-                }
-                Ok(_) => {}
-                Err(RecvError::Lagged(_)) => continue,
+            let changed = match rx.recv().await {
+                Ok(CoreEvent::MailUpdated { thread_ids }) => Some(thread_ids),
+                Ok(_) => continue,
+                Err(RecvError::Lagged(_)) => None,
                 Err(RecvError::Closed) => break,
+            };
+            let since = now_ms() - RECENT_MS;
+            let pending = self
+                .db
+                .read(move |conn| {
+                    let threads = match changed {
+                        Some(threads) => threads,
+                        None => repo::threads::with_mail_since(conn, since)?,
+                    };
+                    repo::messages::pending_code_bodies(conn, &threads, since)
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "finding bodies for verification codes failed");
+                    Vec::new()
+                });
+            for (message_id, account_id, _, _) in pending
+                .into_iter()
+                .filter(|(_, _, subject, snippet)| verification_code::mentioned(subject, snippet))
+                .take(LIMIT)
+            {
+                let _ = self.request_body(account_id, message_id, false).await;
             }
         }
     }
@@ -4394,6 +4400,13 @@ impl Core {
             .await;
     }
 
+    /// Free the pages that reading for the window left in memory if there are
+    /// many, and say whether there were, see [`Db::release_read_pages`].
+    pub async fn release_read_pages(&self) -> Result<bool> {
+        let mail = self.db.release_read_pages().await?;
+        Ok(self.calendar_db.release_read_pages().await? || mail)
+    }
+
     /// Free the SQLite page caches of every open store once a burst of work
     /// (a sync, an import) is over. Stores that were never opened stay closed.
     pub async fn release_cache_memory(&self) -> Result<()> {
@@ -5223,14 +5236,7 @@ impl Core {
                 .await?;
         }
         if respelled {
-            let email = outcome.email.clone();
-            self.db
-                .write(move |conn| {
-                    let transaction = conn.transaction()?;
-                    repo::accounts::set_signed_in_address(&transaction, account_id, &email)?;
-                    transaction.commit()?;
-                    Ok(())
-                })
+            self.take_signed_in_address(account_id, outcome.email.clone())
                 .await?;
         }
 
@@ -5272,6 +5278,20 @@ impl Core {
             self.share_fresh_sign_in(account_id).await;
         }
         stored
+    }
+
+    /// Keep `email`, as the provider spells it, as the account's address.
+    async fn take_signed_in_address(&self, account_id: i64, email: String) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let transaction = conn.transaction()?;
+                repo::accounts::set_signed_in_address(&transaction, account_id, &email)?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.bus.emit(CoreEvent::AutoReplyChanged { account_id });
+        Ok(())
     }
 
     async fn purge_calendar_account(&self, account_id: i64) -> Result<()> {
@@ -5426,7 +5446,9 @@ impl Core {
                 repo::notifications::forget_account(conn, account_id)?;
                 repo::accounts::delete(conn, account_id)
             })
-            .await
+            .await?;
+        self.bus.emit(CoreEvent::AutoReplyChanged { account_id });
+        Ok(())
     }
 
     /// Delete the files of a removed account, and the damaged stores kept
@@ -22168,6 +22190,37 @@ mod body_failure_tests {
         ));
         assert!(requests.try_recv().is_err());
         assert_eq!(body_state(&core, message_id).await, "fetching");
+    }
+
+    /// The mail of an event the loop missed can hold a code too.
+    #[tokio::test]
+    async fn codes_are_looked_for_in_mail_of_missed_events() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET subject = 'Your verification code', snippet = '', date = ?1
+                     WHERE id = ?2",
+                    rusqlite::params![now_ms(), message_id],
+                )?;
+                repo::threads::recompute(conn, thread_id)
+            })
+            .await
+            .unwrap();
+        // Let the loop subscribe, then give it no turn until the event about
+        // the message is gone.
+        tokio::task::yield_now().await;
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        for _ in 0..crate::events::EVENT_BUS_CAPACITY {
+            core.bus.emit(CoreEvent::NetworkState { online: true });
+        }
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .expect("the code loop asks for the body");
+        assert!(matches!(asked, Some(PriorityFetchCmd::Body(id)) if id == message_id));
     }
 
     /// The reader's download fails after the open reloaded the message,

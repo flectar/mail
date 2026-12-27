@@ -1003,18 +1003,20 @@ fn unique_jmap_name(
     Ok(candidate)
 }
 
+/// Records what a folder's SELECT said; returns whether that changed.
 pub fn set_uid_state(
     conn: &Connection,
     id: i64,
     uidvalidity: Option<i64>,
     uidnext: Option<i64>,
     highestmodseq: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4 WHERE id = ?1",
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4
+         WHERE id = ?1
+           AND (uidvalidity IS NOT ?2 OR uidnext IS NOT ?3 OR highestmodseq IS NOT ?4)",
         params![id, uidvalidity, uidnext, highestmodseq],
-    )?;
-    Ok(())
+    )? != 0)
 }
 
 /// Whether UIDs that the server gave under `uid_validity` name mail of the
