@@ -1,11 +1,11 @@
 diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
-index afb94b35b..ffb7a41e8 100644
+index 0499fa0de..393182483 100644
 --- a/crates/i-slint-backend-winit/lib.rs
 +++ b/crates/i-slint-backend-winit/lib.rs
-@@ -47,6 +47,7 @@ mod macos;
- mod macos_click;
+@@ -48,6 +48,7 @@ mod macos_click;
  #[cfg(target_os = "macos")]
  mod macos_ime;
+ mod surrounding_deletion;
 +mod swipe_clock;
  mod touch_finger_id;
  #[cfg(any(target_os = "windows", xdg_desktop_settings))]
@@ -61,10 +61,10 @@ index fc1dbaa7e..bab322de4 100644
 +    }
  }
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 197cdbafa..f62c6ff44 100644
+index 3cb44c99a..fa46124a5 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
-@@ -767,6 +767,7 @@ pub struct WinitWindowAdapter {
+@@ -768,6 +768,7 @@ pub struct WinitWindowAdapter {
      #[cfg(target_os = "macos")]
      control_click: crate::macos_click::ControlClick,
      current_resize_direction: Cell<Option<ResizeDirection>>,
@@ -72,7 +72,7 @@ index 197cdbafa..f62c6ff44 100644
      /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
      touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
  }
-@@ -832,6 +833,7 @@ impl WinitWindowAdapter {
+@@ -834,6 +835,7 @@ impl WinitWindowAdapter {
              #[cfg(target_os = "macos")]
              control_click: Default::default(),
              current_resize_direction: Default::default(),
@@ -80,7 +80,7 @@ index 197cdbafa..f62c6ff44 100644
              touch_finger_ids: Default::default(),
          });
  
-@@ -2055,7 +2057,7 @@ impl WinitWindowAdapter {
+@@ -2043,7 +2045,7 @@ impl WinitWindowAdapter {
                      self.dispatch_internal_event(BackendMouseEvent::Exit);
                  }
              }
@@ -89,7 +89,7 @@ index 197cdbafa..f62c6ff44 100644
                  let (delta_x, delta_y) = match delta {
                      winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
                          self.wheel_distance(*lx, *ly)
-@@ -2063,21 +2065,33 @@ impl WinitWindowAdapter {
+@@ -2051,21 +2053,33 @@ impl WinitWindowAdapter {
                      winit::event::MouseScrollDelta::PixelDelta(d) => {
                          let d: winit::dpi::LogicalPosition<f32> =
                              d.to_logical(runtime_window.scale_factor() as f64);

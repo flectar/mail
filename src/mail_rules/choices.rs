@@ -21,7 +21,7 @@ pub(super) enum TabName {
 
 /// The fields the editor lists, in its order. Those that need the whole
 /// message come last.
-pub(super) const FIELDS: [RuleField; 10] = [
+pub(crate) const FIELDS: [RuleField; 10] = [
     RuleField::From,
     RuleField::To,
     RuleField::Cc,
@@ -48,7 +48,7 @@ pub(super) const TEXT_OPS: [(RuleOp, bool); 8] = [
 ];
 
 /// How `field` compares, in the editor's order.
-pub(super) fn ops(field: RuleField) -> Vec<(RuleOp, bool)> {
+pub(crate) fn ops(field: RuleField) -> Vec<(RuleOp, bool)> {
     match field {
         RuleField::Size => vec![(RuleOp::Over, false), (RuleOp::Under, false)],
         RuleField::MailingList | RuleField::Header => {

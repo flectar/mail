@@ -189,6 +189,34 @@ fn a_rule_tells_what_it_changed() {
     );
 }
 
+/// An event saved where the calendar's filter hides it is told of, and the
+/// notice's button shows that calendar again.
+#[test]
+fn an_event_saved_out_of_view_can_be_shown() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let filter = Rc::clone(&asked);
+    app.on_calendar_toggle_agenda_filter(move |id, shown| filter.borrow_mut().push((id, shown)));
+    let notice = app.global::<Notice>();
+    for id in [12, crate::calendar::ON_THIS_DEVICE] {
+        saved_out_of_view(app, id);
+        assert!(notice.get_shown());
+        let said = notice.get_message().key;
+        assert_eq!(said, "Event saved in a calendar you've hidden.");
+        assert!(!offers(app), "there is nothing to take back");
+        notice.invoke_act();
+        assert!(!notice.get_shown());
+        assert_eq!(asked.take(), [(id as i32, true)]);
+    }
+    // Shown again in the filter's list, the calendar needs no notice.
+    for (shown, gone) in [(Some(7), false), (Some(12), true), (None, true)] {
+        saved_out_of_view(app, 12);
+        back_in_view(shown);
+        assert_eq!(!notice.get_shown(), gone, "{shown:?}");
+    }
+}
+
 /// The notice about a change that wasn't made says why in plain words, and
 /// after them only what the server said (#1602).
 #[test]

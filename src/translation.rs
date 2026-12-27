@@ -78,7 +78,7 @@ fn core(state: &Rc<RefCell<InboxState>>) -> Option<Arc<Core>> {
 /// it, else into the system's first language.
 fn reader_languages() -> ReaderLanguages {
     let (app_language, chosen) = APP_LANGUAGE.with_borrow(Clone::clone);
-    let system: Vec<String> = sys_locale::get_locales().collect();
+    let system = crate::platform::system_languages();
     let fallback_target = if chosen {
         app_language.clone()
     } else {
@@ -580,6 +580,12 @@ pub(super) fn draft_target(index: i32) -> Option<String> {
     DRAFT_TARGETS.with_borrow(|targets| targets.get(index).cloned())
 }
 
+/// The language the last message was translated into, as the composer's dialog names it.
+pub(super) fn draft_target_name() -> String {
+    let target = SETTINGS.with_borrow(|settings| settings.compose_target.clone());
+    names::menu_name(&app_language(), &target, &target)
+}
+
 /// Remembers the language a message was translated into, for the next one.
 pub(super) fn remember_draft_target(target: &str) {
     if SETTINGS.with_borrow(|settings| settings.compose_target == target) {
@@ -609,8 +615,10 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 fn project_settings(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     let ui = app.global::<Translation>();
+    // The model comes last, so leaving it out moves no other.
     let index = SERVICES
         .iter()
+        .filter(|service| **service != MODEL || flectar_mail_core::ai::offered())
         .position(|service| *service == settings.service)
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));

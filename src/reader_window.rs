@@ -175,6 +175,11 @@ pub(crate) fn shown_message(id: u64) -> Option<MailMessage> {
     Some(find(id)?.shown())
 }
 
+/// What lays out the window's message.
+pub(crate) fn renderer(id: u64) -> Option<Rc<RefCell<GpuEmailRenderer>>> {
+    Some(Rc::clone(&find(id)?.renderer))
+}
+
 /// The message of the conversation the window shows, once the
 /// conversation is here.
 pub(crate) fn shown_conversation_message(id: u64) -> Option<i64> {
@@ -340,6 +345,9 @@ fn open_row(
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    window
+        .global::<QuickReply>()
+        .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
@@ -459,6 +467,9 @@ fn close(id: u64) {
     let Some(windows) = registry() else {
         return;
     };
+    if let (Some(app), Some(reader)) = (windows.app.upgrade(), find(id)) {
+        crate::quick_reply::window_closes(&reader.reader(&app));
+    }
     let reader = {
         let mut open = windows.open.borrow_mut();
         let Some(index) = open.iter().position(|reader| reader.id == id) else {
@@ -477,6 +488,9 @@ fn close(id: u64) {
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
     crate::account_mail_preferences::forget(key);
+    if let Some(app) = windows.app.upgrade() {
+        crate::quick_reply::clear(&reader.reader(&app));
+    }
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -841,6 +855,14 @@ pub(super) fn single_keys_changed(enabled: bool) {
     }
 }
 
+/// The reply under a message was turned on or off in Settings: the windows
+/// follow.
+pub(super) fn quick_reply_offered(enabled: bool) {
+    for reader in all() {
+        reader.window.global::<QuickReply>().set_offered(enabled);
+    }
+}
+
 /// Actions got other keys in Settings, or from another device: the windows
 /// follow.
 pub(super) fn shortcuts_changed() {
@@ -943,6 +965,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
     crate::text_encoding::attach(&host);
+    crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::message_files::attach(&host);
@@ -1293,11 +1316,13 @@ fn print(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::print_shown_message(&windows.state, ReaderKey::Window(id)) {
+    match crate::account_controller::print_shown_message(
+        &app,
+        &windows.state,
+        ReaderKey::Window(id),
+    ) {
         Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-        Err(error) => {
-            app.set_render_status(UiMessage::detail("Could not print message: {}", error))
-        }
+        Err(error) => crate::undo::tell(&app, error),
     }
 }
 

@@ -34,6 +34,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { QuickReply, QuickReplyCard } from "../quick-reply.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -1249,6 +1250,20 @@ export component MailReadingPane inherits FocusScope {
     // the entry has its plain name then. The composer's To names the address.
     private property <string> reply-list-title: reply-list-probe.preferred-width <= root.reply-list-width
         ? reply-list-probe.text : @tr("Reply to list");
+    // Under a message with little room for the size of the text the toolbar's
+    // Reply is enough. Copied on change, so that the reply doesn't feed back
+    // into the height.
+    private property <bool> room-for-reply;
+    private property <bool> room-for-reply-now: root.height >= root.heading-height + max(460px, 29.5 * TypeScale.body);
+    changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
+    private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
+        && LocalMailUi.can-send && (root.room-for-reply || QuickReply.written != "");
+    changed quick-reply => {
+        if !root.quick-reply { QuickReply.focused = false; }
+    }
+    private property <int> message-left: QuickReply.message-left;
+    changed message-left => { typed-on.focus(); }
+    private property <bool> writing-reply;
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1272,7 +1287,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
         { id: "translate", title: Translation.state == "shown" || Translation.partial ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
-        { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
+        { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft || !AiSummary.offered },
         { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
         { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || !root.can-archive },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
@@ -1601,15 +1616,39 @@ export component MailReadingPane inherits FocusScope {
         }
     }
 
+    // The message went away while someone wrote under it. The rest of what they
+    // type goes nowhere, and no letter of it is a command, until another key or
+    // a click.
+    typed-on := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.text == Key.Tab || event.text == Key.Backtab {
+                return reject;
+            }
+            if event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow
+                || event.text == Key.PageUp || event.text == Key.PageDown || event.text == Key.Home || event.text == Key.End {
+                if root.has_selected { root.focus-content(); }
+            }
+            return accept;
+        }
+    }
+
     // Message shortcuts act on the open conversation, as its toolbar does,
     // but not behind a dialog the reader shows.
     private property <bool> message-keys: root.has_selected && !root.dialog-open;
     // Whether a key of a message action works now. Letters typed in find go
     // there, so keys that type a character need only the Single-key
     // switch; the others wait while find is open, as text fields elsewhere
-    // use keys such as Ctrl+Shift+V to paste plain text.
+    // use keys such as Ctrl+Shift+V to paste plain text. The quick reply is
+    // such a field.
+    private property <bool> typing: EmailReader.find-open || (root.quick-reply && root.writing-reply);
     pure function message-key(shortcut: Shortcut) -> bool {
-        shortcut.character ? Shortcuts.single-keys : !EmailReader.find-open
+        shortcut.character ? Shortcuts.single-keys : !root.typing
     }
     for shortcut in Shortcuts.archive : KeyBinding {
         keys: shortcut.keys;
@@ -1672,7 +1711,7 @@ export component MailReadingPane inherits FocusScope {
     // As the toolbar's buttons: a draft has no replies, and they wait for an
     // account that sends.
     private property <bool> compose-keys: root.message-keys && !root.selected_is_draft
-        && !EmailReader.find-open && LocalMailUi.can-send;
+        && !root.typing && LocalMailUi.can-send;
     for shortcut in Shortcuts.reply : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
@@ -1803,7 +1842,10 @@ export component MailReadingPane inherits FocusScope {
     }
     // The handlers of changes miss what a new pane starts with, such as the
     // conversation that was open when Mail was left.
-    init => { root.aim-scroll(); }
+    init => {
+        root.aim-scroll();
+        root.room-for-reply = root.room-for-reply-now;
+    }
     // The card can scroll through the sender and toolbar while the body's
     // offset is still zero. Reset the card itself on every new message, even
     // when it has the same index in its conversation as the previous one.
@@ -2565,7 +2607,6 @@ export component MailReadingPane inherits FocusScope {
                                                     for label in root.mail_labels : LabelChip {
                                                         visible: label.applied;
                                                         name: MailboxWords.label-name(label);
-                                                        name-has-emoji: label.name_has_emoji;
                                                         use-label-icon: root.selected-account-uses-labels;
                                                         label-color: label.color;
                                                         text-color: root.heading;
@@ -3375,7 +3416,7 @@ export component MailReadingPane inherits FocusScope {
                                                         { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
                                                         { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
                                                         // The user's prompts on the selected text (#241).
-                                                        { title: @tr("Ask AI"), group: 3, disabled: !root.has_selection, submenu: "ask-ai", hidden: root.context-by-touch },
+                                                        { title: @tr("Ask AI"), group: 3, disabled: !root.has_selection, submenu: "ask-ai", hidden: root.context-by-touch || !AiSummary.offered },
                                                         { id: "explain", title: @tr("Explain"), parent: "ask-ai" },
                                                         { id: "caret", title: @tr("Caret browsing"), group: 4, checkable: true, checked: EmailReader.caret-mode, hidden: root.context-by-touch },
                                                         { id: "original-colors", title: @tr("Show original colors"), group: 4, checkable: true, checked: MessageColors.original, hidden: root.context-by-touch },
@@ -3902,10 +3943,13 @@ export component MailReadingPane inherits FocusScope {
                                         selection-bar-row := HorizontalLayout {
                                             padding: 4px;
                                             spacing: 2px;
-                                            for action in [
+                                            for action in AiSummary.offered ? [
                                                 { id: "copy", label: @tr("Copy") },
                                                 { id: "select-all", label: @tr("Select all") },
                                                 { id: "explain", label: @tr("Explain") },
+                                            ] : [
+                                                { id: "copy", label: @tr("Copy") },
+                                                { id: "select-all", label: @tr("Select all") },
                                             ] : Rectangle {
                                                 min-width: bar-label.preferred-width + 20px;
                                                 height: LayoutMetrics.touch-target;
@@ -4019,6 +4063,25 @@ export component MailReadingPane inherits FocusScope {
                                         vertical-alignment: center;
                                         text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
                                     }
+                                }
+                            }
+
+                            if root.quick-reply : VerticalLayout {
+                                padding-left: root.page-padding;
+                                padding-right: root.page-padding;
+                                padding-bottom: root.page-padding;
+
+                                QuickReplyCard {
+                                    init => {
+                                        root.writing-reply = false;
+                                        QuickReply.focused = false;
+                                    }
+                                    changed writing => {
+                                        root.writing-reply = self.writing;
+                                        QuickReply.focused = self.writing;
+                                        if self.writing { QuickReply.entered(); }
+                                    }
+                                    left => { root.focus-content(); }
                                 }
                             }
                         }

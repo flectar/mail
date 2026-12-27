@@ -399,6 +399,17 @@ Slint has parts of this, but none in 1.19.1.
 [slint#15680](https://github.com/slint-ui/slint/pull/15680), still open, has GTK's
 measure and glide, and swipes add up there too.
 
+`0033-a-pasted-line-without-its-end.patch` leaves out the line breaks at the ends of
+what is pasted in a `TextInput` of one line. It made a space of each, so that a word
+copied with its line was looked for with a space after it.
+
+`0034-emoji-before-text-fonts.patch` asks the font for emoji before the fonts
+for text for a character that is an emoji by itself or followed by U+FE0F, and
+not for one followed by U+FE0E
+([UTS #51](https://www.unicode.org/reports/tr51/#Presentation_Style)).
+The fonts for text were asked first. Segoe UI and Arial have a heart of their
+own, DejaVu Sans has faces, and these stayed black.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -429,7 +440,8 @@ line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
-selection beside its own letter and glides after a touchpad as other apps do
+selection beside its own letter, pastes a line without its line break, asks the
+font for emoji first for an emoji and glides after a touchpad as other apps do
 (the times of patch 0032 can go before that, once a release has slint#15678 and
 its winit backend passes the time, which master doesn't yet, and GTK's measure
 and glide with slint#15680, though KDE's glide isn't in either),
