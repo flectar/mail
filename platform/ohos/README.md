@@ -208,7 +208,7 @@ PACKAGE=app APP=mail SCAN_KIT=harmony SKIP_SIGN=1 \
 ```
 
 hvigor and Huawei's packing tool assemble it, so it needs the complete Command
-Line Tools on a computer. It differs from the hap above in three ways:
+Line Tools on a computer. It differs from the hap above in four ways:
 
 - The Rust library is built like the releases for the other platforms, with the
   `store` profile in `Cargo.toml`.
@@ -217,6 +217,9 @@ Line Tools on a computer. It differs from the hap above in three ways:
 - AI features and AI agents are left out (`FLECTAR_AI=off`). AppGallery takes
   generative AI only with an algorithm filing and a security assessment in
   China.
+- Google Translate is left out (`FLECTAR_GOOGLE_TRANSLATE=off`), since Google
+  wants its name in the store's description and AppGallery wants permission
+  before a description names another company's brand.
 
 `scripts/check-app.py` then reads the package back, since hvigor packs whatever
 the project holds without a word about what is missing. The hap inside it is
