@@ -2143,6 +2143,7 @@ dependencies = [
  "flectar-mail-core",
  "flectar-mail-ui",
  "flectar-spell",
+ "foldhash 0.2.0",
  "fontique",
  "futures-util",
  "html5ever",
