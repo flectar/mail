@@ -921,6 +921,7 @@ mod tests {
             attachment_id: Some(7),
             filename: Some("report.pdf".into()),
             size: Some(9),
+            text_beside: None,
         });
         let parts = vec![
             ("[quote-1]".to_owned(), "> as [image-1] was".to_owned()),
