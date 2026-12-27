@@ -1118,6 +1118,46 @@ fn a_long_message_shows_after_its_list() {
     mail.app.hide().unwrap();
 }
 
+/// A message is read once when it opens, whether it has HTML or only text.
+#[test]
+fn an_opened_message_is_read_once() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.write(
+        "INSERT INTO message_bodies (message_id, text_body, html_body)
+         VALUES (20, 'Only text', NULL), (10, 'Text', '<p>And HTML</p>')",
+    );
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+    mail.asked.take();
+    // Neither is beside the one before, which would have been read ahead.
+    for (id, has_html) in [(20, false), (10, true)] {
+        mail.app.invoke_select_email(id);
+        assert_eq!(*mail.asked.borrow(), [id]);
+        let row = {
+            let state = mail.state.borrow();
+            state.messages.iter().find(|row| row.id == id).cloned()
+        };
+        let row = row.unwrap();
+        // The answer, as the window gets it.
+        let answer = || {
+            let read = mail.core.load_conversation(&row, None);
+            let read = mail.runtime.block_on(read).unwrap();
+            let shown = &read.messages[read.opening_index()];
+            assert_eq!(shown.html.is_some(), has_html);
+            mail_view_model::conversation_loaded(&mut mail.state.borrow_mut(), id, read);
+            render_current(&mail.app, &mail.state, mail.runtime.handle()).unwrap();
+        };
+        answer();
+        mail.settle();
+        assert_eq!(mail.shown().2, Some((id, false)));
+        // One that comes again, as after a change to the message, is the last too.
+        answer();
+        mail.settle();
+        assert_eq!(mail.asked.take(), [id]);
+    }
+    mail.app.hide().unwrap();
+}
+
 /// A mailbox that takes too long for that shows placeholders until it comes.
 #[test]
 fn a_mailbox_that_takes_long_shows_placeholders() {

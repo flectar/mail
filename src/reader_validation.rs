@@ -1712,6 +1712,45 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     assert_eq!(shown(), (second_id, vec![2]));
 }
 
+/// The body of a message with only text is that text. A message that is here
+/// is not read again each time it renders, which would render it once more.
+#[test]
+fn a_message_that_is_here_is_not_asked_for_again() {
+    let html = blocks_message();
+    let mut text = html.clone();
+    text.html = None;
+    text.html_part = false;
+    text.text = Some("Only text".into());
+    let mut without = text.clone();
+    without.text = None;
+    let view = SoftwareReader::new(vec![html.clone()]);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    let reader = view.app.global::<EmailReader>();
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    view.state.borrow_mut().using_core = true;
+    for (message, is_here) in [
+        (&text, true),
+        (&html, true),
+        (&without, false),
+    ] {
+        {
+            let mut state = view.state.borrow_mut();
+            state.selected_id = Some(message.id);
+            state.preview_closed = false;
+            state.conversation_owner_id = Some(message.id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        asked.borrow_mut().clear();
+        for _ in 0..2 {
+            render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+        }
+        assert_eq!(asked.borrow().is_empty(), is_here);
+    }
+    view.app.hide().unwrap();
+}
+
 /// A newly selected message waits for its body as well, which is read while
 /// its row is highlighted. So it shows whole at once, not its snippet first.
 #[test]
