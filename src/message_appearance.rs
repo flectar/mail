@@ -6,11 +6,12 @@
 //! untouched. UA !important declarations also cover legacy bgcolor attributes
 //! and inline !important styles without rewriting the message.
 use blitz_dom::{
-    QualName, UserAgentStylesheet, ns,
+    Attribute, QualName, UserAgentStylesheet, ns,
     util::{Color, ToColorColor},
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::{node_id::NodeId, shell::ColorScheme};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use style::{
@@ -282,12 +283,18 @@ impl TextColor {
     }
 }
 
+/// What the name of a rule begins with. The sanitizer keeps no `data-` attribute
+/// of a sender's.
+const RULE: &str = "data-flectar-appearance-";
+
 #[derive(Default)]
 pub(crate) struct AppearanceDocument {
     pub colors: EmailAppearance,
     base: String,
     base_sheet: Option<UserAgentStylesheet>,
     overrides: Option<UserAgentStylesheet>,
+    /// The elements that have the name of a rule of `overrides` on them.
+    named: Vec<NodeId>,
 }
 
 impl AppearanceDocument {
@@ -298,10 +305,25 @@ impl AppearanceDocument {
         }
     }
 
-    pub fn resolve(&mut self, document: &mut HtmlDocument) {
+    /// Show the message in its sender's colors again. The names go with the
+    /// rules: the next ones may mean other colors by them.
+    fn take_off(&mut self, document: &mut HtmlDocument) {
         if let Some(overrides) = self.overrides.take() {
             document.remove_user_agent_stylesheet(&overrides);
         }
+        for id in std::mem::take(&mut self.named) {
+            if let Some(element) = document
+                .get_node_mut(id)
+                .and_then(|node| node.element_data_mut())
+            {
+                let ours = |attr: &Attribute| attr.name.local.starts_with(RULE);
+                element.attrs.retain(|attr| !ours(attr));
+            }
+        }
+    }
+
+    pub fn resolve(&mut self, document: &mut HtmlDocument) {
+        self.take_off(document);
         let base = if self.colors.original {
             String::new()
         } else {
@@ -330,34 +352,42 @@ impl AppearanceDocument {
     /// Adapt the sender's styles, once they are worked out. Returns whether
     /// that changes any, which shows once they are worked out again.
     pub fn adapt_styles(&mut self, document: &mut HtmlDocument) -> bool {
+        self.take_off(document);
+        // Elements that take the same declarations share a rule, so Blitz can
+        // give them one style. Stylo buckets attribute selectors by name. A
+        // name for each rule keeps matching linear in the message size; one
+        // shared attribute with a value for each rule is quadratic.
         let mut css = String::new();
-        let mut changed = Vec::new();
+        let mut rules = HashMap::new();
+        let mut named = Vec::new();
         self.adapt(document, |id, _, declarations| {
-            if !declarations.is_empty() {
-                // Stylo buckets attribute selectors by name. A unique name
-                // keeps matching linear in the message size; one shared
-                // attribute with unique values is quadratic.
-                let name = format!("data-flectar-appearance-{}", id.as_u64());
-                let _ = writeln!(css, "[{name}] {{{declarations}}}");
-                changed.push((id, name));
+            if declarations.is_empty() {
+                return;
             }
+            let next = rules.len();
+            let name = rules.entry(declarations).or_insert_with_key(|declarations| {
+                let name = format!("{RULE}{next}");
+                let _ = writeln!(css, "[{name}] {{{declarations}}}");
+                QualName {
+                    prefix: None,
+                    ns: ns!(),
+                    local: name.into(),
+                }
+            });
+            named.push((id, name.clone()));
         });
-        if changed.is_empty() {
+        if named.is_empty() {
             return false;
         }
         // Set without a mutation, which would lay the message out again. The
         // sheet has every element styled again, and colors change no layout.
-        for (id, name) in changed {
+        for (id, name) in named {
             if let Some(element) = document
                 .get_node_mut(id)
                 .and_then(|node| node.element_data_mut())
             {
-                let name = QualName {
-                    prefix: None,
-                    ns: ns!(),
-                    local: name.into(),
-                };
                 element.attrs.set(name, "");
+                self.named.push(id);
             }
         }
         let sheet = UserAgentStylesheet::parse(&css);
@@ -496,9 +526,7 @@ impl AppearanceDocument {
     /// The color each element's text is to show in, from the sender's styles.
     #[cfg(test)]
     pub fn text_colors(&mut self, document: &mut HtmlDocument) -> Vec<(NodeId, Color)> {
-        if let Some(overrides) = self.overrides.take() {
-            document.remove_user_agent_stylesheet(&overrides);
-        }
+        self.take_off(document);
         document.resolve(0.0);
         let mut colors = Vec::new();
         self.adapt(document, |id, color, _| colors.push((id, color)));
