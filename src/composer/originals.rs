@@ -43,8 +43,7 @@ pub(super) async fn pictures_left_out(
     let quoted = quote.map_or("", |quote| quote.html.as_str());
     let drawn_in = |html: &str| html.matches("data:image/").count();
     if pictures.is_empty()
-        || !html.contains("cid:")
-            && document.images().count() + drawn_in(quoted) == drawn_in(html)
+        || !html.contains("cid:") && document.images().count() + drawn_in(quoted) == drawn_in(html)
     {
         return Vec::new();
     }
@@ -53,7 +52,9 @@ pub(super) async fn pictures_left_out(
         .map(|image| Arc::clone(&image.data))
         .chain(crate::compose_paste::picture_files(quoted))
         .collect();
-    core.file_core().pictures_left_out(pictures.to_vec(), held).await
+    core.file_core()
+        .pictures_left_out(pictures.to_vec(), held)
+        .await
 }
 
 impl ComposeSession {
