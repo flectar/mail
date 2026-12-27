@@ -405,7 +405,7 @@ mod tests {
                     let read = crate::compose_paste::draft::read(&html, &Default::default());
                     let read = read.unwrap();
                     match &read.quote {
-                        Some(quote) => quote.html.clone(),
+                        Some(quote) => quote.html.to_string(),
                         None => {
                             let mut blocks = read.runs.iter().filter_map(|run| run.style.layout());
                             blocks.next().unwrap().html.to_string()
