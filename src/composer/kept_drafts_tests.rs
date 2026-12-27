@@ -485,7 +485,10 @@ fn a_forward_waits_for_files_that_could_not_be_fetched() {
     assert_eq!(ui.get_links().row_count(), 1);
     let chip = ui.get_links().row_data(0).unwrap();
     assert!(chip.failed && chip.attached);
-    assert_eq!(chip.name, "report.pdf");
+    assert_eq!(
+        (chip.stem.as_str(), chip.extension.as_str()),
+        ("report", ".pdf")
+    );
 
     let send = || session.save(1, "ana@example.test", "", "", "Fwd: Report", "Here", true);
     send();
@@ -925,6 +928,7 @@ fn a_long_name_keeps_its_start_and_its_extension() {
         "Quarterly planning…2027.xlsx"
     );
     assert_eq!(short_name("a\nb.pdf"), "a b.pdf");
+    assert_eq!(short_name("a\u{202e}fdp.exe"), "afdp.exe");
 }
 
 pub(super) fn html_of(

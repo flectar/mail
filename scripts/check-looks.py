@@ -12,6 +12,9 @@ else has to know which look it is. This fails when
   from the files that hand it on,
 - a file of the UI takes Slint's own scroll view or list, whose bars no look
   draws, instead of ui/scroll-view.slint's,
+- a part of the UI keeps its sides in a language that reads from right to left
+  by the property Slint knows it by, instead of through
+  ui/components/left-to-right.slint,
 - a text of the UI takes the red of a fill, too dark to read on a dark ground,
   instead of the look's red for text,
 - a dialog dims what is behind it and lays no `InputShield` over that, so the
@@ -77,6 +80,8 @@ LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
 SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}\s*from\s*"std-widgets\.slint"')
 COMMENT = re.compile(r"//.*")
 SCRIM = re.compile(r"\bAppTheme\.scrim\b")
+KEEPS_SIDES = UI / "components" / "left-to-right.slint"
+SIDES_MARK = re.compile(r"\bcache[-_]rendering[-_]hint\s*(?:<=>|:(?!\s*true\b))")
 TAKES_POINTER = re.compile(r"\b(TouchArea|InputShield)\s*\{")
 DIALOG = re.compile(r"(?:([a-z-]+)\s*:=\s*)?\bDialogSurface\s*\{")
 # The cards that aren't a form's: the form's own, a question's, one whose Tab
@@ -397,6 +402,9 @@ def main():
                                 "from ui/look.slint, its parts from ui/look-parts.slint, its values "
                                 "from ui/design-system.slint and ui/typography.slint, and its font "
                                 "from ui/typeface.slint.")
+            if path != KEEPS_SIDES and SIDES_MARK.search(COMMENT.sub("", line)):
+                problems.append(f"{name(path)}:{number}: keeps its sides by Slint's property. Use a part of "
+                                f"{name(KEEPS_SIDES)} (docs/design-system.md, Right to left).")
             if not path.is_relative_to(UI) or LOOKS in path.parents:
                 continue
             if SLINT_SCROLLS.search(line):

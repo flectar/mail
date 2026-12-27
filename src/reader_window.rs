@@ -893,12 +893,17 @@ pub(super) fn shortcuts_changed() {
 }
 
 /// The day or the date formats changed: the date and time fields of the
-/// windows follow, as the main window's do.
+/// windows follow, as the main window's do, and with new formats what they
+/// say about their messages.
 pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
+    let Some(windows) = registry() else {
+        return;
+    };
     for reader in all() {
         crate::date_fields_ui::set_today(&reader.window, today);
         if formats {
             crate::date_fields_ui::formats_changed(&reader.window, &*crate::date_format::current());
+            render(&windows, &reader);
         }
     }
 }

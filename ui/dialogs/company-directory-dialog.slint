@@ -2,7 +2,7 @@ import { FormSurface } from "../components/form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { Avatar } from "../components/avatar.slint";
@@ -253,14 +253,14 @@ export component CompanyDirectoryDialog inherits Rectangle {
                                 min-width: 0px;
                                 horizontal-stretch: 1;
                                 Text {
-                                    text: row.name == "" ? row.email : row.name;
+                                    text: row.name == "" ? UiDirection.address-label(row.email) : row.name;
                                     color: AppTheme.title;
                                     font-size: TypeScale.secondary;
                                     font-weight: 600;
                                     overflow: elide;
                                 }
                                 if row.name != "" : Text {
-                                    text: row.email;
+                                    text: UiDirection.address-label(row.email);
                                     color: AppTheme.secondary;
                                     font-size: TypeScale.secondary;
                                     overflow: elide;

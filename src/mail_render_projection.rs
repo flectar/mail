@@ -213,6 +213,7 @@ pub(super) fn email_within(address: &str, room: i32) -> String {
 /// pastes back as one recipient. Non-ASCII names stay as they are (RFC 6532).
 pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     let address = address.trim();
+    let name = flectar_mail_core::mime::without_bidi_controls(name);
     let name = name.chars().filter(|c| !c.is_control()).collect::<String>();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() || name.eq_ignore_ascii_case(address) {
@@ -242,6 +243,15 @@ pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
     send_later.set_open_send_error(email.send_error.clone().unwrap_or_default().into());
     send_later.set_open_send_uncertain(email.send_uncertain);
     send_later.set_open_send_waiting(email.send_waiting);
+}
+
+/// Everyone a message went to, on one line, for display.
+pub(super) fn recipients(email: &MailMessage) -> slint::SharedString {
+    let people = email.to_people.iter().chain(&email.cc_people);
+    match flectar_mail_core::display::people(people.map(mail::display_name)) {
+        Some(row) => i_slint_core::translations::follow_interface(row.into()),
+        None => email.to.as_str().into(),
+    }
 }
 
 /// Who a message is from and to, each with their address, and when it was
@@ -352,7 +362,7 @@ pub(super) fn apply_email(
     ui.set_selected_address(address.into());
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
-    ui.set_selected_to(email.to.clone().into());
+    ui.set_selected_to(recipients(&email));
     let own = crate::sender_contact::own_addresses();
     // No one is offered from a draft, nor from the list's row that stands in
     // for the message while its conversation loads.
@@ -824,6 +834,10 @@ mod tests {
 
     #[test]
     fn copied_mailboxes_quote_names_that_are_not_plain_words() {
+        assert_eq!(
+            mailbox_text("ليلى\u{202e} (Ada)\u{2069}", "ada@مثال.مصر"),
+            "\"ليلى (Ada)\" <ada@مثال.مصر>"
+        );
         assert_eq!(
             mailbox_text("Ada Lovelace", "ada@example.com"),
             "Ada Lovelace <ada@example.com>"

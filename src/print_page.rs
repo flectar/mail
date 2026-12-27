@@ -4,7 +4,7 @@
 use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
-use crate::ui_message::{UiMessage, translated};
+use crate::ui_message::{UiMessage, translated_unmarked};
 use crate::{AppWindow, I18n, MessageDetails};
 use slint::{ComponentHandle, Model};
 
@@ -15,7 +15,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         Some(html) => html,
         None => &crate::mail::preview_document(&message.preview),
     };
-    let line = |line: UiMessage| translated(app, &line).to_string();
+    let line = |line: UiMessage| translated_unmarked(app, &line);
     // As the reader names a message without one.
     let subject = match message.subject.as_str() {
         "" => app.global::<I18n>().invoke_notification_no_subject().into(),

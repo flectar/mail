@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 
 // A control's help in the default look (docs/design-system.md, Looks): a box
@@ -32,7 +32,7 @@ export component TooltipFace inherits Rectangle {
         height: root.sideways ? 12px : root.caret;
         viewbox-width: root.sideways ? 6 : 12;
         viewbox-height: root.sideways ? 12 : 6;
-        commands: root.sideways ? "M 6 0 L 0 6 L 6 12 Z"
+        commands: root.sideways ? (UiDirection.right-to-left ? "M 0 0 L 6 6 L 0 12 Z" : "M 6 0 L 0 6 L 6 12 Z")
             : root.caret-side == "bottom" ? "M 0 0 L 6 6 L 12 0 Z" : "M 0 6 L 6 0 L 12 6 Z";
         fill: root.box-color;
         accessible-role: none;

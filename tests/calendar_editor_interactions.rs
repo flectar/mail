@@ -53,7 +53,7 @@ slint::slint! {
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { AppTheme } from "../ui/design-system.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
     export component CalendarEditorHarness inherits Window {
         preferred-width: 800px;
         preferred-height: 720px;
@@ -229,6 +229,12 @@ fn find_label(ui: &CalendarEditorHarness, label: &str, visible: bool) -> Option<
         }
     }
     find(ItemRc::new_root(inner.component()))
+}
+
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(ui: &CalendarEditorHarness, right_to_left: bool) {
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    ui.global::<UiDirection>().set_right_to_left(right_to_left);
 }
 
 fn popup_open(ui: &CalendarEditorHarness) -> bool {
@@ -767,6 +773,45 @@ fn the_editor_takes_typed_and_picked_times() {
     key(&ui, Key::Escape.into());
     assert!(!popup_open(&ui));
     assert_eq!(times(&ui).0.0, "2027-11-20");
+
+    // From right to left the days and the months go the other way, and so do
+    // the arrow keys.
+    turn(&ui, true);
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 540),
+        ("2026-12-10", 600),
+        false,
+    );
+    settle();
+    click(&ui, "Choose start date");
+    render(&window, "date-picker-right-to-left");
+    let x = |label: &str| {
+        let item = labelled(&ui, label).unwrap();
+        item.map_to_native_window(item.geometry().origin).x
+    };
+    assert!(x("Mon, Dec 7, 2026") > x("Sun, Dec 13, 2026"));
+    key(&ui, Key::LeftArrow.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        times(&ui),
+        (("2026-12-11".into(), 540), ("2026-12-11".into(), 600))
+    );
+    click(&ui, "Choose start date");
+    click(&ui, "December 2026");
+    assert!(x("January 2026") > x("March 2026"));
+    // Past the two arrows to the months.
+    for _ in 0..3 {
+        key(&ui, Key::Tab.into());
+    }
+    key(&ui, Key::RightArrow.into());
+    key(&ui, Key::Return.into());
+    assert!(labelled(&ui, "November 2026").is_some());
+    key(&ui, Key::Escape.into());
+    assert_eq!(times(&ui).0.0, "2026-12-11");
+    turn(&ui, false);
+    settle();
 
     // With the pointer: a day, the months, and Today.
     show_times(
