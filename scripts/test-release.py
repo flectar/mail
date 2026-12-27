@@ -894,6 +894,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     package = root / f"target/deb/flectar-mail_0.1.0~alpha.1_{debian}.deb"
                     self.assertTrue(package.is_file())
+                    self.assertIn(b"data.tar.xz", package.read_bytes())
                     for field, expected in (("Version", "0.1.0~alpha.1"), ("Architecture", debian)):
                         value = subprocess.check_output(["dpkg-deb", "--field", str(package), field], text=True)
                         self.assertEqual(value.strip(), expected)
@@ -1746,6 +1747,7 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "    print(message, file=sys.stderr)\n"
                 "    sys.exit(7)\n"
                 "if sys.argv[1] == 'create':\n"
+                "    assert sys.argv[sys.argv.index('-format') + 1] == 'ULMO', sys.argv\n"
                 "    pathlib.Path(sys.argv[-1]).write_bytes(b'disk image')\n"
             )
             for tool in tools.iterdir():
