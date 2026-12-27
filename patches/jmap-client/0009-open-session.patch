@@ -1,0 +1,103 @@
+diff --git a/crates/jmap-client/src/client.rs b/crates/jmap-client/src/client.rs
+index d4e1788336..3eb9ad754e 100644
+--- a/crates/jmap-client/src/client.rs
++++ b/crates/jmap-client/src/client.rs
+@@ -202,15 +202,10 @@ impl ClientBuilder {
+         self
+     }
+ 
+-    /// Connects to the JMAP API Session URL.
++    /// The headers every request to the JMAP API carries.
+     ///
+     /// Setting up [Credentials](struct.ClientBuilder.html#method.credentials) must be done before calling this function.
+-    #[maybe_async::maybe_async]
+-    pub async fn connect(self, url: &str) -> crate::Result<Client> {
+-        let authorization = match self.credentials.expect("Missing credentials") {
+-            Credentials::Basic(s) => format!("Basic {}", s),
+-            Credentials::Bearer(s) => format!("Bearer {}", s),
+-        };
++    pub fn headers(&self) -> header::HeaderMap {
+         let mut headers = header::HeaderMap::new();
+         headers.insert(
+             header::USER_AGENT,
+@@ -218,18 +213,31 @@ impl ClientBuilder {
+         );
+         headers.insert(
+             header::AUTHORIZATION,
+-            header::HeaderValue::from_str(&authorization).unwrap(),
++            header::HeaderValue::from_str(&self.authorization()).unwrap(),
+         );
+-        if let Some(forwarded_for) = self.forwarded_for {
++        if let Some(forwarded_for) = &self.forwarded_for {
+             headers.insert(
+                 header::FORWARDED,
+-                header::HeaderValue::from_str(&forwarded_for).unwrap(),
++                header::HeaderValue::from_str(forwarded_for).unwrap(),
+             );
+         }
++        headers
++    }
+ 
+-        let trusted_hosts = Arc::new(self.trusted_hosts);
++    fn authorization(&self) -> String {
++        match self.credentials.as_ref().expect("Missing credentials") {
++            Credentials::Basic(s) => format!("Basic {}", s),
++            Credentials::Bearer(s) => format!("Bearer {}", s),
++        }
++    }
+ 
+-        let trusted_hosts_ = trusted_hosts.clone();
++    /// Connects to the JMAP API Session URL.
++    ///
++    /// Setting up [Credentials](struct.ClientBuilder.html#method.credentials) must be done before calling this function.
++    #[maybe_async::maybe_async]
++    pub async fn connect(self, url: &str) -> crate::Result<Client> {
++        let headers = self.headers();
++        let trusted_hosts = self.trusted_hosts.clone();
+         let session_url = format!("{}/.well-known/jmap", url);
+         let session: Session = serde_json::from_slice(
+             &Client::handle_error(
+@@ -239,7 +247,7 @@ impl ClientBuilder {
+                     .redirect(redirect::Policy::custom(move |attempt| {
+                         if attempt.previous().len() > 5 {
+                             attempt.error("Too many redirects.")
+-                        } else if matches!( attempt.url().host_str(), Some(host) if trusted_hosts_.contains(host) )
++                        } else if matches!( attempt.url().host_str(), Some(host) if trusted_hosts.contains(host) )
+                         {
+                                 attempt.follow()
+                         } else {
+@@ -250,7 +258,7 @@ impl ClientBuilder {
+                             attempt.error(message)
+                         }
+                     }))
+-                    .default_headers(headers.clone())
++                    .default_headers(headers)
+                     .build()?
+                     .get(&session_url)
+                     .send()
+@@ -260,7 +268,16 @@ impl ClientBuilder {
+             .bytes()
+             .await?,
+         )?;
++        self.open(session_url, session)
++    }
+ 
++    /// The client of a `session` the caller read from `session_url`.
++    ///
++    /// Setting up [Credentials](struct.ClientBuilder.html#method.credentials) must be done before calling this function.
++    pub fn open(self, session_url: String, session: Session) -> crate::Result<Client> {
++        #[cfg(feature = "websockets")]
++        let authorization = self.authorization();
++        let mut headers = self.headers();
+         let default_account_id = session
+             .primary_accounts()
+             .next()
+@@ -284,7 +301,7 @@ impl ClientBuilder {
+             accept_invalid_certs: self.accept_invalid_certs,
+             proxy: self.proxy,
+             tls: self.tls,
+-            trusted_hosts,
++            trusted_hosts: Arc::new(self.trusted_hosts),
+             #[cfg(feature = "websockets")]
+             authorization,
+             timeout: self.timeout,

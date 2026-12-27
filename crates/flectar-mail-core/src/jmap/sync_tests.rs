@@ -600,6 +600,7 @@ impl MockJmap {
             "example-password",
             &origin,
             account,
+            &mut None,
         )
         .await
         .unwrap();
