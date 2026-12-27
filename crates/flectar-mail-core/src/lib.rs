@@ -9936,6 +9936,18 @@ impl Core {
             .await
     }
 
+    /// Whether the message lies in Drafts.
+    pub async fn is_in_drafts(&self, message_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| {
+                let filed = repo::messages::filed_in(conn, message_id)?;
+                Ok(filed
+                    .iter()
+                    .any(|(_, role)| role.as_deref() == Some(roles::DRAFTS)))
+            })
+            .await
+    }
+
     /// Drafts waiting to be sent at a time the user chose, soonest first.
     pub async fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
         self.db
