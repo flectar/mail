@@ -47,13 +47,18 @@ pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
     note_digit(event);
     DIGIT.set(PRINTED.get().filter(|_| alone));
     HELD.set(event.repeat);
-    crate::shortcuts::note_digit(printed_digit(event.physical_key));
 }
 
 /// Takes note of the digit alone, for a window without labels.
 #[cfg(desktop)]
 pub(crate) fn note_digit(event: &KeyEvent) {
     PRINTED.set(printed_digit(event.physical_key));
+}
+
+/// The digit printed on the key pressed last.
+#[cfg(desktop)]
+pub(crate) fn digit_on_key() -> Option<char> {
+    PRINTED.get()
 }
 
 /// Forgets the digit of the last key, before keys that no keyboard typed.
@@ -72,8 +77,7 @@ pub(crate) fn note_printed(digit: char) {
 #[cfg(desktop)]
 pub(crate) fn find_number_keys(keys: &crate::NumberKeys<'_>) {
     keys.on_printed_digit(|| {
-        PRINTED
-            .get()
+        digit_on_key()
             .and_then(|digit| digit.to_digit(10))
             .map_or(-1, |digit| digit as i32)
     });
