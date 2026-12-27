@@ -3792,11 +3792,20 @@ mod tests {
         assert!(local().is_empty());
         assert_eq!(deleted(), 0);
 
-        // What the user ends still goes for the group.
+        // What the user ends still goes for the group, a message cancelled
+        // here once it is forgotten.
         repo::snoozes::set(&conn, thread, 1, 3_000, None).unwrap();
+        let cancelled = repo::synced_sends::Shared {
+            message_id: "cancelled@example.com",
+            state: "cancelled",
+            ..send
+        };
+        repo::synced_sends::put_shared(&conn, &"ef".repeat(16), &cancelled, 0).unwrap();
         moved();
         repo::snoozes::clear(&conn, thread).unwrap();
-        assert_eq!(deleted(), 1);
+        repo::synced_sends::prune_finished(&conn, 1).unwrap();
+        assert!(local().is_empty());
+        assert_eq!(deleted(), 2);
     }
 
     fn reminder_records(conn: &Connection) -> Vec<(RecordId, Entry)> {
