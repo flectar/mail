@@ -2775,10 +2775,15 @@ export component AppWindow inherits Window {
 
     private property <bool> composer-open: ComposerUi.open;
     changed composer-open => {
-        if (!root.composer-open) {
+        if (root.composer-open) {
+            FormFocus.composer-opened();
+        } else {
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
+            // The page behind it has the keyboard again.
+            let mail = root.active_view == "mail";
+            if !FormFocus.composer-closed(mail) && mail { Notice.keys-back += 1; }
         }
     }
 

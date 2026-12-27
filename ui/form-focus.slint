@@ -25,6 +25,12 @@ export global FormFocus {
     // the focus back to the control that opened the form, as a question does
     // by itself. Says whether a control on the page got it back.
     callback page-returned(to-opener: bool) -> bool;
+    // The composer opens, and closed again. The focus goes back to the
+    // control that had it, unless something else has taken it. A page with
+    // keys of its own gets them instead of a button that was pressed. Says
+    // whether a control has the focus.
+    callback composer-opened();
+    callback composer-closed(page-has-keys: bool) -> bool;
     // Whether a control that shows has the focus.
     callback page-has-focus() -> bool;
 }

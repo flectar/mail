@@ -3,7 +3,7 @@
 
 use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
-use i_slint_core::items::{Clip, TextInput};
+use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Global};
 use std::cell::RefCell;
@@ -23,6 +23,20 @@ fn shown(item: &ItemRc) -> bool {
         around = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     true
+}
+
+/// Whether the control is a button, also where a part of it has the focus.
+fn is_button(item: &ItemRc) -> bool {
+    let mut around = Some(item.clone());
+    while let Some(item) = around {
+        match item.accessible_role() {
+            AccessibleRole::None => {
+                around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            role => return role == AccessibleRole::Button,
+        }
+    }
+    false
 }
 
 /// Gives the focus back to a control that had it.
@@ -193,6 +207,37 @@ where
             return true;
         }
         false
+    });
+    let before_composer = Rc::new(RefCell::new(ItemWeak::default()));
+    let weak = window.as_weak();
+    forms.on_composer_opened({
+        let before_composer = before_composer.clone();
+        move || {
+            let item = weak.upgrade().and_then(|window| focused(window.window()));
+            before_composer.replace(item.map(|item| item.downgrade()).unwrap_or_default());
+        }
+    });
+    let weak = window.as_weak();
+    forms.on_composer_closed(move |page_has_keys| {
+        let before = before_composer.take();
+        let Some(window) = weak.upgrade() else {
+            return false;
+        };
+        let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
+        let window = window.window();
+        if focused(window).is_some_and(|item| shown(&item)) {
+            return true;
+        }
+        // A phone's keyboard doesn't come up for a field on the page.
+        let Some(item) = before.upgrade().filter(|item| {
+            shown(item)
+                && !(phone && item.downcast::<TextInput>().is_some())
+                && !(page_has_keys && is_button(item))
+        }) else {
+            return false;
+        };
+        return_to(window, &item);
+        true
     });
     let weak = window.as_weak();
     forms.on_page_has_focus(move || {

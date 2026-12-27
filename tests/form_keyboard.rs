@@ -1655,6 +1655,72 @@ fn a_new_contact_shows_its_top_without_a_keyboard() {
     app.app.hide().unwrap();
 }
 
+/// The page behind a message has the keyboard again as the message closes
+/// (#1842).
+#[test]
+fn the_page_has_the_keyboard_as_a_message_closes() {
+    let app = App::new();
+    let composed = Rc::new(Cell::new(0));
+    app.app.on_open_compose({
+        let composed = composed.clone();
+        move |_| composed.set(composed.get() + 1)
+    });
+    let close = || {
+        app.app.global::<ComposerUi>().set_open(false);
+        app.settle();
+    };
+    // A button that was pressed leaves it to the list.
+    app.click(&app.button("New email").unwrap());
+    assert_eq!(composed.get(), 1);
+    app.compose();
+    close();
+    let list = app.focused();
+    assert!(list.is_some(), "the list has the focus");
+    assert_ne!(app.focused_label(), "New email");
+    app.app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    app.key("n");
+    app.app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(composed.get(), 2, "its shortcuts work");
+    app.compose();
+    assert_ne!(app.focused(), list);
+    close();
+    assert_eq!(app.focused(), list);
+    // What asks something keeps the focus.
+    app.compose();
+    app.app.global::<WhenUi>().set_open(true);
+    app.settle();
+    let form = app.focused_form();
+    assert!(form.is_some());
+    close();
+    assert_eq!(app.focused_form(), form);
+    app.key(Key::Escape);
+    // A field of another page has the cursor again, but not on a phone.
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    for phone in [false, true] {
+        app.app.global::<FormFocus>().set_on_screen_keyboard(phone);
+        let field = app
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        app.click(&field);
+        assert!(app.keyboard_up());
+        app.compose();
+        close();
+        assert_eq!(app.keyboard_up(), !phone);
+    }
+    app.app.set_active_view("mail".into());
+    app.settle();
+    app.compose();
+    close();
+    assert!(!app.keyboard_up());
+    assert!(app.focused().is_some());
+    app.app.hide().unwrap();
+}
+
 /// Escape closes the email templates whichever of their buttons was used
 /// (#1609).
 #[test]
