@@ -441,7 +441,7 @@ jobs:
         run: >-
           ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
           :app:compileDebugJavaWithJavac
-          :app:compileDebugAndroidTestJavaWithJavac
+          :app:compileShrunkAndroidTestJavaWithJavac
           :app:lintDebug
       - name: Upload the Android lint report
         if: matrix.name == 'Android' && failure()

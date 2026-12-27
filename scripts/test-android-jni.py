@@ -7,6 +7,7 @@ The fixture functions test symbol visibility only, not the callbacks' ABI.
 import importlib.util
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,56 @@ def rust_calls_into_java():
     return calls
 
 
+def dex_file(classes):
+    """The parts of a DEX file that say which methods each class has, native ones and others."""
+    names = sorted({f"Lcom/flectar/mail/{name};" for name in classes}
+                   | {method for methods in classes.values() for method in methods})
+    types = [f"Lcom/flectar/mail/{name};" for name in sorted(classes)]
+    methods = [(index, name) for index, owner in enumerate(sorted(classes))
+               for name in sorted(classes[owner])]
+
+    def number(value):
+        out = bytearray()
+        while value > 0x7F:
+            out.append(value & 0x7F | 0x80)
+            value >>= 7
+        return bytes(out + bytes([value]))
+
+    strings_at = 112
+    types_at = strings_at + 4 * len(names)
+    methods_at = types_at + 4 * len(types)
+    classes_at = methods_at + 8 * len(methods)
+    data_at = classes_at + 32 * len(types)
+    data, string_offsets, definitions = b"", [], b""
+    for name in names:
+        string_offsets.append(data_at + len(data))
+        data += number(len(name)) + name.encode() + b"\0"
+    for index, owner in enumerate(sorted(classes)):
+        own = [i for i, (of, _) in enumerate(methods) if of == index]
+        # A static field, then the methods, each counted from the one before.
+        members = number(1) + number(0) + number(len(own)) + number(0) + number(0) + number(0x1A)
+        before = 0
+        for i in own:
+            access = 0x10A if classes[owner][methods[i][1]] else 0x0A
+            members += number(i - before) + number(access) + number(0 if access & 0x100 else 200)
+            before = i
+        definitions += struct.pack("<8I", index, 1, 0, 0, 0, 0, data_at + len(data), 0)
+        data += members
+    header = bytearray(112)
+    header[:8] = b"dex\n035\0"
+    struct.pack_into("<IIII", header, 56, len(names), strings_at, len(types), types_at)
+    struct.pack_into("<IIII", header, 88, len(methods), methods_at, len(types), classes_at)
+    return (bytes(header) + struct.pack(f"<{len(names)}I", *string_offsets)
+            + struct.pack(f"<{len(types)}I", *(names.index(t) for t in types))
+            + b"".join(struct.pack("<HHI", of, 0, names.index(name)) for of, name in methods)
+            + definitions + data)
+
+
+# Every class with its native methods and one that isn't native.
+DECLARED = {name: {**{method: True for method in methods}, "available": False}
+            for name, methods in native.NATIVE_METHODS.items()}
+
+
 class JniExportsTests(unittest.TestCase):
     def build_library(self, directory, replacement=None, stripped=True, soname=None,
                       exports=native.REQUIRED_EXPORTS):
@@ -169,9 +220,11 @@ class JniExportsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, name):
                         native.verify_jni_exports(data, "fixture.so")
 
-    def write_apk(self, apk, libraries):
+    def write_apk(self, apk, libraries, dexes=(dex_file(DECLARED),)):
         """A package with `libraries` (ABI, file name and bytes) and PDFium for each ABI."""
         with zipfile.ZipFile(apk, "w") as archive:
+            for index, dex in enumerate(dexes):
+                archive.writestr(f"classes{index + 1 if index else ''}.dex", dex)
             for abi, library, data in libraries:
                 # Host ELF fixtures represent each packaging location; they
                 # are never executed as Android code.
@@ -213,6 +266,30 @@ class JniExportsTests(unittest.TestCase):
                     directory, "x86_64", **{look: incomplete}))
                 with self.assertRaisesRegex(ValueError, f"x86_64/{library}.*{name}"):
                     native.verify_apk(apk)
+
+    def test_the_package_keeps_every_native_method(self):
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "fixture.apk"
+            libraries = self.app_libraries(directory, "arm64-v8a")
+            # A large package spreads its classes over several files.
+            first = {name: DECLARED[name] for name in sorted(DECLARED)[:3]}
+            rest = {name: DECLARED[name] for name in sorted(DECLARED)[3:]}
+            self.write_apk(apk, libraries, [dex_file(first), dex_file(rest)])
+            native.verify_apk(apk)
+
+            shrunk = {name: dict(methods) for name, methods in DECLARED.items()}
+            del shrunk["QrScanner"]
+            del shrunk["Incoming"]["nativeOpen"]
+            shrunk["FlectarActivity"]["nativeNew"] = True
+            for dexes, message in (
+                    ([dex_file(shrunk)], "missing .'Incoming.nativeOpen', "
+                     "'QrScanner.nativeResult'., unexpected .'FlectarActivity.nativeNew'."),
+                    ([dex_file(first)], "missing .*QrScanner.nativeResult"),
+                    ([], "missing .*FlectarActivity.nativeResumed")):
+                with self.subTest(message=message):
+                    self.write_apk(apk, libraries, dexes)
+                    with self.assertRaisesRegex(ValueError, message):
+                        native.verify_apk(apk)
 
     def test_apk_holds_both_looks_and_what_starts_them(self):
         own, look = native.APP_LIBRARIES

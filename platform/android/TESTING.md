@@ -41,8 +41,21 @@ and every Java callback, in every packaged ABI, after release stripping. It
 checks them in the library of each look, and that those two and
 `libflectar_mail_entry.so` carry the names of their files as SONAME, which is
 how the entry finds the loaded one.
+It also reads the packaged Java for the native methods, which must be the ones
+it checks the libraries for.
 Both Android release workflows already invoke this verifier through
 `verify-android-apk.sh`. Symbol checks alone cannot verify Java library loading.
+
+## Adding a Java class or library
+
+Release builds leave out the Java that no other Java reaches, with R8. Every
+class under `com.flectar.mail` stays, so a new one needs nothing. A class
+elsewhere that is found by its name alone, from Rust, from a string or by
+reflection, needs a rule in `gradle/app/proguard-rules.pro` that says who asks
+for it. Libraries usually bring rules of their own. If R8 stops the build with
+"Missing class", find out why the library names a class nobody packs before
+adding its `-dontwarn` rule. `ManifestClassesTest` finds a class that the
+manifest names and the package lacks.
 
 ## Device JNI tests
 
@@ -52,10 +65,15 @@ script, then run the instrumentation suite on a connected ARM64 test device:
 ```sh
 ./scripts/build-android-test-apk.sh
 ./platform/android/gradle/gradlew -p platform/android/gradle \
-  :app:connectedDebugAndroidTest
+  :app:connectedShrunkAndroidTest
 ```
 
-This installs a debug application and a separate test APK. Use a test device
+This installs the app as the release packages it, signed with the debug key,
+and a separate test APK. A few libraries stay whole in it, because the tests
+use them too and Android's build packs them once, with the app. If the tests
+stop with `NoSuchMethodError` or `NoClassDefFoundError` in a library, add that
+library to `gradle/app/proguard-tests-need.pro`. For a debug app, which a debugger can enter, run
+`:app:connectedDebugAndroidTest` with `-PtestBuildType=debug`. Use a test device
 or Android user profile without an existing Flectar installation signed by a
 different key. The Rust library is still the stripped release library staged
 by the build script. An emulator needs a matching native ABI staged under
@@ -133,7 +151,7 @@ adb shell am start -n com.flectar.mail/.FlectarActivity \
 
 ## Keyboard input
 
-`InputConnectionTest` runs with `connectedDebugAndroidTest`. It drives
+`InputConnectionTest` runs with `connectedShrunkAndroidTest`. It drives
 Slint's Java input view on the main thread and records the events it
 would send to Rust. It covers both orders of a key and the end of
 composition, nested batches, direct text commits and deletions, a word

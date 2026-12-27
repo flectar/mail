@@ -68,10 +68,27 @@ android {
     buildTypes {
         getByName("release") {
             isDebuggable = false
-            isMinifyEnabled = false
+            // Leaves out what no code reaches of Google's libraries, which is
+            // most of the package's Java.
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            testProguardFiles("proguard-test-rules.pro")
             signingConfig = signingConfigs.getByName("releaseFromEnvironment")
         }
+        // The release's Java, signed with the debug key as its tests are, so
+        // that they run on what people get. It keeps some libraries whole that
+        // the tests use too.
+        create("shrunk") {
+            initWith(getByName("release"))
+            proguardFile("proguard-tests-need.pro")
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
+    // -PtestBuildType=debug tests the debug app, which a debugger can enter.
+    testBuildType = providers.gradleProperty("testBuildType").getOrElse("shrunk")
 }
 
 val generateFlectarLicenseAssets by tasks.registering(Copy::class) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify native ABI completeness, JNI exports and 16 KiB ELF load alignment."""
+"""Verify native ABI completeness, native methods, JNI exports and 16 KiB ELF load alignment."""
 import argparse
 import os
 from pathlib import Path
@@ -110,6 +110,78 @@ def verify_app_libraries(archive, abi):
             verify_jni_exports(data, name)
 
 
+def dex_native_methods(data):
+    """The native methods of the app's own classes in a DEX file, by class.
+
+    https://source.android.com/docs/core/runtime/dex-format
+    """
+    if data[:4] != b"dex\n":
+        raise ValueError("not a DEX file")
+    strings, types, methods = (struct.unpack_from("<I", data, at)[0] for at in (60, 68, 92))
+    class_count, classes = struct.unpack_from("<II", data, 96)
+    at = 0
+
+    def number():
+        """The ULEB128 number at `at`, which moves on."""
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                return value
+
+    def string(index):
+        nonlocal at
+        at = struct.unpack_from("<I", data, strings + 4 * index)[0]
+        number()  # its length in UTF-16
+        return data[at:data.index(0, at)].decode("utf-8", "replace")
+
+    found = {}
+    for index in range(class_count):
+        definition = classes + 32 * index
+        type_index = struct.unpack_from("<I", data, definition)[0]
+        members = struct.unpack_from("<I", data, definition + 24)[0]
+        name = string(struct.unpack_from("<I", data, types + 4 * type_index)[0])
+        if not members or not name.startswith("Lcom/flectar/mail/"):
+            continue
+        at = members
+        fields, direct, virtual = number() + number(), number(), number()
+        for _ in range(2 * fields):
+            number()
+        native = []
+        for count in (direct, virtual):
+            method = 0
+            for _ in range(count):
+                method += number()
+                access = number()
+                number()  # where its code is
+                if access & 0x100:
+                    native.append(method)
+        for method in native:
+            method_name = string(struct.unpack_from("<I", data, methods + 8 * method + 4)[0])
+            found.setdefault(name[len("Lcom/flectar/mail/"):-1], set()).add(method_name)
+    return found
+
+
+def verify_native_methods(archive):
+    # R8 takes out what no Java calls, and the native methods must match what
+    # the libraries were checked for.
+    found = {}
+    for name in archive.namelist():
+        if re.fullmatch(r"classes\d*\.dex", name):
+            for class_name, methods in dex_native_methods(archive.read(name)).items():
+                found.setdefault(class_name, set()).update(methods)
+    listed = lambda classes: {f"{name}.{method}" for name in classes for method in classes[name]}
+    if listed(found) != listed(NATIVE_METHODS):
+        raise ValueError(
+            "the package's Java declares other native methods than expected: "
+            f"missing {sorted(listed(NATIVE_METHODS) - listed(found))}, "
+            f"unexpected {sorted(listed(found) - listed(NATIVE_METHODS))}")
+
+
 def verify_elf(data, name):
     if data[:6] != b"\x7fELF\x02\x01":
         raise ValueError(f"{name}: expected little-endian ELF64")
@@ -149,7 +221,9 @@ def verify_apk(path):
                 verify_elf(archive.read(name), name)
         for app in app_libraries:
             verify_app_libraries(archive, app.split("/")[1])
-    print("PASS: native libraries include both looks with their JNI exports, PDFium and licenses, "
+        verify_native_methods(archive)
+    print("PASS: the Java declares every native method, and the native libraries include both "
+          "looks with their JNI exports, PDFium and licenses, "
           "with 16 KiB ELF alignment")
 
 

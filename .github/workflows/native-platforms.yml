@@ -1437,7 +1437,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle :app:connectedDebugAndroidTest
+          script: ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle :app:connectedShrunkAndroidTest
 
       - name: Upload JNI test results
         if: always()

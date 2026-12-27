@@ -126,10 +126,11 @@ jobs:
             --cache target/pdfium-downloads
 
       # Built before the emulator starts, so it boots on an idle machine.
-      - name: Build the debug app and its tests
+      # The app's Java is the release's, without what R8 leaves out.
+      - name: Build the app and its tests
         run: >-
           ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
-          :app:assembleDebug :app:assembleDebugAndroidTest
+          :app:assembleShrunk :app:assembleShrunkAndroidTest
 
       - name: Enable Android emulator acceleration
         run: |
@@ -152,7 +153,7 @@ jobs:
           target: default
           arch: x86_64
           disable-animations: true
-          script: ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle :app:connectedDebugAndroidTest
+          script: ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle :app:connectedShrunkAndroidTest
 
       # A timeout cancels the job, so a hung test run leaves its reports too.
       - name: Upload JNI test results
