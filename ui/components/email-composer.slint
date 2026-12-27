@@ -5,6 +5,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeMissing, ComposeContact, ComposeEditorTile, EmailTemplateRow, SendCheckFiles } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFind, FindInText } from "composer-find.slint";
+import { FormFocus } from "../form-focus.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerFilesAdded, ComposerLimits, ComposerFooter, ComposerMissing, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -523,6 +524,41 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    // Where FormFocus keeps what had the focus before the templates or the
+    // addresses to send from.
+    private property <int> focus-place;
+    private property <int> focus-opening;
+    function keep-focus() {
+        root.focus-place = FormFocus.question-opened();
+        root.focus-opening = root.openings;
+    }
+    // Gives it back, unless another message opened or a question about this
+    // one.
+    function return-focus() -> bool {
+        if !root.open || root.focus-opening != root.openings || root.confirm-discard {
+            return false;
+        }
+        FormFocus.question-closed(root.focus-place, true);
+        true
+    }
+    private property <bool> senders-open: AccountMailPreferences.composer-sender-picker-open;
+    changed senders-open => {
+        if !root.senders-open { root.return-focus(); }
+    }
+    function open-templates() {
+        root.keep-focus();
+        root.templates-open = true;
+    }
+    // A cursor goes back to its field. The focus of a tool goes to the text,
+    // but doesn't bring up a phone's keyboard.
+    changed templates-open => {
+        if root.templates-open || !root.return-focus() { return; }
+        if body-input.has-focus || (!TextInputInterface.text-input-focused && !FormFocus.on-screen-keyboard) {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+    }
+
     // Leaves the font picker without a font, back at the text it was for.
     function close-font-picker() {
         root.font-picker-open = false;
@@ -818,6 +854,7 @@ export component EmailComposer inherits Rectangle {
                     more-senders => {
                         AccountMailPreferences.composer-sender-query = "";
                         AccountMailPreferences.composer-sender-search("");
+                        root.keep-focus();
                         AccountMailPreferences.composer-sender-picker-open = true;
                     }
                     signature-chosen(index) => {
@@ -952,7 +989,7 @@ export component EmailComposer inherits Rectangle {
                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                 body-input.focus();
             }
-            open-templates => { root.templates-open = true; }
+            open-templates => { root.open-templates(); }
             choose-installed-font => { root.open-font-picker(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
