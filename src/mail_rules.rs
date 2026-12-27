@@ -120,6 +120,7 @@ pub(super) fn install(
     ui.on_choose_cleanup(|trash, junk| {
         with_controller(|controller| controller.choose_cleanup(trash, junk));
     });
+    ui.on_page_shown(refresh);
     ui.on_choose_account(|index| with_controller(|controller| controller.choose_account(index)));
     ui.on_add_condition(|| with_controller(|controller| controller.add_condition()));
     ui.on_remove_condition(|index| {
@@ -871,12 +872,17 @@ impl Controller {
         let (trash, junk) = (days(trash), days(junk));
         self.spawn(
             async move { core.set_folder_cleanup(trash, junk).await },
-            |app, result| match result {
-                Ok(()) => app.set_sync_status(UiMessage::plain("Cleanup preference saved.")),
-                Err(error) => app.set_sync_status(UiMessage::detail(
-                    "Could not save the cleanup preference: {}",
-                    error,
-                )),
+            |app, result| {
+                match result {
+                    Ok(()) => app.set_sync_status(UiMessage::plain("Cleanup preference saved.")),
+                    Err(error) => app.set_sync_status(UiMessage::detail(
+                        "Could not save the cleanup preference: {}",
+                        error,
+                    )),
+                }
+                // The choices bring back the line on accounts that keep old
+                // mail, which may have changed since.
+                refresh();
             },
         );
     }
