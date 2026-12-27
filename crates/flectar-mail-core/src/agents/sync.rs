@@ -20,15 +20,16 @@ const COUNTS_FOR: Duration = Duration::from_secs(15 * 60);
 /// What an agent is told about an account's sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSyncState {
-    /// A recent sync, since the start of the app and since the last change to
-    /// what the account syncs, stored the new mail of its Inbox. Each folder
+    /// A recent sync, since the start of the app, since the last change to
+    /// what the account syncs and since sync last stopped, stored the new mail of its Inbox. Each folder
     /// of the call that syncs has the mail of the account's history window,
     /// but its newest mail can come a little later than that of the Inbox.
     /// Mail older than the window (see `AgentSync::history_from`) can be only
     /// on the server.
     UpToDate,
     /// Sync has more to get: no sync was complete lately, since the app
-    /// started or since the account began to sync other mail, a folder of the
+    /// started, since the account began to sync other mail or since it was
+    /// offline, waiting or without a sign-in, a folder of the
     /// call is still on its first download, or sync did not read all the
     /// conversations that Gmail named as changed.
     CatchingUp,
@@ -83,20 +84,21 @@ pub struct AgentSync {
 }
 
 /// From when a complete sync counts, in milliseconds since the epoch. One
-/// that started earlier can miss mail that the account syncs now.
+/// that started earlier can miss mail that the account syncs now, or that came
+/// while sync was stopped.
 pub(crate) struct SyncBaseline {
     /// When the app started.
     started_at: i64,
-    /// When the user last changed what an account syncs, or its server, by
-    /// account id.
-    changed_at: Mutex<HashMap<i64, i64>>,
+    /// When the user last changed what an account syncs, or its server, or
+    /// sync last stopped, by account id.
+    since: Mutex<HashMap<i64, i64>>,
 }
 
 impl SyncBaseline {
     pub(crate) fn new() -> Self {
         Self {
             started_at: now_ms(),
-            changed_at: Mutex::default(),
+            since: Mutex::default(),
         }
     }
 
@@ -104,14 +106,24 @@ impl SyncBaseline {
     /// Call this before the account's worker gets the new settings, so that
     /// the sync that it then starts counts.
     pub(crate) fn changed(&self, account_id: i64) {
-        self.changed_at
+        self.starts_now(account_id);
+    }
+
+    /// Notes that `account_id` is offline, waits as its server asked, or needs
+    /// a sign-in. The next try starts later, so it counts once it is complete.
+    pub(crate) fn stopped(&self, account_id: i64) {
+        self.starts_now(account_id);
+    }
+
+    fn starts_now(&self, account_id: i64) {
+        self.since
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(account_id, now_ms());
     }
 
     pub(crate) fn of(&self, account_id: i64) -> i64 {
-        self.changed_at
+        self.since
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&account_id)
@@ -458,6 +470,81 @@ mod tests {
         core.set_folder_synced(2, true).await.unwrap();
         assert_eq!(told(&core).await, AgentSyncState::CatchingUp);
         catch_up().await;
+    }
+
+    /// New mail can have come while sync was stopped, however short that was,
+    /// and the account shows as syncing before it has that mail.
+    #[tokio::test]
+    async fn after_sync_stopped_only_a_later_complete_sync_counts() {
+        for checks in [CheckInterval::Minutes(1), CheckInterval::Manual] {
+            let temp = tempfile::tempdir().unwrap();
+            let core = Core::start_mail_ui(crate::config::Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            core.db
+                .write(move |conn| {
+                    testutil::seed_account(conn);
+                    conn.execute_batch("UPDATE folders SET backfill_done = 1")?;
+                    change_settings(conn, |settings| settings.check_interval = checks);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let ctx = core.sync_ctx();
+            let told = async || core.agent_sync(1, vec![1]).await.unwrap().state;
+            let later = async || tokio::time::sleep(Duration::from_millis(5)).await;
+            engine::set_state(&ctx, 1, "syncing").await;
+            engine::caught_up(&ctx, 1, now_ms()).await;
+            engine::set_state(&ctx, 1, "idle").await;
+            assert_eq!(told().await, AgentSyncState::UpToDate);
+            // Each time it comes back, one complete sync is enough.
+            for (stopped, name) in [
+                ("offline", AgentSyncState::Offline),
+                ("throttled", AgentSyncState::Waiting),
+                ("needs_reauth", AgentSyncState::NeedsSignIn),
+                ("offline", AgentSyncState::Offline),
+            ] {
+                let before = now_ms();
+                later().await;
+                engine::set_state(&ctx, 1, stopped).await;
+                assert_eq!(told().await, name);
+                later().await;
+                // It failed once more, which changes nothing that shows.
+                let between = now_ms();
+                later().await;
+                engine::set_state(&ctx, 1, stopped).await;
+                later().await;
+                let started = now_ms();
+                engine::set_state(&ctx, 1, "syncing").await;
+                assert_eq!(told().await, AgentSyncState::CatchingUp, "after {stopped}");
+                // A sync that began before is no answer to that.
+                for early in [before, between] {
+                    engine::caught_up(&ctx, 1, early).await;
+                    assert_eq!(told().await, AgentSyncState::CatchingUp, "after {stopped}");
+                }
+                engine::caught_up(&ctx, 1, started).await;
+                assert_eq!(told().await, AgentSyncState::UpToDate, "after {stopped}");
+                engine::set_state(&ctx, 1, "idle").await;
+                assert_eq!(told().await, AgentSyncState::UpToDate, "after {stopped}");
+            }
+        }
+    }
+
+    /// The outage was before the start, and its state is still stored.
+    #[test]
+    fn a_start_after_an_outage_needs_a_new_complete_sync() {
+        let conn = account();
+        conn.execute_batch(&format!(
+            "UPDATE accounts SET sync_state = 'offline', caught_up_at = {STARTED} - 1000"
+        ))
+        .unwrap();
+        assert_eq!(state(&conn, &[1]), AgentSyncState::Offline);
+        conn.execute_batch("UPDATE accounts SET sync_state = 'syncing'")
+            .unwrap();
+        assert_eq!(state(&conn, &[1]), AgentSyncState::CatchingUp);
+        conn.execute_batch(&format!("UPDATE accounts SET caught_up_at = {STARTED}"))
+            .unwrap();
+        assert_eq!(state(&conn, &[1]), AgentSyncState::UpToDate);
     }
 
     /// Its folders without a subscription are listed only by the next sync.
