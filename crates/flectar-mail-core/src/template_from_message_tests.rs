@@ -359,6 +359,12 @@ fn a_header_over_two_lines_goes_and_a_sentence_above_it_stays() {
         ),
         "100."
     );
+    for header in [
+        "On Tue, 3 Nov 2026 at 10:00, Ana Maria\nBeispiel <ana@example.com> wrote:",
+        "Am Di., 3. Nov. 2026 um 10:00 schrieb Ana Maria\nBeispiel <ana@example.com>:",
+    ] {
+        assert_eq!(own(&format!("100.\n\n{header}\n\n> ?")), "100.");
+    }
     assert_eq!(
         own("See you on 3/11 at 10:00.\nana wrote:\n> When?"),
         "See you on 3/11 at 10:00."
@@ -372,12 +378,14 @@ fn details_the_sender_listed_are_no_header() {
     let party = "Hi,\n\nEvent: Summer party\nDate: Friday\nPlace: Room 2\n\nBring a friend.";
     let form = "Please send:\n\nName:\nSubject: Summer party\nPhone:\n\nThank you";
     let prices = "Door: 100\nWindow: 80\nFrom: Ana\nTo: Pat\nSubject: Summer party\n\nHi";
-    for text in [party, form, prices] {
+    let times = "Hi,\n\nFrom: 10:00\nTo: 12:00\nEvent: Summer party\n\nBring a friend.";
+    let days = "Hi,\n\nFrom: 3/11\nTo: 5/11\nEvent: Summer party\n\nBring a friend.";
+    for text in [party, form, prices, times, days] {
         for parts in [Parts::Answer, Parts::Unsigned] {
             assert_eq!(own_lines(text, "Summer party", parts).join("\n"), text);
         }
     }
-    let header = "Hi,\n\nFrom: Ana\nTo: Pat\nSubject: Summer party\n\nWhen?";
+    let header = "Hi,\n\nFrom: Ana <ana2026@example.com>\nTo: Pat\nSubject: Summer party\n\nWhen?";
     let made = |parts| own_lines(header, "Summer party", parts).join("\n");
     assert_eq!(made(Parts::Answer), "Hi,");
     assert_eq!(made(Parts::Unsigned), header);
@@ -424,7 +432,7 @@ async fn a_quotation_in_a_new_message_stays() {
 #[tokio::test]
 async fn what_a_message_refers_to_makes_it_an_answer_but_no_forward() {
     let text = "It is 100.\n\nAna wrote:\n> How much?";
-    let made = async |references, subject| {
+    let made = async |references: &'static [&'static str], subject: &'static str| {
         let made = template_answering(references, subject, Some(text), None, &[]).await;
         made.unwrap().body
     };

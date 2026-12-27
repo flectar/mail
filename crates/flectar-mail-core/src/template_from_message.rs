@@ -442,8 +442,10 @@ fn own_lines<'a>(text: &'a str, subject: &str, parts: Parts) -> Vec<&'a str> {
                 kept.last() == Some(above) && has_date(above) && !ends_sentence(above)
             });
             let goes_on = trimmed.starts_with(|c: char| c == '<' || c.is_lowercase());
+            // One that broke within a name begins with a capital letter.
+            let names = marked && trimmed.contains('@');
             let wrapped = above
-                .filter(|_| goes_on)
+                .filter(|above| goes_on || (names && has_time(above)))
                 .map(|above| format!("{} {trimmed}", above.trim()))
                 .filter(|header| introduces_quote(header, marked));
             if wrapped.is_some() || introduces_quote(trimmed, marked) {
@@ -580,7 +582,11 @@ fn quotes_message(lines: &[&str], index: usize, subject: &str) -> bool {
     let announced = above
         .is_some_and(|above| above.starts_with("-----") && above.contains(char::is_alphabetic));
     let names_sender = || {
-        header(lines[index].trim()).is_some_and(|(name, _)| FROM.contains(&&*name.to_lowercase()))
+        header(lines[index].trim()).is_some_and(|(name, value)| {
+            // "From" is a word for a time or a trip too.
+            let is_when = !value.contains('@') && (has_time(value) || has_date(value));
+            FROM.contains(&&*name.to_lowercase()) && !is_when
+        })
     };
     if subject.is_empty() || !apart || !(announced || names_sender()) {
         return false;
