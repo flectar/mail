@@ -745,3 +745,67 @@ fn a_draft_saved_without_its_original_can_still_be_formatted() {
     let quote = session.quote.borrow().clone().unwrap();
     assert!(quote.html.contains("<b>plan</b>"), "{}", quote.html);
 }
+
+/// The text a message is edited with is the original's, so there is nothing to edit yet.
+#[test]
+fn a_message_is_edited_as_new_only_with_its_text() {
+    let (setup, core) = a_message_without_its_text();
+    let edit = || {
+        setup
+            .composers
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", None)
+    };
+    assert!(edit().is_none());
+    assert!(setup.composers.in_app().is_none());
+    store_the_text(&setup, &core);
+    let body = edit().unwrap().host().unwrap().ui().get_body();
+    assert_eq!(body.trim_end(), WHOLE);
+}
+
+/// It opens beside a message that was started meanwhile.
+#[test]
+fn a_message_to_edit_opens_once_its_text_came() {
+    with_each([false, true], |busy| {
+        let (setup, core, events) = setup_that_downloads();
+        a_sent_message(&setup, &core);
+        store_the_text(&setup, &core);
+        if busy {
+            setup.app.invoke_open_compose("ben@example.test".into());
+            let started = setup.composers.in_app().unwrap();
+            started.edit(|document| document.insert_text("Hello"));
+        }
+        setup
+            .composers
+            .edit_once_here(&setup.app, &core, ReaderKey::Main, 50);
+        let bodies = || {
+            let sessions = setup.composers.sessions.borrow().clone();
+            let body = |session: &Rc<ComposeSession>| session.host().unwrap().ui().get_body();
+            let bodies = sessions.iter().map(body);
+            bodies
+                .map(|body| body.trim().into())
+                .collect::<Vec<String>>()
+        };
+        let expected: &[_] = if busy { &["Hello", WHOLE] } else { &[WHOLE] };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while bodies() != expected && std::time::Instant::now() < until {
+            setup
+                ._runtime
+                .block_on(tokio::time::sleep(Duration::from_millis(5)));
+            events.try_iter().for_each(|event| event());
+        }
+        assert_eq!(bodies(), expected);
+    });
+}
+
+/// A phone has one window, where what was open goes to Drafts.
+#[test]
+fn what_is_open_goes_to_drafts_for_a_message_to_edit() {
+    let (setup, core) = setup_with_core();
+    assert!(setup.composers.put_open_away());
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let started = setup.composers.in_app().unwrap();
+    started.edit(|document| document.insert_text("Hello"));
+    assert!(setup.composers.put_open_away());
+    assert!(setup.composers.in_app().is_none());
+    assert_eq!(drafts(&setup, &core).len(), 1);
+}
