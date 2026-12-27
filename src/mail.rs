@@ -2878,6 +2878,15 @@ impl CoreMailSource {
             .unwrap_or_default()
     }
 
+    /// The folders that all of each of `mail` is in, in its order.
+    pub async fn folders_of_all(&self, mail: &[MailTarget]) -> Vec<Vec<i64>> {
+        self.core
+            .folders_of_all(mail.iter().map(|target| target.taken_target()).collect())
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell where mail is"))
+            .unwrap_or_default()
+    }
+
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
@@ -5404,6 +5413,13 @@ fn shows_only_drafts(query: &str, view: View) -> bool {
 pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
     let view = resolve_scope(scope, &[], &[]).view;
     scoped_search_query(query, view)
+}
+
+/// Whether the list of `query` in `scope` is a search, which finds mail in
+/// every folder. One in Trash, Spam or Drafts stays there.
+pub(super) fn searches_every_folder(query: &str, scope: Scope) -> bool {
+    let query = query.trim();
+    !query.is_empty() && scoped_search_query_for_scope(query, scope) == query
 }
 
 fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> bool {
@@ -9045,6 +9061,12 @@ mod account_removal_snapshot_tests {
 
     #[test]
     fn search_query_is_scoped_to_trash_spam_or_drafts_view() {
+        // Only a search that stays in the folder says where its mail is.
+        let everywhere = |query, mailbox| searches_every_folder(query, Scope::Unified(mailbox));
+        assert!(everywhere("invoice", StandardMailbox::Inbox));
+        assert!(everywhere("in:anywhere invoice", StandardMailbox::Trash));
+        assert!(!everywhere(" invoice ", StandardMailbox::Trash));
+        assert!(!everywhere(" ", StandardMailbox::Inbox));
         assert_eq!(
             scoped_search_query("invoice", View::Drafts),
             "in:drafts (invoice)"

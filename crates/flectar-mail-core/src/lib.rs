@@ -9326,6 +9326,35 @@ impl Core {
             .await
     }
 
+    /// The folders that all of each of `mail` is in, in its order.
+    pub async fn folders_of_all(&self, mail: Vec<ActionTarget>) -> Result<Vec<Vec<i64>>> {
+        self.db
+            .read(move |conn| {
+                let thrown_away = repo::folders::trash_and_spam(conn)?;
+                let mut archived = Default::default();
+                mail.iter()
+                    .map(|target| {
+                        let mut shared: Option<Vec<i64>> = None;
+                        for (thread_id, only) in scopes(conn, target)? {
+                            let folders = shared_folders(
+                                conn,
+                                thread_id,
+                                only.as_deref(),
+                                &thrown_away,
+                                &mut archived,
+                            )?;
+                            match &mut shared {
+                                Some(shared) => shared.retain(|id| folders.contains(id)),
+                                None => shared = Some(folders),
+                            }
+                        }
+                        Ok(shared.unwrap_or_default())
+                    })
+                    .collect()
+            })
+            .await
+    }
+
     /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
     /// a folder inside them, for the user to go on with it. The message itself
     /// moves, here and then on its server, so there is always one of it. A
@@ -20538,6 +20567,85 @@ fn drafts_alone(
     Ok((!drafts.is_empty()).then_some(drafts))
 }
 
+/// The mail that says where a conversation is filed, each message with its
+/// folders. A move into the Inbox brings the same mail there. The user's
+/// replies in Sent and what is in Trash or Spam (`thrown_away`) stay where they
+/// are, unless the conversation has no other mail. Drafts count only when they
+/// are all it has.
+fn filed_mail(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    thrown_away: &[i64],
+) -> Result<Vec<(i64, Filed)>> {
+    let messages = conn
+        .prepare_cached("SELECT id, is_draft FROM messages WHERE thread_id = ?1 ORDER BY id")?
+        .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    let only_drafts = messages.iter().all(|(_, is_draft)| *is_draft);
+    let (mut mail, mut others) = (Vec::new(), Vec::new());
+    for (id, is_draft) in messages {
+        if is_draft && !only_drafts {
+            continue;
+        }
+        let filed = repo::messages::filed_in(conn, id)?;
+        let has = |wanted: &str| {
+            filed
+                .iter()
+                .any(|(_, role)| role.as_deref() == Some(wanted))
+        };
+        let stays = !has(roles::INBOX)
+            && (has(roles::SENT) || filed.iter().any(|(id, _)| thrown_away.contains(id)));
+        let kept = if stays { &mut others } else { &mut mail };
+        kept.push((id, filed));
+    }
+    Ok(if mail.is_empty() { others } else { mail })
+}
+
+/// The folders that all of the conversation is in, as far as [`filed_mail`]
+/// counts it, or all of the messages `only` of it. `archived` keeps each
+/// account's folders with archived mail for the next conversation.
+fn shared_folders(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    thrown_away: &[i64],
+    archived: &mut HashMap<i64, HashSet<i64>>,
+) -> Result<Vec<i64>> {
+    use std::collections::hash_map::Entry;
+
+    let mail = match only {
+        Some(only) => only
+            .iter()
+            .map(|id| Ok((*id, repo::messages::filed_in(conn, *id)?)))
+            .collect::<Result<Vec<_>>>()?,
+        None => filed_mail(conn, thread_id, thrown_away)?,
+    };
+    let mut shared: Option<Vec<i64>> = None;
+    for (_, mut filed) in mail {
+        // Mail in the Inbox isn't archived yet, though Gmail has all mail in
+        // All Mail and a JMAP message can be in Archive as well.
+        if filed
+            .iter()
+            .any(|(_, role)| role.as_deref() == Some(roles::INBOX))
+        {
+            let account_id: i64 = conn
+                .prepare_cached("SELECT account_id FROM threads WHERE id = ?1")?
+                .query_row([thread_id], |row| row.get(0))?;
+            let archived = match archived.entry(account_id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => new.insert(repo::folders::archived(conn, account_id)?),
+            };
+            filed
+                .retain(|(id, role)| role.as_deref() != Some(roles::ALL) && !archived.contains(id));
+        }
+        match &mut shared {
+            Some(shared) => shared.retain(|id| filed.iter().any(|(folder, _)| folder == id)),
+            None => shared = Some(filed.into_iter().map(|(id, _)| id).collect()),
+        }
+    }
+    Ok(shared.unwrap_or_default())
+}
+
 /// Refuse a move of mail that isn't a draft into Drafts, where it would be
 /// listed as a message still to be sent.
 fn check_move_into_drafts(
@@ -21089,7 +21197,20 @@ pub(crate) fn apply_thread_action_in(
                 ));
             }
             let opened = params.and_then(|p| p.source_folder_id);
+            // Out of a search or another list of no folder, only the mail that
+            // says where the conversation is comes to the Inbox.
+            let into_inbox = target_folder.role.as_deref() == Some(roles::INBOX);
+            let comes = if into_inbox && opened.is_none() && !message_only {
+                let thrown_away = repo::folders::trash_and_spam(tx)?;
+                let mail = filed_mail(tx, thread_id, &thrown_away)?;
+                Some(mail.into_iter().map(|(id, _)| id).collect::<Vec<_>>())
+            } else {
+                None
+            };
             for (id, f, u, _r, _s, role) in &msgs {
+                if comes.as_ref().is_some_and(|comes| !comes.contains(id)) {
+                    continue;
+                }
                 let filed = filed_in(*id, *f, role)?;
                 let source = opened
                     .filter(|opened| filed.iter().any(|(folder, _)| folder == opened))
