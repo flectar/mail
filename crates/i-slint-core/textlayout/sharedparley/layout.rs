@@ -6,6 +6,7 @@
 
 use super::shaping::{Brush, TextParagraph};
 use super::*;
+use crate::item_rendering::RenderString;
 use crate::items::TextCursorAffinity;
 
 impl From<TextCursorAffinity> for parley::layout::Affinity {
@@ -33,6 +34,11 @@ pub(super) struct LayoutOptions {
     /// Maximum number of visible lines across all paragraphs.
     pub(super) max_lines: Option<usize>,
     pub(super) horizontal_align: TextHorizontalAlignment,
+    /// See [`RenderString::follows_letters`].
+    pub(super) follows_letters: bool,
+    /// With that, a paragraph of digits starts at the left, and only an empty one goes with the
+    /// one above. An email shows them this way.
+    pub(super) digits_from_left: bool,
     pub(super) vertical_align: TextVerticalAlignment,
     pub(super) text_overflow: TextOverflow,
 }
@@ -48,6 +54,8 @@ impl LayoutOptions {
             max_height,
             max_lines: None,
             horizontal_align: text_input.horizontal_alignment(),
+            follows_letters: text_input.follows_letters(),
+            digits_from_left: false,
             vertical_align: text_input.vertical_alignment(),
             text_overflow: TextOverflow::Clip,
         }
@@ -64,6 +72,8 @@ struct LineBreakingInputs {
     max_physical_width: Option<PhysicalLength>,
     /// The alignment as parley receives it, so `Start` and `Left` don't spuriously differ.
     alignment: parley::Alignment,
+    follows_letters: bool,
+    digits_from_left: bool,
     max_lines: Option<usize>,
     text_overflow: TextOverflow,
 }
@@ -81,6 +91,8 @@ impl LineBreakingInputs {
                     parley::Alignment::Right
                 }
             },
+            follows_letters: options.follows_letters,
+            digits_from_left: options.digits_from_left,
             max_lines: options.max_lines,
             text_overflow: options.text_overflow,
         }
@@ -174,10 +186,34 @@ pub(super) fn layout(
         paragraphs.iter().map(|para| para.layout.lines().len()).sum()
     };
     let previous_line_count = count_lines(&paragraphs);
+
+    // One without letters goes with the paragraph above that has some, or else with the first one
+    // below, as GTK lays it out
+    let own_way = |para: &TextParagraph| {
+        let has_one = if inputs.digits_from_left {
+            !para.range.is_empty()
+        } else {
+            para.has_letters || para.layout.is_rtl()
+        };
+        has_one.then(|| para.layout.is_rtl())
+    };
+    let mut goes_left =
+        if inputs.digits_from_left { None } else { paragraphs.iter().find_map(own_way) };
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
+        goes_left = own_way(para).or(goes_left);
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
-        para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
+        if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
+            // parley lays an empty text out as a space. It takes no room beside the cursor.
+            let space = para.layout.full_width();
+            para.layout.break_all_lines(Some(width.get() + space));
+        }
+        let alignment = match goes_left {
+            Some(true) if inputs.follows_letters => parley::Alignment::Right,
+            Some(false) if inputs.follows_letters => parley::Alignment::Left,
+            _ => inputs.alignment,
+        };
+        para.layout.align(alignment, parley::AlignmentOptions::default());
 
         para.y = PhysicalLength::new(para_y);
         para_y += para.layout.height();

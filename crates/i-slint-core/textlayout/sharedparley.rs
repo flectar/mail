@@ -179,11 +179,20 @@ fn with_text_layout<R>(
     window: &crate::api::Window,
     f: impl FnOnce(&Layout) -> R,
 ) -> Option<R> {
+    let right_to_left = crate::mirroring::is_right_to_left();
+    let is_long = options.horizontal_align == TextHorizontalAlignment::Start
+        && layout_builder.text_wrap != TextWrap::NoWrap;
     if let Some(item) = item_rc
-        && crate::mirroring::is_right_to_left()
-        && item.is_mirrored()
+        && (right_to_left || options.follows_letters || is_long)
     {
-        options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
+        let keeps_sides = item.keeps_sides();
+        // The input there lies over an email that the application draws
+        options.digits_from_left = options.follows_letters && keeps_sides;
+        // A long text in a part that keeps its sides isn't the interface's own
+        options.follows_letters |= keeps_sides && is_long;
+        if right_to_left && (!keeps_sides || options.follows_letters) {
+            options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
+        }
     }
     let ctx = crate::window::WindowInner::from_pub(window).try_context()?;
     let font_context = ctx.font_context();
@@ -345,6 +354,8 @@ fn with_render_text_layout<R>(
         &layout_builder,
         LayoutOptions {
             horizontal_align,
+            follows_letters: false,
+            digits_from_left: false,
             vertical_align,
             max_height: Some(size.height_length()),
             max_width: Some(size.width_length()),
@@ -609,7 +620,10 @@ fn text_size_impl(
             max_width,
             max_height: None,
             max_lines: text_item.line_limit(),
-            horizontal_align: TextHorizontalAlignment::Left,
+            // As most texts are drawn, which finds their lines broken then
+            horizontal_align: TextHorizontalAlignment::Start,
+            follows_letters: text_item.follows_letters(),
+            digits_from_left: false,
             vertical_align: TextVerticalAlignment::Top,
             text_overflow: TextOverflow::Clip,
         },

@@ -112,10 +112,13 @@ It puts a value into a translated text as it is. An Arabic name in an English
 sentence then changes places with a number or a bracket next to it, and so does
 an English name in an Arabic one.
 
+It also puts every paragraph of a text field on the left, one in Arabic as well,
+although `start` is documented to depend on the direction of the text.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-seven patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -466,6 +469,18 @@ application puts together itself, also on a thread without a window.
 as those of most Arabic countries. What the application writes itself calls
 `track_translations()`, so that it's written again in another language.
 
+`0062-long-texts-on-their-own-side.patch` puts each paragraph of a `TextInput`
+with several lines on the side its letters start from, where its
+`horizontal-alignment` is `start`. An empty line or one of digits goes with the
+one above that has letters, or else with the first one below, as in GTK. Without
+any letters the text stands where the interface starts, and so does a field of
+one line. A text that wraps does this too inside an element that keeps its sides.
+A `TextInput` in such an element lies over an email that the application draws. An
+email shows a line of digits at the left, so only an empty line goes with the one
+above there. The cursor of an empty text on the right is at the very edge, and that
+of a centered one in the very middle. It was the width of a space to the left,
+which is what the text library lays out for an empty text.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -502,8 +517,9 @@ font for emoji first for an emoji, glides after a touchpad as other apps do (the
 times of patch 0032 can go before that, once a release has slint#15678 and its
 winit backend passes the time, which master doesn't yet, and GTK's measure and
 glide with slint#15680, though KDE's glide isn't in either), shows an interface
-from right to left and keeps the values of a translated text apart from its
-words, remove the vendored crate, this directory, the three manifest patches,
-the root workspace exclusion, the `.gitattributes` entry, the verifier, its CI
-step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three
-lockfiles and `packaging/flatpak/cargo-sources.json`.
+from right to left, keeps the values of a translated text apart from its words
+and puts the paragraphs of a long text on their own side, remove the vendored
+crate, this directory, the three manifest patches, the root workspace exclusion,
+the `.gitattributes` entry, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

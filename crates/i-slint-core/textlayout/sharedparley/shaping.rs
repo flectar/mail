@@ -334,6 +334,8 @@ pub(super) fn create_text_paragraphs(
                 .filter_map(|(index, c)| c.is_control().then_some(index))
                 .collect();
 
+            let has_letters = text.contains(char::is_alphabetic);
+
             let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
 
             TextParagraph {
@@ -343,6 +345,7 @@ pub(super) fn create_text_paragraphs(
                 links,
                 code_ranges,
                 control_characters,
+                has_letters,
             }
         };
 
@@ -467,4 +470,6 @@ pub(super) struct TextParagraph {
     pub(super) code_ranges: std::vec::Vec<Range<usize>>,
     /// Ascending byte offsets of the control characters in the paragraph's text.
     pub(super) control_characters: std::vec::Vec<usize>,
+    /// Whether the layout takes its direction from the text. It's from left to right otherwise.
+    pub(super) has_letters: bool,
 }
