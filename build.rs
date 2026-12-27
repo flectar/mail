@@ -135,71 +135,6 @@ fn main() {
         println!("cargo:rerun-if-changed=resources/app-icon/flectar-mail.ico");
         println!("cargo:rerun-if-changed=platform/windows/flectar-mail.manifest.xml");
     }
-
-    // Application controls are painted from primitives in app.slint. Fluent is
-    // only the deterministic implementation for the remaining layout/scroll
-    // infrastructure and never selects a platform widget toolkit.
-    let config = slint_build::CompilerConfiguration::new()
-        // The `slint!` UI tests use the same edition, so they see the layout
-        // and state behavior that the application gets.
-        .with_edition((1, 19))
-        .with_style("fluent".into())
-        // A source phrase has one meaning throughout this application. Keeping
-        // catalogs context-free avoids duplicate entries for shared controls.
-        .with_default_translation_context(slint_build::DefaultTranslationContext::None)
-        // Bundle the small gettext catalogs so desktop and mobile builds use
-        // the same translations without depending on a system gettext install.
-        .with_bundled_translations("lang");
-
-    // Compile the non-visual tray separately from app.slint. Slint otherwise
-    // registers app.slint's embedded font through the tray's shared
-    // globals, which creates an unintended native WindowAdapter for a
-    // SystemTrayIcon-rooted component. Keep the same style and translation
-    // configuration for both compilation units.
-    let manifest_dir = std::path::PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"),
-    );
-    let out_dir =
-        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
-    let tray_dependencies = slint_build::compile_with_output_path(
-        manifest_dir.join("ui/tray.slint"),
-        out_dir.join("tray.rs"),
-        config
-            .clone()
-            .with_bundled_translations(manifest_dir.join("lang")),
-    )
-    .expect("failed to compile Slint tray UI");
-    for dependency in tray_dependencies {
-        println!("cargo:rerun-if-changed={}", dependency.display());
-    }
-    // The words of the Mac's menu bar are a unit of their own for the same
-    // reason (src/menu_bar.rs).
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        slint_build::compile_with_output_path(
-            manifest_dir.join("ui/menu-bar.slint"),
-            out_dir.join("menu_bar.rs"),
-            config
-                .clone()
-                .with_bundled_translations(manifest_dir.join("lang")),
-        )
-        .expect("failed to compile the menu bar's words");
-        println!("cargo:rerun-if-changed=ui/menu-bar.slint");
-    }
-
-    // The UI reaches the look it is drawn with, a folder in ui/looks, as the
-    // `look` library (docs/design-system.md, Looks). slint-project.json names
-    // the UI's main file, and Flectar Mail's own look for this build and for
-    // every tool. A build for another look names that one's folder here
-    // instead.
-    let config = match look() {
-        Some(look) => config.with_library_paths(std::collections::HashMap::from([(
-            "look".to_string(),
-            std::path::Path::new("ui/looks").join(look),
-        )])),
-        None => config,
-    };
-    slint_build::compile_with_config("slint-project.json", config)
-        .expect("failed to compile Slint UI");
 }
 
 /// The commit this build was made from, for Settings → About, so a tester can
@@ -244,24 +179,6 @@ fn git(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("git").args(args).output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     output.status.success().then(|| text.trim().to_owned())
-}
-
-/// The look this build is drawn with, when it isn't Flectar Mail's own. A
-/// build has one look, so the default one pays nothing for the others.
-fn look() -> Option<&'static str> {
-    let asked: Vec<&str> = ["windows", "material", "apple"]
-        .into_iter()
-        .filter(|look| {
-            let feature = format!("CARGO_FEATURE_LOOK_{}", look.to_uppercase());
-            std::env::var_os(feature).is_some()
-        })
-        .collect();
-    assert!(
-        asked.len() < 2,
-        "a build has one look, and its features ask for {}",
-        asked.join(" and ")
-    );
-    asked.first().copied()
 }
 
 /// The Objective-C classes that `sources` define. A category has no name
@@ -426,6 +343,8 @@ fn generate_notification_words() {
         ("date and time", "{0} at {1}"),
     ]);
 
+    // Cargo looks through the whole folder, so this also finds a new language.
+    println!("cargo:rerun-if-changed=lang");
     let mut languages = std::fs::read_dir("lang")
         .expect("reading lang/")
         .map(|entry| entry.expect("reading lang/").path())
@@ -438,7 +357,6 @@ fn generate_notification_words() {
     );
     for directory in &languages {
         let path = directory.join("LC_MESSAGES/flectar-mail.po");
-        println!("cargo:rerun-if-changed={}", path.display());
         let catalog = rspolib::pofile(path.as_path())
             .unwrap_or_else(|error| panic!("parsing {}: {error}", path.display()));
         let rule = catalog

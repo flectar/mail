@@ -123,34 +123,51 @@ pub(crate) trait AppWindowMessages {
     fn set_mail_export_status(&self, message: UiMessage);
 }
 
-impl ComposerUi<'_> {
+/// What a composer says of itself.
+pub(crate) trait ComposerMessages {
     /// The line under a composer's fields; an error shows as one.
-    pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
+    fn set_notice(&self, message: UiMessage, error: bool);
+    /// Whether `message` is what the message's notice says now.
+    fn notice_is(&self, message: &UiMessage) -> bool;
+}
+
+impl ComposerMessages for ComposerUi<'_> {
+    fn set_notice(&self, message: UiMessage, error: bool) {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
     }
 
-    /// Whether `message` is what the message's notice says now.
-    pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
+    fn notice_is(&self, message: &UiMessage) -> bool {
         self.get_message() == message.as_slint()
     }
 }
 
-impl MessageTemplate<'_> {
+/// The card that makes a template from a message.
+pub(crate) trait MessageTemplateMessages {
     /// Why the template made from a message couldn't be saved, or nothing.
-    pub(crate) fn set_reason(&self, message: UiMessage) {
+    fn set_reason(&self, message: UiMessage);
+}
+
+impl MessageTemplateMessages for MessageTemplate<'_> {
+    fn set_reason(&self, message: UiMessage) {
         self.set_error(message.as_slint());
     }
 }
 
-impl Notice<'_> {
-    /// What the notice at the foot of the main window says.
-    pub(crate) fn set_text(&self, message: UiMessage) {
+/// The notice at the foot of the main window.
+pub(crate) trait NoticeMessages {
+    /// What the notice says.
+    fn set_text(&self, message: UiMessage);
+    /// What it says under that, or nothing.
+    fn set_note(&self, note: UiMessage);
+}
+
+impl NoticeMessages for Notice<'_> {
+    fn set_text(&self, message: UiMessage) {
         self.set_message(message.as_slint());
     }
 
-    /// What it says under that, or nothing.
-    pub(crate) fn set_note(&self, note: UiMessage) {
+    fn set_note(&self, note: UiMessage) {
         self.set_note_message(note.as_slint());
     }
 }
