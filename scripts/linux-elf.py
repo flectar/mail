@@ -169,10 +169,22 @@ def read_ahead(path):
         if name not in named:
             raise ValueError(f"{path}: has no section {name}")
     _, _, _, _, offset, size, _ = named[".rela.dyn"]
-    # The linker puts the changed data last. What patchelf moves comes after it.
+    parts = [(0, offset + size)]
+    # The linker puts the changed data last. What patchelf moves comes after
+    # it, and in a build with symbols those lie between the two.
     changed = named[".data.rel.ro"][4]
-    loaded = max(at + length for _, kind, flags, _, at, length, _ in sections if flags & SHF_ALLOC and kind != SHT_NOBITS)
-    parts = [(0, offset + size), (changed, loaded - changed)]
+    loaded = sorted(
+        (at, at + length)
+        for _, kind, flags, _, at, length, _ in sections
+        if flags & SHF_ALLOC and kind != SHT_NOBITS and length and at >= changed
+    )
+    start, end = loaded[0]
+    for at, until in loaded[1:]:
+        if at - end > 64 * 1024:
+            parts.append((start, end - start))
+            start = at
+        end = until
+    parts.append((start, end - start))
 
     marks = {}
     for _, kind, _, _, offset, size, names in sections:

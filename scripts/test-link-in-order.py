@@ -8,6 +8,7 @@ import io
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -236,6 +237,19 @@ class LinkTests(unittest.TestCase):
                 start, length = listed[2]
                 self.assertIn(b"\xa5" * 0x200000, data[start : start + length])
                 self.assertLess(length, 0x200000 + 4096)
+
+        # In a build with symbols, what patchelf moves lands behind them.
+        subprocess.run([*options, "-C", "strip=none", "-o", program, self.source], check=True, capture_output=True)
+        data, listed = bytearray(program.read_bytes()), linux_elf.read_ahead(program)
+        table = struct.unpack_from("<Q", data, 40)[0]
+        size, count, names = struct.unpack_from("<HHH", data, 58)
+        headers = [table + size * number for number in range(count)]
+        names = struct.unpack_from("<Q", data, headers[names] + 24)[0]
+        moved = next(at for at in headers if data[names + struct.unpack_from("<I", data, at)[0] :].startswith(b".comment\0"))
+        struct.pack_into("<Q", data, moved + 8, linux_elf.SHF_ALLOC)
+        struct.pack_into("<QQ", data, moved + 24, len(data) + 100_000, 64)
+        program.write_bytes(data + bytes(100_064))
+        self.assertEqual(linux_elf.read_ahead(program), [*listed[:2], (len(data) + 100_000, 64), *listed[2:]])
 
     def test_ci_asks_for_a_new_list_and_fails_once_half_of_it_is_gone(self):
         words, names = self.build()
