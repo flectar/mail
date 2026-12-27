@@ -449,6 +449,54 @@ async fn a_message_that_cannot_be_sent_brings_its_conversation_back() {
     answer.moves_to(INBOX).await;
 }
 
+/// A JMAP server took the message, and only its filing in Sent failed.
+#[tokio::test]
+async fn a_message_the_server_took_archives_though_its_filing_failed() {
+    for at_once in [true, false] {
+        let answer = Answer::begin_at("jmap").await;
+        if !at_once {
+            answer.no_time_to_undo().await;
+        }
+        let send = answer.send(answer.wish().await).await.action_id;
+        answer
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET state = 'failed',
+                            payload = json_set(payload, '$.jmapSubmissionAccepted', json('true'))
+                     WHERE id = ?1",
+                    [send],
+                )?;
+                Ok(())
+            })
+            .await;
+        answer.core.settle_answered_archives().await;
+        assert_eq!(answer.folder().await, ARCHIVE, "{at_once}");
+        assert!(answer.write(unfinished).await.is_empty(), "{at_once}");
+    }
+}
+
+/// The message is out, though the server refused some of the people it goes
+/// to. A notice of its own names them.
+#[tokio::test]
+async fn a_message_refused_for_some_archives_its_conversation() {
+    let answer = Answer::begin().await;
+    answer.no_time_to_undo().await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    let draft = answer.draft;
+    answer
+        .write(move |conn| {
+            let refused = crate::models::RefusedRecipient {
+                email: "b@test.dev".into(),
+                reason: "550 no such user".into(),
+            };
+            repo::refused_recipients::note(conn, draft, &[refused])
+        })
+        .await;
+    answer.state(send, "done").await;
+    answer.core.wait_for_send(send).await.unwrap();
+    assert_eq!(answer.folder().await, ARCHIVE);
+}
+
 #[tokio::test]
 async fn a_message_that_fails_without_time_to_undo_archives_nothing() {
     let answer = Answer::begin().await;
