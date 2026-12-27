@@ -7436,6 +7436,7 @@ mod tests {
             change(&mut message);
             detail_to_message(&row, &message, &[], true)
                 .remote_image_sender
+                .as_ref()
                 .map(|sender| sender.as_str().to_owned())
         };
         assert_eq!(sender(|_| {}).as_deref(), Some("news@shop.example"));
@@ -7941,7 +7942,8 @@ mod tests {
         // Not tried yet, or being tried right now: only its time.
         for (state, error) in [("pending", None), ("inflight", Some(refused))] {
             let row = shown(state, error);
-            assert_eq!((row.send_error, row.send_waiting), (None, false), "{state}");
+            assert_eq!(row.send_error, None, "{state}");
+            assert!(!row.send_waiting, "{state}");
         }
         // A send that failed waits for the user instead.
         let failed = shown("failed", Some(refused));

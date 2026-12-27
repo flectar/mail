@@ -51,7 +51,7 @@ slint::slint! {
             mail_sidebar_collapsed: true;
             show-avatars: false;
             has_selected: true;
-            emails: [{ id: 1, sender: "Sender", subject: "Hello", selected: true }];
+            email_count: 1;
             list_entries: [
                 { email_index: 0, email: { id: 1, sender: "Sender", subject: "Hello", selected: true } },
             ];
@@ -167,8 +167,10 @@ impl App {
         let reader = ui.global::<ReaderUi>();
         reader.set_selected_sender("Sender".into());
         reader.set_selected_subject("Hello".into());
-        reader.set_selected_plain_text(long_text("Plain text"));
-        reader.set_selected_source(long_text("<p>Source</p>"));
+        reader.on_plain_text(|_| long_text("Plain text"));
+        reader.on_text_view(|_| long_text("Plain text"));
+        reader.set_has_plain_text(true);
+        reader.on_html_source(|| long_text("<p>Source</p>"));
         ui.show().unwrap();
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));

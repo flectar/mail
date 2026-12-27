@@ -1597,6 +1597,8 @@ fn a_message_that_is_here_is_not_asked_for_again() {
     text.html = None;
     text.html_part = false;
     text.text = Some("Only text".into());
+    let mut without = text.clone();
+    without.text = None;
     let view = SoftwareReader::new(vec![html.clone()]);
     let asked = Rc::new(RefCell::new(Vec::new()));
     let asks = Rc::clone(&asked);
@@ -1606,7 +1608,7 @@ fn a_message_that_is_here_is_not_asked_for_again() {
     for (message, is_here) in [
         (&text, true),
         (&html, true),
-        (&MailMessage { text: None, ..text.clone() }, false),
+        (&without, false),
     ] {
         {
             let mut state = view.state.borrow_mut();
