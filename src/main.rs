@@ -1502,13 +1502,14 @@ fn may_go(
     }
 }
 
-/// What a drop does with mail of account `account_id`: it goes to
-/// `destination`. Where none of the dragged mail may leave its folder
+/// What a drop does with mail of account `account_id`, which `from` shows: it
+/// goes to `destination`. Where none of the dragged mail may leave its folder
 /// (`copies`), a copy goes where other mail would move. Only the folders of
 /// JMAP accounts keep mail so, and their mail can be in several.
 fn drop_operation(
     state: &InboxState,
     account_id: i64,
+    from: Option<Scope>,
     destination: MailDropDestination,
     copies: bool,
 ) -> mail_work::Operation {
@@ -1536,10 +1537,7 @@ fn drop_operation(
         _ => None,
     };
     match copy {
-        Some((folder_id, other_account)) => mail_work::Operation::Copy {
-            folder_id,
-            other_account,
-        },
+        Some(there) => move_picker::copy_into(state, account_id, from, there),
         None => mail_work::Operation::Drop(destination),
     }
 }
@@ -1587,7 +1585,13 @@ fn resolve_mail_drop(
         );
         let operation = found.map(|(message, target, destination)| {
             let account_id = message.account_id;
-            let operation = drop_operation(state, account_id, destination, payload.copies);
+            let operation = drop_operation(
+                state,
+                account_id,
+                state.listed_in(),
+                destination,
+                payload.copies,
+            );
             any_goes |= may_go(state, account_id, message.rights, &operation);
             (item.message_id, target, operation)
         });

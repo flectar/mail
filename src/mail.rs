@@ -454,6 +454,8 @@ pub enum Acted {
     /// So does mail to archive, as the account with this address has no
     /// archive folder.
     NoArchive(String),
+    /// A move or a copy found none of it in the folder whose list showed it.
+    Gone,
 }
 
 impl Acted {
@@ -467,6 +469,7 @@ impl Acted {
 
     fn from_core(result: Result<ActionResult, CoreError>) -> Result<Self, String> {
         match result {
+            Ok(result) if result.gone && result.action_ids.is_empty() => Ok(Self::Gone),
             Ok(result) => Ok(Self::Done {
                 action_ids: result.action_ids,
                 partly: !result.refused.is_empty(),
@@ -2887,6 +2890,15 @@ impl CoreMailSource {
             .unwrap_or_default()
     }
 
+    /// Whether the list of folder `folder_id` still has any of `mail`.
+    pub async fn folder_lists(&self, mail: MailTarget, folder_id: i64) -> bool {
+        self.core
+            .folder_lists(mail.taken_target(), folder_id)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell where mail is"))
+            .unwrap_or(true)
+    }
+
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
@@ -4485,8 +4497,8 @@ impl CoreMailSource {
         };
         let started = self.core.transfer_mail(target, folder_id, is_move).await;
         Acted::from_core(started.map(|started| ActionResult {
-            action_ids: Vec::new(),
             refused: started.refused,
+            ..Default::default()
         }))
     }
 

@@ -363,6 +363,7 @@ fn a_drop_copies_mail_that_its_folder_keeps() {
     let copy = |folder_id, other_account| mail_work::Operation::Copy {
         folder_id,
         other_account,
+        from: (!other_account).then_some(10),
     };
     let star = || mail_work::Operation::Drop(MailDropDestination::Action("star"));
 

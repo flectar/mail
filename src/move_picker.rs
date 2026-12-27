@@ -485,6 +485,25 @@ fn listed_mail(
         .collect()
 }
 
+/// Whether the mailbox `from`, if it is a folder, still has any of the mail of
+/// each of `rows`.
+fn still_lists(
+    state: &InboxState,
+    runtime: &tokio::runtime::Handle,
+    from: Scope,
+    rows: &[MailMessage],
+) -> bool {
+    rows.iter().all(|row| {
+        let folder = listed_folder(state, row.account_id, Some(from));
+        match (&state.core, MailTarget::of(row), folder) {
+            (Some(core), Some(mail), Some(folder)) => {
+                runtime.block_on(core.folder_lists(mail, folder))
+            }
+            _ => true,
+        }
+    })
+}
+
 pub(super) fn register(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -556,6 +575,11 @@ pub(super) fn attach(
             return;
         }
         let from = crate::reader_host::listed_in(&request_state, reader.key());
+        // A window shows its conversation, wherever that went since.
+        let from = from.filter(|from| {
+            reader.key() == ReaderKey::Main
+                || still_lists(&request_state.borrow(), &request_runtime, *from, &mail)
+        });
         let (core, listed) = {
             let state = request_state.borrow();
             let listed = listed_mail(&state, &mail, from, past_loaded);
@@ -734,7 +758,7 @@ pub(super) fn attach(
                     i32::try_from(target.folder_id).unwrap_or(-1),
                 ),
             ),
-            PickerMode::Copy => copy_mail(&choose_state, &rows, &target),
+            PickerMode::Copy => copy_mail(&choose_state, &rows, from, &target),
         };
         match result {
             Ok(()) if mode == PickerMode::Move => {
@@ -797,6 +821,7 @@ pub(super) fn attach(
             let MovePicker {
                 mode,
                 rows,
+                from,
                 local,
                 past_loaded,
                 ..
@@ -804,6 +829,7 @@ pub(super) fn attach(
             if past_loaded {
                 let intent = whole_list::Intent::DeviceFolder {
                     mode,
+                    from,
                     local,
                     folder_id,
                     name: named,
@@ -811,7 +837,7 @@ pub(super) fn attach(
                 whole_list::ask(reader.app(), &state, intent);
                 return;
             }
-            match file_in_device_folder(&state, &rows, mode, local, folder_id) {
+            match file_in_device_folder(&state, &rows, mode, from, (local, folder_id)) {
                 Ok(()) if mode == PickerMode::Move => {
                     crate::reader_host::conversation_left(reader.key());
                 }
@@ -840,17 +866,57 @@ pub(crate) fn stays_off_device(
     mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
 }
 
-/// Files the mail of `rows` in a folder just created on this device, which
-/// the sidebar may not list yet: a move goes there as a drop on it would,
-/// within local mail (`local`) or from another account, and a copy from
-/// another account.
+/// What copies mail of account `account_id`, which `from` shows, into the
+/// folder `folder_id` of its own account or another.
+pub(crate) fn copy_into(
+    state: &InboxState,
+    account_id: i64,
+    from: Option<Scope>,
+    (folder_id, other_account): (i64, bool),
+) -> mail_work::Operation {
+    let from = listed_folder(state, account_id, from).filter(|_| !other_account);
+    mail_work::Operation::Copy {
+        folder_id,
+        other_account,
+        from,
+    }
+}
+
+/// What files mail of account `account_id`, which `from` shows, in the folder
+/// `folder_id` of this device: a move goes there as a drop on it would, within
+/// local mail (`local`) or from another account, and a copy from another
+/// account.
+pub(crate) fn into_device_folder(
+    state: &InboxState,
+    account_id: i64,
+    mode: PickerMode,
+    from: Option<Scope>,
+    (local, folder_id): (Option<i64>, i64),
+) -> mail_work::Operation {
+    let other_account = Some(account_id) != local;
+    match mode {
+        PickerMode::Move if other_account => {
+            mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
+        }
+        PickerMode::Move => mail_work::Operation::Drop(MailDropDestination::Folder {
+            id: folder_id,
+            from: listed_folder(state, account_id, from),
+        }),
+        PickerMode::Copy => copy_into(state, account_id, from, (folder_id, other_account)),
+    }
+}
+
+/// Files the mail of `rows`, which `from` shows, in a folder just created on
+/// this device, which the sidebar may not list yet (see
+/// [`into_device_folder`]).
 fn file_in_device_folder(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
     mode: PickerMode,
-    local: Option<i64>,
-    folder_id: i64,
+    from: Option<Scope>,
+    there: (Option<i64>, i64),
 ) -> Result<(), String> {
+    let (local, folder_id) = there;
     let (core, operations) = {
         let state = state.borrow();
         let operations = rows
@@ -859,22 +925,8 @@ fn file_in_device_folder(
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                let other_account = Some(message.account_id) != local;
-                let operation = match mode {
-                    PickerMode::Move if other_account => {
-                        mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
-                    }
-                    PickerMode::Move => {
-                        mail_work::Operation::Drop(MailDropDestination::Folder {
-                            id: folder_id,
-                            from: None,
-                        })
-                    }
-                    PickerMode::Copy => mail_work::Operation::Copy {
-                        folder_id,
-                        other_account,
-                    },
-                };
+                let account_id = message.account_id;
+                let operation = into_device_folder(&state, account_id, mode, from, there);
                 Ok((message.id, mail, operation))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -889,11 +941,12 @@ fn file_in_device_folder(
     mail_work::enqueue(state, core, operations)
 }
 
-/// Copies the mail to the target: to another folder of a JMAP account, or
-/// another account.
+/// Copies the mail of `rows`, which `from` shows, to the target: to another
+/// folder of a JMAP account, or another account.
 fn copy_mail(
     state: &Rc<RefCell<InboxState>>,
     rows: &[MailMessage],
+    from: Option<Scope>,
     target: &MoveTarget,
 ) -> Result<(), String> {
     let (core, operations) = {
@@ -903,14 +956,9 @@ fn copy_mail(
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
-                Ok((
-                    message.id,
-                    mail,
-                    mail_work::Operation::Copy {
-                        folder_id: target.folder_id,
-                        other_account: message.account_id != target.account_id,
-                    },
-                ))
+                let account_id = message.account_id;
+                let there = (target.folder_id, account_id != target.account_id);
+                Ok((message.id, mail, copy_into(&state, account_id, from, there)))
             })
             .collect::<Result<Vec<_>, String>>()?;
         (

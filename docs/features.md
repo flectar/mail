@@ -595,6 +595,12 @@ inside. Let go where it can't go, and the rows it opened close again. Held near
 the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
 view.
 
+Moving a conversation out of a folder, by dragging or with **Move to**, takes
+the messages it has in that folder. Its messages in other folders, such as your
+replies in Sent, stay where they are. From a search, a label or Starred, all of
+the conversation moves but your sent replies and what is in Trash or Spam.
+**Copy to** another folder of the same account takes the same messages.
+
 ## Sender addresses
 
 An account can send from more addresses than the one it signs in with. Gmail's
