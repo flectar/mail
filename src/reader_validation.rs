@@ -1605,7 +1605,15 @@ fn a_message_that_is_here_is_not_asked_for_again() {
     let asks = Rc::clone(&asked);
     let reader = view.app.global::<EmailReader>();
     reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
-    view.state.borrow_mut().using_core = true;
+    {
+        let mut state = view.state.borrow_mut();
+        state.using_core = true;
+        state.selected_id = Some(html.id);
+        state.preview_closed = false;
+    }
+    // The first render opens the message, which reads its conversation.
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    assert_eq!(*asked.borrow(), [html.id]);
     for (message, is_here) in [
         (&text, true),
         (&html, true),
@@ -1613,8 +1621,6 @@ fn a_message_that_is_here_is_not_asked_for_again() {
     ] {
         {
             let mut state = view.state.borrow_mut();
-            state.selected_id = Some(message.id);
-            state.preview_closed = false;
             state.conversation_owner_id = Some(message.id);
             state.conversation_messages = vec![message.clone()];
             state.conversation_selected_index = 0;
