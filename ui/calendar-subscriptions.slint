@@ -27,6 +27,8 @@ export global CalendarSubscriptions {
     in property <bool> open;
     in-out property <string> address;
     in-out property <string> name;
+    // It asks for another password of a subscription, whose name `address` is.
+    in property <bool> signs-in;
     // The server asks who reads the calendar.
     in property <bool> asks-login;
     in-out property <string> username;
@@ -50,6 +52,8 @@ export global CalendarSubscriptions {
     // Open the dialog, empty or for the address in a link.
     callback ask();
     callback ask-for(/* address */ string);
+    // Open the dialog to sign in to a subscription again.
+    callback sign-in(/* id */ int, /* name */ string);
     // Take the address of the public holidays in a region.
     callback choose-region(int);
     callback subscribe();
@@ -111,6 +115,16 @@ component SubscriptionItem inherits Rectangle {
                     color: root.subscription.error == "offline" ? AppTheme.secondary : AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
+                }
+                if root.subscription.error == "needs_reauth" : HorizontalLayout {
+                    alignment: start;
+                    padding-top: 6px;
+                    Button {
+                        width: max(80px, self.content-width);
+                        height: root.control-height;
+                        text: @tr("Sign in again");
+                        clicked => { CalendarSubscriptions.sign-in(root.subscription.id, root.title); }
+                    }
                 }
             }
             VerticalLayout {

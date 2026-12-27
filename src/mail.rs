@@ -4865,6 +4865,14 @@ impl CoreMailSource {
             .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
     }
 
+    /// Read a subscription's file with another `login`, and keep that.
+    pub async fn sign_in_to_subscription(&self, id: i64, login: Login) -> Result<(), String> {
+        self.core
+            .sign_in_to_subscription(id, login)
+            .await
+            .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
+    }
+
     pub async fn set_subscription_reminders(
         &self,
         connection_id: i64,

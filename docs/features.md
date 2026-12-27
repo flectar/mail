@@ -1244,7 +1244,8 @@ such as a team's games. Choose **Subscribe to a calendar…** in the calendar's
 and paste its `webcal://` or `https://` address, with a name of your own if you
 like. A `webcal://` link in a message opens the same dialog, and nothing is
 asked of its server before you choose **Subscribe**. When the server asks for a
-username and password, the dialog has room for them.
+username and password, the dialog has room for them. When it no longer accepts
+them, choose **Sign in again** beside the calendar in Settings.
 
 Instead of an address you can choose a country to get its public holidays, which
 come from Google, in the language of the app where Google has them. HarmonyOS

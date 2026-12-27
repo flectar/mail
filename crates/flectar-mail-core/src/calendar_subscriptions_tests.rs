@@ -120,6 +120,28 @@ async fn server(response: impl Into<Vec<u8>>) -> (Url, JoinHandle<String>) {
     (url, request)
 }
 
+/// Answers one request after another with `responses`, and gives how many
+/// came.
+async fn answers(responses: [String; 2]) -> (Url, JoinHandle<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/{SECRET}.ics")).unwrap();
+    let requests = tokio::spawn(async move {
+        let mut count = 0;
+        for response in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(response.as_bytes()).await.unwrap();
+            count += 1;
+        }
+        count
+    });
+    (url, requests)
+}
+
 fn client() -> reqwest::Client {
     crate::net::tls::client_builder()
         .no_proxy()
@@ -609,4 +631,52 @@ async fn a_number_that_comes_again_finds_no_address_of_another() {
     assert_eq!(seen[0].0, seen[1].0);
     assert_ne!(seen[0].1, seen[1].1);
     assert!(passwords.kept.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_login_is_kept_once_the_server_takes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let passwords = Arc::new(Passwords::default());
+    let core = core(dir.path(), &passwords).await;
+    let login = |password: &str| Login {
+        username: "ann".into(),
+        password: password.into(),
+    };
+    let refuses = "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n".to_owned();
+    let takes = format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+        calendar("", &[game("cup@league.example", "Cup, moved")])
+    );
+    let (url, requests) = answers([refuses, takes]).await;
+    let old = Address::of(url.as_str(), Some(login("old")), false).unwrap_or_else(|_| panic!());
+    core.keep_subscription(old, String::new(), cup())
+        .await
+        .unwrap();
+    let subscription = core.calendar_subscriptions().await.unwrap().remove(0);
+    let (id, slot) = (
+        subscription.connection_id,
+        slot_of(&core, &subscription).await,
+    );
+    let kept = || passwords.kept.lock().unwrap()[&slot].clone();
+    core.calendar_db
+        .write(move |conn| repo::caldav::set_connection_error(conn, id, Some("needs_reauth")))
+        .await
+        .unwrap();
+
+    let refused = core.sign_in_to_subscription(id, login("wrong")).await;
+    assert!(matches!(refused, Err(CoreError::NeedsReauth)));
+    assert!(kept().contains("ann:old@"));
+    core.sign_in_to_subscription(id, login("new"))
+        .await
+        .unwrap();
+    assert!(kept().contains("ann:new@"));
+    assert_eq!(requests.await.unwrap(), 2);
+    let subscription = core.calendar_subscriptions().await.unwrap().remove(0);
+    assert_eq!(subscription.last_error, None);
+    let events = core
+        .calendar_db
+        .read(|conn| Ok(summaries(conn)))
+        .await
+        .unwrap();
+    assert_eq!(events[0].1, "Cup, moved");
 }

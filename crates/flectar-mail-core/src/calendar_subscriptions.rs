@@ -134,6 +134,23 @@ impl Core {
         Ok(())
     }
 
+    /// Read the subscription's file with another `login`, and keep that once
+    /// its server takes it.
+    pub async fn sign_in_to_subscription(&self, connection_id: i64, login: Login) -> Result<()> {
+        self.credentials.ask_again();
+        let (db, credentials) = (&self.calendar_db, self.credentials.clone());
+        let (slot, mut address) = kept_address(db, &credentials, connection_id).await?;
+        address.login = Some(login);
+        read(db, connection_id, &address, Version::default()).await?;
+        credentials::store_async(credentials, THIS_DEVICE, slot, address.secret()).await?;
+        db.write(move |conn| repo::caldav::set_connection_error(conn, connection_id, None))
+            .await?;
+        self.bus.emit(CoreEvent::CalendarUpdated {
+            account_id: THIS_DEVICE,
+        });
+        Ok(())
+    }
+
     /// The calendar subscriptions of this device, the oldest first.
     /// [`Self::remove_calendar_connection`] removes one.
     pub async fn calendar_subscriptions(&self) -> Result<Vec<CalendarSubscription>> {

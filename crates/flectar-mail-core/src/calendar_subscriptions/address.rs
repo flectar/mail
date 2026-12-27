@@ -21,7 +21,7 @@ pub struct Login {
 
 pub(super) struct Address {
     pub(super) url: Url,
-    login: Option<Login>,
+    pub(super) login: Option<Login>,
     /// It comes from a link, which must not lead into the network this device
     /// is in. One that someone typed may be of a server at home.
     pub(super) public_only: bool,

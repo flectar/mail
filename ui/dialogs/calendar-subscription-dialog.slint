@@ -15,6 +15,7 @@ import { FormAnswers } from "../look-parts.slint";
 export component CalendarSubscriptionDialog inherits Rectangle {
     in property <bool> compact;
     private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <string> title: CalendarSubscriptions.signs-in ? @tr("Sign in again") : @tr("Subscribe to a calendar");
     private property <bool> can-subscribe: address-field.has-text && !CalendarSubscriptions.busy;
 
     function subscribe() {
@@ -31,11 +32,12 @@ export component CalendarSubscriptionDialog inherits Rectangle {
     InputShield { }
 
     FormCard {
-        name: @tr("Subscribe to a calendar");
+        name: root.title;
         // The address in a link is there already.
         typing: CalendarSubscriptions.address == "";
         gives-back: true;
-        enter => { address-field.focus(); }
+        // Without the address, the first field to type in takes the focus.
+        enter => { if !CalendarSubscriptions.signs-in { address-field.focus(); } }
         leave => { CalendarSubscriptions.close(); }
         width: min(460px, parent.width - 32px);
         height: min(self.form-height, parent.height - 16px);
@@ -50,11 +52,11 @@ export component CalendarSubscriptionDialog inherits Rectangle {
             spacing: 12px;
 
             FormTitle {
-                text: @tr("Subscribe to a calendar");
+                text: root.title;
                 color: AppTheme.title;
                 wrap: word-wrap;
             }
-            Text {
+            if !CalendarSubscriptions.signs-in : Text {
                 text: @tr("Calendars published on the web, such as a team's games. They're read-only and stay on this device.");
                 color: AppTheme.body;
                 font-size: TypeScale.secondary;
@@ -65,13 +67,13 @@ export component CalendarSubscriptionDialog inherits Rectangle {
                 height: root.control-height;
                 text <=> CalendarSubscriptions.address;
                 placeholder-text: @tr("Address, such as webcal://… or https://…");
-                input-label: self.placeholder-text;
-                enabled: !CalendarSubscriptions.busy;
+                input-label: CalendarSubscriptions.signs-in ? @tr("Calendar") : self.placeholder-text;
+                enabled: !CalendarSubscriptions.busy && !CalendarSubscriptions.signs-in;
                 edited => { CalendarSubscriptions.holidays-in = -1; }
                 accepted => { root.subscribe(); }
             }
 
-            if CalendarSubscriptions.regions.length > 0 : VerticalLayout {
+            if CalendarSubscriptions.regions.length > 0 && !CalendarSubscriptions.signs-in : VerticalLayout {
                 spacing: 4px;
                 Select {
                     height: root.control-height;
@@ -91,7 +93,7 @@ export component CalendarSubscriptionDialog inherits Rectangle {
                 }
             }
 
-            LineEdit {
+            if !CalendarSubscriptions.signs-in : LineEdit {
                 height: root.control-height;
                 text <=> CalendarSubscriptions.name;
                 placeholder-text: @tr("Name (optional)");
@@ -143,7 +145,7 @@ export component CalendarSubscriptionDialog inherits Rectangle {
                 even: true;
                 button-height: root.control-height;
                 cancel-label: @tr("Cancel");
-                confirm-label: @tr("Subscribe");
+                confirm-label: CalendarSubscriptions.signs-in ? @tr("Sign in") : @tr("Subscribe");
                 can-confirm: root.can-subscribe;
                 cancelled => { CalendarSubscriptions.close(); }
                 confirmed => { root.subscribe(); }

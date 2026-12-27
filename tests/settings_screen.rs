@@ -1039,6 +1039,43 @@ fn settings_subscribe_to_calendars() {
     switch.accessible_action(&AccessibilityAction::Default);
     assert_eq!(*reminders.borrow(), [(7, true)]);
 
+    // One whose server refuses the password asks for another, and for
+    // nothing else.
+    assert!(!shown(&app, "Sign in again"));
+    let weak = app.as_weak();
+    ui.on_sign_in(move |id, name| {
+        assert_eq!(id, 7);
+        let app = weak.unwrap();
+        let ui = app.global::<CalendarSubscriptions>();
+        ui.set_address(name);
+        ui.set_username("".into());
+        ui.set_form_error("".into());
+        ui.set_signs_in(true);
+        ui.set_open(true);
+    });
+    ui.set_subscriptions(ModelRc::new(VecModel::from(vec![
+        CalendarSubscriptionRow {
+            id: 7,
+            name: "Home games".into(),
+            error: "needs_reauth".into(),
+            ..Default::default()
+        },
+    ])));
+    draw();
+    press("Sign in again");
+    draw();
+    assert!(shown(&app, "Username") && shown(&app, "Password"));
+    assert!(!shown(&app, "Name (optional)") && !shown(&app, "Public holidays in…"));
+    assert!(!shown(&app, address), "the name stands in its place");
+    key(&app, "b");
+    draw();
+    assert_eq!(ui.get_username(), "b");
+    rail(&app, "Sign in").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(subscribed.get(), 2);
+    ui.set_open(false);
+    ui.set_signs_in(false);
+    draw();
+
     // Removing one asks first.
     let removed = Rc::new(Cell::new(0));
     let id = removed.clone();

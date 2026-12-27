@@ -735,7 +735,7 @@ fn apply_fixture(app: &AppWindow) {
     subscriptions.set_subscriptions(model(vec![CalendarSubscriptionRow {
         id: 1,
         name: "Home games".into(),
-        error: "not_a_calendar".into(),
+        error: "needs_reauth".into(),
         reminders: true,
     }]));
     subscriptions.set_error("Reading the subscriptions failed".into());
@@ -885,6 +885,7 @@ fn reset(app: &AppWindow) {
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     app.global::<CalendarSubscriptions>().set_open(false);
+    app.global::<CalendarSubscriptions>().set_signs_in(false);
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
@@ -1360,6 +1361,15 @@ fn states() -> Vec<State> {
             let form = app.global::<CalendarSubscriptions>();
             form.set_address("webcal://calendar.example.com/games.ics".into());
             form.set_asks_login(true);
+            form.set_form_error("needs_reauth".into());
+            form.set_open(true);
+        }),
+        state("calendar subscription with another password", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("Home games".into());
+            form.set_asks_login(true);
+            form.set_signs_in(true);
             form.set_form_error("needs_reauth".into());
             form.set_open(true);
         }),

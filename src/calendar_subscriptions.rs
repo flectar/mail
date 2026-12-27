@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 struct Form {
     /// The address of the link that opened it.
     linked: Option<String>,
+    /// The subscription it asks for another password of, by its connection.
+    signs_in: Option<i64>,
     /// The regions whose holidays it offers, by their codes.
     regions: Vec<&'static str>,
     /// Dropped to give up on the file that is being read.
@@ -62,6 +64,16 @@ pub(super) fn install(
     ui.on_ask_for(move |address| {
         if let Some(app) = weak.upgrade() {
             ask(&app, &asked, Some(address.into()));
+        }
+    });
+    let (weak, asked) = (app.as_weak(), Rc::clone(&form));
+    ui.on_sign_in(move |id, name| {
+        if let Some(app) = weak.upgrade() {
+            ask(&app, &asked, Some(name.into()));
+            asked.borrow_mut().signs_in = Some(id.into());
+            let ui = app.global::<CalendarSubscriptions>();
+            ui.set_signs_in(true);
+            ui.set_asks_login(true);
         }
     });
     let (weak, asked) = (app.as_weak(), Rc::clone(&form));
@@ -140,7 +152,7 @@ fn ask(app: &AppWindow, form: &RefCell<Form>, linked: Option<String>) {
     form.replace(Form {
         linked,
         regions: regions.into_iter().map(|(region, _)| region).collect(),
-        reading: None,
+        ..Form::default()
     });
     ui.set_open(true);
 }
@@ -152,6 +164,7 @@ fn clear(app: &AppWindow) {
     ui.set_open(false);
     ui.set_busy(false);
     ui.set_asks_login(false);
+    ui.set_signs_in(false);
     ui.set_holidays_in(-1);
     ui.set_form_error("".into());
     ui.set_address("".into());
@@ -167,9 +180,12 @@ fn subscribe(
     runtime: &tokio::runtime::Handle,
 ) {
     let ui = app.global::<CalendarSubscriptions>();
+    let signs_in = form.borrow().signs_in;
     // A password typed in the address goes to a field that hides it.
     let (address, login) = without_login(&ui.get_address());
-    if let Some(login) = login {
+    if let Some(login) = login
+        && signs_in.is_none()
+    {
         ui.set_address(address.as_str().into());
         ui.set_username(login.username.into());
         ui.set_password(login.password.into());
@@ -179,8 +195,7 @@ fn subscribe(
         username: ui.get_username().into(),
         password: ui.get_password().into(),
     };
-    let login = (!login.username.is_empty() || !login.password.is_empty()).then_some(login);
-    let signed_in = login.is_some();
+    let signed_in = !login.username.is_empty() || !login.password.is_empty();
     let name = ui.get_name().into();
     let from_link = form.borrow().linked.as_deref().map(str::trim) == Some(address.as_str());
     let (reading, stopped) = oneshot::channel();
@@ -190,12 +205,18 @@ fn subscribe(
 
     // Whether it is subscribed to now, or someone gave up on it before.
     let request: DocumentFuture<bool> = Box::pin(async move {
+        let read = async {
+            if let Some(id) = signs_in {
+                return core.sign_in_to_subscription(id, login).await;
+            }
+            let login = signed_in.then_some(login);
+            core.subscribe_to_calendar(address, login, name, from_link)
+                .await
+        };
         tokio::select! {
             biased;
             _ = stopped => Ok(false),
-            subscribed = core.subscribe_to_calendar(address, login, name, from_link) => {
-                subscribed.map(|()| true)
-            }
+            finished = read => finished.map(|()| true),
         }
     });
     let (weak, form) = (app.as_weak(), Rc::clone(form));
