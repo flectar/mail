@@ -204,7 +204,7 @@ impl Composers {
 
     /// The composer open with a reply to `message`: the one written under it
     /// first.
-    fn reply_to(&self, message: i64) -> Option<Rc<ComposeSession>> {
+    pub(super) fn reply_to(&self, message: i64) -> Option<Rc<ComposeSession>> {
         self.under(message).or_else(|| {
             let sessions = self.sessions.borrow();
             let answers = |session: &&Rc<ComposeSession>| {
