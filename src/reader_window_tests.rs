@@ -262,6 +262,70 @@ fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Bui
 }
 
 #[test]
+fn direction_changes_reach_existing_and_new_conversation_windows() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    theme::follow_appearance(app);
+    let rows = inbox.state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+    windows.invoke_open(rows[0].id);
+    let first = window(1);
+    slint::platform::update_timers_and_animations();
+    assert!(!first.global::<UiDirection>().get_right_to_left());
+
+    // Direction alone must trigger the same update as a change of theme.
+    crate::direction::apply(&app.global(), true);
+    slint::platform::update_timers_and_animations();
+    assert!(first.global::<UiDirection>().get_right_to_left());
+    windows.invoke_open(rows[1].id);
+    let second = window(2);
+    assert!(second.global::<UiDirection>().get_right_to_left());
+
+    apply_language(app, "en");
+    slint::platform::update_timers_and_animations();
+    for (reader, row) in [first, second].iter().zip(&rows) {
+        assert!(!reader.global::<UiDirection>().get_right_to_left());
+        assert_eq!(
+            reader.global::<ReaderUi>().get_selected_subject(),
+            row.subject.as_str()
+        );
+    }
+    reader_window::close_all();
+}
+
+/// The recipients of an open conversation are in order after a change of
+/// language, as they are in the main window.
+#[test]
+fn an_open_conversations_recipients_follow_a_new_language() {
+    use flectar_mail_core::models::Address;
+    let inbox = inbox();
+    let app = &inbox.app;
+    let row = inbox.state.borrow().messages[0].id;
+    app.global::<ReaderWindows>().invoke_open(row);
+    reader_window::load_now(1, &inbox.runtime);
+    let person = |name: &str, email: &str| Address {
+        name: Some(name.into()),
+        email: email.into(),
+    };
+    reader_window::with_messages(1, |messages| {
+        messages[0].to_people = vec![
+            person("דנה", "dana@example.test"),
+            person("Ada", "ada@example.test"),
+        ];
+    })
+    .unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+    for right_to_left in [true, false] {
+        crate::direction::apply(&app.global(), right_to_left);
+        reader_window::date_fields_changed(today, true);
+        let to = window(1).global::<ReaderUi>().get_selected_to();
+        assert!(to.contains("דנה"), "{to:?}");
+        assert_eq!(to.starts_with('\u{200f}'), right_to_left, "{to:?}");
+    }
+    reader_window::close_all();
+}
+
+#[test]
 fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     let inbox = inbox();
     let app = &inbox.app;

@@ -2,6 +2,7 @@
 //! attendees. Sending, the composer's chips and the other address fields all
 //! read a field through these, so they split it the same way.
 
+use flectar_mail_core::mime::{is_bidi_control, without_bidi_controls};
 use flectar_mail_core::models::Address;
 
 /// The entries of a recipient field. Commas, semicolons and line breaks
@@ -18,8 +19,14 @@ pub(crate) fn recipient_entries(field: &str) -> impl Iterator<Item = &str> {
     entries.push(&field[start..]);
     entries
         .into_iter()
-        .map(str::trim)
+        .map(trimmed)
         .filter(|entry| !entry.is_empty())
+}
+
+/// `text` without the spaces around it, or the direction marks that Windows
+/// puts around an address it copies.
+fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || is_bidi_control(c))
 }
 
 /// A field split at its last separator, into the entries before it and the
@@ -53,14 +60,20 @@ pub(crate) fn parse_address(value: &str) -> Result<Address, String> {
         .rsplit_once('<')
         .and_then(|(name, email)| email.strip_suffix('>').map(|email| (Some(name), email)))
         .unwrap_or((None, value));
-    let email = email.trim();
-    // Multiline/pasted input must never smuggle a header break into an
-    // address: reject any surviving control characters.
-    if email.contains(['\r', '\n']) || !email.contains('@') {
+    let email = trimmed(email);
+    // Reject header breaks and directional controls. Deleting a control
+    // could change the destination, so keep the entry for correction.
+    if email.contains(char::is_control)
+        || email.contains(['\u{2028}', '\u{2029}'])
+        || without_bidi_controls(email) != email
+        || !email.contains('@')
+    {
         return Err(format!("invalid recipient: {value}"));
     }
     Ok(Address {
         name: name
+            .map(without_bidi_controls)
+            .as_deref()
             .map(str::trim)
             .map(unquoted_name)
             .filter(|name| !name.is_empty()),
@@ -120,5 +133,20 @@ mod tests {
             ("ada@example.com\ngrace@example.com", "")
         );
         assert_eq!(split_last_entry("\"Doe, Jane"), ("", "\"Doe, Jane"));
+    }
+
+    #[test]
+    fn direction_marks_go_from_around_an_address_and_never_from_within() {
+        let entries: Vec<_> = recipient_entries(
+            "\u{202a}ada@example.com\u{202c}, Bo <\u{200e}bo@example.com>\u{200f}",
+        )
+        .collect();
+        assert_eq!(entries, ["ada@example.com", "Bo <\u{200e}bo@example.com>"]);
+        let emails: Vec<_> = entries
+            .into_iter()
+            .map(|entry| parse_address(entry).unwrap().email)
+            .collect();
+        assert_eq!(emails, ["ada@example.com", "bo@example.com"]);
+        assert!(parse_address("a\u{202e}da@example.com").is_err());
     }
 }

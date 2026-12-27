@@ -3,6 +3,7 @@ import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
+import { Numbers } from "../numbers.slint";
 
 export global ZoomApi { pure callback resolve(string, float, float, float) -> float; }
 
@@ -29,7 +30,7 @@ export component ZoomControls inherits HorizontalBox {
     padding: 0px; spacing: 4px; horizontal-stretch: 0; cross-axis-alignment: center;
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     ToolbarIconButton { compact: root.compact; icon-color: AppTheme.body; icon: Icons.zoom-out; tooltip-text: @tr("Zoom out"); tooltip-above: true; tooltip-align-left: true; interactive: root.available && root.zoom > root.minimum; clicked => { root.command("zoom-out"); } }
-    if root.show-reset : ToolbarIconButton { compact: root.compact; icon-color: AppTheme.body; icon: Icons.history; tooltip-text: @tr("Reset zoom ({}%)", round(root.zoom * 100)); tooltip-above: true; interactive: root.available; clicked => { root.command("zoom-reset"); } }
+    if root.show-reset : ToolbarIconButton { compact: root.compact; icon-color: AppTheme.body; icon: Icons.history; tooltip-text: @tr("Reset zoom ({}%)", Numbers.count(round(root.zoom * 100))); tooltip-above: true; interactive: root.available; clicked => { root.command("zoom-reset"); } }
     // The field shows the widest percentage, inside the editor's 12px insets,
     // at the platform font.
     Rectangle {

@@ -55,6 +55,7 @@ pub mod items;
 pub mod layout;
 pub mod lengths;
 pub mod menus;
+pub mod mirroring;
 pub mod model;
 pub mod once_box;
 pub mod partial_renderer;

@@ -109,6 +109,12 @@ pub(crate) fn translated(app: &AppWindow, message: &UiMessage) -> SharedString {
     )
 }
 
+/// [`translated`] without the marks that keep names and addresses apart on a
+/// screen, for mail, names of files and folders, and comparisons.
+pub(crate) fn translated_unmarked(app: &AppWindow, message: &UiMessage) -> String {
+    flectar_mail_core::mime::without_bidi_controls(&translated(app, message)).into_owned()
+}
+
 pub(crate) trait AppWindowMessages {
     fn set_sign_in_failed(&self, account_id: Option<i32>, message: UiMessage);
     fn set_startup_error(&self, message: UiMessage);

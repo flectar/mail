@@ -1,0 +1,39 @@
+name: AppKit from right to left
+
+# Temporary, on a throwaway branch: only asks AppKit where it puts things. Intel Macs are free sooner.
+on:
+  push:
+    branches: [tmp/probe-mac-appkit]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  appkit:
+    name: AppKit on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+          ref: tmp/rtl-work
+      - run: |
+          for key in reduceTransparency reduceMotion; do defaults write com.apple.universalaccess $key -bool false; done
+          killall universalaccessd cfprefsd 2>/dev/null; sleep 2
+          mkdir -p out; sw_vers | tee out/system.txt
+          swiftc -swift-version 5 -suppress-warnings .probe/appkit.swift -o appkit
+          ./appkit "$PWD/out" ltr 2>&1 | tee out/ltr.txt
+          ./appkit "$PWD/out" rtl -AppleTextDirection YES -NSForceRightToLeftWritingDirection YES 2>&1 | tee out/rtl.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: appkit-${{ matrix.os }}
+          path: out
+          retention-days: 3

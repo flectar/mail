@@ -25,6 +25,7 @@ slint::slint! {
     import { EmailRow, MailboxRole, MailListEntry } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
     import { SwipeRow } from "../ui/components/swipe-row.slint";
     export { AppIcon } from "../ui/app-icon.slint";
     export { LocalMailUi } from "../ui/local-mail.slint";
@@ -714,6 +715,25 @@ fn swipes_act_on_the_message_they_cross() {
         screen.drag((80.0, y), (120.0, 0.0), 80);
         assert_eq!(log.take(), [format!("mark_unread {id}")]);
     }
+}
+
+/// Settings asks what a swipe to the left does and what one to the right does,
+/// and means the finger in every language.
+#[test]
+fn swipes_keep_their_sides_from_right_to_left() {
+    let (screen, ui, log) = list(|_| {});
+    i_slint_core::mirroring::set_right_to_left(true);
+    ui.global::<UiDirection>().set_right_to_left(true);
+    screen.advance(16);
+    assert_eq!(
+        swipe_left(&screen, &ui, &log, "toggle_star").as_deref(),
+        Some("star")
+    );
+    screen.drag((80.0, 400.0), (120.0, 0.0), 6);
+    let [done] = &log.take()[..] else {
+        panic!("a swipe to the right acts once");
+    };
+    assert!(done.starts_with("mark_unread "), "{done}");
 }
 
 /// The rows stand in from the screen's sides, 12px at its start and 24px at

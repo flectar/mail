@@ -67,8 +67,8 @@ pub(crate) enum Written {
 /// Who a reply goes to, as the field says it.
 #[derive(Default)]
 pub(crate) struct Addressed {
-    /// Their names, or the one address in full.
-    pub names: String,
+    /// Their names, or the one address in full, as a line to show.
+    pub names: SharedString,
     /// All of them in full.
     pub everyone: String,
     /// The address it's from, when the message didn't reach that one.
@@ -411,7 +411,7 @@ impl ComposeSession {
             .as_ref()
             .is_some_and(|under| under.preview);
         let quote = prepare_message_compose(&whole, "reply", "", |message| {
-            translated(&app, &message).into()
+            translated_unmarked(&app, &message)
         });
         if preview && whole.html_body.is_some() {
             self.original_is_formatted();
@@ -752,20 +752,16 @@ impl Addressed {
             .collect::<Vec<_>>()
             .join(", ");
         let names = if people.len() == 1 {
-            everyone.clone()
+            crate::direction::person_label(&everyone)
         } else {
-            people
-                .iter()
-                .map(|address| {
-                    let name = address.name.as_deref().map(str::trim).unwrap_or_default();
-                    if name.is_empty() {
-                        address.email.as_str()
-                    } else {
-                        name
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+            crate::direction::people(people.iter().map(|address| {
+                let name = address.name.as_deref().map(str::trim).unwrap_or_default();
+                if name.is_empty() {
+                    address.email.as_str()
+                } else {
+                    name
+                }
+            }))
         };
         let reached = original
             .to

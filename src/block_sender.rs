@@ -4,7 +4,7 @@
 //! blocked addresses.
 
 use super::*;
-use flectar_mail_core::link_safety::shown_email;
+use flectar_mail_core::{display, link_safety::shown_email};
 use std::future::Future;
 
 struct Controller {
@@ -182,7 +182,10 @@ impl Controller {
                     with_controller(|controller| controller.changed(&address, false));
                     if tell {
                         let shown = shown_email(&address);
-                        crate::undo::tell(&app, UiMessage::detail("Unblocked {}.", shown));
+                        crate::undo::tell(
+                            &app,
+                            UiMessage::detail("Unblocked {}.", display::address(&shown)),
+                        );
                     }
                 }
                 Err(error) => {
