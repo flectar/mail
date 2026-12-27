@@ -76,6 +76,7 @@ pub enum Slot {
     /// uses the AI server's key.
     DeeplKey,
     MicrosoftTranslateKey,
+    GoogleTranslateKey,
     LibreTranslateKey,
     /// The password of a proxy (#250): the app's under account id 0, and an
     /// account's own proxy under the account.
@@ -111,6 +112,7 @@ impl Slot {
             }
             Slot::DeeplKey => "deepl_key".into(),
             Slot::MicrosoftTranslateKey => "microsoft_translate_key".into(),
+            Slot::GoogleTranslateKey => "google_translate_key".into(),
             Slot::LibreTranslateKey => "libretranslate_key".into(),
             Slot::ProxyPassword => "proxy_password".into(),
             Slot::SmtpPassword => "smtp_password".into(),
@@ -122,7 +124,7 @@ impl Slot {
 /// `delete_all` deletes in a store that can't list its entries, as the desktops'
 /// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
 /// own are noted and deleted by [`crate::removal_notes`].
-pub const WITHOUT_ID: [Slot; 16] = [
+pub const WITHOUT_ID: [Slot; 17] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -136,6 +138,7 @@ pub const WITHOUT_ID: [Slot; 16] = [
     Slot::SyncTrial,
     Slot::DeeplKey,
     Slot::MicrosoftTranslateKey,
+    Slot::GoogleTranslateKey,
     Slot::LibreTranslateKey,
     Slot::ProxyPassword,
     Slot::SmtpPassword,

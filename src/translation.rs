@@ -10,15 +10,15 @@ use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
 use flectar_mail_core::translate::{
-    DEEPL, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation, ReaderLanguages,
-    TranslationError,
+    DEEPL, GOOGLE, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation,
+    ReaderLanguages, TranslationError,
 };
 use slint::SharedString;
 
 pub(crate) mod names;
 
 /// The services in Settings' order, after None.
-const SERVICES: [&str; 4] = [DEEPL, MICROSOFT, LIBRETRANSLATE, MODEL];
+const SERVICES: [&str; 5] = [DEEPL, MICROSOFT, GOOGLE, LIBRETRANSLATE, MODEL];
 
 /// What the bar knows of the open message.
 #[derive(Default)]
@@ -39,6 +39,7 @@ struct Shown {
     target: String,
     /// The service left out parts, which are in the original.
     partial: bool,
+    google: bool,
 }
 
 struct Env {
@@ -158,6 +159,11 @@ pub(super) fn shown_html(message_id: i64) -> Option<String> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
+/// Whether the message shows a translation that Google Translate made.
+pub(super) fn by_google(message_id: i64) -> bool {
+    SHOWN.with_borrow(|shown| shown.get(&message_id).is_some_and(|shown| shown.google))
+}
+
 /// Every message was deleted, and new ones get their numbers. A translation
 /// under way stops and changes nothing any more.
 pub(super) fn forget_messages() {
@@ -204,15 +210,16 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     ui.set_always(false);
     let shown = SHOWN.with_borrow(|shown| {
         let shown = shown.get(&id)?;
-        Some((shown.target.clone(), shown.partial))
+        Some((shown.target.clone(), shown.partial, shown.google))
     });
-    if let Some((target, _)) = &shown {
+    if let Some((target, ..)) = &shown {
         ui.set_target_name(names::name(&app_language(), target, "").into());
     }
-    ui.set_partial(shown.as_ref().is_some_and(|(_, partial)| *partial));
+    ui.set_partial(shown.as_ref().is_some_and(|(_, partial, _)| *partial));
+    ui.set_google_attribution(shown.as_ref().is_some_and(|(.., google)| *google));
     let state = match shown {
         _ if RUNNING.with_borrow(|running| running.contains_key(&id)) => "translating",
-        Some((_, true)) => "partial",
+        Some((_, true, _)) => "partial",
         Some(_) => "shown",
         None => "",
     };
@@ -228,6 +235,7 @@ pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
     let ui = reader.global::<Translation>();
     ui.set_partial(false);
+    ui.set_google_attribution(false);
     ui.set_state("".into());
 }
 
@@ -426,6 +434,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                     return;
                 }
             };
+            let google = translation.service == GOOGLE;
             SHOWN.with_borrow_mut(|shown| {
                 shown.insert(
                     message_id,
@@ -434,6 +443,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                         source: translation.source.clone(),
                         target: translation.target.clone(),
                         partial: translation.partial,
+                        google,
                     },
                 )
             });
@@ -452,6 +462,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                 }
                 ui.set_target_name(names::name(&language, &translation.target, "").into());
                 ui.set_partial(translation.partial);
+                ui.set_google_attribution(google);
                 let state = if translation.partial {
                     "partial"
                 } else {
@@ -483,6 +494,7 @@ fn show_original(reader: &ReaderRef) {
         let state = if offer || known { "offer" } else { "" };
         let ui = reader.global::<Translation>();
         ui.set_partial(false);
+        ui.set_google_attribution(false);
         ui.set_state(state.into());
         render_again(&reader);
     }
@@ -539,6 +551,20 @@ pub(super) fn ready() -> bool {
         flectar_mail_core::translate::MODEL => crate::ai_features::ready(),
         _ => true,
     })
+}
+
+/// Google Translate is the service set up, which what starts a translation
+/// says.
+pub(super) fn with_google() -> bool {
+    SETTINGS.with_borrow(|settings| settings.service == GOOGLE)
+}
+
+/// `service` is chosen in Settings, as the windows hear of it.
+#[cfg(test)]
+pub(super) fn chosen_for_test(app: &AppWindow, service: &str) {
+    SETTINGS.with_borrow_mut(|settings| settings.service = service.to_owned());
+    project_settings(app);
+    crate::composer::services_changed();
 }
 
 /// The composer's Translate dialog's choices: the service's languages by name,
@@ -627,6 +653,14 @@ fn project_settings(app: &AppWindow) {
     ui.set_service_index(i32::try_from(index).unwrap_or(0));
     ui.set_libretranslate_url(settings.libretranslate_url.as_str().into());
     ui.set_microsoft_region(settings.microsoft_region.as_str().into());
+    ui.set_with_google(with_google());
+    for key in OPEN.with(PerReader::keys) {
+        if let Some(reader) = key.host(&app.as_weak()).and_then(|host| host.upgrade()) {
+            reader
+                .global::<Translation>()
+                .set_with_google(with_google());
+        }
+    }
     ui.set_offer(settings.offer);
     ui.set_always_languages(languages(&settings.always));
     ui.set_never_languages(languages(&settings.never));
@@ -926,6 +960,7 @@ pub(super) fn install(
 /// Translate from the bar and menu of a reader.
 pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<Translation>();
+    ui.set_with_google(with_google());
     let host = reader.host();
     ui.on_translate(move || {
         let Some(reader) = host.upgrade() else { return };
