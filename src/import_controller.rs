@@ -3,13 +3,13 @@
 //!
 //! Core reads and plans the source off the UI thread; this controller keeps
 //! the reviewed plan, applies the user's selection, and presents results.
-//! Accounts from other applications, and mail, are written only after the
-//! user confirms the review steps; a Flectar backup is a restore and applies
-//! directly, as it always has. A stale result from an abandoned step or an
-//! earlier opening never replaces the current one.
+//! A backup's signatures and automatic copies also need review. A stale result
+//! from an abandoned step or an earlier opening never replaces the current one.
 
 use super::*;
-use crate::data_controller::restore_account_backup;
+use crate::data_controller::{restore_account_backup, show_restored_backup};
+use crate::mail::backup::AccountBackup;
+use flectar_mail_core::accounts::mailbox_key;
 use flectar_mail_core::mail_import::{
     self, ChosenFile, Destination, FolderKind, MailImportProgress, MailImportRequest, MailSource,
     SourceFolder,
@@ -27,8 +27,12 @@ type SourceReader = Box<dyn FnOnce() -> Result<Source, SourceError> + Send>;
 /// The most files chosen at once that a phone copies.
 const MAX_CHOSEN_FILES: usize = 1000;
 
+/// Count Unicode characters, including the addresses of links in the preview.
+const SIGNATURE_PREVIEW_CHARS: usize = 10_000;
+
 #[derive(Default)]
 struct ImportSession {
+    backup: Option<Box<AccountBackup>>,
     plans: Vec<AccountPlan>,
     selected: Vec<bool>,
     source: Option<migration::SourceKind>,
@@ -66,6 +70,7 @@ impl ImportSession {
 
     /// Forget the chosen source, as when going back to choose another.
     fn clear_source(&mut self) {
+        self.backup = None;
         self.plans.clear();
         self.selected.clear();
         self.source = None;
@@ -288,14 +293,20 @@ enum Inspected {
         mail: Vec<MailStore>,
         own_addresses: Vec<String>,
     },
-    Backup(Vec<u8>),
+    Backup {
+        backup: Box<AccountBackup>,
+        existing: HashSet<String>,
+    },
     Mail(MailSource),
 }
 
 fn source_error(error: SourceError) -> (&'static str, String) {
     match error {
         SourceError::Unreadable(detail) => ("unreadable", detail),
-        SourceError::TooLarge => ("too-large", String::new()),
+        SourceError::TooLarge => (
+            "too-large",
+            (migration::MAX_SOURCE_BYTES / 1024 / 1024).to_string(),
+        ),
         SourceError::UnknownFormat => ("unknown-format", String::new()),
         SourceError::Malformed { reason, .. } => ("malformed", reason),
         SourceError::UnsupportedVersion(version) => ("unsupported-version", version),
@@ -332,6 +343,148 @@ fn show_storage_unavailable(app: &AppWindow) {
         &UiMessage::plain("Local data storage is unavailable. Retry startup."),
     );
     show_error(app, "failed", message.to_string());
+}
+
+/// Existing accounts always keep their choices, including no signature.
+/// Keep each row's original index when filtering them out.
+fn signature_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<ImportSignatureRow> {
+    backup
+        .restore
+        .signature_defaults()
+        .enumerate()
+        .filter(|(_, (email, _))| !existing.contains(&mailbox_key(email)))
+        .map(|(index, (email, signature))| {
+            // Include the destinations of labeled links. A very long signature
+            // can be reviewed and made a default in Settings after restore.
+            let mut document = crate::rich_compose::RichComposeDocument::default();
+            document.load_signature_html(&signature.html);
+            let mut preview = document.plain_text();
+            let truncated =
+                if let Some((end, _)) = preview.char_indices().nth(SIGNATURE_PREVIEW_CHARS) {
+                    preview.truncate(end);
+                    preview.push('…');
+                    true
+                } else {
+                    false
+                };
+            ImportSignatureRow {
+                choice: index as i32,
+                email: email.into(),
+                name: signature.name.as_str().into(),
+                text: preview.into(),
+                truncated,
+                for_new_mail: signature.for_new_mail,
+                for_replies: signature.for_replies,
+                selected: false,
+            }
+        })
+        .collect()
+}
+
+fn copy_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<ImportCopiesRow> {
+    use flectar_mail_core::models::{Address, AutomaticCopies};
+
+    // Always show the actual mailboxes. A display name from the file
+    // could itself look like a different address.
+    let emails = |list: &[Address]| {
+        list.iter()
+            .map(|a| a.email.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into()
+    };
+    let group = |sender: &str, copies: &AutomaticCopies| ImportCopyRecipients {
+        sender: sender.into(),
+        cc: emails(&copies.cc),
+        bcc: emails(&copies.bcc),
+    };
+    backup
+        .restore
+        .accounts()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, config)| {
+            let settings = &config.settings;
+            if existing.contains(&mailbox_key(&config.email))
+                || (settings.copies.is_empty() && settings.identity_copies.is_empty())
+            {
+                return None;
+            }
+            let mut recipients = Vec::new();
+            if !settings.copies.is_empty() {
+                recipients.push(group("", &settings.copies));
+            }
+            for (sender, copies) in &settings.identity_copies {
+                recipients.push(group(sender, copies));
+            }
+            Some(ImportCopiesRow {
+                choice: index as i32,
+                email: config.email.as_str().into(),
+                recipients: ModelRc::new(VecModel::from(recipients)),
+                selected: false,
+            })
+        })
+        .collect()
+}
+
+fn restore_backup(
+    app: &AppWindow,
+    backup: AccountBackup,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    session: &Rc<RefCell<ImportSession>>,
+) {
+    let Some(core) = state.borrow().core.clone() else {
+        return show_storage_unavailable(app);
+    };
+    let generation = session.borrow_mut().advance();
+    let ui = app.global::<AccountImport>();
+    clear_results(app);
+    ui.set_stopping(false);
+    ui.set_mail_progress(-1.0);
+    ui.set_stage("importing".into());
+    let app = app.as_weak();
+    let session = Rc::clone(session);
+    let state = Rc::clone(state);
+    let handle = runtime.clone();
+    let request = Box::pin(async move { restore_account_backup(backup, &core).await });
+    documents::run_request(runtime, request, move |result| {
+        let Some(app) = app.upgrade() else { return };
+        let current = session.borrow().generation == generation;
+        let outcome = result
+            .map_err(|error| ("restore-failed", error))
+            .and_then(|restored| {
+                show_restored_backup(&app, &state, &handle, restored)
+                    .map_err(|error| ("restore-incomplete", error))
+            });
+        match outcome {
+            Ok(restore) => {
+                if !current {
+                    return;
+                }
+                let ui = app.global::<AccountImport>();
+                ui.set_account_results(true);
+                ui.set_imported(restore.report.accounts as i32);
+                ui.set_already_present(restore.already_present as i32);
+                ui.set_restored_preferences(restore.preferences);
+                ui.set_backup_report(ImportBackupReport {
+                    restored: true,
+                    signatures: restore.report.signatures as i32,
+                    senders: restore.report.senders as i32,
+                    templates: restore.report.templates as i32,
+                    skipped_signatures: restore.report.skipped_signatures as i32,
+                    skipped_senders: restore.report.skipped_senders as i32,
+                });
+                ui.set_stage("done".into());
+            }
+            Err((code, error)) => {
+                tracing::warn!(%error, kind = code, "a backup could not be fully restored");
+                if current {
+                    show_error(&app, code, error);
+                }
+            }
+        }
+    });
 }
 
 fn account_row(plan: &AccountPlan, selected: bool) -> ImportAccountRow {
@@ -830,6 +983,7 @@ fn clear_results(app: &AppWindow) {
     ui.set_imported(0);
     ui.set_already_present(0);
     ui.set_restored_preferences(false);
+    ui.set_backup_report(ImportBackupReport::default());
     ui.set_failures(ModelRc::default());
     ui.set_mail_results(false);
     ui.set_mail_imported(0);
@@ -843,7 +997,7 @@ fn clear_results(app: &AppWindow) {
 
 /// Reloads accounts after an import so the sidebar and settings list them
 /// with their imported colors.
-fn refresh_accounts(
+pub(super) fn refresh_accounts(
     app: &AppWindow,
     core: &CoreMailSource,
     state: &Rc<RefCell<InboxState>>,
@@ -930,7 +1084,17 @@ pub(super) fn register_import_callbacks(
                         let inventory = match source {
                             Ok(Source::Accounts(inventory)) => inventory,
                             Ok(Source::FlectarBackup(bytes)) => {
-                                return Ok(Ok(Inspected::Backup(bytes)));
+                                let backup = match AccountBackup::parse(&bytes) {
+                                    Ok(backup) => Box::new(backup),
+                                    Err(error) => return Ok(Err(("restore-failed", error))),
+                                };
+                                let existing = core
+                                    .load_accounts()
+                                    .await?
+                                    .iter()
+                                    .map(|account| mailbox_key(&account.email))
+                                    .collect();
+                                return Ok(Ok(Inspected::Backup { backup, existing }));
                             }
                             Ok(Source::Mail(mail)) => return Ok(Ok(Inspected::Mail(mail))),
                             Err(error) => return Ok(Err(source_error(error))),
@@ -976,32 +1140,22 @@ pub(super) fn register_import_callbacks(
                     };
                     let ui = app.global::<AccountImport>();
                     match inspected {
-                        Inspected::Backup(bytes) => {
-                            let Some(core) = state.borrow().core.clone() else {
-                                return show_storage_unavailable(&app);
-                            };
-                            match restore_account_backup(
-                                &app,
-                                &bytes,
-                                &core,
-                                &state,
-                                &runtime_for_restore,
-                            ) {
-                                Ok(restore) => {
-                                    clear_results(&app);
-                                    ui.set_account_results(true);
-                                    ui.set_imported(restore.imported as i32);
-                                    ui.set_already_present(restore.already_present as i32);
-                                    ui.set_restored_preferences(restore.preferences);
-                                    ui.set_stage("done".into());
-                                }
-                                Err(error) => {
-                                    // A failure part way may still have added
-                                    // accounts; show whatever exists now.
-                                    refresh_accounts(&app, &core, &state, &runtime_for_restore);
-                                    tracing::warn!(%error, "a backup could not be restored");
-                                    show_error(&app, "restore-failed", error);
-                                }
+                        Inspected::Backup { backup, existing } => {
+                            let rows = signature_rows(&backup, &existing);
+                            let copies = copy_rows(&backup, &existing);
+                            if rows.is_empty() && copies.is_empty() {
+                                restore_backup(
+                                    &app,
+                                    *backup,
+                                    &state,
+                                    &runtime_for_restore,
+                                    &session,
+                                );
+                            } else {
+                                session.borrow_mut().backup = Some(backup);
+                                ui.set_backup_signatures(ModelRc::new(VecModel::from(rows)));
+                                ui.set_backup_copies(ModelRc::new(VecModel::from(copies)));
+                                ui.set_stage("backup".into());
                             }
                         }
                         Inspected::Plans {
@@ -1363,7 +1517,36 @@ pub(super) fn register_import_callbacks(
             return;
         };
         // A second activation while importing must not import twice.
-        let stage = app.global::<AccountImport>().get_stage();
+        let ui = app.global::<AccountImport>();
+        let stage = ui.get_stage();
+        if stage == "backup" {
+            let Some(mut backup) = confirm_session.borrow_mut().backup.take() else {
+                return;
+            };
+            let selected = ui
+                .get_backup_signatures()
+                .iter()
+                .filter(|row| row.selected && !row.truncated)
+                .map(|row| row.choice as usize)
+                .collect();
+            backup.restore.approve_signature_defaults(&selected);
+            let copies = ui
+                .get_backup_copies()
+                .iter()
+                .filter(|row| row.selected)
+                .map(|row| row.choice as usize)
+                .collect();
+            backup.restore.approve_copies(copies);
+            ui.set_backup_signatures(ModelRc::default());
+            ui.set_backup_copies(ModelRc::default());
+            return restore_backup(
+                &app,
+                *backup,
+                &confirm_state,
+                &confirm_runtime,
+                &confirm_session,
+            );
+        }
         if stage != "review" && stage != "mail" {
             return;
         }
@@ -1396,7 +1579,6 @@ pub(super) fn register_import_callbacks(
         let has_accounts = !drafts.is_empty();
         let has_mail = !jobs.is_empty();
         clear_results(&app);
-        let ui = app.global::<AccountImport>();
         ui.set_stopping(false);
         ui.set_mail_progress(if has_accounts { -1.0 } else { 0.0 });
         ui.set_mail_progress_count(0);
@@ -1565,6 +1747,8 @@ pub(super) fn register_import_callbacks(
             return;
         }
         session.clear_source();
+        ui.set_backup_signatures(ModelRc::default());
+        ui.set_backup_copies(ModelRc::default());
         ui.set_has_mail(false);
         ui.set_mail_rows(ModelRc::default());
         ui.set_stage("choose".into());
@@ -1587,6 +1771,8 @@ pub(super) fn register_import_callbacks(
         ui.set_open(false);
         ui.set_in_background(false);
         ui.set_accounts(ModelRc::default());
+        ui.set_backup_signatures(ModelRc::default());
+        ui.set_backup_copies(ModelRc::default());
         ui.set_mail_rows(ModelRc::default());
         ui.set_destinations(ModelRc::default());
         ui.set_failures(ModelRc::default());
@@ -1598,6 +1784,232 @@ pub(super) fn register_import_callbacks(
 mod tests {
     use super::*;
     use flectar_mail_core::models::{AuthKind, Provider};
+
+    #[cfg(desktop)]
+    fn install_backup_picker(inbox: &crate::reader_window_tests::Inbox) -> tempfile::TempDir {
+        use crate::documents::{DocumentFuture, DocumentProvider, ImportedDocument};
+
+        struct Picker(PathBuf);
+        impl DocumentProvider for Picker {
+            fn import(&self) -> DocumentFuture<Option<ImportedDocument>> {
+                let file = ImportedDocument::source(self.0.clone());
+                Box::pin(async move { Ok(Some(file)) })
+            }
+            fn export(&self, _: PathBuf, _: String) -> DocumentFuture<bool> {
+                unreachable!()
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("backup.json");
+        let backup = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT, "version": 1,
+            "accounts": [{
+                "email":"me@example.test", "username":"me", "provider":"imap",
+                "authKind":"password", "imapHost":"mail.example.test", "imapPort":993,
+                "smtpHost":"mail.example.test", "smtpPort":587,
+                "settings":{"copies":{"bcc":[{"email":"archive@example.test"}]}}
+            }],
+            "composer":{"byAccount":{"me@example.test":{"signatures":[
+                {"name":"New","html":"Hi","forNewMail":true},
+                {"name":"Reply","html":"Bye","forReplies":true}
+            ]}}},
+            "preferences":{"mailProfiles":[{"name":"Travel","color":"#123456"}]}
+        });
+        std::fs::write(&file, backup.to_string()).unwrap();
+        let picker: Arc<dyn DocumentProvider> = Arc::new(Picker(file));
+        register_import_callbacks(&inbox.app, &picker, &inbox.state, inbox.runtime.handle());
+        let ui = inbox.app.global::<AccountImport>();
+        ui.set_stage("choose".into());
+        ui.set_open(true);
+        directory
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn backup_review_keeps_only_the_choices_confirmed_before_a_background_restore() {
+        use crate::reader_window_tests::{inbox_with_events, until};
+
+        let (inbox, events) = inbox_with_events();
+        let _directory = install_backup_picker(&inbox);
+        let (app, core, runtime) = (&inbox.app, &inbox.core, &inbox.runtime);
+        let ui = app.global::<AccountImport>();
+        // Back and Cancel each discard the previous tick.
+        for pass in 0..3 {
+            ui.invoke_choose_file();
+            until(&inbox, &events, || ui.get_stage() == "backup");
+            let choices = ui.get_backup_signatures();
+            assert_eq!(choices.row_count(), 2);
+            assert!(choices.iter().all(|row| !row.selected));
+            let index = usize::from(pass == 2);
+            let mut row = choices.row_data(index).unwrap();
+            row.selected = true;
+            choices.set_row_data(index, row);
+            if pass == 0 {
+                ui.invoke_back();
+                assert_eq!(ui.get_stage(), "choose");
+            } else if pass == 1 {
+                ui.invoke_leave();
+                assert!(!ui.get_open());
+                app.invoke_import_accounts();
+            }
+        }
+        let copies = ui.get_backup_copies();
+        let mut row = copies.row_data(0).unwrap();
+        assert!(!row.selected);
+        row.selected = true;
+        copies.set_row_data(0, row);
+        ui.invoke_confirm();
+        assert_eq!(ui.get_stage(), "importing");
+        ui.invoke_leave();
+        assert!(!ui.get_open() && ui.get_in_background());
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_imported(), 1);
+        assert!(ui.get_backup_report().restored);
+        let configs = runtime.block_on(core.load_account_configs()).unwrap();
+        let saved = configs
+            .iter()
+            .find(|c| c.email == "me@example.test")
+            .unwrap();
+        assert_eq!(saved.settings.copies.bcc[0].email, "archive@example.test");
+        let stored = runtime.block_on(core.load_settings()).unwrap();
+        let defaults = &stored.signature_defaults[&saved.id.to_string()];
+        assert!(defaults.new_id.is_none());
+        assert_eq!(
+            defaults.reply_id.as_ref(),
+            Some(&stored.signature_list[1].id)
+        );
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn partly_restored_backup_can_finish_preferences_without_duplicating_accounts_or_signatures() {
+        use crate::reader_window_tests::{inbox_with_events, until};
+
+        let (inbox, events) = inbox_with_events();
+        let _directory = install_backup_picker(&inbox);
+        let (app, core, runtime) = (&inbox.app, &inbox.core, &inbox.runtime);
+        // Filling the profile list makes the last write fail after the
+        // account and composer settings have committed.
+        runtime
+            .block_on(core.update_settings(|settings| {
+                settings.mail_profiles = (0..50)
+                    .map(|i| flectar_mail_core::models::MailProfile {
+                        id: i.to_string(),
+                        name: format!("Local {i}"),
+                        color: "#123456".into(),
+                        account_ids: Vec::new(),
+                    })
+                    .collect();
+            }))
+            .unwrap();
+        let ui = app.global::<AccountImport>();
+        ui.invoke_choose_file();
+        until(&inbox, &events, || ui.get_stage() == "backup");
+        ui.invoke_confirm();
+        until(&inbox, &events, || ui.get_stage() == "error");
+        assert_eq!(ui.get_error_code(), "restore-incomplete");
+        assert!(ui.get_error_detail().contains("50 mail profiles"));
+        let configs = runtime.block_on(core.load_account_configs()).unwrap();
+        let saved = configs
+            .iter()
+            .find(|c| c.email == "me@example.test")
+            .unwrap();
+        assert!(saved.settings.copies.bcc.is_empty());
+        let stored = runtime.block_on(core.load_settings()).unwrap();
+        assert_eq!(stored.signature_list.len(), 2);
+
+        runtime
+            .block_on(core.update_settings(|settings| settings.mail_profiles.clear()))
+            .unwrap();
+        ui.invoke_back();
+        ui.invoke_choose_file();
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_imported(), 0);
+        assert_eq!(ui.get_already_present(), 1);
+        assert_eq!(ui.get_backup_report().signatures, 0);
+        let retried = runtime.block_on(core.load_settings()).unwrap();
+        assert_eq!(retried.mail_profiles[0].name, "Travel");
+        assert!(
+            retried
+                .signature_list
+                .iter()
+                .map(|s| &s.id)
+                .eq(stored.signature_list.iter().map(|s| &s.id))
+        );
+        assert!(
+            !retried
+                .signature_defaults
+                .contains_key(&saved.id.to_string())
+        );
+        let after = runtime.block_on(core.load_account_configs()).unwrap();
+        assert_eq!(after.len(), configs.len());
+        assert!(
+            after
+                .iter()
+                .find(|c| c.id == saved.id)
+                .unwrap()
+                .settings
+                .copies
+                .bcc
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn backup_review_keeps_the_original_choices_when_skipping_existing_accounts() {
+        let account = |email: &str| {
+            serde_json::json!({
+                "email": email, "username": "me", "provider": "imap", "authKind": "password",
+                "imapHost": "imap.example.test", "imapPort": 993,
+                "smtpHost": "smtp.example.test", "smtpPort": 587,
+                "settings": {
+                    "copies": {"cc":[{"name":"decoy@example.test","email":"archive@example.test"}]},
+                    "identityCopies": {"alias@example.test":{"bcc":[{"email":"private@example.test"}]}}
+                }
+            })
+        };
+        let file = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT, "version": 1,
+            "accounts": [account("Alex.Smith@googlemail.com"), account("me@example.test")],
+            "composer": {"byAccount": {
+                "Alex.Smith@googlemail.com": {"signatures": [
+                    {"name":"Old", "html":"Existing", "forNewMail":true}
+                ]},
+                "me@example.test": {"signatures": [
+                    {"name":"Other", "html":"Not a default"},
+                    {"name":"Short", "html":"<a href='https://example.test/policy'>Alex</a><script>hidden</script>",
+                     "forReplies":true, "approved":true},
+                    {"name":"Long", "html":"é".repeat(SIGNATURE_PREVIEW_CHARS + 1), "forNewMail":true}
+                ]}
+            }}
+        });
+        let backup = AccountBackup::parse(file.to_string().as_bytes()).unwrap();
+        let existing = HashSet::from(["alexsmith@gmail.com".to_owned()]);
+        let rows = signature_rows(&backup, &existing);
+        assert_eq!(rows.len(), 2);
+        let row = &rows[0];
+        assert_eq!(row.choice, 1);
+        assert_eq!(row.email, "me@example.test");
+        assert_eq!(row.text.trim(), "Alex <https://example.test/policy>");
+        assert!(row.for_replies && !row.for_new_mail && !row.selected);
+        assert!(rows[1].truncated && !rows[1].selected);
+        assert_eq!(rows[1].text.chars().count(), SIGNATURE_PREVIEW_CHARS + 1);
+        assert!(rows[1].text.ends_with('…'));
+
+        let copies = copy_rows(&backup, &existing);
+        assert_eq!(copies.len(), 1);
+        let row = &copies[0];
+        assert_eq!(row.choice, 1);
+        assert_eq!(row.email, "me@example.test");
+        assert!(!row.selected);
+        let account = row.recipients.row_data(0).unwrap();
+        assert!(account.sender.is_empty() && account.bcc.is_empty());
+        assert_eq!(account.cc, "archive@example.test");
+        let alias = row.recipients.row_data(1).unwrap();
+        assert_eq!(alias.sender, "alias@example.test");
+        assert_eq!(alias.bcc, "private@example.test");
+    }
 
     const MESSAGE: &str = "From a@example.org Mon Jan  1 00:00:00 2024\n\
         From: a@example.org\nSubject: Hi\n\nHello\n";

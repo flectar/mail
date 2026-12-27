@@ -2589,9 +2589,30 @@ has been imported there, since mail kept only on a phone is easily lost.
 
 Settings → Storage shows how much space mail, attachments, offline files, and
 databases use on the device. From the same page, you can export verified database
-snapshots or transfer connected-account setup and preferences through a backup.
+snapshots or transfer connected accounts, preferences, profiles, signatures,
+manual sender addresses and email templates through a backup. Keep the
+unencrypted JSON file private.
 Passwords and OAuth tokens stay in the system keyring, so a restored device asks
 you to sign in again.
+
+A restored account's signatures and automatic copies are shown before they
+are used. Choose which signatures to add to new messages and replies and
+whether to restore the listed Cc and Bcc recipients for each new account.
+Unchecked signatures are saved for manual use. Unchecked copies are omitted.
+You can review long signatures in full in Settings and choose them there.
+Existing accounts keep their choices. Choose the default sender address
+again after you restore an account.
+
+Backups can hold up to 16 MB, including signature pictures, and up to
+1,000 email templates with names of up to 256 characters.
+Restoring the same backup again adds no duplicate signatures or templates.
+If a local template already uses a shortcut, the imported template is
+available without that shortcut.
+
+To use a restored sender address, open **Settings → Accounts**, choose the
+account and go to **Signatures**. Choose **Edit**, check the name and where
+replies go, then save the address. You can then choose it as the default.
+Addresses your provider manages come from the provider when you sign in.
 
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,

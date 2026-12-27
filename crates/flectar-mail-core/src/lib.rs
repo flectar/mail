@@ -780,7 +780,10 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 /// an account gets its provider's servers, the only ones the app sets up for
 /// it, and no certificate from the file. Nor does any account take a proxy
 /// from it, as exports leave an account's own behind.
-fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
+fn restored_account(
+    mut config: PortableAccountConfig,
+    approved_copies: bool,
+) -> PortableAccountConfig {
     let servers = match config.provider {
         Provider::Gmail => Some(&accounts::providers::GMAIL),
         Provider::Microsoft if config.mail_protocol == MailProtocol::Graph => {
@@ -804,6 +807,14 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
     }
     // A backup cannot opt this device into sending searches to Microsoft.
     config.settings.company_directory = false;
+    // Let the provider or the user choose the default. Otherwise a file
+    // could select an address as soon as a domain grant arrives or a
+    // restored manual address is saved.
+    config.settings.default_sender_email = None;
+    if !approved_copies {
+        config.settings.copies = Default::default();
+        config.settings.identity_copies.clear();
+    }
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
@@ -2917,18 +2928,33 @@ impl Core {
         &self,
         configs: Vec<PortableAccountConfig>,
     ) -> Result<usize> {
-        for config in &configs {
-            validate_portable_account(config)?;
-        }
+        let restore =
+            accounts::backup::Restore::new(configs, accounts::backup::Composer::default())?;
+        Ok(self.import_account_backup(restore).await?.accounts)
+    }
+
+    /// Restore the accounts and their composer data together. A failed
+    /// merge leaves both the existing setup and the account list intact.
+    pub async fn import_account_backup(
+        &self,
+        restore: accounts::backup::Restore,
+    ) -> Result<accounts::backup::Report> {
+        let accounts::backup::Restore {
+            configs,
+            composer,
+            approved_copies,
+        } = restore;
         let configs = configs
             .into_iter()
-            .map(restored_account)
+            .enumerate()
+            .map(|(index, config)| restored_account(config, approved_copies.contains(&index)))
             .collect::<Vec<_>>();
 
-        self.db
+        let imported = self
+            .db
             .write(move |conn| {
                 let transaction = conn.transaction()?;
-                let mut imported = 0usize;
+                let mut added = HashSet::new();
                 for config in &configs {
                     if repo::accounts::find_by_mailbox(&transaction, config.email.trim())?.is_some()
                     {
@@ -2957,12 +2983,15 @@ impl Core {
                     )?;
                     let name = config.name.as_deref().and_then(clean_account_name);
                     repo::accounts::set_name(&transaction, id, name.as_deref())?;
-                    imported += 1;
+                    added.insert(id);
                 }
+                let report = composer.merge(&transaction, &added)?;
                 transaction.commit()?;
-                Ok(imported)
+                Ok(report)
             })
-            .await
+            .await?;
+        self.device_sync_now();
+        Ok(imported)
     }
 
     /// Give an account the name lists of accounts show instead of its
