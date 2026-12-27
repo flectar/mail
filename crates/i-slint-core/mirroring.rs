@@ -42,7 +42,7 @@ crate::thread_local! {
     static TRACKED_DIRECTION: Pin<Box<Property<bool>>> = Box::pin(Property::new(false));
     /// The width of the item that is being drawn, if it is mirrored.
     static MIRRORED_WIDTH: Cell<Option<Coord>> = const { Cell::new(None) };
-    /// By the address of the tree. Filled only from right to left.
+    /// By the address of the tree. From left to right it's only for inputs of several lines.
     static KNOWN_TREES: RefCell<Map<*const u8, KnownTree>> = RefCell::new(Map::default());
 }
 
@@ -159,7 +159,7 @@ impl ItemRc {
     }
 
     /// Whether this item is an element that keeps the sides of what is inside it, or lies in one.
-    fn keeps_sides(&self) -> bool {
+    pub(crate) fn keeps_sides(&self) -> bool {
         let tree = self.item_tree();
         let address = &**tree as *const _ as *const u8;
         let known = KNOWN_TREES.with(|known| {

@@ -1728,6 +1728,10 @@ impl RenderString for TextInput {
         let text = self.text_with_preedit().0;
         PlainOrStyledText::Plain(if self.is_password() { mask_password(&text) } else { text })
     }
+    fn follows_letters(self: Pin<&Self>) -> bool {
+        // A field of one line is part of a form, and a longer text is read on its own
+        self.horizontal_alignment() == TextHorizontalAlignment::Start && !self.single_line()
+    }
     fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
         resolve_line_height_factor(Self::FIELD_OFFSETS.line_height_factor().apply_pin(self).get())
     }

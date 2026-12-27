@@ -3,7 +3,7 @@
 
 // cSpell: ignore bidi
 
-use super::shaping::paragraph_ranges;
+use super::shaping::{TextParagraph, paragraph_ranges};
 use super::*;
 
 fn paragraphs(text: &str) -> Vec<&str> {
@@ -202,6 +202,61 @@ fn test_cursor_affinity_at_soft_line_break() {
     assert_eq!(line_of(upstream.origin.y), 0);
     assert_eq!(line_of(downstream.origin.y), 1);
     assert!(upstream.origin.x > downstream.origin.x);
+}
+
+#[test]
+fn a_paragraph_is_on_the_side_its_letters_start_from() {
+    let sides = |text: &str, horizontal_align, follows_letters, digits_from_left| {
+        let layout = layout_text_with_options(
+            text,
+            LayoutOptions {
+                max_width: Some(LogicalLength::new(200.)),
+                horizontal_align,
+                follows_letters,
+                digits_from_left,
+                ..Default::default()
+            },
+        );
+        let on_the_right = |p: &TextParagraph| p.layout.get(0).unwrap().metrics().offset > 100.;
+        layout.paragraphs.iter().map(on_the_right).collect::<Vec<_>>()
+    };
+    let text = "\nAda\n\u{5d0}\u{5d1}\u{5d2}\n\n12\n";
+    assert_eq!(sides(text, TextHorizontalAlignment::Start, false, false), [false; 6]);
+    assert_eq!(sides(text, TextHorizontalAlignment::Right, false, false), [true; 6]);
+    for side in [TextHorizontalAlignment::Start, TextHorizontalAlignment::Right] {
+        let is_right = side == TextHorizontalAlignment::Right;
+        // One without letters goes with the one above, or else with the first below that has some
+        assert_eq!(sides(text, side, true, false), [false, false, true, true, true, true]);
+        assert_eq!(sides("12\n", side, true, false), [is_right; 2]);
+        // Only an empty one does in an email, and never with one below
+        assert_eq!(sides(text, side, true, true), [is_right, false, true, true, false, false]);
+        assert_eq!(sides("12\n", side, true, true), [false; 2]);
+        assert_eq!(sides("", side, true, true), [is_right]);
+    }
+}
+
+#[test]
+fn the_cursor_of_an_empty_text_is_at_its_side() {
+    for (horizontal_align, x) in [
+        (TextHorizontalAlignment::Left, 0.),
+        (TextHorizontalAlignment::Center, 100.),
+        (TextHorizontalAlignment::Right, 200.),
+    ] {
+        let layout = layout_text_with_options(
+            "",
+            LayoutOptions {
+                max_width: Some(LogicalLength::new(200.)),
+                horizontal_align,
+                ..Default::default()
+            },
+        );
+        let cursor = layout.cursor_rect_for_byte_offset(
+            0,
+            crate::items::TextCursorAffinity::NextCharacter,
+            PhysicalLength::new(1.),
+        );
+        assert_eq!(cursor.origin.x, x);
+    }
 }
 
 #[test]
