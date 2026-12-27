@@ -479,6 +479,23 @@ fn the_network_comes_back_while_sending_asks() {
     assert_eq!(times, [at.timestamp_millis()]);
 }
 
+/// The network's return is still remembered while the message goes out without a file, and
+/// counts once that failed (#1608).
+#[test]
+fn files_are_asked_for_after_a_send_that_failed() {
+    let (setup, core, _events) = setup_that_downloads();
+    let (session, _) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
+    session.network_came_back.set(true);
+    session.send_action.set(Some(7));
+    session.heed_network_back();
+    assert_eq!(session.attaching.get(), 0, "it is on its way");
+    setup.composers.send_finished(ComposeSendUpdate {
+        action_id: 7,
+        result: Err(crate::mail::NotSent::Failed("refused".into())),
+    });
+    assert_eq!(session.attaching.get(), 1);
+}
+
 /// The picker of Schedule send holds the files back as a question does, until it has a time or
 /// closes without one (#1608).
 #[test]

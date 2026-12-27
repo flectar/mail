@@ -2204,6 +2204,7 @@ impl Composers {
                         crate::undo::told_of_uncertain(update.action_id);
                     }
                 }
+                session.heed_network_back();
                 app.set_sync_status(message);
             }
         }

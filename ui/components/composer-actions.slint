@@ -1159,8 +1159,6 @@ export component ComposerAttachments inherits Rectangle {
 export component ComposerMissing inherits Rectangle {
     in property <bool> compact: false;
     in property <ComposeMissing> missing;
-    // How many files the last download brought, 0 while one is on its way.
-    in property <int> files-added: 0;
     callback retry;
 
     private property <bool> shown: root.missing.why != "";
@@ -1173,16 +1171,6 @@ export component ComposerMissing inherits Rectangle {
         : @tr("One file is no longer available and can't be added." | "{n} files are no longer available and can't be added." % root.missing.count);
 
     height: root.shown ? max(root.compact ? 52px : 40px, words-text.preferred-height + 12px) : 0px;
-
-    // What came says so to a screen reader alone, as the files show. It is
-    // beside the strip, whose clip hides what's in it once nothing is missing.
-    Rectangle {
-        width: 1px;
-        height: 1px;
-        accessible-role: text;
-        accessible-label: root.files-added == 0 ? "" : @tr("One file was added." | "{n} files were added." % root.files-added);
-        accessible-live-region: polite;
-    }
 
     Rectangle {
         background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
@@ -1211,6 +1199,19 @@ export component ComposerMissing inherits Rectangle {
             clicked => { root.retry(); }
         }
     }
+}
+
+// Says to a screen reader alone that files came, as they show. It has to stay
+// while the composer does: a new one would say it again.
+export component ComposerFilesAdded inherits Rectangle {
+    // How many files the last download brought, 0 while one is on its way.
+    in property <int> count: 0;
+
+    width: 1px;
+    height: 1px;
+    accessible-role: text;
+    accessible-label: root.count == 0 ? "" : @tr("One file was added." | "{n} files were added." % root.count);
+    accessible-live-region: polite;
 }
 
 export component ComposerNotice inherits Rectangle {
