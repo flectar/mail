@@ -559,7 +559,7 @@ index bb5b56e36..d63278e18 100644
                          .decode_unless(&bytes, || {
                              self.signal.as_ref().is_some_and(AbortSignal::aborted)
 diff --git a/crates/blitz-dom/src/net/image_decode.rs b/crates/blitz-dom/src/net/image_decode.rs
-index a10be3ff8..3a83d3f68 100644
+index a10be3ff8..3932fb8f5 100644
 --- a/crates/blitz-dom/src/net/image_decode.rs
 +++ b/crates/blitz-dom/src/net/image_decode.rs
 @@ -1,6 +1,6 @@
@@ -590,7 +590,7 @@ index a10be3ff8..3a83d3f68 100644
  impl ImageDecodeLimits {
      /// Bound decoding and retain intrinsic dimensions independently of pixels.
      /// JPEG uses native IDCT scaling and most PNGs are reduced row by row;
-@@ -45,38 +58,14 @@ impl ImageDecodeLimits {
+@@ -45,45 +58,24 @@ impl ImageDecodeLimits {
          bytes: &[u8],
          stopped: impl Fn() -> bool,
      ) -> Result<RasterImageData, String> {
@@ -637,11 +637,24 @@ index a10be3ff8..3a83d3f68 100644
          let target = self.target_size_oriented(source, orientation);
          let decoded = if in_rows && target != source {
              // Its colour profile is not kept while the rows are read.
-@@ -91,9 +80,10 @@ impl ImageDecodeLimits {
+             drop(decoder);
+             self.decode_png_rows(bytes, source, target, stopped)?
+         } else {
++            let mut decoder = Some(decoder);
+             let scaled_jpeg = if is_jpeg && target != source {
++                // It holds a copy of the whole file.
++                decoder = None;
+                 self.decode_scaled_jpeg(bytes, width, height, target)?
+             } else {
+                 None
+@@ -91,9 +83,13 @@ impl ImageDecodeLimits {
              match scaled_jpeg {
                  Some(image) => image,
                  None => {
-+                    let mut decoder = decoder;
++                    let mut decoder = match decoder {
++                        Some(decoder) => decoder,
++                        None => self.open(bytes)?.decoder,
++                    };
                      let mut limits = image::Limits::default();
 -                    limits.max_image_width = Some(max_source_dimension);
 -                    limits.max_image_height = Some(max_source_dimension);
@@ -650,7 +663,7 @@ index a10be3ff8..3a83d3f68 100644
                      limits.max_alloc = Some(self.max_alloc);
                      decoder.set_limits(limits).map_err(|e| e.to_string())?;
                      // The general decoder allocates the whole source at once, and
-@@ -118,6 +108,85 @@ impl ImageDecodeLimits {
+@@ -118,6 +114,85 @@ impl ImageDecodeLimits {
          ))
      }
  
@@ -736,7 +749,7 @@ index a10be3ff8..3a83d3f68 100644
      /// The size an image stored as `source` is decoded to before `orientation`
      /// turns it upright.
      pub fn target_size_oriented(self, source: (u32, u32), orientation: Orientation) -> (u32, u32) {
-@@ -188,7 +257,8 @@ impl ImageDecodeLimits {
+@@ -188,7 +263,8 @@ impl ImageDecodeLimits {
          if scale >= 1.0 {
              return (width, height);
          }
@@ -746,7 +759,7 @@ index a10be3ff8..3a83d3f68 100644
          (fit(w), fit(h))
      }
  
-@@ -211,14 +281,7 @@ impl ImageDecodeLimits {
+@@ -211,14 +287,7 @@ impl ImageDecodeLimits {
          let Some(info) = decoder.info() else {
              return Ok(None);
          };
@@ -762,7 +775,7 @@ index a10be3ff8..3a83d3f68 100644
          let channels: u64 = match info.pixel_format {
              jpeg_decoder::PixelFormat::RGB24 => 3,
              jpeg_decoder::PixelFormat::L8 => 1,
-@@ -392,40 +455,48 @@ fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
+@@ -392,42 +461,51 @@ fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
          .collect()
  }
  
@@ -831,11 +844,46 @@ index a10be3ff8..3a83d3f68 100644
  mod tests {
 -    use super::{ImageDecodeLimits, cmyk_to_rgb};
 +    use super::{ImageDecodeLimits, cmyk_to_rgb, downscale};
-+    use image::DynamicImage;
++    use image::{DynamicImage, ImageFormat};
      use png::{BitDepth, ColorType};
      use std::cell::Cell;
++    use std::io::Cursor;
  
-@@ -605,6 +676,62 @@ mod tests {
+     const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
+         max_source_dimension: 4096,
+@@ -534,6 +612,31 @@ mod tests {
+         pixels
+     }
+ 
++    #[test]
++    fn a_photo_that_ends_early_is_made_smaller_all_the_same() {
++        let mut photo = Cursor::new(Vec::new());
++        image::RgbImage::from_fn(400, 300, |x, y| {
++            image::Rgb([(x * y % 251) as u8, (x % 256) as u8, (y % 256) as u8])
++        })
++        .write_to(&mut photo, ImageFormat::Jpeg)
++        .unwrap();
++        let limits = ImageDecodeLimits {
++            target_dimension: 100,
++            ..LIMITS
++        };
++        let whole = photo.get_ref().as_slice();
++        let cut = &whole[..whole.len() / 2];
++        // The decoder that reduces it gives up, so the general one reads it.
++        let reduced = |bytes| limits.decode_scaled_jpeg(bytes, 400, 300, (100, 75));
++        assert!(reduced(whole).unwrap().is_some());
++        assert!(reduced(cut).unwrap().is_none());
++        for bytes in [whole, cut] {
++            let image = limits.decode(bytes).unwrap();
++            assert_eq!((image.width, image.height), (400, 300));
++            assert_eq!((image.pixel_width, image.pixel_height), (100, 75));
++        }
++    }
++
+     #[test]
+     fn cmyk_ink_converts_to_rgb() {
+         // White paper, full cyan, and full black.
+@@ -605,6 +708,62 @@ mod tests {
          }
      }
  
