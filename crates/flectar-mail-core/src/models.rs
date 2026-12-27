@@ -5836,6 +5836,20 @@ pub struct EventFromMessage {
     pub link: Option<String>,
 }
 
+/// What an email template made from a message starts with (#1668), for the
+/// user to change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateFromMessage {
+    /// Its subject without reply and forward markers or tags.
+    pub subject: String,
+    /// What its sender wrote, without quotes and the signature.
+    pub body: String,
+    /// The message has formatting, pictures or files, which a template, being
+    /// text, can't keep.
+    pub leaves_out: bool,
+}
+
 /// The stored message a `mid:` link names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
