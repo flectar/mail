@@ -3863,6 +3863,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
         let text_rgb = [brush.color.red(), brush.color.green(), brush.color.blue()];
         let Some(physical_clip) = self.physical_clip() else { return };
         let physical_clip = physical_clip.cast::<i32>();
+        let run = font.glyph_run(brush.stroke, Some(text_rgb));
 
         for positioned_glyph in glyphs_it {
             let Some(id) = std::num::NonZero::new(positioned_glyph.id as u16) else {
@@ -3875,7 +3876,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
 
             // Quantize the horizontal position to SUBPIXEL_BINS positions per pixel.
             // The integer part is the blit origin; the fractional part is rendered
-            // into the glyph coverage (see `render_vector_glyph`) instead of being
+            // into the glyph coverage (see `VectorGlyphRun::glyph`) instead of being
             // discarded. This keeps inter-glyph spacing even: snapping the pen to a
             // whole pixel (truncate or round) redistributes the sub-pixel advances
             // unevenly between neighboring glyph pairs.
@@ -3883,25 +3884,18 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
             let dst_int_x = quantized_x.div_euclid(SUBPIXEL_BINS);
             let subpixel_bin = quantized_x.rem_euclid(SUBPIXEL_BINS) as u8;
 
-            let Some(glyph) = font.render_vector_glyph(
-                id,
-                subpixel_bin,
-                brush.stroke,
-                Some(text_rgb),
-                slint_context,
-            ) else {
+            let Some(glyph) = run.glyph(id, subpixel_bin, slint_context) else {
                 continue;
             };
 
-            let gl_y = PhysicalLength::new(glyph.y.truncate() as i16);
-            let target_rect: TextRect = euclid::Rect::<f32, PhysicalPx>::new(
-                euclid::Point2D::new(
-                    dst_int_x as f32 + glyph.glyph_origin_x,
-                    abs_y.round() + (-gl_y - glyph.height).get() as f32,
+            let size = glyph.size().cast();
+            let target_rect = TextRect::new(
+                TextPoint::new(
+                    dst_int_x.saturating_add(glyph.left),
+                    (abs_y.round() as i32).saturating_sub(glyph.bottom + size.height),
                 ),
-                glyph.size().cast(),
+                size,
             )
-            .cast()
             .transformed(self.rotation);
 
             let Some(clipped_target) = physical_clip.intersection(&target_rect) else {
@@ -3915,13 +3909,15 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
                 fonts::VectorGlyphPixels::AlphaMap(alpha_map) => (
                     SharedBufferData::AlphaMap {
                         data: alpha_map.into(),
-                        width: glyph.pixel_stride,
+                        width: glyph.width.get() as u16,
                         sdf: false,
                     },
                     Some(color),
                 ),
                 fonts::VectorGlyphPixels::Color(pixels) => (
-                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(pixels)),
+                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(
+                        SharedPixelBuffer::clone(&pixels),
+                    )),
                     None,
                 ),
             };

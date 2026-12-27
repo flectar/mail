@@ -135,6 +135,9 @@ Slint 1.20 has for pictures, where letters still go pixel by pixel. Without one
 of its own a pixel type blends each pixel as before. Flectar Mail's window has
 one in patch 0051 of `patches/slint-winit`, and `tests/letter_rows.rs` compares
 it with pixels blended one by one.
+A letter that is kept is looked up by a number for its font, size and style,
+which a run of letters looks up once, and its own number. The key was 48 bytes
+of fonts and styles for each letter, hashed again for each letter drawn.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
