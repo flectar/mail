@@ -1,0 +1,141 @@
+name: Publish APT and RPM repositories
+
+# Puts a release's signed APT and RPM repositories on GitHub Pages, at
+# https://flectar.github.io/mail/apt/ and https://flectar.github.io/mail/rpm/.
+# Both go at once, because a deployment replaces the whole site. The APT
+# packages stay on GitHub Releases: only their signed lists go here, with
+# mirrors.txt, which tells APT where each of the two is.
+# native-platforms.yml calls this after publishing a release. Run it by hand
+# with that release's run id to publish them again without a new release.
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: Run of native-platforms.yml that built the release
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Run of native-platforms.yml that built the release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the APT and RPM repositories
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      # The fingerprint docs/install.md gives users to check.
+      RELEASE_KEY: 01E9ED3DE7C7D405C1A6D0F0A97704A7D78B33EF
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: source
+          sparse-checkout: scripts/package-repo-pages.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rpm-repository
+          path: site/rpm
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apt-repository
+          path: site/apt
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Check the repositories are complete and signed by the release key
+        shell: bash
+        run: |
+          check_key() {
+            # Runs other than releases sign with a throwaway key; never publish
+            # one, nor a second key beside the release key.
+            keys=$(gpg --batch --show-keys --with-colons "$1" |
+              awk -F: '$1 == "pub" {key = 1} $1 == "fpr" && key {print $10; key = 0}')
+            if [[ "$keys" != "$RELEASE_KEY" ]]; then
+              echo "::error::$1 holds ${keys:-no key}, not just the release key $RELEASE_KEY."
+              exit 1
+            fi
+          }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          cd site/rpm
+          test -f flectar-mail.repo
+          test -f RPM-GPG-KEY-flectar-mail
+          ls ./*.x86_64.rpm ./*.aarch64.rpm
+          check_key RPM-GPG-KEY-flectar-mail
+          gpg --batch --quiet --import RPM-GPG-KEY-flectar-mail
+          gpg --batch --verify repodata/repomd.xml.asc repodata/repomd.xml
+          cd ../apt
+          # APT trusts the key inside this file, so that is the one to check.
+          sed -n '/^Signed-By:/,$s/^ \.\{0,1\}//p' flectar-mail.sources >"$RUNNER_TEMP/apt-key.asc"
+          check_key "$RUNNER_TEMP/apt-key.asc"
+          cd dists/stable
+          gpg --batch --verify Release.gpg Release
+          gpg --batch --output "$RUNNER_TEMP/InRelease.txt" --decrypt InRelease
+          cmp "$RUNNER_TEMP/InRelease.txt" Release
+          grep -q ' main/binary-amd64/Packages$' Release
+          grep -q ' main/binary-arm64/Packages$' Release
+          sed -n '/^SHA256:/,$s/^ \([0-9a-f]*\) *[0-9]* /\1  /p' Release | sha256sum --check --strict
+      # APT takes the packages from the release, so one whose files are missing
+      # there or differ from the signed lists stops here.
+      - name: Check the release's packages against the signed lists
+        shell: bash
+        run: |
+          cd site/apt
+          url=$(sed -n 's|/\ttype:deb$||p' mirrors.txt)
+          awk '$1 == "Filename:" {file = $2} $1 == "SHA256:" {print $2, file}' \
+            dists/stable/main/binary-*/Packages >"$RUNNER_TEMP/packages.txt"
+          while read -r hash file; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/package.deb" "$url/$file"
+            echo "$hash  $RUNNER_TEMP/package.deb" | sha256sum --check --strict
+          done <"$RUNNER_TEMP/packages.txt"
+          rm -r v*/
+      # APT may still hold the InRelease this deployment replaces, from a cache
+      # or from a moment ago, and then asks for the lists that one names.
+      - name: Keep the package lists of the last release
+        shell: bash
+        run: |
+          cd site/apt/dists/stable
+          url=$(sed -n 's|/\ttype:index$||p' ../../mirrors.txt)/dists/stable
+          status=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/live" -w '%{http_code}' "$url/InRelease")
+          if [[ "$status" == 404 ]]; then
+            echo "::notice::No APT repository is published yet."
+            exit 0
+          elif [[ "$status" != 200 ]]; then
+            echo "::error::$url/InRelease answered $status."
+            exit 1
+          fi
+          sed -nE 's|^ ([0-9a-f]{64}) +[0-9]+ (main/binary-[a-z0-9]+)/Packages$|\1 \2/by-hash/SHA256|p' \
+            "$RUNNER_TEMP/live" >"$RUNNER_TEMP/lists.txt"
+          while read -r hash directory; do
+            curl -fsSL --retry 3 --create-dirs -o "$directory/$hash" "$url/$directory/$hash"
+            echo "$hash  $directory/$hash" | sha256sum --check --strict
+          done <"$RUNNER_TEMP/lists.txt"
+      # Pages lists no directories and needs an index.html at the top of the
+      # site, so the repositories' addresses would otherwise show a 404.
+      - name: Add the index pages
+        run: python3 source/scripts/package-repo-pages.py site "$RELEASE_KEY"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
