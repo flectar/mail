@@ -979,14 +979,18 @@ pub fn set_uid_state(
 
 /// Whether UIDs that the server gave under `uid_validity` name mail of the
 /// folder. One that was never read has no UIDVALIDITY here yet and takes this
-/// one, but nothing else: its first sync still has all to do.
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
 pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
     conn.execute(
         "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
         params![id, uid_validity],
     )?;
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity IS ?2)",
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
         params![id, uid_validity],
         |row| row.get(0),
     )?)
@@ -1359,7 +1363,7 @@ mod tests {
         .unwrap();
         let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
 
-        assert!(takes_uids_of(&conn, 2, None).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
         assert_eq!(stored(), None);
         assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
         assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
