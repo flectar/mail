@@ -1,0 +1,63 @@
+import { WindowChrome } from "../window-chrome.slint";
+
+// The text of a field with one line. Text longer than the field scrolls
+// sideways under the caret, so what is typed or pasted never seems to stop at
+// the field's edge. While another part of the window has the keyboard, it
+// shows its start. It stands in a parent that clips, as wide as `view-width`.
+export component LineInput inherits TextInput {
+    in property <length> view-width;
+    private property <length> caret-room: 2px;
+    private property <length> scrolled: 0px;
+    // The text behind the caret, to know where the caret is when nothing tells
+    // it: while an input method is at a word, and as the keyboard comes. The
+    // caret starts in front of the text.
+    private property <length> behind-caret: root.preferred-width;
+    private property <bool> window-active: WindowChrome.active;
+    private property <length> composed-to: root.preedit-text == "" ? root.scrolled
+        : min(root.scrolled, root.view-width - root.caret-room - (root.preferred-width - root.behind-caret));
+
+    x: min(0px, max(root.view-width - root.width, root.composed-to));
+    width: max(root.view-width, root.preferred-width + root.caret-room);
+    single-line: true;
+    vertical-alignment: center;
+
+    function scroll-to(caret: length) {
+        if !root.has-focus {
+            // The place stays while the person is in another window, so a
+            // click that comes back meets the letter it was aimed at.
+            if root.window-active {
+                root.scrolled = 0px;
+            }
+        } else if caret + root.x < 0px {
+            root.scrolled = -caret;
+        } else if caret + root.x > root.view-width - root.caret-room {
+            root.scrolled = root.view-width - root.caret-room - caret;
+        } else {
+            root.scrolled = root.x;
+        }
+    }
+
+    function scroll-to-caret() {
+        root.scroll-to(root.preferred-width - root.behind-caret);
+    }
+
+    cursor-position-changed(cursor) => {
+        if root.preedit-text == "" {
+            root.behind-caret = root.preferred-width - cursor.x;
+        }
+        root.scroll-to(cursor.x);
+    }
+
+    // This leaves the selection alone. Setting it again would also make the
+    // page around the field jump.
+    changed has-focus => { root.scroll-to-caret(); }
+    // The field can lose the keyboard while the window is away.
+    changed window-active => { root.scroll-to-caret(); }
+    changed view-width => { root.scroll-to-caret(); }
+
+    // Finds the caret again once the text looks different, as when a password
+    // is shown.
+    public function follow-caret() {
+        root.set-selection-offsets(root.anchor-position-byte-offset, root.cursor-position-byte-offset);
+    }
+}
