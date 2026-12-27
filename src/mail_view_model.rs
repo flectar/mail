@@ -313,9 +313,14 @@ pub(super) fn apply_background_mail_page(
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
         // like "nothing needs repainting" when the previously-rendered
-        // message is in fact gone.
-        let removed = state
-            .rendered_id
+        // message is in fact gone. A hidden window without its mail view has
+        // yet to show the message that took the place of one that is gone.
+        let shown = if app.get_view_released() {
+            kept_conversation(&state)
+        } else {
+            state.rendered_id
+        };
+        let removed = shown
             .filter(|rendered_id| !state.messages.iter().any(|row| row.id == *rendered_id));
         if let Some(removed_id) = removed {
             // Archiving or trashing the open message should advance to the
@@ -697,6 +702,11 @@ pub(super) fn render_current(
                 message_to_reopen(&state, owner).map(|message| (owner, message));
             let mut renderer = state.email_renderer.borrow_mut();
             renderer.left_end = renderer.repeated_end.take().map(|end| (shown, end));
+        }
+        // The message shown last is gone, and the one after it opens when the
+        // window shows.
+        if app.get_view_released() && state.rendered_id != state.selected_id {
+            state.rendered_id = None;
         }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
