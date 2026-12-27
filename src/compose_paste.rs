@@ -11,11 +11,12 @@
 #[path = "compose_paste/draft.rs"]
 pub(crate) mod draft;
 
+use crate::email_document::take_pictures;
 use crate::rich_compose::paragraph::HtmlParagraph;
 use crate::rich_compose::{
     BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
     LayoutBlock, OBJECT_PLACEHOLDER, ParagraphDirection, ParagraphStyle, QUOTE_MARKER, Rgb, STRIKE,
-    TextSize, UNDERLINE, is_forced_line_break,
+    TextSize, UNDERLINE, data_uri_file, is_forced_line_break,
 };
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
@@ -36,6 +37,32 @@ pub(crate) fn styled_text(
     if html.len() > MAX_HTML_BYTES {
         return None;
     }
+    read_styled(html, base)
+}
+
+/// [`styled_text`] of a whole message, where the files of the pictures its HTML holds don't
+/// count: a few photos are larger than any text.
+pub(crate) fn message_text(
+    html: &str,
+    base: &CharacterStyle,
+) -> Option<(String, Vec<ComposeStyleRun>)> {
+    if html.len() > MAX_HTML_BYTES && take_pictures(html).0.len() > MAX_HTML_BYTES {
+        return None;
+    }
+    read_styled(html, base)
+}
+
+/// The files of the pictures that `html` holds.
+pub(crate) fn picture_files(html: &str) -> Vec<Arc<[u8]>> {
+    let (_, pictures) = take_pictures(html);
+    pictures
+        .addresses()
+        .filter_map(data_uri_file)
+        .map(Arc::from)
+        .collect()
+}
+
+fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     let parts = parts(html);
     let marked = is_marked(&parts);
     // Mail written in Outlook spaces its paragraphs with empty ones, in a style sheet that takes

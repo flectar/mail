@@ -7,6 +7,7 @@ export component MailDragSource inherits DragArea {
     allow-move: true;
 
     changed dragging => {
+        MailDragApi.dragging = self.dragging;
         if self.dragging {
             MailDragApi.drag-started();
         }

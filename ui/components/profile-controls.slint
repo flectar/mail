@@ -8,7 +8,7 @@ import { Button } from "button.slint";
 import { IconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { RuntimeColorPicker } from "theme-editor.slint";
-import { FormTitle, Icons } from "../look.slint";
+import { FocusRing, FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // The colors offered for profiles and accounts.
@@ -54,9 +54,15 @@ export component ProfileColorChoice inherits FocusVisibleScope {
         width: parent.width;
         height: parent.height;
         border-radius: self.width / 2;
-        border-width: root.selected || root.focus-visible ? 3px : 1px;
-        border-color: root.selected || root.focus-visible ? AppTheme.heading : AppTheme.border;
+        border-width: root.selected ? 3px : 1px;
+        border-color: root.selected ? AppTheme.heading : AppTheme.border;
         background: root.value;
+    }
+    // Apart from the mark of the chosen color, which can have the focus too.
+    if root.focus-visible : FocusRing {
+        radius: root.width / 2;
+        around-width: root.width;
+        around-height: root.height;
     }
     TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { root.focus(); root.pointer-activated(); root.chosen(); } }
 }

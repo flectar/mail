@@ -326,6 +326,18 @@ pub(super) fn plan(
                 waiting.push_front(action);
                 break;
             };
+            // Somebody took it out of there here since, and their move goes
+            // out before a deletion would.
+            if !crate::queue::still_deletes_here(conn, &action)? {
+                requests.push(Request {
+                    ask: Ask::Nothing(Ok(())),
+                    on: vec![Changed {
+                        id,
+                        actions: vec![action],
+                    }],
+                });
+                continue;
+            }
             to_delete.push(Changed {
                 id,
                 actions: vec![action],

@@ -13,7 +13,7 @@ impl Platform for Headless {
     }
 }
 
-fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
+pub(super) fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
     MailboxEntry {
         account_id: 1,
         folder_id,
@@ -199,6 +199,52 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     assert!(drop(other_sent, 2, 31).is_err());
 }
 
+/// A folder such as Projects/Archive is no Archive, though its list has that
+/// name. Its mail goes to the Inbox and to the Archive as out of any folder.
+#[test]
+fn mail_of_a_folder_named_like_a_mailbox_goes_where_other_mail_does() {
+    let (_alive, mut state) = inbox();
+    for (standard, id) in [(StandardMailbox::Archive, 15), (StandardMailbox::Spam, 16)] {
+        let entry = mailbox(account(standard), id, standard.label());
+        state.mailboxes.push(entry);
+    }
+    let item = MailDragItem {
+        message_id: state.messages[0].id,
+        account_id: 1,
+    };
+    let unified = |mailbox| (Scope::Unified(mailbox), -1, -1);
+    let own_inbox = (account(StandardMailbox::Inbox), 1, 10);
+    let inboxes = [own_inbox, unified(StandardMailbox::Inbox)];
+    let mut dropped = |listed, name: &str, (scope, account_id, folder_id)| {
+        state.scope = listed;
+        state.messages[0].folder = name.into();
+        resolve_single_mail_drop(&state, &item, scope, account_id, folder_id)
+            .map(|(_, _, destination)| destination)
+    };
+    let moves = |id| {
+        let from = Some(20);
+        Ok(MailDropDestination::Folder { id, from })
+    };
+    for name in ["Archive", "Spam", "Inbox"] {
+        for to in inboxes {
+            assert_eq!(dropped(Scope::Folder(20), name, to), moves(10), "{name}");
+        }
+    }
+    let archive = unified(StandardMailbox::Archive);
+    assert_eq!(dropped(Scope::Folder(20), "Archive", archive), moves(15));
+    for (listed, action) in [
+        (StandardMailbox::Archive, "unarchive"),
+        (StandardMailbox::Spam, "not_spam"),
+    ] {
+        for to in inboxes {
+            assert_eq!(
+                dropped(account(listed), listed.label(), to),
+                Ok(MailDropDestination::Action(action))
+            );
+        }
+    }
+}
+
 /// Drafts can't go to another account, so nothing of their conversation does.
 #[test]
 fn drafts_are_dropped_only_in_their_account() {
@@ -274,6 +320,7 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
             past_loaded: false,
             copies: false,
             drafts: Default::default(),
+            filed: Default::default(),
         };
         let operations = resolve_mail_drop(state, &payload, scope, account_id, folder_id)?;
         Ok::<_, String>(
@@ -296,6 +343,7 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
             past_loaded: true,
             copies: false,
             drafts: Default::default(),
+            filed: Default::default(),
         };
         let (scope, account_id, folder_id) = target;
         let loaded = resolve_mail_drop(&state, &payload, scope, account_id, folder_id);
@@ -314,13 +362,50 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
         let moved = perform_mail_move(
             &state,
             std::slice::from_ref(&draft),
-            Scope::UNIFIED_INBOX,
-            scope,
-            account_id,
-            folder_id,
+            Some(Scope::UNIFIED_INBOX),
+            &Filed::default(),
+            (scope, account_id, folder_id),
         );
         assert!(moved.is_err(), "{scope:?}");
     }
+}
+
+/// A selection from the Inboxes of two accounts at once. Each conversation
+/// leaves the Inbox of its own account.
+#[test]
+fn mail_of_two_accounts_leaves_the_inbox_of_its_own() {
+    let (_alive, mut state) = inbox();
+    let archive = account(StandardMailbox::Archive);
+    state.mailboxes.push(mailbox(archive, 14, "Archive"));
+    for (standard, id) in [(StandardMailbox::Inbox, 20), (StandardMailbox::Archive, 24)] {
+        let scope = Scope::Account {
+            account_id: 2,
+            mailbox: standard,
+        };
+        let mut theirs = mailbox(scope, id, standard.label());
+        theirs.account_id = 2;
+        state.mailboxes.push(theirs);
+    }
+    let mut other = state.messages[0].clone();
+    other.id += 1;
+    other.account_id = 2;
+    other.thread_id = Some(78);
+    state.messages.push(other);
+    state.scope = Scope::UNIFIED_INBOX;
+    state.checked_ids = state.messages.iter().map(|message| message.id).collect();
+    let payload = dragged_mail(&state, state.messages[0].id, 1);
+    let archives = Scope::Unified(StandardMailbox::Archive);
+    let operations = resolve_mail_drop(&state, &payload, archives, -1, -1).unwrap();
+    let mut moves = operations
+        .into_iter()
+        .map(|(_, target, operation)| (target.thread_id(), operation))
+        .collect::<Vec<_>>();
+    moves.sort_by_key(|(thread, _)| *thread);
+    let out_of = |from, id| {
+        let from = Some(from);
+        mail_work::Operation::Drop(MailDropDestination::Folder { id, from })
+    };
+    assert_eq!(moves, [(77, out_of(10, 14)), (78, out_of(20, 24))]);
 }
 
 /// Mail of a mailbox someone shares, whose Inbox (10) keeps its mail and whose
@@ -362,6 +447,7 @@ fn a_drop_copies_mail_that_its_folder_keeps() {
     let copy = |folder_id, other_account| mail_work::Operation::Copy {
         folder_id,
         other_account,
+        from: (!other_account).then_some(10),
     };
     let star = || mail_work::Operation::Drop(MailDropDestination::Action("star"));
 
@@ -524,4 +610,143 @@ fn only_drafts_drop_on_drafts() {
     // With other mail among them, none of it lands there.
     state.checked_ids = ids.into();
     assert!(!lands(&state, ids[0], drafts));
+}
+
+/// Two conversations a search in the Inbox found, "Plans" in Archive and
+/// "Lunch" in the Inbox with the user's reply in Sent. The sidebar lists
+/// another account first.
+fn found_by_a_search() -> (
+    (tempfile::TempDir, tokio::runtime::Runtime, AppWindow),
+    InboxState,
+) {
+    let (alive, mut state) = inbox();
+    let core = state.core.clone().unwrap();
+    alive
+        .1
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                   VALUES (1, 'me@example.test', 'generic', 'password', 'me', 'imap.example.test',
+                           993, 'smtp.example.test', 465, 0, 'imap',
+                           '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
+                 INSERT INTO folders (id, account_id, path, role)
+                   VALUES (10, 1, 'INBOX', 'inbox'), (13, 1, 'Sent', 'sent'),
+                          (15, 1, 'Archive', 'archive');
+                 INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+                   VALUES (77, 1, 'plans', 1), (78, 1, 'lunch', 1);
+                 INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date)
+                   VALUES (1, 1, 77, 15, 'Plans', 1), (2, 1, 78, 10, 'Lunch', 1),
+                          (3, 1, 78, 13, 'Lunch', 2);",
+            )?)
+        }))
+        .unwrap();
+    let archive = account(StandardMailbox::Archive);
+    state.mailboxes.push(mailbox(archive, 15, "Archive"));
+    let their_inbox = Scope::Account {
+        account_id: 2,
+        mailbox: StandardMailbox::Inbox,
+    };
+    let mut theirs = mailbox(their_inbox, 20, "Inbox");
+    theirs.account_id = 2;
+    theirs.context = "Home".into();
+    state.mailboxes.insert(0, theirs);
+    let mut lunch = state.messages[0].clone();
+    lunch.id += 1;
+    lunch.thread_id = Some(78);
+    state.messages.push(lunch);
+    state.query = "example".into();
+    (alive, state)
+}
+
+/// Where mail lies says whether Move to offers a folder, and the mail's own
+/// account comes first.
+#[test]
+fn move_to_offers_the_inbox_to_mail_that_a_search_found_elsewhere() {
+    let (alive, state) = found_by_a_search();
+    let (runtime, app) = (alive.1.handle().clone(), &alive.2);
+    let ids = [state.messages[0].id, state.messages[1].id];
+    let state = Rc::new(RefCell::new(state));
+    move_picker::register(app, &state, &runtime);
+    let picker = app.global::<MovePickerUi>();
+    let inboxes = |source: &str, id| {
+        picker.set_open(false);
+        picker.invoke_request("move".into(), source.into(), id);
+        assert!(picker.get_open());
+        picker.invoke_search("inbox".into());
+        let rows = picker.get_rows();
+        rows.iter()
+            .map(|row| row.detail.to_string())
+            .collect::<Vec<_>>()
+    };
+    let starred = Scope::Unified(StandardMailbox::Starred);
+    for (scope, query) in [
+        (account(StandardMailbox::Inbox), "example"),
+        (Scope::UNIFIED_INBOX, "example"),
+        (starred, ""),
+    ] {
+        state.borrow_mut().scope = scope;
+        state.borrow_mut().query = query.into();
+        assert_eq!(inboxes("row", ids[0]), ["Person", "Home"], "{scope:?}");
+        // The reply in Sent doesn't take the conversation out of the Inbox.
+        assert_eq!(inboxes("row", ids[1]), ["Home"], "{scope:?}");
+        state.borrow_mut().checked_ids = ids.into();
+        assert_eq!(inboxes("checked", -1), ["Person", "Home"], "{scope:?}");
+        state.borrow_mut().clear_checks();
+    }
+}
+
+/// So does it say whether the mail moves there, from the picker and dragged.
+#[test]
+fn mail_that_a_search_found_moves_to_the_inbox_unless_it_is_there() {
+    let (alive, mut state) = found_by_a_search();
+    let runtime = alive.1.handle().clone();
+    let [plans, lunch] = [0, 1].map(|index: usize| state.messages[index].clone());
+    let own_inbox = (account(StandardMailbox::Inbox), 1, 10);
+    let unified = (Scope::UNIFIED_INBOX, -1, -1);
+    let dropped = |state: &InboxState, id, (scope, account_id, folder_id)| {
+        let payload = dragged_mail(state, id, 1);
+        find_dragged(state, &runtime, &payload);
+        let operations = resolve_mail_drop(state, &payload, scope, account_id, folder_id)?;
+        let operations = operations.into_iter().map(|(id, _, does)| (id, does));
+        Ok::<_, String>(operations.collect::<Vec<_>>())
+    };
+    let moves = || {
+        let inbox = MailDropDestination::Folder { id: 10, from: None };
+        Ok(vec![(plans.id, mail_work::Operation::Drop(inbox))])
+    };
+    let there = "message is already in this destination";
+    for inbox in [own_inbox, unified] {
+        assert_eq!(dropped(&state, plans.id, inbox), moves());
+        assert_eq!(dropped(&state, lunch.id, inbox), Err(there.into()));
+        // Of both, the one that isn't there goes.
+        state.checked_ids = [plans.id, lunch.id].into();
+        assert_eq!(dropped(&state, plans.id, inbox), moves());
+        state.clear_checks();
+    }
+    // A search in Trash finds only what is there, and the Inbox's own list
+    // only what the Inbox has.
+    state.scope = account(StandardMailbox::Trash);
+    assert_eq!(state.listed_in(), Some(state.scope));
+    state.scope = account(StandardMailbox::Inbox);
+    state.query.clear();
+    assert_eq!(dropped(&state, plans.id, own_inbox), Err(there.into()));
+
+    let filed = Filed::of(
+        [
+            (MailTarget::Thread(77), vec![15]),
+            (MailTarget::Thread(78), vec![10]),
+        ]
+        .into_iter(),
+    );
+    let state = Rc::new(RefCell::new(state));
+    let picked = |rows: &[MailMessage]| {
+        perform_mail_move(&state, rows, None, &filed, own_inbox).unwrap_err()
+    };
+    assert_eq!(picked(std::slice::from_ref(&lunch)), there);
+    // It would go, if this test had workers.
+    let queued = "mail workers are unavailable";
+    assert_eq!(picked(std::slice::from_ref(&plans)), queued);
+    assert_eq!(picked(&[plans, lunch]), queued);
 }

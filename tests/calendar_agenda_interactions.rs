@@ -31,6 +31,7 @@ slint::slint! {
         callback opened(int);
         callback filter-toggled(int, bool);
         callback reset-filters;
+        callback open-details(int);
         callback new-event;
         public function focus-list() { agenda.focus-list(); }
         init => { Palette.color-scheme = ColorScheme.light; }
@@ -48,6 +49,7 @@ slint::slint! {
                 filter-count: root.filter-count;
                 toggled(id, checked) => { root.filter-toggled(id, checked); }
                 cleared => { root.reset-filters(); }
+                show-details(source) => { root.open-details(source); }
             }
             agenda := CalendarAgenda {
                 y: 64px;
@@ -93,7 +95,7 @@ fn rows(count: i32) -> Vec<CalendarAgendaRow> {
             title: format!("Planning session {id}").into(),
             calendar: "Work".into(),
             account: "work@calendar.example".into(),
-            color_index: id.rem_euclid(4),
+            color: slint::Color::from_rgb_u8(0x42, 0x85, 0xf4),
             ..Default::default()
         },
         ..Default::default()
@@ -192,9 +194,20 @@ fn busy_agenda_scroll_keyboard_identity_filters_and_responsive_actions() {
             id: -1,
             name: "Local calendar".into(),
             checked: true,
+            source: -1,
+            ..Default::default()
+        },
+        CalendarAgendaFilterRow {
+            id: 7,
+            name: "Work".into(),
+            checked: true,
+            source: 3,
             ..Default::default()
         },
     ])));
+    let details = Rc::new(Cell::new(-1));
+    let result = details.clone();
+    ui.on_open_details(move |source| result.set(source));
     let opened = Rc::new(Cell::new(-1));
     let result = opened.clone();
     ui.on_opened(move |id| result.set(id));
@@ -281,6 +294,18 @@ fn busy_agenda_scroll_keyboard_identity_filters_and_responsive_actions() {
         click(&ui, 150., 160.);
         assert_eq!(opened.get(), 1);
     }
+    // On a phone each calendar of a server leads to its details, which close
+    // the list. Tab gets there after both boxes, as "Reset" is off.
+    let filter = |ui: &AgendaHarness| click(ui, ui.window().size().width as f32 - 40., 30.);
+    filter(&ui);
+    render(&window, "filter-details");
+    for _ in 0..3 {
+        key(&ui, Key::Tab);
+    }
+    key(&ui, Key::Return);
+    assert_eq!(details.get(), 3);
+    assert_eq!(toggled.get(), (-1, false));
+    render(&window, "filter-details-closed");
     model.set_vec(vec![]);
     ui.set_count(0);
     ui.set_filter_count(1);

@@ -1355,6 +1355,38 @@ fn account_tabs_name_their_list_and_the_panel_they_show() {
     app.hide().unwrap();
 }
 
+/// The Translation page is built as it opens, and asks for what it lists: the
+/// languages and whether a key is saved.
+#[test]
+fn the_translation_page_asks_for_its_lists_each_time_it_opens() {
+    let (app, window) = window(1320, 800);
+    let translation = app.global::<flectar_mail::Translation>();
+    let weak = app.as_weak();
+    translation.on_refresh(move || {
+        let app = weak.unwrap();
+        let translation = app.global::<flectar_mail::Translation>();
+        let choices: Vec<slint::SharedString> = vec!["Automatic (English)".into(), "German".into()];
+        translation.set_target_choices(ModelRc::new(VecModel::from(choices)));
+        translation.set_target_index(1);
+        translation.set_key_saved(true);
+    });
+    translation.set_service_index(1);
+    app.set_settings_tab("Translation".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    draw();
+    assert!(select_showing(&app, "German").is_some());
+    assert!(shown(&app, "Remove key"));
+
+    app.set_settings_tab("General".into());
+    draw();
+    translation.set_target_choices(ModelRc::default());
+    app.set_settings_tab("Translation".into());
+    draw();
+    assert!(select_showing(&app, "German").is_some());
+    app.hide().unwrap();
+}
+
 /// With sync off, the Sync page offers Flectar Mail Sync alone: no other
 /// server runs it yet, so there is no address to enter, on a computer or a
 /// phone (#1049).

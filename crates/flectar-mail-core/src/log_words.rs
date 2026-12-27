@@ -24,6 +24,8 @@ const KINDS: &[(&str, &str)] = &[
         "Another app has scheduled this message. Cancel it there to send it from here.",
         "scheduled_elsewhere",
     ),
+    (crate::error::CHANGED_ELSEWHERE, "not_sent"),
+    (crate::error::VERSION_NOT_KEPT, "not_sent"),
     ("smtp error: ", "smtp"),
     ("tls error: ", "tls"),
     ("auth failed: ", "auth"),
@@ -950,6 +952,8 @@ mod tests {
             CoreError::NeedsSendPermission(crate::SendPermission::Upload),
             CoreError::SendUncertain(text()),
             CoreError::ScheduledElsewhere,
+            CoreError::NotSent(crate::error::CHANGED_ELSEWHERE),
+            CoreError::NotSent(crate::error::VERSION_NOT_KEPT),
             CoreError::Smtp(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
@@ -1043,6 +1047,7 @@ mod tests {
             | CoreError::NeedsSendPermission(_)
             | CoreError::SendUncertain(_)
             | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
             | CoreError::Smtp(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)

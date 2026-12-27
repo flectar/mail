@@ -1,0 +1,776 @@
+//! What changes in the Inbox between its sync and the wait for new mail: it
+//! shows at once, and one difference makes one more pass, however the server
+//! tells it. The end of the file has what changes while a pass that finds
+//! nothing new is under way. The clock moves only when a test moves it.
+use super::sync_cycle_tests::{
+    deleted_mail_context, meanwhile, spawn_actor, stored_uids, tls_acceptor,
+};
+use super::*;
+use crate::sync::outage::{at_this_moment, settle_with, until};
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+/// The Inbox of a [`Server`].
+struct Mailbox {
+    uids: Vec<u32>,
+    next: u32,
+    validity: u32,
+    /// Whether SELECT reports UIDNEXT.
+    tells_next: bool,
+    /// The second folder, "Filed", if there is one.
+    filed: Option<Box<Mailbox>>,
+}
+
+impl Mailbox {
+    /// With the UIDs up to `messages`.
+    fn holding(messages: u32) -> Self {
+        Self {
+            uids: (1..=messages).collect(),
+            next: messages + 1,
+            validity: 7,
+            tells_next: true,
+            filed: None,
+        }
+    }
+
+    /// What LIST-STATUS says of it.
+    fn listed(&self, path: &str) -> String {
+        format!(
+            "* LIST () \"/\" {path}\r\n* STATUS {path} (MESSAGES {} UIDNEXT {} UNSEEN {} \
+             UIDVALIDITY {})\r\n",
+            self.uids.len(),
+            self.next,
+            self.uids.len(),
+            self.validity
+        )
+    }
+
+    /// A message arrives. Returns what a server says of it.
+    fn arrive(&mut self) -> String {
+        self.uids.push(self.next);
+        self.next += 1;
+        format!("* {} EXISTS\r\n", self.uids.len())
+    }
+
+    /// The oldest message goes. Returns what a server says of it.
+    fn lose(&mut self) -> String {
+        self.uids.remove(0);
+        "* 1 EXPUNGE\r\n".into()
+    }
+
+    /// The UIDs in `set`, with their sequence numbers.
+    fn held(&self, set: &str) -> Vec<(usize, u32)> {
+        let within = |uid: u32| {
+            set.split(',').any(|range| {
+                let (first, last) = range.split_once(':').unwrap_or((range, range));
+                let first: u32 = first.parse().unwrap();
+                first <= uid && (last == "*" || uid <= last.parse().unwrap())
+            })
+        };
+        let numbered = self.uids.iter().copied().enumerate();
+        numbered
+            .map(|(index, uid)| (index + 1, uid))
+            .filter(|(_, uid)| within(*uid))
+            .collect()
+    }
+}
+
+/// What a test has the server do as it gets a command, before it answers,
+/// with how often the command came. What it returns goes before the answer.
+/// "WAITING" comes once the server agreed to IDLE.
+type Turn = Box<dyn FnMut(&str, usize, &mut Mailbox) -> String + Send>;
+
+struct State {
+    mailbox: Mailbox,
+    turn: Option<Turn>,
+    asked: Vec<String>,
+    /// The SELECTs of the Inbox in this pass.
+    selects: usize,
+    /// Whether the folder that is open is "Filed".
+    in_filed: bool,
+    /// The tag of the last IDLE, and whether it runs.
+    idle: String,
+    idles: bool,
+    /// The lines sent to keep the connection alive, one each
+    /// [`STILL_HERE`] of IDLE, if any are.
+    still_here: Option<usize>,
+}
+
+/// As often as Dovecot sends them.
+const STILL_HERE: Duration = Duration::from_secs(120);
+
+impl State {
+    /// The folder that is open.
+    fn open(&self) -> &Mailbox {
+        match &self.mailbox.filed {
+            Some(filed) if self.in_filed => filed,
+            _ => &self.mailbox,
+        }
+    }
+
+    fn turn(&mut self, name: &str) -> String {
+        self.asked.push(name.into());
+        let times = self.asked.iter().filter(|asked| *asked == name).count();
+        let mut turn = self.turn.take().unwrap();
+        let said = turn(name, times, &mut self.mailbox);
+        self.turn = Some(turn);
+        said
+    }
+
+    fn answer(&mut self, line: &str) -> String {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let tag = fields[0].to_owned();
+        match (fields.get(1).copied(), fields.get(2).copied()) {
+            (None, _) => {
+                self.idles = false;
+                let said = self.turn("DONE");
+                format!("{said}{} OK done\r\n", self.idle)
+            }
+            (Some("CAPABILITY"), _) => {
+                format!("* CAPABILITY IMAP4rev1 IDLE LIST-STATUS\r\n{tag} OK done\r\n")
+            }
+            (Some("LIST"), _) => {
+                if line.contains("STATUS") {
+                    self.turn("PASS");
+                    self.selects = 0;
+                }
+                let inbox = self.mailbox.listed("INBOX");
+                let filed = self.mailbox.filed.as_ref();
+                let filed = filed.map(|filed| filed.listed("Filed")).unwrap_or_default();
+                format!("{inbox}{filed}{tag} OK done\r\n")
+            }
+            (Some("SELECT"), path) => {
+                self.in_filed = path.is_some_and(|path| path.contains("Filed"));
+                if !self.in_filed {
+                    self.selects += 1;
+                    self.turn(if self.selects > 1 {
+                        "SELECT AGAIN"
+                    } else {
+                        "SELECT"
+                    });
+                } else {
+                    self.turn("SELECT FILED");
+                    if self.mailbox.filed.is_none() {
+                        return format!("{tag} NO no such folder\r\n");
+                    }
+                }
+                let open = self.open();
+                let next = if open.tells_next {
+                    format!("* OK [UIDNEXT {}] next\r\n", open.next)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY {}] valid\r\n{next}\
+                     {tag} OK [READ-WRITE] done\r\n",
+                    open.uids.len(),
+                    open.validity
+                )
+            }
+            (Some("UID"), Some("SEARCH")) => {
+                let set = if fields[3] == "UID" { fields[4] } else { "1:*" };
+                let found: String = self
+                    .open()
+                    .held(set)
+                    .iter()
+                    .map(|(_, uid)| format!(" {uid}"))
+                    .collect();
+                let said = self.turn("SEARCH");
+                format!("* SEARCH{found}\r\n{said}{tag} OK done\r\n")
+            }
+            (Some("UID"), Some("FETCH")) if line.contains("HEADER.FIELDS") => {
+                let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                let mut reply = String::new();
+                for (number, uid) in self.open().held(fields[3]) {
+                    let header = format!(
+                        "Message-ID: <mail-{uid}@example.test>\r\nFrom: sender@example.test\r\n\
+                         To: reader@example.test\r\nSubject: Mail {uid}\r\n\r\n"
+                    );
+                    reply.push_str(&format!(
+                        "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
+                         RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] \
+                         {{{}}}\r\n{header})\r\n",
+                        header.len()
+                    ));
+                }
+                format!("{reply}{tag} OK done\r\n")
+            }
+            (Some("IDLE"), _) => {
+                self.idle = tag;
+                let said = self.turn("IDLE");
+                let pushed = self.turn("WAITING");
+                self.idles = true;
+                format!("{said}+ idling\r\n{pushed}")
+            }
+            _ => format!("{tag} OK done\r\n"),
+        }
+    }
+}
+
+/// An account whose worker runs, on a server whose main folder is the Inbox. A
+/// "PASS" begins with LIST-STATUS, and its "SELECT AGAIN" is the one before
+/// the wait.
+struct Account {
+    _dir: tempfile::TempDir,
+    ctx: SyncCtx,
+    inbox: i64,
+    server: Arc<Mutex<State>>,
+    commands: mpsc::Sender<SyncCmd>,
+    actor: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Account {
+    fn drop(&mut self) {
+        self.actor.abort();
+        // Another account of the same test pauses it again.
+        tokio::time::resume();
+    }
+}
+
+impl Account {
+    /// With `messages` in the Inbox, and a server that does as `turn` says.
+    async fn new(
+        messages: u32,
+        turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
+    ) -> Self {
+        Self::with(messages, |_| {}, turn).await
+    }
+
+    async fn with(
+        messages: u32,
+        change: impl FnOnce(&mut Mailbox),
+        turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
+    ) -> Self {
+        let mut mailbox = Mailbox::holding(messages);
+        change(&mut mailbox);
+        // The longest there is, so that no check comes by itself meanwhile.
+        Self::checking_every(60, mailbox, None, turn).await
+    }
+
+    /// With a check each `minutes`, on a server that sends lines to keep the
+    /// connection alive if `still_here` counts them.
+    async fn checking_every(
+        minutes: u32,
+        mailbox: Mailbox,
+        still_here: Option<usize>,
+        turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
+    ) -> Self {
+        let server = Arc::new(Mutex::new(State {
+            mailbox,
+            turn: Some(Box::new(turn)),
+            asked: Vec::new(),
+            selects: 0,
+            in_filed: false,
+            idle: String::new(),
+            idles: false,
+            still_here,
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = server.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+                let mut reply = "* OK ready\r\n".to_owned();
+                while stream.write_all(reply.as_bytes()).await.is_ok() {
+                    let alive = {
+                        let server = served.lock().unwrap();
+                        server.idles && server.still_here.is_some()
+                    };
+                    let quiet = tokio::select! {
+                        _ = stream.fill_buf() => false,
+                        () = tokio::time::sleep(STILL_HERE), if alive => true,
+                    };
+                    if quiet {
+                        reply = "* OK Still here\r\n".into();
+                        let mut server = served.lock().unwrap();
+                        server.still_here = server.still_here.map(|lines| lines + 1);
+                        continue;
+                    }
+                    let mut line = String::new();
+                    if !matches!(stream.read_line(&mut line).await, Ok(1..)) {
+                        break;
+                    }
+                    reply = served.lock().unwrap().answer(&line);
+                }
+            }
+        });
+        let (dir, ctx, mut config, inbox) = deleted_mail_context(port).await;
+        config.settings.check_interval = crate::models::CheckInterval::Minutes(minutes);
+        crate::db::testutil::store_settings(&ctx.db, &config).await;
+        let (commands, actor) = spawn_actor(&ctx, &config);
+        tokio::time::pause();
+        Self {
+            _dir: dir,
+            ctx,
+            inbox: inbox.id,
+            server,
+            commands,
+            actor,
+        }
+    }
+
+    fn count(&self, name: &str) -> usize {
+        let server = self.server.lock().unwrap();
+        server.asked.iter().filter(|asked| *asked == name).count()
+    }
+
+    /// Waits until the account waits for new mail after `passes`, and sees
+    /// that it goes on waiting.
+    async fn waits_after(&self, passes: usize) {
+        let waits = || {
+            let server = self.server.lock().unwrap();
+            server.asked.last().is_some_and(|asked| asked == "WAITING")
+        };
+        until(|| self.count("PASS") >= passes && waits()).await;
+        settle_with(&self.ctx.db).await;
+        assert_eq!(self.count("PASS"), passes, "not as many passes");
+        assert!(waits(), "it doesn't wait");
+    }
+
+    /// Has it make another pass.
+    fn check_again(&self) {
+        self.commands.try_send(SyncCmd::RunActions).unwrap();
+    }
+
+    /// Reads the store while the clock stands still. Otherwise the wait for it
+    /// could have the next check begin.
+    async fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> T {
+        at_this_moment(self.ctx.db.read(read)).await.unwrap()
+    }
+
+    async fn state(&self) -> Option<String> {
+        self.read(|conn| repo::accounts::sync_state(conn, 1)).await
+    }
+
+    async fn stored(&self) -> Vec<i64> {
+        self.stored_in(self.inbox).await
+    }
+
+    async fn stored_in(&self, folder: i64) -> Vec<i64> {
+        at_this_moment(stored_uids(&self.ctx, folder)).await
+    }
+}
+
+/// Nothing, for a turn that says nothing.
+fn quiet() -> String {
+    String::new()
+}
+
+#[tokio::test]
+async fn mail_that_came_after_the_sync_shows_before_the_wait() {
+    for tells_next in [true, false] {
+        let account = Account::with(
+            1,
+            |mailbox| mailbox.tells_next = tells_next,
+            |name, times, mailbox| {
+                if (name, times) == ("SELECT AGAIN", 1) {
+                    mailbox.arrive();
+                }
+                quiet()
+            },
+        )
+        .await;
+        account.waits_after(2).await;
+        assert_eq!(account.stored().await, [1, 2]);
+    }
+}
+
+/// Mail of a burst that goes on comes in with one pass each.
+#[tokio::test]
+async fn each_pass_starts_from_what_the_last_one_saw() {
+    let account = Account::new(1, |name, times, mailbox| {
+        if name == "SELECT AGAIN" && times <= 3 {
+            mailbox.arrive();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(4).await;
+    assert_eq!(account.stored().await, [1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn mail_removed_after_the_sync_goes_before_the_wait() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT AGAIN", 1) {
+            mailbox.lose();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [2]);
+}
+
+/// The number of messages stays the same.
+#[tokio::test]
+async fn mail_removed_as_other_mail_comes_goes_too() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT AGAIN", 1) {
+            mailbox.lose();
+            mailbox.arrive();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [2, 3]);
+}
+
+#[tokio::test]
+async fn an_inbox_numbered_anew_after_the_sync_is_read_again() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT AGAIN", 1) {
+            mailbox.validity = 8;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    let inbox = account.inbox;
+    let folder = account.read(move |conn| repo::folders::get(conn, inbox));
+    assert_eq!(folder.await.unwrap().uidvalidity, Some(8));
+}
+
+/// The server tells of it with the answer to IDLE, when no wait runs yet.
+#[tokio::test]
+async fn mail_told_of_before_the_wait_begins_shows() {
+    let account = Account::new(1, |name, times, mailbox| {
+        if (name, times) == ("IDLE", 1) {
+            return mailbox.arrive();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 2]);
+}
+
+#[tokio::test]
+async fn a_removal_told_of_before_the_wait_begins_counts() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("IDLE", 1) {
+            return mailbox.lose();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [2]);
+}
+
+/// UIDNEXT rose for a message that is gone again, so there is a SEARCH.
+#[tokio::test]
+async fn mail_told_of_with_the_search_before_the_wait_shows() {
+    let mut gone = false;
+    let account = Account::new(1, move |name, times, mailbox| {
+        if (name, times) == ("SELECT AGAIN", 1) {
+            mailbox.next += 1;
+            gone = true;
+        } else if name == "SEARCH" && std::mem::take(&mut gone) {
+            return mailbox.arrive();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 3]);
+}
+
+/// A message went right after another came.
+#[tokio::test]
+async fn a_removal_told_of_as_the_wait_ends_counts() {
+    let account = Account::new(2, |name, times, mailbox| match (name, times) {
+        ("WAITING", 1) => mailbox.arrive(),
+        ("DONE", 1) => mailbox.lose(),
+        _ => quiet(),
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [2, 3]);
+}
+
+/// The wait is only renewed, as no check is due yet.
+#[tokio::test]
+async fn mail_told_of_as_the_wait_is_renewed_shows() {
+    let account = Account::new(1, |name, times, mailbox| {
+        if (name, times) == ("DONE", 1) {
+            return mailbox.arrive();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    tokio::time::advance(IDLE_MAX + Duration::from_secs(1)).await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 2]);
+}
+
+#[tokio::test]
+async fn an_inbox_as_its_sync_left_it_is_waited_in_at_once() {
+    let account = Account::new(3, |_, _, _| quiet()).await;
+    account.waits_after(1).await;
+    let asked = account.server.lock().unwrap().asked.clone();
+    assert!(
+        asked.ends_with(&["SELECT AGAIN".into(), "IDLE".into(), "WAITING".into()]),
+        "{asked:?}"
+    );
+}
+
+/// UIDNEXT rises each time without a message to show for it.
+#[tokio::test]
+async fn a_uid_no_message_has_starts_no_pass() {
+    let account = Account::new(1, |name, _, mailbox| {
+        if name == "SELECT AGAIN" {
+            mailbox.next += 1;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+}
+
+/// The number of messages again, and words that tell of nothing, before the
+/// wait begins and in it.
+#[tokio::test]
+async fn what_says_nothing_new_starts_no_pass() {
+    let account = Account::new(2, |name, _, _| {
+        if name == "IDLE" || name == "WAITING" {
+            return "* 2 EXISTS\r\n* 0 RECENT\r\n* OK Still here\r\n".into();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+}
+
+/// A message more in one SELECT than in the other, each time.
+#[tokio::test]
+async fn a_removal_no_pass_settles_starts_only_one() {
+    let account = Account::new(2, |name, _, mailbox| {
+        match name {
+            "SELECT" if mailbox.uids.len() == 1 => mailbox.uids.insert(0, 1),
+            "SELECT AGAIN" => {
+                mailbox.lose();
+            }
+            _ => {}
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+}
+
+/// New mail that only the second SELECT has, each time.
+#[tokio::test]
+async fn new_mail_no_pass_finds_starts_only_one() {
+    let account = Account::new(1, |name, _, mailbox| {
+        match name {
+            "SELECT" if mailbox.uids.len() == 2 => {
+                mailbox.uids.pop();
+                mailbox.next -= 1;
+            }
+            "SELECT AGAIN" => {
+                mailbox.arrive();
+            }
+            _ => {}
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+}
+
+/// The same flags before each wait.
+#[tokio::test]
+async fn flags_told_of_before_each_wait_start_only_one_pass() {
+    let account = Account::new(1, |name, _, _| {
+        if name == "IDLE" {
+            return "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n".into();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(2).await;
+}
+
+/// A filter on the server puts mail into another folder, which only a check
+/// finds. The lines that keep the connection alive must not put that off.
+#[tokio::test]
+async fn mail_in_another_folder_shows_in_time_while_the_server_keeps_idle_alive() {
+    let mut mailbox = Mailbox::holding(0);
+    mailbox.filed = Some(Box::new(Mailbox::holding(0)));
+    let account = Account::checking_every(5, mailbox, Some(0), |_, _, _| quiet()).await;
+    account.waits_after(1).await;
+    {
+        let mut server = account.server.lock().unwrap();
+        server.mailbox.filed.as_mut().unwrap().arrive();
+    }
+
+    let lines = || account.server.lock().unwrap().still_here.unwrap();
+    for sent in 1..=2 {
+        tokio::time::advance(STILL_HERE + Duration::from_secs(1)).await;
+        until(|| lines() >= sent).await;
+        account.waits_after(1).await;
+    }
+    tokio::time::advance(STILL_HERE + Duration::from_secs(1)).await;
+    account.waits_after(2).await;
+
+    let folders = account.read(|conn| repo::folders::list(conn, None)).await;
+    let filed = folders
+        .iter()
+        .find(|folder| folder.path == "Filed")
+        .unwrap();
+    assert_eq!(account.stored_in(filed.id).await, [1]);
+}
+
+/// Each job wakes the store's thread and the account's worker. A pass that
+/// finds nothing new has one before it asks the server and one after.
+#[tokio::test]
+async fn a_pass_without_news_takes_two_jobs_of_the_store() {
+    type Seen = Vec<(String, usize)>;
+    let store: Arc<std::sync::OnceLock<Db>> = Arc::default();
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let (of_turn, noted) = (store.clone(), seen.clone());
+    let mut mailbox = Mailbox::holding(1);
+    mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+    let account = Account::checking_every(60, mailbox, None, move |name, _, _| {
+        if let Some(db) = of_turn.get() {
+            noted.lock().unwrap().push((name.into(), db.jobs()));
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    let db = store.get_or_init(|| account.ctx.db.clone());
+    let before = db.jobs();
+    account.check_again();
+    account.waits_after(2).await;
+    let jobs: Seen = std::mem::take(&mut *seen.lock().unwrap());
+    let jobs: Vec<_> = jobs
+        .iter()
+        .map(|(name, jobs)| (name.as_str(), jobs - before))
+        .collect();
+    let expected = [
+        ("DONE", 0),
+        ("PASS", 1),
+        ("SELECT", 1),
+        ("SELECT AGAIN", 2),
+        ("IDLE", 2),
+        ("WAITING", 2),
+    ];
+    assert_eq!(jobs, expected);
+    assert_eq!(account.state().await.as_deref(), Some("idle"));
+}
+
+/// Mail comes in at each point of a pass that had found nothing new so far.
+#[tokio::test]
+async fn mail_that_comes_during_a_pass_without_news_shows_before_the_wait() {
+    for (at, passes) in [("SELECT", 2), ("SELECT AGAIN", 3)] {
+        let account = Account::new(1, move |name, times, mailbox| {
+            if (name, times) == (at, 2) {
+                mailbox.arrive();
+            }
+            quiet()
+        })
+        .await;
+        account.waits_after(1).await;
+        account.check_again();
+        account.waits_after(passes).await;
+        assert_eq!(account.stored().await, [1, 2], "{at}");
+    }
+}
+
+/// The server's count from before is stored, so the next pass sees that one
+/// is gone.
+#[tokio::test]
+async fn mail_removed_during_a_pass_without_news_goes_with_the_next() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT", 2) {
+            mailbox.lose();
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    account.check_again();
+    account.waits_after(2).await;
+    account.check_again();
+    account.waits_after(3).await;
+    assert_eq!(account.stored().await, [2]);
+}
+
+#[tokio::test]
+async fn an_inbox_numbered_anew_during_a_pass_is_read_again() {
+    let account = Account::new(2, |name, times, mailbox| {
+        if (name, times) == ("SELECT", 2) {
+            mailbox.validity = 8;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    account.check_again();
+    account.waits_after(2).await;
+    let inbox = account.inbox;
+    let folder = account.read(move |conn| repo::folders::get(conn, inbox));
+    assert_eq!(folder.await.unwrap().uidvalidity, Some(8));
+}
+
+/// What the app stores of the Inbox while the server answers makes the pass
+/// look at it as before, here at one that starts over.
+#[tokio::test]
+async fn an_inbox_that_changed_here_during_a_pass_is_not_taken_as_quiet() {
+    let store: Arc<std::sync::OnceLock<Db>> = Arc::default();
+    let of_turn = store.clone();
+    let account = Account::new(2, move |name, _, _| {
+        if name == "SELECT"
+            && let Some(db) = of_turn.get()
+        {
+            meanwhile(db, |conn| {
+                conn.execute_batch(
+                    "UPDATE folders SET last_seen_uid = 0; DELETE FROM messages WHERE uid = 2;",
+                )?;
+                Ok(())
+            });
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    store.get_or_init(|| account.ctx.db.clone());
+    account.check_again();
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 2]);
+}
+
+/// The folder's new mail shows in LIST-STATUS, and then the folder is gone.
+#[tokio::test]
+async fn a_folder_that_goes_during_a_pass_ends_neither_the_pass_nor_the_wait() {
+    let mut mailbox = Mailbox::holding(1);
+    mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+    let account = Account::checking_every(60, mailbox, None, |name, times, mailbox| {
+        if (name, times) == ("SELECT FILED", 2) {
+            mailbox.filed = None;
+        }
+        quiet()
+    })
+    .await;
+    account.waits_after(1).await;
+    {
+        let mut server = account.server.lock().unwrap();
+        server.mailbox.filed.as_mut().unwrap().arrive();
+    }
+    account.check_again();
+    account.waits_after(2).await;
+    assert_eq!(account.count("SELECT FILED"), 2);
+    let listed = account.read(|conn| repo::folders::list(conn, None)).await;
+    let paths: Vec<_> = listed.into_iter().map(|it| it.path).collect();
+    assert_eq!(paths, ["INBOX"]);
+    assert_eq!(account.state().await.as_deref(), Some("idle"));
+}

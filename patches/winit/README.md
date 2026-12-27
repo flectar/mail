@@ -1,13 +1,15 @@
 # The vendored winit
 
-The vendored winit differs from the published one in ten things. On macOS
+The vendored winit differs from the published one in twelve things. On macOS
 these are the accent menu of a held key, the text an input method gives without
 marking it first, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
 tables, and on X11 when it tells an input method where the cursor is, which
-preedits it passes on and how often it counts a step of the wheel.
+preedits it passes on and how often it counts a step of the wheel. Under
+Wayland it also tells when a scroll event happened, and that a swipe starts
+when the wheel was used before it.
 
 ## The accent menu of a held key
 
@@ -259,6 +261,19 @@ tells the input method at every change of the text input as well
 (`QCocoaInputContext::setFocusObject`). Upstream has no change for this yet, and
 winit#4905 reports the click.
 
+`0017-wayland-when-a-scroll-event-happened.patch` passes on the time that Wayland
+gives with a scroll event of a touchpad. Slint's glide after a swipe starts at
+the speed of the fingers, and takes it from these times (slint-winit's patch 0033
+and slint-core's patch 0032). The events of a wheel get none. Upstream has
+[winit#4696](https://github.com/rust-windowing/winit/pull/4696), merged on 16
+December 2026 for 0.31, which gives every such event an `event_time` and also
+handles the wrap of Wayland's 32 bits.
+
+`0018-wayland-start-a-swipe-after-the-wheel.patch` keeps the wheel out of the
+phase of a swipe, also the parts of a step that compositors built on smithay send
+in pixels. The first swipe on a touchpad after the wheel had no
+start, so Slint took it for steps of the wheel and the content didn't glide on.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -292,7 +307,8 @@ until winit loads compose tables on demand. Patch 0005 can go once such a
 release has winit#3960 and both additions, or once `src/window_chrome/macos.rs`
 makes them itself on the window's toolbar and delegate. Patches 0006, 0008, 0011
 and 0012 can go once such a release has winit#4453, winit#4745, winit#4887 and
-winit commit 03dad26c, patch 0007 once winit announces a window's new state
+winit commit 03dad26c, patch 0017 with winit 0.31, patch 0018 once winit starts
+such a swipe itself, patch 0007 once winit announces a window's new state
 after the change, as winit#2334 asks, patch 0009
 once winit ends a composition itself when an input method is no longer allowed,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar

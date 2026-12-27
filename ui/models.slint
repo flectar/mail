@@ -33,6 +33,10 @@ export global MailDragApi {
     // dropped or not.
     callback drag-started();
     callback drag-finished(bool);
+    // Mail, or a folder of the sidebar, is being dragged. Escape gives the
+    // drag up.
+    in-out property <bool> dragging;
+    callback cancel-drag();
     pure callback can-drop-on-mailbox(data-transfer, string, int, int) -> bool;
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
@@ -128,6 +132,8 @@ export struct MailboxRow {
     // Account rows only: a work or school Outlook account or a JMAP account,
     // whose menu adds shared mailboxes.
     opens_shared_mailboxes: bool,
+    // The folder is one of the favorites.
+    favorite: bool,
 }
 
 // How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
@@ -186,6 +192,7 @@ export enum SidebarRowKind {
     categories-section, important, other, category, snoozed, scheduled,
     global-labels-section, global-label,
     saved-searches-section, saved-search,
+    favorites-section, favorite, favorite-label,
     accounts-heading, account, folder, account-labels-section, account-label,
     // Shows a Gmail account's labels that its label list hides, or hides
     // them again.
@@ -239,6 +246,15 @@ export struct EmailRow {
     subject: string,
     preview: string,
     time: string,
+    // `sender` names the people the user's own mail went to.
+    to_others: bool,
+    // Read only for a list whose columns show them (src/list_columns.rs):
+    // whom the message is to, its size, and the folder it is in, with a role
+    // for the account's own ones, such as Sent.
+    recipient: string,
+    size: string,
+    mailbox: string,
+    mailbox_role: MailboxRole,
     unread: bool,
     starred: bool,
     has_attachments: bool,
@@ -376,6 +392,8 @@ export struct ThreadMessageRow {
     to: string,
     unread: bool,
     outgoing: bool,
+    // Written, and not sent or about to be.
+    draft: bool,
     body_pending: bool,
     selected: bool,
     // Shown open while another message is the one the reader acts on (#435),
@@ -609,7 +627,8 @@ export struct CalendarEventRow {
     detail: string,
     iso_date: string,
     date_label: string,
-    color_index: int,
+    // Its calendar's.
+    color: color,
     all_day: bool,
     provider: string,
     account: string,
@@ -723,8 +742,11 @@ export struct CalendarAgendaFilterRow {
     id: int,
     name: string,
     account: string,
-    color_index: int,
+    color: color,
     checked: bool,
+    // The calendar's place among the CalendarSourceRows, -1 for the events on
+    // this device.
+    source: int,
 }
 
 // Provider calendar collections are kept separate from events so the
@@ -745,8 +767,9 @@ export struct CalendarSourceRow {
     // from the address (src/avatar_tone.rs).
     avatar_tone: int,
     provider: string,
-    color: string,
-    color_index: int,
+    color: color,
+    // Chosen here, and the calendar's server doesn't have it.
+    color_here: bool,
     read_only: bool,
     enabled: bool,
     is_default: bool,
@@ -765,12 +788,33 @@ export struct ComposeAttachment {
 }
 
 // A file the message sends by link: its name, and how its upload went. Or an
-// `attached` file of the forwarded message, which couldn't be fetched.
+// `attached` file of the forwarded message, which couldn't be fetched: `why` says
+// "sign-in", "unreachable", "failed" or "gone".
 export struct ComposeLink {
     name: string,
     detail: string,
     failed: bool,
     attached: bool,
+    why: string,
+}
+
+// The files of a forwarded message that couldn't be fetched: why, as ComposeLink says it,
+// for the `count` files the user can do most about, "" without any. `retry` when asking
+// again may bring some, and `trying` while it does.
+export struct ComposeMissing {
+    why: string,
+    count: int,
+    retry: bool,
+    trying: bool,
+}
+
+// The files a message would go out without: how many, the first `names`, one a line, how
+// many `more`, and whether asking again may bring some.
+export struct SendCheckFiles {
+    count: int,
+    names: string,
+    more: int,
+    retry: bool,
 }
 
 // A deliberately small contact shape for compose autocomplete. The core
