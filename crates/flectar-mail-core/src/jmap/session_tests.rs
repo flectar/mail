@@ -186,7 +186,10 @@ async fn a_start_asks_for_the_session_once() {
     assert!(server.asked().len() > 1);
 
     // Another run of the app remembers nothing else.
-    authentication_schemes().lock().unwrap().clear();
+    {
+        let mut schemes = authentication_schemes().lock().unwrap();
+        schemes.retain(|of, _| !of.starts_with(&server.origin));
+    }
     let before = server.connections.load(Ordering::SeqCst);
     let connected = account.connect().await.unwrap();
     let once = [("/jmap/session".to_owned(), "Basic".to_owned())];

@@ -26,8 +26,10 @@ use crate::sync::engine::{
 use crate::sync::pacing;
 use crate::waiting::large_step;
 use futures::FutureExt;
+use jmap_client::core::changes::ChangesResponse;
 use jmap_client::core::error::{MethodError, MethodErrorType};
 use jmap_client::core::query::QueryResponse;
+use jmap_client::core::request::Request;
 use jmap_client::core::response::{
     EmailGetResponse, EmailSetResponse, EmailSubmissionSetResponse, IdentityGetResponse,
     MailboxGetResponse,
@@ -41,6 +43,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -223,7 +226,7 @@ async fn actor(
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps.
     let mut retry = pacing::Retry::default();
-    let mut identities_synced_at: Option<std::time::Instant> = None;
+    let mut kept = Kept::default();
     // Contacts sync in idle time, after a pass that may have missed changes
     // to them, or when a push of them or a request asks. A sync that failed
     // tries again after the next pass.
@@ -236,12 +239,6 @@ async fn actor(
     // Kept from one sync to the next, with its connection. A failed sync or a
     // changed Session makes the next one connect again.
     let mut session: Option<ConnectedClient> = None;
-    // When the Session of that connection was last read.
-    let mut session_read_at = std::time::Instant::now();
-    // What the server said of its calendars in that session.
-    let mut calendars_offered: Option<super::calendars::Offer> = None;
-    // When it was asked for those that others share, in that session.
-    let mut others_asked: Option<super::calendars::Asked> = None;
     // Pushes come over the one connection of the account's sign-in, which
     // its worker and those of its shared mailboxes share, while the account
     // uses push. The worker takes those of the accounts it follows.
@@ -300,97 +297,21 @@ async fn actor(
             session_to_reuse(
                 config.id,
                 session.take(),
-                &mut session_read_at,
+                &mut kept.session_read_at,
                 std::time::Instant::now(),
             )
             .await
         };
-        let outcome = large_step(async {
-            let connected = match reused {
-                Some(connected) => connected,
-                None => {
-                    let connected = connect(&ctx, &config).await?;
-                    session_read_at = std::time::Instant::now();
-                    persist_session(&ctx, config.id, &connected).await?;
-                    calendars_offered = None;
-                    others_asked = None;
-                    // What the server shares with the account comes with
-                    // each Session, and its shared mailboxes follow it. A
-                    // shared mailbox's own Session is its owner's.
-                    if config.opens_shared_mailboxes() {
-                        ctx.bus.emit(CoreEvent::SharedAccountsListed(Box::new(
-                            crate::events::SharedAccountsListed {
-                                account_id: config.id,
-                                accounts: client::other_mail_accounts(&connected).await,
-                            },
-                        )));
-                    }
-                    connected
-                }
-            };
-            if identities_synced_at.is_none_or(|at| at.elapsed() >= IDENTITY_REFRESH_INTERVAL) {
-                // A shared mailbox the user can't send from has none, and
-                // its server refuses to list them.
-                let identities = if connected.supports_submission {
-                    sync_sender_identities(&ctx, &config, &connected).await
-                } else {
-                    Ok(())
-                };
-                // Identities change rarely and only gate the From picker, so
-                // a failure here must not block mail synchronization.
-                match identities {
-                    Ok(()) => identities_synced_at = Some(std::time::Instant::now()),
-                    Err(error) => tracing::warn!(
-                        account_id = config.id,
-                        %error,
-                        "JMAP identity refresh failed; keeping cached identities"
-                    ),
-                }
-                // Replies set in webmail show too. Reading them never fails a sync.
-                if (crate::jmap::sieve::replies(&connected).is_some()
-                    || crate::jmap::vacation::offered(&connected))
-                    && let Err(error) = sync_auto_reply(&ctx, config.id, &connected).await
-                {
-                    tracing::warn!(account_id = config.id, %error, "JMAP automatic replies failed");
-                }
-                // So do rules, nor do they fail a sync.
-                sync_server_rules(&ctx, config.id, &connected).await;
-            }
-            set_state(&ctx, config.id, "syncing").await;
-            // Before any send, which would make the mailboxes for drafts and
-            // sent mail if they weren't known yet.
-            sync_mailboxes(&ctx, config.id, &connected).await?;
-            let mail = sync_mail(
-                &ctx,
-                &config,
-                &connected,
-                live_since,
-                &folder_checks,
-                started,
-            );
-            let (changes_remaining, sent) =
-                sends::beside(&ctx, &config, &connected, &mut send_rx, mail).await?;
-            // Nothing is sent from here on, as what follows looks after what
-            // the server holds to send later.
-            let actions_remaining = sent.leaves_work(&ctx, config.id).await? || changes_remaining;
-            // Scheduled mail the server holds: released, cancelled
-            // elsewhere, or new from another device. Never fails a sync.
-            if connected.supports_submission
-                && let Err(error) = super::held::reconcile(&ctx, &config, &connected).await
-            {
-                tracing::warn!(account_id = config.id, %error, "JMAP held sends could not be followed");
-            }
-            // The mail came in already, so this never fails a sync. The next
-            // pass goes on from the same changes.
-            if let Err(error) = follow_mailbox_changes(&ctx, &config, &connected).await {
-                tracing::warn!(account_id = config.id, %error, "JMAP mailbox changes could not be followed");
-            }
-            // Calendars the server offers sync in the account's calendar
-            // task, and those of a CalDAV server on its site in their place.
-            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
-            super::calendars::offer_others(&ctx, config.id, &connected, &mut others_asked).await;
-            Ok::<_, CoreError>((connected, actions_remaining))
-        })
+        let outcome = large_step(sync_pass(
+            &ctx,
+            &config,
+            reused,
+            &mut kept,
+            &mut send_rx,
+            &folder_checks,
+            live_since,
+            started,
+        ))
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
@@ -579,9 +500,330 @@ async fn actor(
     }
 }
 
+/// What a worker remembers from one pass to the next.
+struct Kept {
+    /// When the Session of its connection was last read.
+    session_read_at: std::time::Instant,
+    /// What the server said of its calendars in that Session.
+    calendars_offered: Option<super::calendars::Offer>,
+    /// When it was asked for those that others share, in that Session.
+    others_asked: Option<super::calendars::Asked>,
+    /// When the senders, the automatic reply and the rules were last read.
+    identities_synced_at: Option<std::time::Instant>,
+    /// The last pass ended without an answer to its mail, and didn't ask for
+    /// those then.
+    settings_first: bool,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            session_read_at: std::time::Instant::now(),
+            calendars_offered: None,
+            others_asked: None,
+            identities_synced_at: None,
+            settings_first: false,
+        }
+    }
+}
+
+/// One pass over `reused`, or a new connection without one. Returns the
+/// connection and whether another pass goes on at once.
+#[allow(clippy::too_many_arguments)]
+async fn sync_pass(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    reused: Option<ConnectedClient>,
+    kept: &mut Kept,
+    send_rx: &mut mpsc::Receiver<()>,
+    folder_checks: &FolderChecks,
+    live_since: i64,
+    started: i64,
+) -> Result<(ConnectedClient, bool)> {
+    let connects = reused.is_none();
+    let connected = match reused {
+        Some(connected) => connected,
+        None => {
+            let connected = connect(ctx, config).await?;
+            kept.session_read_at = std::time::Instant::now();
+            persist_session(ctx, config.id, &connected).await?;
+            kept.calendars_offered = None;
+            kept.others_asked = None;
+            connected
+        }
+    };
+    // With mail here already and nothing that waits to go out, new mail is
+    // asked for before anything that it doesn't need.
+    let settings_first = std::mem::take(&mut kept.settings_first);
+    let since = state_to_go_on_from(ctx, config.id).await?;
+    let mail_first = since.is_some() && !settings_first;
+    if !mail_first {
+        read_settings(ctx, config, &connected, kept, connects).await;
+    }
+    let mail = async {
+        set_state(ctx, config.id, "syncing").await;
+        // Before any send, which would make the mailboxes for drafts and
+        // sent mail if they weren't known yet.
+        let news = match since {
+            Some(since) => ask_for_news(ctx, config.id, &connected, since).await?,
+            None => None,
+        };
+        let news = match news {
+            Some((mailboxes, news)) => {
+                let mailboxes = every_mailbox(&connected, mailboxes).await?;
+                store_mailboxes(ctx, config.id, &connected, mailboxes).await?;
+                Some(news)
+            }
+            None => {
+                sync_mailboxes(ctx, config.id, &connected).await?;
+                None
+            }
+        };
+        let mail = sync_mail(
+            ctx,
+            config,
+            &connected,
+            live_since,
+            folder_checks,
+            started,
+            news,
+        );
+        let (changes_remaining, sent) =
+            sends::beside(ctx, config, &connected, send_rx, mail).await?;
+        // Nothing is sent from here on, as what follows looks after what
+        // the server holds to send later.
+        let actions_remaining = sent.leaves_work(ctx, config.id).await? || changes_remaining;
+        // Scheduled mail the server holds: released, cancelled
+        // elsewhere, or new from another device. Never fails a sync.
+        if connected.supports_submission
+            && let Err(error) = super::held::reconcile(ctx, config, &connected).await
+        {
+            tracing::warn!(account_id = config.id, %error, "JMAP held sends could not be followed");
+        }
+        // The mail came in already, so this never fails a sync. The next
+        // pass goes on from the same changes.
+        if let Err(error) = follow_mailbox_changes(ctx, config, &connected).await {
+            tracing::warn!(account_id = config.id, %error, "JMAP mailbox changes could not be followed");
+        }
+        // Calendars the server offers sync in the account's calendar
+        // task, and those of a CalDAV server on its site in their place.
+        super::calendars::offer(ctx, config.id, &connected, &mut kept.calendars_offered).await;
+        let asked = &mut kept.others_asked;
+        super::calendars::offer_others(ctx, config.id, &connected, asked).await;
+        Ok::<_, CoreError>(actions_remaining)
+    }
+    .await;
+    // A server that can't be reached, asked to wait or refused the sign-in
+    // isn't asked for more now, but before the mail of the next pass.
+    let unanswered = matches!(
+        &mail,
+        Err(CoreError::Offline
+            | CoreError::Network(_)
+            | CoreError::RateLimited { .. }
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_))
+    );
+    if mail_first && unanswered {
+        kept.settings_first = true;
+    } else if mail_first {
+        read_settings(ctx, config, &connected, kept, connects).await;
+    }
+    Ok((connected, mail?))
+}
+
+/// Reads what an account has besides its mail: once `connects` made a new
+/// connection, the mail accounts shared with it, and from time to time its
+/// senders, automatic reply and rules. None of it fails a sync.
+async fn read_settings(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    connected: &ConnectedClient,
+    kept: &mut Kept,
+    connects: bool,
+) {
+    // What the server shares with the account comes with each Session, and its
+    // shared mailboxes follow it. A shared mailbox's own Session is its
+    // owner's.
+    if connects && config.opens_shared_mailboxes() {
+        ctx.bus.emit(CoreEvent::SharedAccountsListed(Box::new(
+            crate::events::SharedAccountsListed {
+                account_id: config.id,
+                accounts: client::other_mail_accounts(connected).await,
+            },
+        )));
+    }
+    if kept
+        .identities_synced_at
+        .is_some_and(|at| at.elapsed() < IDENTITY_REFRESH_INTERVAL)
+    {
+        return;
+    }
+    // A shared mailbox the user can't send from has none, and its server
+    // refuses to list them.
+    let identities = if connected.supports_submission {
+        sync_sender_identities(ctx, config, connected).await
+    } else {
+        Ok(())
+    };
+    // Identities change rarely and only gate the From picker, so a failure
+    // here must not block mail synchronization.
+    match identities {
+        Ok(()) => kept.identities_synced_at = Some(std::time::Instant::now()),
+        Err(error) => tracing::warn!(
+            account_id = config.id,
+            %error,
+            "JMAP identity refresh failed; keeping cached identities"
+        ),
+    }
+    // Replies set in webmail show too. Reading them never fails a sync.
+    if (crate::jmap::sieve::replies(connected).is_some()
+        || crate::jmap::vacation::offered(connected))
+        && let Err(error) = sync_auto_reply(ctx, config.id, connected).await
+    {
+        tracing::warn!(account_id = config.id, %error, "JMAP automatic replies failed");
+    }
+    // So do rules, nor do they fail a sync.
+    sync_server_rules(ctx, config.id, connected).await;
+}
+
+/// The Email state that new mail is asked for from, once the account's mail
+/// is here, unless a change of the user waits to go out.
+async fn state_to_go_on_from(ctx: &SyncCtx, account_id: i64) -> Result<Option<String>> {
+    ctx.db
+        .read(move |conn| {
+            let state = conn
+                .query_row(
+                    "SELECT email_state FROM jmap_sync_state
+                     WHERE account_id = ?1 AND full_sync_state IS NULL
+                       AND mailbox_state IS NOT NULL",
+                    [account_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            if state.is_none() || repo::actions::has_due(conn, account_id, now_ms())? {
+                return Ok(None);
+            }
+            Ok(state)
+        })
+        .await
+}
+
+/// The first changes to the account's mail since a pass before, with the
+/// headers of what is new or changed.
+struct News {
+    /// The state they are since, and the one they lead to.
+    since: String,
+    state: String,
+    /// There are more after them.
+    more: bool,
+    emails: Vec<Email>,
+    destroyed: Vec<String>,
+    /// The sends that had ended when they were asked for (see
+    /// [`sends::Sends::so_far`]).
+    asked: u64,
+    /// The headers of `emails` that the account's rules test.
+    rule_headers: Vec<String>,
+}
+
+/// Every mailbox the server gave, and the Mailbox state they share.
+type Mailboxes = (String, Vec<Mailbox>);
+
+/// Asks for the account's mailboxes, its changes since `since` and the
+/// changed Emails in one request, whose later calls take the ids from the
+/// result of an earlier one (RFC 8620 section 3.7). New mail then takes one
+/// answer, and comes with the mailbox it may be the first in. None when the
+/// server can't answer so. Asked for apart, each says what is wrong.
+async fn ask_for_news(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    since: String,
+) -> Result<Option<(Mailboxes, News)>> {
+    if c.asks_apart.load(Ordering::Relaxed) || c.calls_per_request() < 4 {
+        return Ok(None);
+    }
+    let rule_headers = ctx
+        .db
+        .read(move |conn| crate::rules::header_names(conn, account_id))
+        .await?;
+    let asked = ctx.jmap_sends.so_far();
+    let mut request = c.request();
+    ask_for_mailboxes(&mut request, c, None);
+    request
+        .changes_email(since.clone())
+        .account_id(&c.account_id)
+        // Each list of ids then fits in one Email/get.
+        .max_changes(PAGE.min(max_objects_in_get(c)));
+    let lists = ["/created", "/updated"].map(|list| request.last_result_reference(list));
+    for list in lists {
+        request
+            .get_email()
+            .account_id(&c.account_id)
+            .ids_ref(list)
+            .properties(header_properties(&rule_headers));
+    }
+    let answered = c.send_and_read(request, |answers| {
+        let [mailboxes, changes, created, updated] = answers else {
+            return Err(jmap_client::Error::Internal(format!(
+                "the server answered {} of 4 calls",
+                answers.len()
+            )));
+        };
+        Ok((
+            client::read_answer::<MailboxGetResponse>(mailboxes)?,
+            client::read_answer::<ChangesResponse<Email>>(changes)?,
+            client::read_answer::<EmailGetResponse>(created)?,
+            client::read_answer::<EmailGetResponse>(updated)?,
+        ))
+    });
+    let (mut mailboxes, mut changes, created, updated) = match answered.await {
+        Ok(answered) => answered,
+        Err(error) => {
+            // Without a connection, asking apart gets no answer either.
+            let unreached = matches!(&error, jmap_client::Error::Transport(error)
+                if error.is_connect());
+            // A state the server no longer knows says nothing of the next.
+            let forgotten = matches!(&error, jmap_client::Error::Method(method)
+                if method.p_type == MethodErrorType::CannotCalculateChanges);
+            let error = client::map_error(error);
+            if unreached || matches!(error, CoreError::Auth(_) | CoreError::RateLimited { .. }) {
+                return Err(error);
+            }
+            if !forgotten {
+                c.asks_apart.store(true, Ordering::Relaxed);
+            }
+            tracing::debug!(account_id, %error, "JMAP: asking for mailboxes and mail apart");
+            return Ok(None);
+        }
+    };
+    let mut destroyed = changes.take_destroyed();
+    let mut emails = Vec::new();
+    for mut page in [created, updated] {
+        destroyed.extend(page.take_not_found());
+        emails.extend(page.take_list());
+    }
+    emails.sort_by(|a, b| a.id().cmp(&b.id()));
+    emails.dedup_by(|a, b| a.id() == b.id());
+    let news = News {
+        since,
+        state: changes.new_state().to_owned(),
+        more: changes.has_more_changes(),
+        emails,
+        destroyed,
+        asked,
+        rule_headers,
+    };
+    Ok(Some((
+        (mailboxes.take_state(), mailboxes.take_list()),
+        news,
+    )))
+}
+
 /// The part of a pass that sends go out beside: the account's mail, the
 /// folders left out in `folder_checks`, and the changes made here. Returns
-/// whether to go on with more of those that are due.
+/// whether to go on with more of those that are due. `news` are the first
+/// changes to the mail when they were asked for already.
 async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -589,9 +831,10 @@ async fn sync_mail(
     live_since: i64,
     folder_checks: &FolderChecks,
     started: i64,
+    news: Option<News>,
 ) -> Result<bool> {
     sends::read_left(ctx, config, c).await?;
-    sync_emails(ctx, config, c, live_since).await?;
+    sync_emails(ctx, config, c, live_since, news).await?;
     check_folders(ctx, config, c, folder_checks).await?;
     caught_up(ctx, config.id, started).await;
     crate::sync::engine::settle_waiting_rules(ctx, config.id).await;
@@ -930,7 +1173,17 @@ pub(crate) async fn sync_mailboxes(
     local_account: i64,
     c: &ConnectedClient,
 ) -> Result<()> {
-    let (state, mailboxes) = fetch_mailboxes(c).await?;
+    let mailboxes = every_mailbox(c, get_mailboxes(c, None).await?).await?;
+    store_mailboxes(ctx, local_account, c, mailboxes).await
+}
+
+/// Keeps the mailboxes that the server gave as the account's folders.
+async fn store_mailboxes(
+    ctx: &SyncCtx,
+    local_account: i64,
+    c: &ConnectedClient,
+    (state, mailboxes): Mailboxes,
+) -> Result<()> {
     let mut hierarchy = mailboxes
         .iter()
         .map(|mailbox| {
@@ -1210,7 +1463,7 @@ async fn deletion_state(
     c: &ConnectedClient,
     expected: &HashMap<&str, Option<&str>>,
 ) -> Result<String> {
-    let (state, mailboxes) = fetch_mailboxes(c).await?;
+    let (state, mailboxes) = every_mailbox(c, get_mailboxes(c, None).await?).await?;
     let changed =
         || CoreError::Jmap("the folder list changed, sync the account and try again".into());
     let mut ids = HashSet::new();
@@ -1280,16 +1533,16 @@ pub(crate) async fn delete_mailboxes(
     Ok(())
 }
 
-/// Every mailbox of the account and the Mailbox state they share.
+/// Every mailbox of the account and the Mailbox state they share, when the
+/// server gave `found` for all of them.
 ///
 /// Asked for without ids, Stalwart returns no more mailboxes than its get
 /// limit and says nothing of the rest. An answer that fills the limit is
 /// checked against Mailbox/query and fetched again in pages.
-async fn fetch_mailboxes(c: &ConnectedClient) -> Result<(String, Vec<Mailbox>)> {
+async fn every_mailbox(c: &ConnectedClient, found: Mailboxes) -> Result<Mailboxes> {
     let limit = max_objects_in_get(c);
-    let (state, mailboxes) = get_mailboxes(c, None).await?;
-    if mailboxes.len() < limit {
-        return Ok((state, mailboxes));
+    if found.1.len() < limit {
+        return Ok(found);
     }
     'restart: for _ in 0..MAX_QUERY_RESTARTS {
         let ids = query_all("Mailbox/query", |position| async move {
@@ -1321,11 +1574,16 @@ async fn fetch_mailboxes(c: &ConnectedClient) -> Result<(String, Vec<Mailbox>)> 
     ))
 }
 
-async fn get_mailboxes(
-    c: &ConnectedClient,
-    ids: Option<&[String]>,
-) -> Result<(String, Vec<Mailbox>)> {
+async fn get_mailboxes(c: &ConnectedClient, ids: Option<&[String]>) -> Result<Mailboxes> {
     let mut request = c.request();
+    ask_for_mailboxes(&mut request, c, ids);
+    let mut response: MailboxGetResponse =
+        c.send_single(request).await.map_err(client::map_error)?;
+    Ok((response.take_state(), response.take_list()))
+}
+
+/// Adds the call for the mailboxes `ids`, or for all, to `request`.
+fn ask_for_mailboxes(request: &mut Request<'_>, c: &ConnectedClient, ids: Option<&[String]>) {
     // Counters (totalEmails, unreadThreads, ...) are computed locally; asking
     // for them makes the server count every mailbox of a large account.
     let get = request.get_mailbox().account_id(&c.account_id).properties([
@@ -1338,9 +1596,6 @@ async fn get_mailboxes(
     if let Some(ids) = ids {
         get.ids(ids.iter().cloned());
     }
-    let mut response: MailboxGetResponse =
-        c.send_single(request).await.map_err(client::map_error)?;
-    Ok((response.take_state(), response.take_list()))
 }
 
 fn mailbox_path(id: &str, hierarchy: &HashMap<String, (String, Option<String>)>) -> Result<String> {
@@ -1771,38 +2026,62 @@ fn automated_email(email: &Email) -> bool {
 }
 
 /// `live_since` is the receipt time from which new mail counts as arriving
-/// live (see [`crate::sync::ingest::live_since`]); only that notifies.
+/// live (see [`crate::sync::ingest::live_since`]); only that notifies. `news`
+/// are the first changes when they were asked for already.
 async fn sync_emails(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
     live_since: i64,
+    news: Option<News>,
 ) -> Result<()> {
     let account_id = config.id;
-    let listed = ctx.jmap_sends.so_far();
-    let (ids, mut destroyed, checkpoint_state, full) =
-        match unfinished_full_sync(ctx, account_id).await? {
-            Some(state) => (
-                full_sync_ids(ctx, config, c).await?,
-                Vec::new(),
-                state,
-                true,
-            ),
-            None => match saved_email_state(ctx, account_id).await? {
-                Some(state) => match changes(c, state).await {
-                    Ok((ids, destroyed, state)) => (ids, destroyed, state, false),
-                    Err(CoreError::Jmap(value)) if value == "cannotCalculateChanges" => {
-                        let state = begin_full_sync(ctx, account_id, c).await?;
-                        (
-                            full_sync_ids(ctx, config, c).await?,
-                            Vec::new(),
-                            state,
-                            true,
-                        )
-                    }
-                    Err(error) => return Err(error),
-                },
-                None => {
+    let mut listed = ctx.jmap_sends.so_far();
+    let unfinished = unfinished_full_sync(ctx, account_id).await?;
+    let mut saved = saved_email_state(ctx, account_id).await?;
+    // The user may have asked for another history meanwhile.
+    let news = news.filter(|news| unfinished.is_none() && saved.as_ref() == Some(&news.since));
+    // New mail whose rules wait for its body, which comes once the pages
+    // are stored.
+    let mut waiting = Vec::new();
+    let (mut came, mut went) = (HashSet::new(), Vec::new());
+    if let Some(mut news) = news {
+        listed = news.asked;
+        news.emails = without_left_out_emails(ctx, config, news.emails).await?;
+        came.extend(
+            news.emails
+                .iter()
+                .filter_map(|email| email.id().map(str::to_owned)),
+        );
+        went = news.destroyed;
+        let page = Page {
+            emails: news.emails,
+            asked: Some(news.asked),
+        };
+        let rules = Some(news.rule_headers);
+        if !page.emails.is_empty() {
+            waiting = persist_emails(ctx, config, page, false, None, live_since, rules).await?;
+        }
+        if !news.more {
+            fetch_waiting_bodies(ctx, config, c, waiting).await;
+            went.sort();
+            went.dedup();
+            return finish_email_sync(ctx, config, (came, listed), went, news.state, false).await;
+        }
+        // The rest of the changes go on from there.
+        saved = Some(news.state);
+    }
+    let (ids, mut destroyed, checkpoint_state, full) = match unfinished {
+        Some(state) => (
+            full_sync_ids(ctx, config, c).await?,
+            Vec::new(),
+            state,
+            true,
+        ),
+        None => match saved {
+            Some(state) => match changes(c, state).await {
+                Ok((ids, destroyed, state)) => (ids, destroyed, state, false),
+                Err(CoreError::Jmap(value)) if value == "cannotCalculateChanges" => {
                     let state = begin_full_sync(ctx, account_id, c).await?;
                     (
                         full_sync_ids(ctx, config, c).await?,
@@ -1811,8 +2090,19 @@ async fn sync_emails(
                         true,
                     )
                 }
+                Err(error) => return Err(error),
             },
-        };
+            None => {
+                let state = begin_full_sync(ctx, account_id, c).await?;
+                (
+                    full_sync_ids(ctx, config, c).await?,
+                    Vec::new(),
+                    state,
+                    true,
+                )
+            }
+        },
+    };
     // New mail only in the folders this device leaves out doesn't download
     // (#253). A full sync's query already leaves it out.
     let ids = if full {
@@ -1839,6 +2129,11 @@ async fn sync_emails(
     // nothing until the whole history is downloaded. The email state is only
     // checkpointed once every page is stored.
     let mut remote_ids = skipped.into_iter().collect::<HashSet<_>>();
+    // A full sync lists what is there now by itself.
+    if !full {
+        remote_ids.extend(came);
+        destroyed.extend(went);
+    }
     remote_ids.reserve(ids.len());
     let rule_headers = ctx
         .db
@@ -1850,9 +2145,6 @@ async fn sync_emails(
         size: max_objects_in_get(c),
         rule_headers: &rule_headers,
     };
-    // New mail whose rules wait for its body, which comes once the pages
-    // are stored.
-    let mut waiting = Vec::new();
     let mut asked = ctx.jmap_sends.so_far();
     let mut fetched = pages.next(c).await?;
     while let Some((emails, not_found)) = fetched.take() {
@@ -1896,6 +2188,51 @@ async fn sync_emails(
     .await
 }
 
+/// `emails` of the first changes, but for mail that isn't here yet and is only
+/// in the mailboxes this device leaves out (#253).
+async fn without_left_out_emails(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    emails: Vec<Email>,
+) -> Result<Vec<Email>> {
+    let left_out = left_out_mailboxes(ctx, config).await?;
+    if left_out.is_empty() || emails.is_empty() {
+        return Ok(emails);
+    }
+    let account_id = config.id;
+    let ids = emails
+        .iter()
+        .filter_map(|email| email.id().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let here = ctx
+        .db
+        .read(move |conn| repo::messages::stored_jmap_ids(conn, account_id, &ids))
+        .await?;
+    Ok(emails
+        .into_iter()
+        .filter(|email| {
+            email.id().is_some_and(|id| here.contains(id)) || is_outside(email, &left_out)
+        })
+        .collect())
+}
+
+/// The mailboxes this device leaves out of the account's sync.
+async fn left_out_mailboxes(ctx: &SyncCtx, config: &AccountConfig) -> Result<HashSet<String>> {
+    Ok(left_out(ctx, config)
+        .await?
+        .into_iter()
+        .filter_map(|folder| folder.jmap_id)
+        .collect())
+}
+
+/// Whether the Email is in a mailbox other than those `left_out`.
+fn is_outside(email: &Email, left_out: &HashSet<String>) -> bool {
+    email
+        .mailbox_ids()
+        .iter()
+        .any(|mailbox| !left_out.contains(*mailbox))
+}
+
 /// `ids` from Email/changes, but those of mail that isn't here yet and is only
 /// in the mailboxes this device leaves out (#253), as their `mailboxIds`
 /// tell. Mail here keeps up with every change, wherever it is now.
@@ -1905,11 +2242,7 @@ async fn without_left_out_mail(
     c: &ConnectedClient,
     ids: Vec<String>,
 ) -> Result<Vec<String>> {
-    let left_out = left_out(ctx, config)
-        .await?
-        .into_iter()
-        .filter_map(|folder| folder.jmap_id)
-        .collect::<HashSet<_>>();
+    let left_out = left_out_mailboxes(ctx, config).await?;
     if left_out.is_empty() || ids.is_empty() {
         return Ok(ids);
     }
@@ -1936,10 +2269,7 @@ async fn without_left_out_mail(
             c.send_single(request).await.map_err(client::map_error)?;
         // Mail no longer there needs nothing.
         for email in response.take_list() {
-            if email
-                .mailbox_ids()
-                .iter()
-                .any(|mailbox| !left_out.contains(*mailbox))
+            if is_outside(&email, &left_out)
                 && let Some(id) = email.id()
             {
                 wanted.insert(id.to_owned());

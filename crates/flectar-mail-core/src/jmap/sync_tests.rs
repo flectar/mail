@@ -2738,7 +2738,7 @@ async fn run_live_sync(
 ) -> Result<()> {
     tokio::time::timeout(
         Duration::from_secs(10),
-        sync_emails(ctx, config, connected, live_since),
+        sync_emails(ctx, config, connected, live_since, None),
     )
     .await
     .expect("sync timed out")
@@ -13143,6 +13143,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "mute_tests.rs"]
 mod mute_tests;
+#[path = "news_tests.rs"]
+mod news_tests;
 #[path = "others_calendars_tests.rs"]
 mod others_calendars_tests;
 #[path = "refused_tests.rs"]
