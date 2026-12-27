@@ -48,9 +48,14 @@ const MAX_BODY_BYTES: usize = 250 * 1024;
 
 /// The schema this version writes and reads for `collection`, or `None` for
 /// a collection it does not know. A version that adds fields keeps the
-/// schema: older versions keep the fields they don't know when they rewrite
-/// a record (see [`keep_unknown_fields`]), and take them on once they update
-/// (see [`take_on_new_settings`]). One that changes what existing
+/// schema: older versions keep those they don't know when they rewrite a
+/// record (see [`keep_unknown_fields`]). That holds for the fields of the
+/// record itself and for an account's `settings`, not for what is inside a
+/// field, such as `connection` or the value of a preference: there they drop
+/// what they don't know. Once they update, they take on what the group has
+/// for a new account setting (see [`take_on_new_settings`]), and a preference
+/// new to them. A new field anywhere else needs a way of its own for that,
+/// or its default goes over what other devices have. One that changes what existing
 /// fields mean raises it: records with a newer schema stay unread here, and
 /// this device leaves them alone until it updates.
 pub(crate) fn schema(collection: &str) -> Option<u32> {
@@ -2495,6 +2500,55 @@ mod tests {
         let merged = merged_account_settings(&config.settings, &testutil::account_settings());
         assert_eq!(merged.archive_by, ArchiveBy::OneFolder);
         assert!(merged.archived_by_date);
+    }
+
+    /// Fails when a synced type gets a new field. In an account's settings it
+    /// has to be written always. In the types after that, versions that don't
+    /// know the field drop it, and its default goes over what other devices
+    /// have when one updates (see [`schema`]): it needs an answer to both
+    /// before it is added here.
+    #[test]
+    fn new_fields_in_synced_types_need_a_thought() {
+        use crate::models::{AutomaticCopies, CustomTheme};
+        // The names of a type's fields, as they are written.
+        fn fields(value: &dyn std::fmt::Debug) -> Vec<String> {
+            format!("{value:#?}")
+                .lines()
+                .filter_map(|line| line.strip_prefix("    ")?.split_once(": "))
+                .filter(|(name, _)| name.starts_with(|first: char| first.is_ascii_lowercase()))
+                .map(|(name, _)| {
+                    let mut words = name.split('_');
+                    let first = words.next().unwrap_or_default().to_owned();
+                    words.fold(first, |name, word| {
+                        name + &word[..1].to_uppercase() + &word[1..]
+                    })
+                })
+                .collect()
+        }
+        let settings = testutil::account_settings();
+        let written = serde_json::to_value(&settings).unwrap();
+        let left_out: Vec<String> = fields(&settings)
+            .into_iter()
+            .filter(|field| written.get(field).is_none())
+            .collect();
+        assert_eq!(
+            left_out,
+            ["archiveRefused", "microsoftTenant", "companyDirectory"]
+        );
+
+        assert_eq!(
+            fields(&settings.connection).join(" "),
+            "incomingSecurity smtpSecurity trustedCertificatePem certificateExceptions \
+             dheServers proxy incomingLogin smtpLogin smtpUsername serverTimeoutSecs \
+             oauthLoginEmail"
+        );
+        assert_eq!(fields(&AutomaticCopies::default()), ["cc", "bcc"]);
+        assert_eq!(fields(&SignatureDefaults::default()), ["newId", "replyId"]);
+        assert_eq!(
+            fields(&CustomTheme::default()).join(" "),
+            "lightPrimary lightPageBackground lightSurface lightText lightBorder darkPrimary \
+             darkPageBackground darkSurface darkText darkBorder"
+        );
     }
 
     /// An account that archives by month in the group, on a device whose
