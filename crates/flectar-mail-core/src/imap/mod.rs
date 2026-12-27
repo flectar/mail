@@ -2491,7 +2491,8 @@ pub async fn store_flag(session: &mut Session, uid: u32, flag: &str, add: bool) 
 }
 
 async fn store_flag_inner(session: &mut Session, uid: u32, flag: &str, add: bool) -> Result<()> {
-    store_flag_set_inner(session, &uid.to_string(), flag, add).await
+    store_flag_set_inner(session, &uid.to_string(), flag, add).await?;
+    Ok(())
 }
 
 /// UIDs per command when a server turns down one command for the whole
@@ -2519,7 +2520,7 @@ pub async fn mark_seen_through(session: &mut Session, through: u32) -> Result<()
             }
             Ok(())
         }
-        other => other,
+        other => other.map(|_| ()),
     }
 }
 
@@ -2528,15 +2529,42 @@ async fn store_flag_set_inner<T>(
     uid_set: &str,
     flag: &str,
     add: bool,
-) -> Result<()>
+) -> Result<bool>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
     store_flags_reading(session, uid_set, flag, add, None).await
 }
 
-/// Sets or clears a flag. What the server reports of the messages is read
-/// and dropped: async-imap would put the first hundred aside, which nothing
+/// Whether `response` tells the flags of a message that `asked` doesn't name.
+/// A server that counts mod-sequences sends the new one of each message that a
+/// command changed, without its flags if the command wants none (RFC 7162
+/// section 3.1.3).
+fn tells_of_others(
+    response: &async_imap::imap_proto::Response<'_>,
+    asked: impl Fn(u32) -> bool,
+) -> bool {
+    use async_imap::imap_proto::{AttributeValue, Response};
+    let Response::Fetch(_, attributes) = response else {
+        return false;
+    };
+    let flags = |attribute: &AttributeValue<'_>| matches!(attribute, AttributeValue::Flags(_));
+    let named = |attribute: &AttributeValue<'_>| matches!(attribute, AttributeValue::Uid(uid) if asked(*uid));
+    attributes.iter().any(flags) && !attributes.iter().any(named)
+}
+
+/// Whether `uid` is in `uid_set`, as this module writes them.
+fn is_in(uid_set: &str, uid: u32) -> bool {
+    uid_set.split(',').any(|range| {
+        let (first, last) = range.split_once(':').unwrap_or((range, range));
+        let last = last.parse().unwrap_or(u32::MAX);
+        first.parse().is_ok_and(|first: u32| first <= uid) && uid <= last
+    })
+}
+
+/// Sets or clears a flag, and returns whether the server told of the flags of
+/// other messages meanwhile. What else it reports of messages is read and
+/// dropped: async-imap would put the first hundred aside, which nothing
 /// reads. The command and every answer have the time `each`, if there is a
 /// limit.
 async fn store_flags_reading<T>(
@@ -2545,7 +2573,7 @@ async fn store_flags_reading<T>(
     flag: &str,
     add: bool,
     each: Option<Duration>,
-) -> Result<()>
+) -> Result<bool>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
@@ -2556,6 +2584,7 @@ where
         "-FLAGS.SILENT"
     };
     let command = format!("UID STORE {uid_set} {op} ({flag})");
+    let mut others = false;
     let tag = within("UID STORE", each, async {
         session.run_command(command).await.map_err(command_error)
     })
@@ -2577,7 +2606,7 @@ where
                 outcome,
             } if *done == tag => {
                 if *status == Status::Ok {
-                    return Ok(());
+                    return Ok(others);
                 }
                 let reply = ServerReply::from_outcome(*status == Status::Bad, outcome);
                 return Err(refusal(reply));
@@ -2591,7 +2620,7 @@ where
                 status: Status::Bye,
                 ..
             } => return Err(CoreError::Imap("server closed UID STORE session".into())),
-            _ => {}
+            response => others |= tells_of_others(response, |uid| is_in(uid_set, uid)),
         }
     }
 }

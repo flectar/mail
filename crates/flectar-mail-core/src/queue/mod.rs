@@ -158,7 +158,43 @@ pub async fn execute_due(
     session: &mut Session,
     offered: Option<imap::ServerCapabilities>,
 ) -> Result<ActionSliceResult> {
-    imap_changes::execute(ctx, config, session, offered).await
+    let made = imap_changes::execute(ctx, config, session, offered, None).await?;
+    Ok(made.slice)
+}
+
+/// A folder that is open on an IMAP connection, by its name there, with what
+/// the server said as it opened.
+pub(crate) type Opened = (String, imap::SelectedFolder);
+
+/// What [`execute_due_from`] did.
+#[derive(Default)]
+pub(crate) struct ChangesMade {
+    pub(crate) slice: ActionSliceResult,
+    /// The server made each change, told of nothing else, and it is known here
+    /// where all the mail is by now.
+    pub(crate) settled: bool,
+    pub(crate) moves: Vec<MadeMove>,
+}
+
+/// Mail that moved to another folder, with its new UIDs known.
+pub(crate) struct MadeMove {
+    pub(crate) from: i64,
+    pub(crate) to: i64,
+    pub(crate) messages: u32,
+    /// The folder it went to stands as if it had synced it.
+    pub(crate) followed: bool,
+}
+
+/// [`execute_due`] while the folder `open` is open, which isn't opened again
+/// to change its mail.
+pub(crate) async fn execute_due_from(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    offered: Option<imap::ServerCapabilities>,
+    open: Option<Opened>,
+) -> Result<ChangesMade> {
+    imap_changes::execute(ctx, config, session, offered, open).await
 }
 
 /// Whether [`execute_due`] has anything to do for the account by now.

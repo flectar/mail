@@ -18,6 +18,8 @@ struct Mailbox {
     validity: u32,
     /// Whether SELECT reports UIDNEXT.
     tells_next: bool,
+    /// The messages that are read.
+    seen: HashSet<u32>,
     /// The second folder, "Filed", if there is one.
     filed: Option<Box<Mailbox>>,
 }
@@ -30,6 +32,7 @@ impl Mailbox {
             next: messages + 1,
             validity: 7,
             tells_next: true,
+            seen: HashSet::new(),
             filed: None,
         }
     }
@@ -41,9 +44,41 @@ impl Mailbox {
              UIDVALIDITY {})\r\n",
             self.uids.len(),
             self.next,
-            self.uids.len(),
+            self.uids
+                .iter()
+                .filter(|uid| !self.seen.contains(uid))
+                .count(),
             self.validity
         )
+    }
+
+    fn flags(&self, uid: u32) -> &'static str {
+        if self.seen.contains(&uid) {
+            "\\Seen"
+        } else {
+            ""
+        }
+    }
+
+    /// Moves the messages in `set` to "Filed". Returns what a server says of
+    /// it, which names `validity` as the UIDVALIDITY there.
+    fn file(&mut self, set: &str, validity: u32) -> String {
+        let held = self.held(set);
+        let mut filed = self.filed.take().unwrap();
+        let (mut from, mut to, mut gone) = (Vec::new(), Vec::new(), String::new());
+        for (moved, (number, uid)) in held.into_iter().enumerate() {
+            from.push(uid.to_string());
+            to.push(filed.next.to_string());
+            if self.seen.remove(&uid) {
+                filed.seen.insert(filed.next);
+            }
+            filed.arrive();
+            self.uids.retain(|here| *here != uid);
+            gone.push_str(&format!("* {} EXPUNGE\r\n", number - moved));
+        }
+        self.filed = Some(filed);
+        let (from, to) = (from.join(","), to.join(","));
+        format!("* OK [COPYUID {validity} {from} {to}] moved\r\n{gone}")
     }
 
     /// A message arrives. Returns what a server says of it.
@@ -91,6 +126,8 @@ struct State {
     looked: bool,
     /// Turn down a FETCH of headers that names no last message.
     wants_uids: bool,
+    /// The UIDVALIDITY that the answer to MOVE names.
+    moves_to: u32,
     /// Whether the folder that is open is "Filed".
     in_filed: bool,
     /// The tag of the last IDLE, and whether it runs.
@@ -134,7 +171,7 @@ impl State {
                 format!("{said}{} OK done\r\n", self.idle)
             }
             (Some("CAPABILITY"), _) => {
-                format!("* CAPABILITY IMAP4rev1 IDLE LIST-STATUS\r\n{tag} OK done\r\n")
+                format!("* CAPABILITY IMAP4rev1 IDLE LIST-STATUS MOVE\r\n{tag} OK done\r\n")
             }
             (Some("LIST"), _) => {
                 if line.contains("STATUS") {
@@ -196,13 +233,23 @@ impl State {
                          To: reader@example.test\r\nSubject: Mail {uid}\r\n\r\n"
                     );
                     reply.push_str(&format!(
-                        "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
+                        "* {number} FETCH (UID {uid} FLAGS ({}) INTERNALDATE \"{date}\" \
                          RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] \
                          {{{}}}\r\n{header})\r\n",
+                        self.open().flags(uid),
                         header.len()
                     ));
                 }
                 format!("{reply}{tag} OK done\r\n")
+            }
+            (Some("UID"), Some("FETCH")) if line.contains("(UID FLAGS)") => {
+                let held = self.open().held(fields[3]);
+                let flags = held.into_iter().map(|(number, uid)| {
+                    let flags = self.open().flags(uid);
+                    format!("* {number} FETCH (UID {uid} FLAGS ({flags}))\r\n")
+                });
+                let flags: String = flags.collect();
+                format!("{flags}{tag} OK done\r\n")
             }
             (Some("IDLE"), _) => {
                 self.idle = tag;
@@ -214,7 +261,21 @@ impl State {
             // The worker for the user's changes opens the Inbox by itself.
             (Some("UID"), Some("STORE")) => {
                 self.looked = false;
-                format!("{tag} OK done\r\n")
+                let uids = self.open().held(fields[3]);
+                let open = match &mut self.mailbox.filed {
+                    Some(filed) if self.in_filed => filed,
+                    _ => &mut self.mailbox,
+                };
+                if line.contains("+FLAGS.SILENT (\\Seen)") {
+                    open.seen.extend(uids.iter().map(|(_, uid)| uid));
+                }
+                let said = self.turn("STORE");
+                format!("{said}{tag} OK done\r\n")
+            }
+            (Some("UID"), Some("MOVE")) => {
+                let said = self.mailbox.file(fields[3], self.moves_to);
+                self.turn("MOVE");
+                format!("{said}{tag} OK done\r\n")
             }
             _ => format!("{tag} OK done\r\n"),
         }
@@ -297,6 +358,7 @@ impl Account {
             commands: Vec::new(),
             looked: false,
             wants_uids: false,
+            moves_to: 7,
             in_filed: false,
             idle: String::new(),
             idles: false,
@@ -401,6 +463,70 @@ impl Account {
         read: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> T {
         at_this_moment(self.ctx.db.read(read)).await.unwrap()
+    }
+
+    /// The user changes the message that has `uid` in the Inbox, which waits
+    /// for the server from then on.
+    async fn change(&self, kind: &'static str, uid: i64) {
+        let inbox = self.inbox;
+        let changed = self.ctx.db.write(move |conn| {
+            let id: i64 = conn.query_row(
+                "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                [inbox, uid],
+                |row| row.get(0),
+            )?;
+            let mut payload = serde_json::json!({});
+            if kind == "move" {
+                let filed: i64 =
+                    conn.query_row("SELECT id FROM folders WHERE path = 'Filed'", [], |row| {
+                        row.get(0)
+                    })?;
+                payload = serde_json::json!({
+                    "srcFolderId": inbox, "srcUid": uid, "targetFolderId": filed
+                });
+                repo::messages::set_uid_and_folder(conn, id, filed, None)?;
+            } else {
+                conn.execute("UPDATE messages SET is_read = 1 WHERE id = ?1", [id])?;
+            }
+            repo::actions::enqueue(conn, 1, kind, Some(id), None, &payload, None)?;
+            Ok(())
+        });
+        at_this_moment(changed).await.unwrap();
+        self.commands.try_send(SyncCmd::RunActions).unwrap();
+    }
+
+    /// The UIDs of the mail in "Filed" here, with whether their texts are.
+    async fn filed(&self) -> Vec<(Option<i64>, bool)> {
+        let filed = self.read(|conn| {
+            let mut rows = conn.prepare(
+                "SELECT uid, body_state = 'cached' FROM messages
+                 WHERE folder_id = (SELECT id FROM folders WHERE path = 'Filed') ORDER BY uid",
+            )?;
+            let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        });
+        filed.await
+    }
+
+    /// With two messages in the Inbox, whose texts are here, and one in
+    /// "Filed", both with all their older mail.
+    async fn filing(
+        turn: impl FnMut(&str, usize, &mut Mailbox) -> String + Send + 'static,
+    ) -> Self {
+        let mut mailbox = Mailbox::holding(2);
+        mailbox.filed = Some(Box::new(Mailbox::holding(1)));
+        let account = Self::checking_every(60, mailbox, None, turn).await;
+        account.waits_after(1).await;
+        let texts = account.ctx.db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE folders SET backfill_cursor = 1, backfill_done = 1;
+                 UPDATE messages SET body_state = 'cached';",
+            )?;
+            Ok(())
+        });
+        at_this_moment(texts).await.unwrap();
+        account.commands();
+        account
     }
 
     async fn state(&self) -> Option<String> {
@@ -909,4 +1035,178 @@ async fn mail_that_came_and_went_during_the_wait_opens_the_inbox_again() {
     .await;
     account.waits_after(2).await;
     assert_eq!(account.stored().await, [2, 3, 4]);
+}
+
+/// Each change takes the server one command, and the folders are checked once
+/// for all of them, a minute after the check before.
+#[tokio::test]
+async fn ten_changes_within_a_minute_take_one_check() {
+    let account = Account::new(10, |_, _, _| quiet()).await;
+    account.waits_after(1).await;
+    account.commands();
+    for uid in 1..=10 {
+        tokio::time::advance(Duration::from_secs(4)).await;
+        account.change("mark_read", uid).await;
+        until(|| account.count("STORE") as i64 == uid).await;
+        account.waits_after(1).await;
+        let commands = account.commands();
+        assert_eq!(commands, ["DONE", "STORE", "SELECT", "IDLE"], "{uid}");
+    }
+    let seen = account.server.lock().unwrap().mailbox.seen.len();
+    assert_eq!(seen, 10);
+    tokio::time::advance(Duration::from_secs(21)).await;
+    account.waits_after(2).await;
+
+    // The last check is a minute ago again.
+    tokio::time::advance(Duration::from_secs(61)).await;
+    account.waits_after(2).await;
+    account.commands();
+    account.change("mark_read", 1).await;
+    account.waits_after(3).await;
+    let commands = account.commands();
+    assert_eq!(commands[..3], ["DONE", "STORE", "STATUS"]);
+}
+
+#[tokio::test]
+async fn mail_in_another_folder_shows_within_a_minute_of_changes() {
+    let account = Account::filing(|_, _, _| quiet()).await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    account.change("mark_read", 1).await;
+    until(|| account.count("STORE") == 1).await;
+    account.waits_after(1).await;
+    {
+        let mut server = account.server.lock().unwrap();
+        server.mailbox.filed.as_mut().unwrap().arrive();
+    }
+    tokio::time::advance(Duration::from_secs(51)).await;
+    account.waits_after(2).await;
+    let filed = account.filed().await;
+    let uids: Vec<_> = filed.into_iter().map(|(uid, _)| uid).collect();
+    assert_eq!(uids, [Some(1), Some(2)]);
+}
+
+/// The server says where the message went, so neither folder is looked at,
+/// also when the folders are checked next.
+#[tokio::test]
+async fn a_moved_message_stays_as_it_is_here() {
+    let account = Account::filing(|_, _, _| quiet()).await;
+    account.change("move", 1).await;
+    until(|| account.count("MOVE") == 1).await;
+    account.waits_after(1).await;
+    assert_eq!(account.commands(), ["DONE", "MOVE", "SELECT", "IDLE"]);
+    assert_eq!(account.filed().await, [(Some(1), true), (Some(2), true)]);
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    account.waits_after(2).await;
+    let commands = account.commands();
+    assert_eq!(commands, ["DONE", "STATUS", "SELECT", "SELECT", "IDLE"]);
+    assert_eq!(account.filed().await, [(Some(1), true), (Some(2), true)]);
+    assert_eq!(account.stored().await, [2]);
+}
+
+/// The message has its UID there at once, but the folder doesn't stand as read:
+/// its older mail comes with the next check.
+#[tokio::test]
+async fn a_message_moved_to_a_folder_never_read_leaves_its_mail_to_the_next_check() {
+    let account = Account::filing(|_, _, _| quiet()).await;
+    let never_read = account.ctx.db.write(|conn| {
+        conn.execute_batch(
+            "DELETE FROM messages
+             WHERE folder_id = (SELECT id FROM folders WHERE path = 'Filed');
+             UPDATE folders SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL,
+                                last_seen_uid = 0, backfill_cursor = NULL, backfill_done = 0,
+                                server_messages = NULL, server_unseen = NULL,
+                                server_only_unseen = NULL
+             WHERE path = 'Filed';",
+        )?;
+        Ok(())
+    });
+    at_this_moment(never_read).await.unwrap();
+    account.change("move", 2).await;
+    until(|| account.count("MOVE") == 1).await;
+    account.waits_after(1).await;
+    assert_eq!(account.filed().await, [(Some(2), true)]);
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    account.waits_after(2).await;
+    let filed = account.filed().await;
+    let uids: Vec<_> = filed.iter().map(|(uid, _)| *uid).collect();
+    assert_eq!(uids, [Some(1), Some(2)]);
+    // It is still the message that moved, with its text.
+    assert!(filed[1].1);
+    assert_eq!(account.stored().await, [1]);
+}
+
+/// The UID says nothing then, so a check looks for the message at once.
+#[tokio::test]
+async fn a_message_moved_to_a_folder_numbered_anew_is_looked_for() {
+    let account = Account::filing(|_, _, _| quiet()).await;
+    {
+        let mut server = account.server.lock().unwrap();
+        server.moves_to = 8;
+        server.mailbox.filed.as_mut().unwrap().validity = 8;
+    }
+    let looked = account.count("SELECT FILED");
+    account.change("move", 1).await;
+    account.waits_after(2).await;
+    assert!(account.count("SELECT FILED") > looked);
+    let filed = account.filed().await;
+    let uids: Vec<_> = filed.into_iter().map(|(uid, _)| uid).collect();
+    assert_eq!(uids, [Some(1), Some(2)]);
+    assert_eq!(account.stored().await, [2]);
+}
+
+/// Anything else that the server tells of along with a change of the app's has
+/// a check follow at once.
+#[tokio::test]
+async fn what_comes_along_with_a_change_shows_at_once() {
+    let account = Account::new(2, |name, times, mailbox| match (name, times) {
+        ("STORE", 1) => mailbox.arrive(),
+        ("STORE", 2) => {
+            mailbox.seen.insert(3);
+            "* 3 FETCH (UID 3 FLAGS (\\Seen))\r\n".into()
+        }
+        _ => quiet(),
+    })
+    .await;
+    account.waits_after(1).await;
+    account.change("mark_read", 1).await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [1, 2, 3]);
+
+    account.change("mark_read", 2).await;
+    account.waits_after(3).await;
+    let read = account.read(|conn| {
+        let sql = "SELECT is_read FROM messages WHERE uid = 3";
+        Ok(conn.query_row(sql, [], |row| row.get::<_, bool>(0))?)
+    });
+    assert!(read.await);
+}
+
+/// An account that checks only when asked checks after changes too, and then
+/// goes back to that.
+#[tokio::test]
+async fn an_account_without_checks_has_one_after_its_changes() {
+    let mut account = Account::new(3, |_, _, _| quiet()).await;
+    account.waits_after(1).await;
+    account.config.settings.check_interval = crate::models::CheckInterval::Manual;
+    crate::db::testutil::store_settings(&account.ctx.db, &account.config).await;
+    account.restart(|_| {}).await;
+    let checked = async |times| {
+        until(|| account.count("PASS") >= times).await;
+        settle_with(&account.ctx.db).await;
+        assert_eq!(account.count("PASS"), times);
+    };
+    checked(1).await;
+    for uid in 1..=3 {
+        account.change("mark_read", uid).await;
+        until(|| account.count("STORE") as i64 == uid).await;
+        checked(1).await;
+        // Each has a connection of its own, and the account rests after it.
+        assert_eq!(account.state().await.as_deref(), Some("idle"));
+    }
+    tokio::time::advance(Duration::from_secs(61)).await;
+    checked(2).await;
+    tokio::time::advance(Duration::from_secs(3 * 60 * 60)).await;
+    checked(2).await;
 }

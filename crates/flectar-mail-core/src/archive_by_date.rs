@@ -197,17 +197,18 @@ const WAITING: &str = "account_id = ?1 AND state = 'pending' AND kind = 'archive
 /// Makes the folders that the account's waiting moves want, and has the moves
 /// go there, but leaves the later half of the turn that `ends` to what else
 /// goes out. It gets to some of them in each turn. An error is one that
-/// everything waits for, such as a broken connection.
+/// everything waits for, such as a broken connection. Returns whether any
+/// waited.
 pub(crate) async fn make_folders(
     ctx: &SyncCtx,
     config: &AccountConfig,
     mut server: Server<'_>,
     ends: Instant,
-) -> Result<()> {
+) -> Result<bool> {
     let account_id = config.id;
     let any = ctx.db.read(move |conn| any_waits(conn, account_id));
     if !any.await? {
-        return Ok(());
+        return Ok(false);
     }
     // Mail that goes elsewhere by now needs none.
     ctx.db
@@ -269,7 +270,7 @@ pub(crate) async fn make_folders(
             return Err(error);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// What an error over a folder means for the mail.

@@ -1331,6 +1331,82 @@ pub fn set_server_counts(
     })
 }
 
+/// What [`follow_move`] could follow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Followed {
+    /// The folder the messages went to stands as if it had synced them.
+    pub into: bool,
+    /// How many unread messages are only on the server changed.
+    pub counted: bool,
+}
+
+/// Changes what the server last reported for two folders as a move of this
+/// app did. `moved` has the messages by their ids here, with the UIDs that the
+/// server gave them. So neither folder looks changed at the next check, unless
+/// more happened to it. If other mail came to the folder `to` before them, it
+/// stays as it is, and the check finds all of them there.
+pub fn follow_move(
+    conn: &Connection,
+    from: i64,
+    to: i64,
+    moved: &[(i64, i64)],
+) -> Result<Followed> {
+    let (mut unread, mut placed) = (0, true);
+    {
+        let mut stmt =
+            conn.prepare_cached("SELECT is_read, folder_id, uid FROM messages WHERE id = ?1")?;
+        for (id, uid) in moved {
+            let row = stmt
+                .query_row(params![id], |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })
+                .optional()?;
+            let Some((read, folder, here)) = row else {
+                placed = false;
+                continue;
+            };
+            unread += i64::from(!read);
+            // Another move of it can wait already.
+            placed &= (folder, here) == (to, Some(*uid));
+        }
+    }
+    let count = i64::try_from(moved.len()).unwrap_or(i64::MAX);
+    let counts = |id: i64| {
+        let sql = "SELECT server_messages, server_unseen FROM folders
+                   WHERE id = ?1 AND server_messages IS NOT NULL AND server_unseen IS NOT NULL";
+        conn.query_row(sql, params![id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()
+    };
+    let mut followed = Followed::default();
+    if let Some((messages, unseen)) = counts(from)? {
+        let (messages, unseen) = ((messages - count).max(0), (unseen - unread).max(0));
+        followed.counted |= set_server_counts(conn, from, Some(messages), Some(unseen), None)?;
+    }
+    let uids = || moved.iter().map(|(_, uid)| *uid);
+    if placed
+        && let (Some(first), Some(last)) = (uids().min(), uids().max())
+        && last - first + 1 == count
+        && let Some((messages, unseen)) = counts(to)?
+        && conn.execute(
+            "UPDATE folders SET uidnext = ?3 + 1, last_seen_uid = ?3
+             WHERE id = ?1 AND uidnext = ?2 AND last_seen_uid = ?2 - 1
+               AND backfill_cursor IS NOT NULL",
+            params![to, first, last],
+        )? == 1
+    {
+        followed.into = true;
+        let (messages, unseen) = (messages + count, unseen + unread);
+        followed.counted |= set_server_counts(conn, to, Some(messages), Some(unseen), None)?;
+    }
+    Ok(followed)
+}
+
 /// Records how many unread messages a JMAP mailbox or the Gmail Inbox holds
 /// on the server, read once the account's sync has caught up with all of
 /// its mail history; returns whether what is only there changed.
