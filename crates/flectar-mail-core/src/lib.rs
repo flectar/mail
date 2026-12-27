@@ -7222,22 +7222,21 @@ impl Core {
     }
 
     /// As [`Self::get_body_for_compose`], once the text is on this device: one
-    /// that isn't yet is waited for, for as long as that takes. `None` when it
-    /// can't be downloaded.
-    pub async fn get_whole_body_for_compose(
-        &self,
-        message_id: i64,
-    ) -> Result<Option<MessageDetail>> {
+    /// that isn't yet is waited for, for as long as that takes. One that
+    /// can't be downloaded comes without it, with the reason when that is
+    /// known.
+    pub(crate) async fn wait_for_body(&self, message_id: i64) -> Result<MessageDetail> {
         use tokio::sync::broadcast::error::RecvError;
         // It may arrive right after the first look.
         let mut events = self.bus.subscribe();
         loop {
             let detail = self.get_body_for_compose(message_id).await?;
-            if detail.body_state == "cached" {
-                return Ok(Some(detail));
+            if detail.body_state == "cached" || detail.body_failure.is_some() {
+                return Ok(detail);
             }
-            if detail.body_failure.is_some() {
-                return Ok(None);
+            // Nothing asks for it where its account isn't at work.
+            if !self.handles.read().await.contains_key(&detail.account_id) {
+                return Ok(detail);
             }
             loop {
                 match events.recv().await {
@@ -7248,10 +7247,15 @@ impl Core {
                     }
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => return Ok(None),
+                    Err(RecvError::Closed) => return Ok(detail),
                 }
             }
         }
+    }
+
+    /// A body whose download failed may be asked for once more.
+    pub(crate) fn forget_body_failure(&self, message_id: i64) {
+        self.body_failures.forget(message_id);
     }
 
     /// As [`Self::get_body_for_compose`], read only from what this device has
@@ -22725,7 +22729,7 @@ mod body_failure_tests {
         let mut requests = worker(&core).await;
         let whole = tokio::spawn({
             let core = core.clone();
-            async move { core.get_whole_body_for_compose(message_id).await.unwrap() }
+            async move { core.wait_for_body(message_id).await.unwrap() }
         });
         assert!(matches!(
             requests.recv().await,
@@ -22757,7 +22761,7 @@ mod body_failure_tests {
             .await
             .expect("the text is here")
             .unwrap();
-        assert_eq!(whole.unwrap().text_body.as_deref(), Some("All of it"));
+        assert_eq!(whole.text_body.as_deref(), Some("All of it"));
 
         core.db
             .write(move |conn| {
@@ -22771,8 +22775,38 @@ mod body_failure_tests {
             .unwrap();
         let _ = core.request_body(1, message_id, true).await;
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
-        let failed = core.get_whole_body_for_compose(message_id).await.unwrap();
-        assert!(failed.is_none());
+        let failed = core.wait_for_body(message_id).await.unwrap();
+        assert_ne!(failed.body_state, "cached");
+        assert_eq!(failed.body_failure, Some(BodyFailure::Failed));
+    }
+
+    /// A message deleted while its text is awaited is gone, which asking again
+    /// can't change.
+    #[tokio::test]
+    async fn a_message_deleted_while_it_is_awaited_is_gone() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let whole = tokio::spawn({
+            let core = core.clone();
+            let missing = models::MissingFile::text_of(message_id, Vec::new());
+            async move { core.fetch_original_text(&missing, false).await }
+        });
+        requests.recv().await.unwrap();
+        core.db
+            .write(move |conn| {
+                conn.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        let whole = tokio::time::timeout(std::time::Duration::from_secs(5), whole)
+            .await
+            .expect("the wait ends")
+            .unwrap();
+        assert_eq!(whole.err(), Some(missing_files::WhyMissing::Gone));
     }
 
     /// A removed account's failures go with its messages.
