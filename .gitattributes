@@ -11,6 +11,7 @@ crates/cosmic-text/** linguist-vendored -whitespace
 crates/fontique/** linguist-vendored -whitespace
 crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
+crates/rustls-platform-verifier/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace
 crates/softbuffer/** linguist-vendored -whitespace

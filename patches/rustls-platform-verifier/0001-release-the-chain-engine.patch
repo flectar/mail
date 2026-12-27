@@ -1,0 +1,222 @@
+diff --git a/crates/rustls-platform-verifier/src/verification/windows.rs b/crates/rustls-platform-verifier/src/verification/windows.rs
+index 24fadc9ba..791b432b3 100644
+--- a/crates/rustls-platform-verifier/src/verification/windows.rs
++++ b/crates/rustls-platform-verifier/src/verification/windows.rs
+@@ -23,7 +23,8 @@ use std::{
+     mem::{self, MaybeUninit},
+     os::raw::c_void,
+     ptr::{self, NonNull},
+-    sync::Arc,
++    sync::{Arc, Mutex, MutexGuard, PoisonError},
++    time::{Duration, Instant},
+ };
+ 
+ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerifier};
+@@ -253,13 +254,22 @@ impl CertEngine {
+ 
+         let mut config = CERT_CHAIN_ENGINE_CONFIG::zeroed_with_size();
+         config.hExclusiveRoot = exclusive_store.inner.as_ptr();
++        Self::with_config(&config)
++    }
++
++    /// An engine that decides as the one Windows keeps for the process: with
++    /// nothing set, it reads the current user's system stores.
++    fn new_with_system_roots() -> Result<Self, TlsError> {
++        Self::with_config(&CERT_CHAIN_ENGINE_CONFIG::zeroed_with_size())
++    }
+ 
++    fn with_config(config: &CERT_CHAIN_ENGINE_CONFIG) -> Result<Self, TlsError> {
+         let mut engine = EnginePtr::NULL;
+ 
+         // XXX: Due to the redefinition of `CERT_CHAIN_ENGINE_CONFIG`, we need to do pointer casts
+         // in order to pass our expanded structure into `CertCreateCertificateChainEngine`.
+         // See also `CERT_CHAIN_PARA` casting below.
+-        let config = NonNull::from(&config).cast().as_ptr();
++        let config = NonNull::from(config).cast().as_ptr();
+         // SAFETY: `engine` is valid to be written to and the config is valid to be read.
+         let res = unsafe { CertCreateCertificateChainEngine(config, &mut engine) };
+ 
+@@ -548,8 +558,23 @@ pub struct Verifier {
+     /// Extra trust anchors to add to the verifier above and beyond those provided by
+     /// the system-provided trust stores.
+     extra_roots: Option<CertEngine>,
++    system_engine: Mutex<Option<SystemEngine>>,
++}
++
++/// The engine that checks against the system's trust stores, and when it was made.
++///
++/// Windows makes one for the process when it gets none, and keeps it and its
++/// caches, more than 2 MB, until the process ends.
++#[derive(Debug)]
++struct SystemEngine {
++    engine: Arc<CertEngine>,
++    made: Instant,
+ }
+ 
++/// The longest that a new check takes the engine of an earlier one, so that a
++/// certificate that is installed, or no longer trusted, soon counts.
++const SYSTEM_ENGINE_AGE: Duration = Duration::from_secs(60);
++
+ impl Verifier {
+     /// Creates a new instance of a TLS certificate verifier that utilizes the
+     /// Windows certificate facilities.
+@@ -560,6 +585,7 @@ impl Verifier {
+             test_only_root_ca_override: None,
+             crypto_provider,
+             extra_roots: None,
++            system_engine: Mutex::new(None),
+         })
+     }
+ 
+@@ -576,6 +602,7 @@ impl Verifier {
+             test_only_root_ca_override: None,
+             crypto_provider,
+             extra_roots: Some(cert_engine),
++            system_engine: Mutex::new(None),
+         })
+     }
+ 
+@@ -589,9 +616,44 @@ impl Verifier {
+             test_only_root_ca_override: Some(root),
+             crypto_provider,
+             extra_roots: None,
++            system_engine: Mutex::new(None),
+         }
+     }
+ 
++    /// Lets go of what Windows keeps for checking certificates, and says whether
++    /// there was anything. A check that runs meanwhile keeps it until its end,
++    /// and the next one makes it again, which takes 15 to 40 ms.
++    #[cfg_attr(docsrs, doc(cfg(windows)))]
++    pub fn release_system_engine(&self) -> bool {
++        let engine = self.lock_system_engine().take();
++        engine.is_some()
++    }
++
++    fn lock_system_engine(&self) -> MutexGuard<'_, Option<SystemEngine>> {
++        self.system_engine
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++    }
++
++    /// The engine for a check, the same for checks at the same time. `None` if
++    /// Windows makes none, and then the check takes the process's own.
++    fn system_engine(&self) -> Option<Arc<CertEngine>> {
++        // Checks that start together wait here for the first to make it. None
++        // holds the lock while it checks, which can ask servers.
++        let mut held = self.lock_system_engine();
++        if let Some(held) = held.as_ref() {
++            if held.made.elapsed() < SYSTEM_ENGINE_AGE {
++                return Some(Arc::clone(&held.engine));
++            }
++        }
++        let engine = CertEngine::new_with_system_roots().map(Arc::new).ok();
++        *held = engine.clone().map(|engine| SystemEngine {
++            engine,
++            made: Instant::now(),
++        });
++        engine
++    }
++
+     /// Verifies a certificate and its chain for the specified `server`.
+     ///
+     /// Return `Ok(())` if the certificate was valid.
+@@ -645,7 +707,13 @@ impl Verifier {
+             .chain(Some(0))
+             .collect();
+ 
+-        let mut cert_chain = store.new_chain_in(&primary_cert, now, store.engine.as_ref())?;
++        // Dropped after the chain it makes.
++        let system_engine = match store.engine {
++            Some(_) => None,
++            None => self.system_engine(),
++        };
++        let engine = store.engine.as_ref().or(system_engine.as_deref());
++        let mut cert_chain = store.new_chain_in(&primary_cert, now, engine)?;
+ 
+         // We only use `TrustStatus` here because it hasn't had verification performed on it.
+         // SAFETY: The pointer is guaranteed to be non-null.
+@@ -796,3 +864,83 @@ unsafe trait ZeroedWithSize: Sized {
+     /// Returns a zeroed structure with its structure size (`cbSize`) field set to the correct value.
+     fn zeroed_with_size() -> Self;
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Barrier;
++
++    const INTERMEDIATE: &[u8] = include_bytes!("../tests/verification_mock/root1-int1.crt");
++    const SERVER: &[u8] =
++        include_bytes!("../tests/verification_mock/root1-int1-ee_example.com-good.crt");
++
++    fn verifier() -> Verifier {
++        Verifier::new(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).unwrap()
++    }
++
++    /// Checks a certificate whose issuer no system knows.
++    fn check(verifier: &Verifier) -> Result<(), TlsError> {
++        let now = pki_types::UnixTime::since_unix_epoch(Duration::from_secs(1_788_954_730));
++        verifier.verify_certificate(SERVER, &[INTERMEDIATE], b"example.com", None, now)
++    }
++
++    fn unknown_issuer() -> Result<(), TlsError> {
++        Err(InvalidCertificate(CertificateError::UnknownIssuer))
++    }
++
++    #[test]
++    fn a_check_makes_the_engine_again_once_it_was_let_go() {
++        let verifier = verifier();
++        assert!(!verifier.release_system_engine());
++        for _ in 0..3 {
++            assert_eq!(check(&verifier), unknown_issuer());
++            assert!(verifier.release_system_engine());
++            assert!(!verifier.release_system_engine());
++        }
++    }
++
++    #[test]
++    fn checks_at_the_same_time_share_an_engine() {
++        let verifier = verifier();
++        let start = Barrier::new(4);
++        let engines: Vec<_> = std::thread::scope(|scope| {
++            let checks: Vec<_> = (0..4)
++                .map(|_| {
++                    scope.spawn(|| {
++                        start.wait();
++                        let engine = verifier.system_engine().unwrap();
++                        assert_eq!(check(&verifier), unknown_issuer());
++                        engine
++                    })
++                })
++                .collect();
++            checks.into_iter().map(|c| c.join().unwrap()).collect()
++        });
++        assert!(engines.iter().all(|e| Arc::ptr_eq(e, &engines[0])));
++    }
++
++    #[test]
++    fn a_running_check_keeps_the_engine_that_is_let_go() {
++        let verifier = verifier();
++        let engine = verifier.system_engine().unwrap();
++        assert!(verifier.release_system_engine());
++        assert_eq!(Arc::strong_count(&engine), 1);
++        let mut store = CertificateStore::new().unwrap();
++        let certificate = store.add_cert(SERVER).unwrap();
++        let now = pki_types::UnixTime::now();
++        assert!(store.new_chain_in(&certificate, now, Some(&engine)).is_ok());
++    }
++
++    #[test]
++    fn a_check_takes_no_old_engine() {
++        let verifier = verifier();
++        let old = verifier.system_engine().unwrap();
++        let Some(made) = Instant::now().checked_sub(SYSTEM_ENGINE_AGE) else {
++            return; // The computer started less than a minute ago.
++        };
++        verifier.lock_system_engine().as_mut().unwrap().made = made;
++        let new = verifier.system_engine().unwrap();
++        assert!(!Arc::ptr_eq(&old, &new));
++        assert!(Arc::ptr_eq(&new, &verifier.system_engine().unwrap()));
++    }
++}
