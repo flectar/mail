@@ -116,6 +116,12 @@ function Install-ManagedPackage([string] $Path) {
     & "$PSScriptRoot\install-managed-msix.ps1" -Bundle $Path -Publisher $info.Publisher -Version $info.Version
 }
 
+function Test-Marker {
+    # cmdkey also echoes the query on a miss. Match an actual target row.
+    $target = '^\s*Target:\s+.*' + [regex]::Escape($marker) + '\s*$'
+    return [bool] (cmdkey.exe "/list:$marker" | Select-String -Pattern $target)
+}
+
 function Invoke-Setup([string] $Path) {
     $result = Start-Process -FilePath $Path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "$Path exited with $($result.ExitCode)" }
@@ -190,6 +196,7 @@ $trustedCertificate = "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprin
 $installed = $null
 $processId = $null
 $marker = "FlectarTest-$([guid]::NewGuid())"
+$written = $false
 try {
     $certificateFile = Join-Path $work 'package-test.cer'
     Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
@@ -233,10 +240,26 @@ try {
     if ($Earlier) {
         if ([version] $identity.Version -le [version] $installed.Version) { throw 'Expected an upgrade' }
         $appId = "$($installed.PackageFamilyName)!FlectarMail"
-        Install-ManagedPackage $signed
-        if ($process.HasExited) { throw 'The update closed a running application' }
-        Write-Host "The app stayed open during the update to $($identity.Version)"
-        Stop-TestApp $processId
+        $script = Join-Path $PSScriptRoot 'install-managed-msix.ps1'
+        $update = Start-Job -FilePath $script -ArgumentList $signed, $identity.Publisher, $identity.Version
+        try {
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not (Receive-Job $update -Keep | Select-String -SimpleMatch 'Waiting for Flectar Mail')) {
+                if ($update.State -ne 'Running' -or (Get-Date) -gt $deadline) {
+                    throw 'The installer did not defer the update'
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($process.HasExited) { throw 'The update closed a running application' }
+            Write-Host "The app stayed open during the update to $($identity.Version)"
+            Stop-TestApp $processId
+            $processId = $null
+            if (-not (Wait-Job $update -Timeout 90)) { throw 'The update timed out after app exit' }
+            Receive-Job $update
+            if ($update.State -ne 'Completed') { throw 'The update failed' }
+        } finally {
+            Remove-Job $update -Force
+        }
         $processId = [PackagedApp]::Start($appId)
         Start-Sleep -Seconds 5
         $installed = Get-AppxPackage -Name $identity.Name
@@ -251,23 +274,27 @@ try {
         Test-SetupMigration (Resolve-Path $Setup).Path $signed
 
         # Use a unique dummy entry under the package identity. No mail account is needed.
+        if (Test-Marker) { throw 'Unexpected pre-existing test entry' }
         Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId FlectarMail `
             -Command "$env:SystemRoot\System32\cmdkey.exe" -Args "/generic:$marker /user:test /pass:placeholder"
         $deadline = (Get-Date).AddSeconds(30)
-        while (-not (cmdkey.exe "/list:$marker" | Select-String -SimpleMatch $marker)) {
+        while (-not (Test-Marker)) {
             if ((Get-Date) -gt $deadline) { throw 'The test entry was not written to Credential Manager' }
             Start-Sleep -Milliseconds 500
         }
+        $written = $true
+        Write-Host 'The package created the Credential Manager test entry'
     }
 } finally {
     try {
         if ($processId) { Stop-TestApp $processId }
         if ($installed) { Get-AppxPackage -Name $identity.Name | Remove-AppxPackage }
-        if ($Setup -and (cmdkey.exe "/list:$marker" | Select-String -SimpleMatch $marker)) {
+        if ($written) {
+            if (-not (Test-Marker)) { throw 'Uninstall removed the Credential Manager test entry' }
             Write-Host 'The Credential Manager test entry survived package removal'
         }
     } finally {
-        if ($Setup) { cmdkey.exe "/delete:$marker" | Out-Null }
+        if ($written) { cmdkey.exe "/delete:$marker" | Out-Null }
         Remove-Item $trustedCertificate -ErrorAction SilentlyContinue
         Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
