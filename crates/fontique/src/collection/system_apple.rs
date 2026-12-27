@@ -4,6 +4,7 @@
 //! The system font collection, by the names CoreText knows until all font files are read.
 
 use crate::{
+    GenericFamily,
     backend::{NotReadYet, SystemFonts, read_names},
     fallback::FallbackKey,
     family::{FamilyId, FamilyInfo},
@@ -20,7 +21,7 @@ pub(super) struct System {
     fonts: Arc<Mutex<SystemFonts>>,
     /// Every name in the font files, once they are read.
     family_names: Arc<OnceLock<Arc<FamilyNameMap>>>,
-    pub(super) generic_families: Arc<GenericFamilyMap>,
+    generic_families: Arc<GenericFamilyMap>,
 }
 
 impl System {
@@ -69,6 +70,10 @@ impl System {
             }
         }
         self.family_names().get(name).map(|name| name.id())
+    }
+
+    pub(super) fn generic_family(&self, family: GenericFamily) -> &[FamilyId] {
+        self.generic_families.get(family)
     }
 
     pub(super) fn family(&self, id: FamilyId) -> Option<FamilyInfo> {

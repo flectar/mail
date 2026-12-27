@@ -3073,6 +3073,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    #[cfg(linux_desktop)]
+    window_controller::when_first_shown(&app, || {
+        next_frame::after_first_frame(renderer::prepare_message_fonts);
+    });
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());

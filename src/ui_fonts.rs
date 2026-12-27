@@ -7,7 +7,7 @@
 //! measured.
 
 use crate::{emoji_font, han_fallback, renderer};
-use han_fallback::HanFallback;
+use han_fallback::{HanFallback, HanFonts};
 use slint::fontique_012::fontique::Collection;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -45,9 +45,10 @@ impl UiFonts {
 /// Register the deterministic emoji face and the Han fallback.
 fn install(fonts: &mut Collection) -> Installed {
     let noto_emoji = emoji_font::use_for_emoji(fonts)?;
-    let fallback = HanFallback::install_ui(fonts);
+    let han = HanFonts::of_system(fonts);
+    let fallback = HanFallback::install_ui(han, fonts);
     let symbols = emoji_font::symbols(fonts);
     emoji_font::ask_last(fonts, symbols.into_iter().chain([noto_emoji]));
-    renderer::share_system_fonts(fonts);
+    renderer::share_system_fonts(fonts, han);
     Ok(fallback)
 }
