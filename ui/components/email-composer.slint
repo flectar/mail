@@ -15,7 +15,8 @@ import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
+import { LeftToRight, LeftToRightInput } from "left-to-right.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
 import { Icons } from "../look.slint";
@@ -282,8 +283,16 @@ export component EmailComposer inherits Rectangle {
     private property <int> caret-blinks-left;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
-    private property <length> input-caret-x: 0px;
-    private property <length> input-caret-y: 0px;
+    // Where the unseen field has its own caret, which it tells once that moves.
+    private property <length> input-caret-x: root.editor-caret-x * 1px;
+    private property <length> input-caret-y: root.editor-caret-y * 1px;
+    // The text keeps its sides in every language, and Rust gives the places on
+    // it from its left edge. This one counts from where the interface starts.
+    pure function on-text(x: length, width: length) -> length {
+        return UiDirection.right-to-left ? root.editor-width - x - width : x;
+    }
+    // A selected image's or layout block's place in the scroll view.
+    private property <length> object-x: 18px + root.on-text(root.editor-object-x * 1px, root.editor-object-width * 1px);
     // Where the editor menu opens, and the state its spelling switch shows: a menu toggles
     // its own copy, which would otherwise stop following the setting.
     private property <Point> editor-menu-position;
@@ -304,7 +313,7 @@ export component EmailComposer inherits Rectangle {
             };
         }
         editor-menu.open-at(
-            editor-menu-area.absolute-position.x + root.editor-menu-position.x,
+            editor-menu-area.absolute-position.x + root.on-text(root.editor-menu-position.x, 0px),
             editor-menu-area.absolute-position.y + root.editor-menu-position.y,
             root.editor-menu-keys);
         // A menu takes the focus, which puts a phone's keyboard away. Taps choose from it
@@ -655,6 +664,9 @@ export component EmailComposer inherits Rectangle {
     }
     changed body-color => { root.editor-layout-changed(); }
     changed accent-color => { root.editor-layout-changed(); }
+    // An empty text starts where the interface does.
+    private property <bool> right-to-left: UiDirection.right-to-left;
+    changed right-to-left => { root.editor-layout-changed(); }
     changed editor-caret-y => { root.reveal-editor-caret(false); }
     changed editor-caret-height => { root.reveal-editor-caret(false); }
 
@@ -1022,7 +1034,7 @@ export component EmailComposer inherits Rectangle {
                     width: body-scroll.visible-width - 36px;
                     text: body-scroll.body-hint;
                     horizontal-alignment: root.active-align == "center" ? center
-                        : root.active-align == "right" || root.auto-align-right ? right : left;
+                        : (root.active-align == "right" || root.auto-align-right) != UiDirection.right-to-left ? right : left;
                     color: root.muted-color;
                     font-size: TypeScale.body-large;
                     wrap: word-wrap;
@@ -1044,13 +1056,23 @@ export component EmailComposer inherits Rectangle {
                     accessible-role: none;
                 }
 
-                body-input := TextInput {
+                body-input := LeftToRightInput {
                     // Keep Slint's native IME candidate rectangle aligned with
                     // the caret from cosmic-text, despite the proxy's plain layout.
-                    x: 18px + root.editor-caret-x * 1px - root.input-caret-x;
+                    x: 18px + root.on-text(root.editor-caret-x * 1px - root.input-caret-x, self.width);
                     y: 14px + root.editor-caret-y * 1px - root.input-caret-y;
                     width: root.editor-width;
                     height: root.editor-area-height;
+                    // Its lines have the sides of the lines shown, so that it stays near them
+                    // and a screen reader finds it by touch. Where the writer chose the side
+                    // of the cursor's paragraph, all of them have that one.
+                    horizontal-alignment: root.active-align == "auto" && root.active-direction == "auto" ? start
+                        : root.active-align == "center" ? center
+                        : root.active-align == "right" || root.auto-align-right ? right : left;
+                    // That moves its caret.
+                    changed horizontal-alignment => {
+                        self.set-selection-offsets(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    }
                     text <=> root.body;
                     accessible-label: body-scroll.body-hint;
                     color: transparent;
@@ -1517,21 +1539,26 @@ export component EmailComposer inherits Rectangle {
                     accessible-label: root.quote-text;
                 }
 
-                caret := Rectangle {
-                    x: 18px + root.editor-caret-x * 1px;
-                    y: 14px + root.editor-caret-y * 1px;
-                    width: 1px;
-                    height: root.editor-caret-height * 1px;
-                    visible: body-input.has-focus
-                        && body-input.anchor-position-byte-offset == body-input.cursor-position_byte_offset
-                        && root.caret-visible;
-                    background: root.body-color;
+                LeftToRight {
+                    x: 18px;
+                    width: root.editor-width;
+
+                    caret := Rectangle {
+                        x: root.editor-caret-x * 1px;
+                        y: 14px + root.editor-caret-y * 1px;
+                        width: 1px;
+                        height: root.editor-caret-height * 1px;
+                        visible: body-input.has-focus
+                            && body-input.anchor-position-byte-offset == body-input.cursor-position_byte_offset
+                            && root.caret-visible;
+                        background: root.body-color;
+                    }
                 }
 
                 // Corner handles where a pointer drags them. Phones scroll the message by
                 // dragging, so there a selected image's size menu sizes it.
                 if root.editor-object-shown && root.active-image-size != "" && !root.sending && !root.compact : ImageResizeFrame {
-                    x: 18px + root.editor-object-x * 1px;
+                    x: root.object-x;
                     y: 14px + root.editor-object-y * 1px;
                     image-width: root.editor-object-width * 1px;
                     image-height: root.editor-object-height * 1px;
@@ -1543,13 +1570,13 @@ export component EmailComposer inherits Rectangle {
                     resized(width) => { root.apply-format("image-width:" + width); }
                 }
 
-                // Over a selected image's lower left corner, or under an image too small to
+                // Over a selected image's lower corner, or under an image too small to
                 // hold it, and moved up to stay in view.
                 if root.editor-object-shown && root.active-image-size != "" && !root.sending : ImageBar {
                     private property <bool> inside: root.editor-object-width * 1px >= self.width + 16px
                         && root.editor-object-height * 1px >= self.height + 16px;
-                    x: self.inside ? 18px + root.editor-object-x * 1px + 8px
-                        : max(18px, min(18px + root.editor-object-x * 1px, 18px + root.editor-width - self.width));
+                    x: self.inside ? root.object-x + 8px
+                        : max(18px, min(root.object-x, 18px + root.editor-width - self.width));
                     y: max(
                         14px + root.editor-object-y * 1px + (self.inside ? 8px : 0px),
                         min(
@@ -1570,10 +1597,10 @@ export component EmailComposer inherits Rectangle {
                     edit-alt => { root.edit-image-alt(); }
                 }
 
-                // A selected layout block's outline, and its controls under its lower left corner,
+                // A selected layout block's outline, and its controls under its lower corner,
                 // moved up to stay in view.
                 if root.editor-object-shown && root.active-layout && !root.sending : Rectangle {
-                    x: 18px + root.editor-object-x * 1px - 2px;
+                    x: root.object-x - 2px;
                     y: 14px + root.editor-object-y * 1px - 2px;
                     width: root.editor-object-width * 1px + 4px;
                     height: root.editor-object-height * 1px + 4px;
@@ -1582,7 +1609,7 @@ export component EmailComposer inherits Rectangle {
                     border-color: root.accent-color;
                 }
                 if root.editor-object-shown && root.active-layout && !root.sending : LayoutBar {
-                    x: 18px + root.editor-object-x * 1px;
+                    x: root.object-x;
                     y: max(
                         14px + root.editor-object-y * 1px,
                         min(

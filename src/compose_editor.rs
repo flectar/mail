@@ -16,6 +16,7 @@ use cosmic_text::{
     Editor, Family, FontSystem, LayoutGlyph, Metrics, Motion, PhysicalGlyph, Renderer, Scroll,
     Selection, Style, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
+use i_slint_core::mirroring::is_right_to_left;
 use i_slint_core::{
     items::DrawnText,
     lengths::{LogicalPoint, LogicalRect, LogicalSize},
@@ -103,6 +104,8 @@ struct LayoutKey {
     link_color: u32,
     fixed_width: bool,
     layout_colors: EmailAppearance,
+    /// Which way the interface goes, for a text that starts with an empty line.
+    right_to_left: bool,
 }
 
 /// Retained cosmic-text layout and raster cache for the composer body.
@@ -720,6 +723,7 @@ impl CosmicComposeEditor {
             link_color: style.link.as_argb_encoded(),
             fixed_width: style.fixed_width,
             layout_colors: style.layout_colors,
+            right_to_left: is_right_to_left(),
         };
         let preedit_offset = valid_offset(text, selection.end);
         if self.layout_key == Some(key)
@@ -805,7 +809,7 @@ impl CosmicComposeEditor {
             &default_attrs,
             preedit_offset..preedit_offset + preedit_text.len(),
             |start| document.paragraph_style(start),
-            |start| document.line_is_rtl(start),
+            |start| start.map_or(key.right_to_left, |start| document.line_is_rtl(start)),
         );
         let font_system = &mut self.font_system;
         self.editor.with_buffer_mut(|buffer| {
@@ -961,8 +965,9 @@ impl CosmicComposeEditor {
         let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
         let x = ((caret_x + position.x) * scale_factor).max(0.0);
         let y = ((caret_y + position.y) * scale_factor).max(0.0);
-        let cursor = self.editor.with_buffer(|buffer| buffer.hit(x, y))?;
-        let cursor = self.paragraphs.snap(cursor);
+        let cursor = self
+            .editor
+            .with_buffer(|buffer| self.paragraphs.hit(buffer, x, y))?;
         usize::try_from(self.paragraphs.document_offset(cursor)).ok()
     }
 
@@ -3760,8 +3765,8 @@ mod tests {
             );
         });
         for (shift, key, expected) in [
-            (true, "\u{f703}", (at + 1, at + 2)),
-            (true, "\u{f703}", (at + 1, at + 3)),
+            (true, "\u{f702}", (at + 1, at + 2)),
+            (true, "\u{f702}", (at + 1, at + 3)),
             (false, "\u{f702}", (at + 1, at + 1)),
         ] {
             let next = surface

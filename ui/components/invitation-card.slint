@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Invitation } from "../invitation.slint";
 import { Button } from "button.slint";
@@ -72,31 +72,34 @@ export component InvitationCard inherits Rectangle {
     // In a shared mailbox its owner is who is invited or organizes, not the
     // user.
     private property <bool> yours: Invitation.owner == "";
+    private property <string> organizer: UiDirection.person-label(Invitation.organizer);
+    private property <string> answered-by: UiDirection.person-label(Invitation.answered-by);
+    private property <string> owner: UiDirection.person-label(Invitation.owner);
     private property <string> headline: Invitation.kind == "request"
         ? (root.yours && Invitation.organized ? @tr("You sent this invitation")
             : Invitation.organizer == "" ? @tr("Invitation")
-            : root.yours && Invitation.invited ? @tr("{} invited you", Invitation.organizer)
-            : @tr("Invitation from {}", Invitation.organizer))
+            : root.yours && Invitation.invited ? @tr("{} invited you", root.organizer)
+            : @tr("Invitation from {}", root.organizer))
         : Invitation.kind == "cancel"
         ? (root.yours && Invitation.organized ? (Invitation.occurrence ? @tr("You cancelled one occurrence") : @tr("You cancelled this event"))
             : Invitation.organizer == "" ? (Invitation.occurrence ? @tr("One occurrence was cancelled") : @tr("This event was cancelled"))
-            : Invitation.occurrence ? @tr("{} cancelled one occurrence", Invitation.organizer)
-            : @tr("{} cancelled this event", Invitation.organizer))
+            : Invitation.occurrence ? @tr("{} cancelled one occurrence", root.organizer)
+            : @tr("{} cancelled this event", root.organizer))
         : Invitation.kind == "reply"
         ? (root.yours && Invitation.invited
             ? (Invitation.their-answer == "ACCEPTED" ? @tr("You accepted the invitation")
                 : Invitation.their-answer == "TENTATIVE" ? @tr("You might attend")
                 : Invitation.their-answer == "DECLINED" ? @tr("You declined the invitation")
                 : @tr("You answered the invitation"))
-            : (Invitation.their-answer == "ACCEPTED" ? @tr("{} accepted the invitation", Invitation.answered-by)
-                : Invitation.their-answer == "TENTATIVE" ? @tr("{} might attend", Invitation.answered-by)
-                : Invitation.their-answer == "DECLINED" ? @tr("{} declined the invitation", Invitation.answered-by)
-                : @tr("{} answered the invitation", Invitation.answered-by)))
-        : Invitation.kind == "counter" ? @tr("{} proposed a new time", Invitation.answered-by)
+            : (Invitation.their-answer == "ACCEPTED" ? @tr("{} accepted the invitation", root.answered-by)
+                : Invitation.their-answer == "TENTATIVE" ? @tr("{} might attend", root.answered-by)
+                : Invitation.their-answer == "DECLINED" ? @tr("{} declined the invitation", root.answered-by)
+                : @tr("{} answered the invitation", root.answered-by)))
+        : Invitation.kind == "counter" ? @tr("{} proposed a new time", root.answered-by)
         : Invitation.kind == "declinecounter"
-        ? (Invitation.organizer == "" ? @tr("Your proposed change was declined") : @tr("{} declined your proposed change", Invitation.organizer))
-        : Invitation.kind == "refresh" ? @tr("{} asked for the latest version of this event", Invitation.answered-by)
-        : Invitation.organizer == "" ? @tr("Event") : @tr("Event from {}", Invitation.organizer);
+        ? (Invitation.organizer == "" ? @tr("Your proposed change was declined") : @tr("{} declined your proposed change", root.organizer))
+        : Invitation.kind == "refresh" ? @tr("{} asked for the latest version of this event", root.answered-by)
+        : Invitation.organizer == "" ? @tr("Event") : @tr("Event from {}", root.organizer);
     private property <string> guests-text: Invitation.guest-names == "" ? ""
         : Invitation.more-guests == 0 ? @tr("With {}", Invitation.guest-names)
         : @tr("With {} and one more" | "With {} and {n} more" % Invitation.more-guests, Invitation.guest-names);
@@ -107,9 +110,9 @@ export component InvitationCard inherits Rectangle {
         : Invitation.occurrence ? @tr("{} · This occurrence", Invitation.when)
         : Invitation.repeats ? @tr("{} · Repeats", Invitation.when) : Invitation.when;
     private property <string> answer-text: !root.yours
-        ? (Invitation.my-answer == "ACCEPTED" ? @tr("{} accepted the invitation", Invitation.owner)
-            : Invitation.my-answer == "TENTATIVE" ? @tr("{} might attend", Invitation.owner)
-            : Invitation.my-answer == "DECLINED" ? @tr("{} declined the invitation", Invitation.owner) : "")
+        ? (Invitation.my-answer == "ACCEPTED" ? @tr("{} accepted the invitation", root.owner)
+            : Invitation.my-answer == "TENTATIVE" ? @tr("{} might attend", root.owner)
+            : Invitation.my-answer == "DECLINED" ? @tr("{} declined the invitation", root.owner) : "")
         : Invitation.my-answer == "ACCEPTED" ? @tr("You accepted")
         : Invitation.my-answer == "TENTATIVE" ? @tr("You might attend")
         : Invitation.my-answer == "DECLINED" ? @tr("You declined") : "";
@@ -233,8 +236,8 @@ export component InvitationCard inherits Rectangle {
         if Invitation.unconfirmed : CardNote {
             icon: Icons.alert;
             text: Invitation.kind == "cancel"
-                ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", Invitation.organizer)
-                : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", Invitation.organizer);
+                ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", root.organizer)
+                : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", root.organizer);
         }
         // The card shows the first event of a calendar file, such as one
         // ticket of an order.
@@ -244,7 +247,7 @@ export component InvitationCard inherits Rectangle {
         }
         if !Invitation.kept-out && Invitation.out-of-date : CardNote {
             icon: Icons.info;
-            text: root.answer-kind ? @tr("{} has answered again since.", Invitation.answered-by)
+            text: root.answer-kind ? @tr("{} has answered again since.", root.answered-by)
                 : @tr("Your calendar has a newer version of this event.");
         }
         if !Invitation.kept-out && Invitation.cancelled && Invitation.kind != "cancel" : CardNote {
@@ -255,7 +258,7 @@ export component InvitationCard inherits Rectangle {
         if Invitation.answerable && !Invitation.invited : CardNote {
             icon: Icons.info;
             text: root.yours ? @tr("You aren't on the guest list, so the organizer may not count your answer.")
-                : @tr("{} isn't on the guest list, so the organizer may not count the answer.", Invitation.owner);
+                : @tr("{} isn't on the guest list, so the organizer may not count the answer.", root.owner);
         }
         if Invitation.held : CardNote {
             icon: Icons.calendar;
@@ -273,7 +276,7 @@ export component InvitationCard inherits Rectangle {
         }
         if Invitation.owners-alone : CardNote {
             icon: Icons.info;
-            text: @tr("You can't answer this invitation for {}.", Invitation.owner);
+            text: @tr("You can't answer this invitation for {}.", root.owner);
         }
 
         // On a phone the answers fill their row, and Join gets its own.

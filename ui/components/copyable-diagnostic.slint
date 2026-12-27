@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { IconButton } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Error and status text stays selectable, while the explicit action makes
@@ -11,6 +11,12 @@ export component CopyableDiagnostic inherits Rectangle {
     in property <length> font-size;
     // Whether a screen reader says the text as it appears.
     in property <AccessibleLiveness> live: off;
+
+    // Marks keep a value in the text apart from the words around it. They
+    // show until some of the text is selected, as copied text has none.
+    private property <string> plain-text: UiDirection.unmarked(root.text);
+    private property <bool> covered: root.plain-text != root.text
+        && (!diagnostic-text.has-focus || !diagnostic-text.has-selection);
 
     height: max(28px, diagnostic-text.preferred-height);
     background: transparent;
@@ -24,7 +30,8 @@ export component CopyableDiagnostic inherits Rectangle {
 
         diagnostic-text := TextInput {
             horizontal-stretch: 1;
-            text: root.text;
+            text: root.plain-text;
+            horizontal-alignment: left;
             color: root.text-color;
             font-size: root.font-size;
             vertical-alignment: center;
@@ -35,6 +42,7 @@ export component CopyableDiagnostic inherits Rectangle {
             selection-foreground-color: AppTheme.on-text-selection;
             accessible-label: root.text;
             accessible-live-region: root.live;
+            opacity: root.covered ? 0 : 1;
         }
 
         IconButton {
@@ -51,5 +59,19 @@ export component CopyableDiagnostic inherits Rectangle {
                 diagnostic-text.copy();
             }
         }
+    }
+
+    // A press still reaches the text under it.
+    if root.covered : Text {
+        x: diagnostic-text.x;
+        y: diagnostic-text.y;
+        width: diagnostic-text.width;
+        height: diagnostic-text.height;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
     }
 }

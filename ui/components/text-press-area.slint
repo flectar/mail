@@ -1,3 +1,5 @@
+import { LeftToRightArea } from "left-to-right.slint";
+
 // What the finger on a text turns out to do.
 enum TextFinger {
     none,
@@ -17,7 +19,9 @@ enum TextFinger {
 // and a scroll leaves the cursor and the keyboard alone. A finger that holds
 // still presses the text where it is and selects from there once it moves on.
 // So does the second tap of a double tap, as soon as it goes down.
-export component TextPressArea inherits TouchArea {
+//
+// Its places count from the left in every language, as the text's own do.
+export component TextPressArea inherits LeftToRightArea {
     // What an input method is still at.
     in property <string> preedit-text;
     // Puts that into the text, where it stands, as a press does in the system's

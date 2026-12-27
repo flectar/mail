@@ -1544,7 +1544,7 @@ pub(super) fn make_thread_rows(
                 has_favicon: favicon.is_some(),
                 preview: display_preview(&message.preview).into(),
                 time: message_time(message.date_ms, &now).into(),
-                to: message.to.clone().into(),
+                to: mail_render_projection::recipients(message),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
                 // A body that couldn't be downloaded shows its preview.
@@ -1980,7 +1980,12 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .into(),
                 show_account_marker: account_presentation.show_markers,
                 folder: email.folder.clone().into(),
-                sender: email.sender.clone().into(),
+                sender: match &email.sender_label {
+                    Some(people) => {
+                        i_slint_core::translations::follow_interface(people.as_ref().into())
+                    }
+                    None => crate::direction::person_label(&email.sender),
+                },
                 address: email.address.clone().into(),
                 initials: email.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&email.address),
@@ -2361,15 +2366,15 @@ pub(super) fn refresh_rows_only(
     crate::reader_window::list_changed();
 }
 
-/// Rebuilds the mail text the date formats produce, after the language or the
-/// time format changed.
+/// Rebuilds the mail text the date formats produce, and the open message's
+/// recipients, after the language or the time format changed.
 pub(super) fn refresh_message_dates(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
     refresh_rows_only(app, state, runtime);
-    let date_ms = {
+    let header = {
         let state = state.borrow();
         state.selected_id.and_then(|id| {
             (state.conversation_owner_id == Some(id))
@@ -2380,12 +2385,16 @@ pub(super) fn refresh_message_dates(
                 })
                 .flatten()
                 .or_else(|| state.messages.iter().find(|message| message.id == id))
-                .map(|message| message.date_ms)
+                .map(|message| {
+                    let to = mail_render_projection::recipients(message);
+                    (message.date_ms, to)
+                })
         })
     };
-    if let Some(date_ms) = date_ms {
-        app.global::<ReaderUi>()
-            .set_selected_time(message_time(date_ms, &Local::now()).into());
+    if let Some((date_ms, to)) = header {
+        let ui = app.global::<ReaderUi>();
+        ui.set_selected_time(message_time(date_ms, &Local::now()).into());
+        ui.set_selected_to(to);
     }
 }
 
@@ -3148,6 +3157,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            sender_label: None,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),
@@ -3244,6 +3254,26 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn people_written_from_right_to_left_stay_in_order_in_the_header() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.to = "דנה, Ada, ada@example.com".into();
+        assert_eq!(mail_render_projection::recipients(&email), email.to);
+        email.to_people = vec![Address {
+            name: Some("דנה, Ada".into()),
+            email: "dana@example.com".into(),
+        }];
+        email.cc_people = vec![Address {
+            name: None,
+            email: "ada@example.com".into(),
+        }];
+        assert_eq!(
+            mail_render_projection::recipients(&email),
+            "\u{2068}דנה, Ada\u{2069}, \u{2068}ada@example.com\u{2069}"
+        );
     }
 
     #[test]

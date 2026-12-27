@@ -339,26 +339,23 @@ fn slint_rows(
             PickerRow::Target { index, located } => {
                 let target = targets.get(index)?;
                 let detail = if !located {
-                    String::new()
+                    slint::SharedString::default()
                 } else if named && target.account_id >= 0 {
                     let account = if Some(target.account_id) == local {
                         String::new()
                     } else {
                         target.account.clone()
                     };
-                    [target.path.as_str(), account.as_str()]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
+                    let path = crate::direction::path(&target.path);
+                    crate::direction::join(&[&path, &account], " · ")
                 } else {
-                    target.path.clone()
+                    crate::direction::path(&target.path)
                 };
                 Some(MoveTargetRow {
                     key: i32::try_from(index).ok()?,
                     kind: target.kind.into(),
                     label: target.label.clone().into(),
-                    detail: detail.into(),
+                    detail,
                     depth: if located {
                         0
                     } else {

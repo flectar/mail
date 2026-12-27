@@ -104,10 +104,26 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+Slint 1.19 shows an interface from left to right only
+([Slint #2294](https://github.com/slint-ui/slint/issues/2294)). For Arabic an
+application has to place everything by hand a second time.
+
+It puts a value into a translated text as it is. An Arabic name in an English
+sentence then changes places with a number or a bracket next to it, and so does
+an English name in an Arabic one.
+
+It also puts every paragraph of a text field on the left, one in Arabic as well,
+although `start` is documented to depend on the direction of the text. The left
+arrow key goes to the letter before in every text, which is on the right in
+Arabic ([Slint #7841](https://github.com/slint-ui/slint/issues/7841)).
+
+A text with `letter-spacing` has that space between the letters of an Arabic
+word as well. They join, so it tears them apart.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -371,6 +387,87 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0060-an-interface-from-right-to-left.patch` adds
+`mirroring::set_right_to_left()`, which shows the interface the other way around.
+`ItemRc::geometry()` changes the sides over. Painting, hit testing, clipping,
+repainting, accessibility and the places of popups and of the input method all
+take where something is from there. Layouts, bindings and `.slint` files go on
+counting from the side where the interface starts, as with `FlowDirection` in
+[WPF](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/bidirectional-features-in-wpf-overview)
+and with [mirrored
+windows](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#window-layout-and-mirroring)
+in Windows. What their code asks for is turned back for them, such as the
+pointer's place, the arrow keys, `absolute-position` and the safe area. A
+renderer asks an item for its corners, its gradient and the side of its text
+without saying where the item is, so those are turned while it is drawn. No
+renderer changes for this, so FemtoVG and Skia draw it unpatched. A page that the
+application lays out itself counts from the left in every language. An element
+with `cache-rendering-hint: false` keeps the sides of what is inside it. That is
+the property's default, so Slint's own tools take such a file as well. Such an
+element shows nothing itself, so only what is inside it is painted again when it
+moves. A popup hangs at the corner where the interface starts, so an open one
+follows when it or its window gets another width. A drop shadow's offset, what a
+`Path` draws, the pixels of an image, transforms, conic gradients and a gradient
+that fills the window stay as they are. A text that starts at the right edge of
+its input has the cursor past that edge, where it would be cut off, so the cursor
+is drawn inside of the input. That is all that changes from left to right. The
+cursor also shows there at the end of a line that is full, and at the edge where a
+text goes on beyond its input. The winit backend's
+`0060-accessibility-from-right-to-left.patch` goes together with it.
+
+`0061-values-of-translated-texts.patch` puts the marks of
+[Unicode's bidirectional algorithm](https://www.unicode.org/reports/tr9/) around
+a value of `@tr` whose letters go another way than the interface, as
+[MessageFormat 2](https://www.unicode.org/reports/tr35/tr35-messageFormat.html#default-bidi-strategy)
+does. So an English sentence has none until an Arabic name is in it. An Arabic
+sentence that starts with an English name gets the mark that has it start on the
+right. `isolate()`, `follow_interface()` and `format_translation()` are public for
+lines that the application puts together itself, also on a thread without a
+window. `set_count_digits()` gives the counts in `@tr` the digits of the
+language, such as those of most Arabic countries. What the application writes
+itself calls `track_translations()`, so that it's written again in another
+language.
+
+`0062-long-texts-on-their-own-side.patch` puts each paragraph of a `TextInput`
+with several lines on the side its letters start from, where its
+`horizontal-alignment` is `start`. An empty line or one of digits goes with the
+one above that has letters, or else with the first one below, as in GTK. Without
+any letters the text stands where the interface starts, and so does a field of
+one line. While the interface goes from right to left, a text inside an element
+that keeps its sides does this too. A `TextInput` in such an element lies over an
+email that the application draws. An email shows a line of digits at the left, so
+only an empty line goes with the one above there. The cursor of an empty text on
+the right is at the very edge, and that of a centered one in the very middle. It
+was the width of a space to the left, which is what the text library lays out for
+an empty text.
+
+`0063-arrow-keys-in-text-from-right-to-left.patch` moves the cursor of a
+`TextInput` to the side its arrow key points to. It only acts on a paragraph with
+letters that go from right to left, and on one without letters that goes with
+such a paragraph. Where an Arabic word stands in an English line, the gap between
+the two is beside two places in the text, and each of these is beside a second
+gap, so an arrow could go back and forth between them. Here each gap of a line
+has one place in the text and each place one gap. The gaps at both ends have the
+line's start and end, and one between two directions has the place in the text
+that the other is set into, as
+[in Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/TextLine.java).
+A selection is left at the end on the side of the arrow. With Shift an arrow goes
+on in the order of the text, so that each press selects one letter more or one
+less, as in Chrome, Safari and Firefox. Home, End and a press beside a line go to
+the line's own ends, and on a Mac so does Command with an arrow, by its side. By
+word the cursor goes on in the order of the text, which leads to the left in a
+paragraph from right to left, as in GTK and Qt. Between two paragraphs of
+different directions an arrow leads back to where it came from, as in GTK, Qt and
+Android. The keys that delete go on by the order of the letters. In a wrapped
+line with both directions the cursor also shows on the line it is in, where the
+text library took the one above or below.
+
+`0064-joined-letters-stay-together.patch` leaves letters that join out of a text's
+`letter-spacing`, as
+[CSS Text](https://drafts.csswg.org/css-text-4/#cursive-tracking) asks. The space
+between two such words still gets its share. The text library of Slint 1.20 does
+this itself ([parley #1001](https://github.com/linebender/parley/pull/1001)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -386,24 +483,26 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
-read-only text, shows an image the application draws at the size it takes, lets
-the application choose its own motion preference, stops blinking the text cursor
-after a while, doesn't repaint an input of which nothing shows, gives a list's
-rows the swipes across them and a list the quick drags over its scroll bar,
-keeps a touch when the mouse pointer leaves, lets the application ask for the
-keyboard, clicks nothing with two fingers, gives the hover to what is under the
-mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
-and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break and asks
-the font for emoji first for an emoji, remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+eighteenth, the twenty-second and the thirty-eighth patch. The thirteenth and the
+fourteenth only save memory and time, and don't have to outlive the others. When
+a Slint release keeps flings with reduced motion, scrolls a `Flickable` for a
+drag near its edge, reports a reliable layer texture limit, places the Android
+text menu of read-only text, shows an image the application draws at the size it
+takes, lets the application choose its own motion preference, stops blinking the
+text cursor after a while, doesn't repaint an input of which nothing shows, gives
+a list's rows the swipes across them and a list the quick drags over its scroll
+bar, keeps a touch when the mouse pointer leaves, lets the application ask for
+the keyboard, clicks nothing with two fingers, gives the hover to what is under
+the mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
+line of a tall text input in view, tells the backend when an input is pressed and
+which part of it shows, lets a list on iOS give at its top, taps nothing with a
+finger that stops a list, takes a swipe by the finger's own times, asks the
+application where the text is that it draws itself, places each end of a
+selection beside its own letter, pastes a line without its line break, asks the
+font for emoji first for an emoji, shows an interface from right to left, keeps
+the values of a translated text apart from its words, puts the paragraphs of a
+long text on their own side and moves the cursor to the side of its arrow key in
+text from right to left, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update
+the three lockfiles and `packaging/flatpak/cargo-sources.json`.

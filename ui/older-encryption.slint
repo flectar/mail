@@ -7,7 +7,7 @@
 
 import { OlderEncryptionRow } from "models.slint";
 import { Button } from "components/button.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 export global OlderEncryption {
@@ -42,7 +42,7 @@ export component OlderEncryptionPanel inherits VerticalLayout {
             spacing: 8px;
 
             title := Text {
-                text: @tr("{} offers only older encryption", OlderEncryption.server.host);
+                text: @tr("{} offers only older encryption", UiDirection.address-label(OlderEncryption.server.host));
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
                 font-weight: 600;
@@ -123,7 +123,7 @@ export component OlderEncryptionList inherits VerticalLayout {
         Text {
             horizontal-stretch: 1;
             vertical-alignment: center;
-            text: server.host + ":" + server.port;
+            text: UiDirection.address-label(server.host + ":" + server.port);
             color: AppTheme.body;
             font-size: TypeScale.caption;
             overflow: elide;

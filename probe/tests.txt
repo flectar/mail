@@ -1,0 +1,11 @@
+right_to_left
+text_cursor_repaint
+partial_repaint
+tall_text_fields
+selectable_text
+password_field
+composer_suggestions
+files_transfers
+system_menus
+popup_back
+phone_edges
