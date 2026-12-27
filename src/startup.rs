@@ -1959,10 +1959,7 @@ pub(crate) mod warm_start_tests {
         harness.apply_single_account_snapshot();
         let first = harness.render_once();
         let later = harness.render("saved-list-first");
-        let width = harness.app.window().size().width as usize;
-        // The window's buttons above the list may still fade in.
-        let below_title = 60 * width;
-        assert!(first[below_title..] == later[below_title..]);
+        assert!(first == later);
     }
 
     #[test]

@@ -13,6 +13,10 @@ export global WindowChrome {
     in property <string> preference: "integrated";
     in property <bool> integrated: false;
     in property <bool> active: true;
+    // A window that has just opened gets the focus a moment later. Until then
+    // it looks like the active one, so its buttons don't fade in.
+    in property <bool> opening;
+    out property <bool> looks-active: root.active || root.opening;
     // Linux button order from the GTK or KWin decoration layout. Entries are
     // "minimize", "maximize" and "close".
     in property <[string]> leading-controls: [];
@@ -321,8 +325,8 @@ export component WindowControls inherits Rectangle {
     // Toolbar surface behind the controls; Breeze draws hover glyphs in it.
     in property <color> background-color;
     // Native controls dim while the window is inactive.
-    private property <float> content-opacity: WindowChrome.active ? 1 : 0.5;
-    private property <color> glyph-color: ControlMetrics.contrast && !WindowChrome.active ? ControlMetrics.contrast-disabled
+    private property <float> content-opacity: WindowChrome.looks-active ? 1 : 0.5;
+    private property <color> glyph-color: ControlMetrics.contrast && !WindowChrome.looks-active ? ControlMetrics.contrast-disabled
         : root.foreground.with-alpha(root.content-opacity);
 
     // Inactive windows dim the glyphs; hover and press stay at full strength.
@@ -340,6 +344,8 @@ export component WindowControls inherits Rectangle {
     if WindowChrome.platform == "linux" : HorizontalLayout {
         x: 8px;
         y: (WindowChrome.band-height - 34px) / 2;
+        // Its own, so that a fade only draws the buttons.
+        width: self.preferred-width;
         height: 34px;
         spacing: 3px;
         opacity: root.content-opacity;
@@ -353,8 +359,9 @@ export component WindowControls inherits Rectangle {
     }
 
     if WindowChrome.platform == "linux" : HorizontalLayout {
-        x: parent.width - self.preferred-width - 8px;
+        x: parent.width - self.width - 8px;
         y: (WindowChrome.band-height - 34px) / 2;
+        width: self.preferred-width;
         height: 34px;
         spacing: 3px;
         opacity: root.content-opacity;
