@@ -524,6 +524,22 @@ fn still_deletes(action: &repo::actions::PendingAction, id: i64, role: Option<&s
         && action.payload["folderId"].as_i64() == Some(id)
 }
 
+/// Whether `action` still deletes its message for good, by the folder the
+/// message is in here (see [`still_deletes`]). A move made here since counts,
+/// though the server hears of it only after the deletion.
+pub(crate) fn still_deletes_here(
+    conn: &rusqlite::Connection,
+    action: &repo::actions::PendingAction,
+) -> Result<bool> {
+    let Some(message_id) = action.message_id else {
+        return Ok(false);
+    };
+    let folders = repo::messages::filed_in(conn, message_id)?;
+    // Its home comes first: Trash or Junk, for mail that is in either.
+    let home = folders.first();
+    Ok(home.is_some_and(|(id, role)| still_deletes(action, *id, role.as_deref())))
+}
+
 /// Whether a message leaves its folder on the server with an action of this
 /// kind.
 fn takes_away(kind: &str) -> bool {

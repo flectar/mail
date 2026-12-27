@@ -94,6 +94,38 @@ async fn a_message_that_cannot_change_holds_up_no_other() {
     assert_eq!((kind.as_str(), state.as_str()), ("archive", "failed"));
 }
 
+/// Mail that somebody takes out of Deleted Items or Junk Email before the
+/// server hears of its deletion stays, and what is still there goes.
+#[tokio::test]
+async fn mail_taken_out_before_its_deletion_went_out_stays() {
+    let mailbox = full(4);
+    let mut fixture = fixture(&mailbox).await;
+    let ids = fixture.all(4).await;
+    let inbox = fixture.folder_id("Inbox").await;
+    for (at, id) in ids.iter().enumerate() {
+        let away = [ActionKind::Trash, ActionKind::Spam][at / 2];
+        fixture.act(*id, away, None).await;
+    }
+    fixture.actions().await;
+    for id in &ids {
+        fixture.act(*id, ActionKind::DeletePermanently, None).await;
+    }
+    fixture.act(ids[1], ActionKind::Move, Some(inbox)).await;
+    fixture.act(ids[3], ActionKind::Move, Some(inbox)).await;
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert!(mailbox.items_in("f-junk").is_empty());
+    assert_eq!(mailbox.items_in("f-inbox").len(), 2);
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Inbox", "Plan 2", false, false),
+            kept("Inbox", "Plan 4", false, false)
+        ]
+    );
+}
+
 /// Whatever changes mail tells once it failed for good, and why (#1407).
 #[tokio::test]
 async fn a_change_that_failed_for_good_says_so() {
