@@ -169,6 +169,28 @@ impl Harness {
         found
     }
 
+    /// The toolbar's buttons, as [`Self::buttons`] gives them. The message
+    /// has a Reply of its own below its text.
+    fn toolbar(&self) -> Vec<(&'static str, f32, f32)> {
+        let (mut found, mut row) = (Vec::new(), None);
+        self.visit(|item, name| {
+            let Some(name) = TOOLBAR.iter().find(|wanted| **wanted == name) else {
+                return;
+            };
+            let start = item.map_to_window(item.geometry().origin);
+            let size = item.geometry().size;
+            if *name == MORE {
+                row = Some(start.y + size.height / 2.0);
+            }
+            let button = (*name, start.x, start.x + size.width);
+            found.push((button, start.y..start.y + size.height));
+        });
+        let row = row.expect("the toolbar has its menu");
+        found.retain(|(_, height)| height.contains(&row));
+        found.sort_by(|one, other| one.0.1.total_cmp(&other.0.1));
+        found.into_iter().map(|(button, _)| button).collect()
+    }
+
     fn visit(&self, mut see: impl FnMut(&ItemRc, &str)) {
         let inner = WindowInner::from_pub(self.ui.window());
         let popups = inner.active_popups();
@@ -399,7 +421,7 @@ const TOOLBAR: [&str; 11] = [
 #[test]
 fn continue_editing_takes_the_place_of_star_on_a_phone() {
     let h = Harness::new((390, 844), 1.0, 0);
-    let names = || h.buttons(&TOOLBAR).into_iter().map(|(name, ..)| name);
+    let names = || h.toolbar().into_iter().map(|(name, ..)| name);
     let rest = ["Move to trash", "Manage labels", MORE];
     let without = ["Reply", "Archive message", "Star message"];
     assert!(names().eq(without.into_iter().chain(rest)));
@@ -432,7 +454,7 @@ fn continue_editing_takes_the_place_of_star_on_a_phone() {
 #[test]
 fn star_stays_beside_continue_editing_on_a_narrow_phone() {
     let h = Harness::new((360, 800), 1.0, 0);
-    let names = || h.buttons(&TOOLBAR).into_iter().map(|(name, ..)| name);
+    let names = || h.toolbar().into_iter().map(|(name, ..)| name);
     let rest = ["Reply", "Star message", "Manage labels", MORE];
     assert!(names().eq(rest));
     h.ui.global::<ReaderUi>().set_draft_beside(true);
@@ -487,7 +509,7 @@ fn the_toolbar_has_room_for_continue_editing() {
     h.ui.global::<ReaderUi>().set_draft_beside(true);
     for width in (320..=1640).step_by(60) {
         h.resize((width, 600));
-        let buttons = h.buttons(&TOOLBAR);
+        let buttons = h.toolbar();
         for name in [CONTINUE, "Reply", MORE] {
             let found = buttons.iter().filter(|button| button.0 == name).count();
             assert_eq!(found, 1, "{name} at {width}");
@@ -508,7 +530,7 @@ fn the_narrowest_toolbar_keeps_its_buttons_inside() {
     h.ui.global::<ReaderUi>().set_draft_beside(true);
     for width in 216..=232 {
         h.resize((width, 600));
-        let buttons = h.buttons(&TOOLBAR);
+        let buttons = h.toolbar();
         assert_eq!(buttons.last().unwrap().0, MORE, "at {width}");
         let end = buttons.last().unwrap().2;
         assert!(end <= width as f32 - 7.5, "{end} at {width}");
