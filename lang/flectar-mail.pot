@@ -7723,27 +7723,6 @@ msgid "What is this email about?"
 msgstr ""
 
 #: ui/components/composer-find.slint
-msgid "One match replaced"
-msgid_plural "{n} matches replaced"
-msgstr[0] ""
-msgstr[1] ""
-
-#: ui/components/composer-find.slint
-msgid "No matches"
-msgstr ""
-
-#: ui/components/composer-find.slint
-msgid "Find and replace"
-msgstr ""
-
-#: ui/components/composer-find.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr ""
-
-#: ui/components/composer-find.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Previous match"
 msgstr ""
@@ -7756,6 +7735,27 @@ msgstr ""
 #: ui/components/composer-find.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Close find"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-find.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
 msgstr ""
 
 #: ui/components/composer-find.slint
