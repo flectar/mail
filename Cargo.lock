@@ -2537,6 +2537,7 @@ dependencies = [
  "flectar-spell",
  "foldhash 0.2.0",
  "fontique",
+ "futures",
  "futures-util",
  "html5ever",
  "http",

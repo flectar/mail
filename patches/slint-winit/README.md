@@ -504,6 +504,15 @@ winit's own event, and one that is running already isn't called again.
 to a window that the event loop made while the application kept it hidden, as at a
 start into the tray, too. It came up taller by a title bar.
 
+`0057-ask-for-the-desktops-settings-early.patch` asks the settings portal on a
+thread of its own as soon as the backend is made. Slint asks when the event loop
+first turns, after the app has prepared its window, and then holds the window
+back until the answers are there. With GTK's portal the window came 15 ms later
+than without one. The answers now arrive while the app prepares, and the event
+loop applies them on its first turn. The changes that follow, the 500 ms after
+which the window shows without answers, and the settings themselves stay as they
+were.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -665,5 +674,7 @@ Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
 Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0045 only
 saves time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with
 the core's 0048. Patch 0054 stays until a Slint release empties the cache when
-the app leaves. Patch 0066 goes with the core's 0076.
+the app leaves. Patch 0057 stays until a Slint release asks before the event
+loop turns. Its test, `tests/portal_settings.rs`, uses the patched module
+directly. Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.
