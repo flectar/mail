@@ -6528,8 +6528,9 @@ fn opening_message(
         ListedFor::Mail | ListedFor::Trash => None,
     };
     // A scheduled reply, and one that may have gone out, tell so when they open.
+    // Once thrown away, the latter has told it.
     let sent = |message: &MessageDetail| {
-        message.send_state.as_deref() == Some("uncertain")
+        message.in_drafts && message.send_state.as_deref() == Some("uncertain")
             || sends.iter().any(|send| send.draft_id == message.id)
     };
     draft.or_else(|| newest_mail(listed_for, messages, sent).map(|message| message.id))

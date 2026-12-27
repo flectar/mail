@@ -1833,6 +1833,18 @@ fn a_reply_that_may_be_out_opens_from_the_inbox() {
     let source = inbox.core.load_compose_source(&row, None);
     let source = inbox.runtime.block_on(source).unwrap();
     assert_eq!(source.message_id, 1);
+
+    // Thrown away, it leaves the conversation to the mail.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash');
+         UPDATE messages SET folder_id=4 WHERE id=3;",
+    );
+    let mail = (1, false, String::new());
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [mail.clone(), mail.clone(), mail]
+    );
 }
 
 /// Drafts goes on to the draft that is left once the one it shows is sent, but
