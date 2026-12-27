@@ -1,0 +1,76 @@
+--- a/scripts/common/install-dependencies.sh
++++ b/scripts/common/install-dependencies.sh
+@@ -38,7 +38,7 @@ echo "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3  0.5.2.ta
+ tar xf 0.5.2.tar.gz
+ pushd squashfuse-*/
+ ./autogen.sh
+-./configure LDFLAGS="-static"
++./configure --enable-multithreading LDFLAGS="-static"
+ make -j"$(nproc)"
+ make install
+ /usr/bin/install -c -m 644 ./*.h '/usr/local/include/squashfuse'
+--- a/scripts/docker/Dockerfile
++++ b/scripts/docker/Dockerfile
+@@ -1,4 +1,4 @@
+-FROM alpine:3.21
++FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+ 
+ # includes dependencies from https://git.alpinelinux.org/aports/tree/main/fuse3/APKBUILD
+ RUN apk add --no-cache \
+--- a/src/runtime/Makefile
++++ b/src/runtime/Makefile
+@@ -5,8 +5,8 @@ LIBS          = -lsquashfuse -lsquashfuse_ll -lzstd -lz -lfuse3 -lmimalloc
+ 
+ all: runtime
+ 
+-runtime: runtime.c
+-	$(CC) -I/usr/local/include/squashfuse -I/usr/include/fuse3 $(CFLAGS) $^ $(LIBS) -o $@
++runtime: runtime.c serve.c
++	$(CC) -I/usr/local/include -I/usr/local/include/squashfuse -I/usr/include/fuse3 $(CFLAGS) $^ $(LIBS) -o $@
+ 
+ clean:
+ 	rm -f runtime
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -65,8 +65,13 @@ extern int sqfs_opt_proc(void* data, const char* arg, int key, struct fuse_args*
+ #include <dirent.h>
+ #include <ctype.h>
+ 
++#include "serve.h"
++
+ const char* fusermountPath = NULL;
+ 
++/* whether to read ahead what a start needs, not with --appimage-mount */
++static bool serve_ahead = true;
++
+ typedef struct {
+     uint32_t lo;
+     uint32_t hi;
+@@ -1030,7 +1035,8 @@ int fusefs_main(int argc, char* argv[], void (* mounted)(void)) {
+     sqfs_ll_ops.open = sqfs_ll_op_open;
+     sqfs_ll_ops.create = sqfs_ll_op_create;
+     sqfs_ll_ops.release = sqfs_ll_op_release;
+-    sqfs_ll_ops.read = sqfs_ll_op_read;
++    sqfs_ll_ops.init = serve_init;
++    sqfs_ll_ops.read = serve_read;
+     sqfs_ll_ops.readlink = sqfs_ll_op_readlink;
+     sqfs_ll_ops.listxattr = sqfs_ll_op_listxattr;
+     sqfs_ll_ops.getxattr = sqfs_ll_op_getxattr;
+@@ -1106,8 +1112,7 @@ int fusefs_main(int argc, char* argv[], void (* mounted)(void)) {
+                     }
+                     if (mounted)
+                         mounted();
+-                    /* FIXME: multithreading */
+-                    err = fuse_session_loop(ch.session);
++                    err = serve_session(ch.session, ll, fuse_cmdline_opts.mountpoint, serve_ahead);
+                     teardown_idle_timeout();
+                     fuse_remove_signal_handlers(ch.session);
+                 }
+@@ -1752,6 +1757,7 @@ int main(int argc, char* argv[]) {
+         }
+ 
+         char* child_argv[5];
++        serve_ahead = !(arg && strcmp(arg, "appimage-mount") == 0);
+ 
+         /* close read pipe */
+         close(keepalive_pipe[0]);
