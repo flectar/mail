@@ -697,11 +697,13 @@ const PRINTED_PLACE: &str =
 
 /// Before a message's own sheets. The first layer's important rules go before all others: a
 /// message with a page of its own, as word processors write them, would leave the lines above it
-/// on a sheet by themselves, and one with a fixed height would be cut off.
+/// on a sheet by themselves, and one with a fixed height would be cut off. Everything around the
+/// message is a block. In an inline element, Chromium leaves the rest of the sheet empty below a
+/// picture taller than one, and adds empty sheets.
 const PRINTED_SHEET: &str = "<style>@layer{:host,*{page:auto!important}\
      printed-html,printed-body{height:auto!important;min-height:0!important;\
      max-height:none!important;overflow:visible!important}}\
-     printed-html,printed-body{display:block}</style>";
+     :host,printed-html,printed-body{display:block}</style>";
 
 /// Prints once everything is here. Browsers from before 2024 leave the template as it is, so this
 /// gives the message its shadow root there. `rem` counts from the page's own `<html>`, which takes
@@ -1772,6 +1774,21 @@ mod tests {
              <p>Hello</p></printed-body></printed-html>"
         ));
         assert!(!export_html(html).contains("printed-"));
+    }
+
+    #[test]
+    fn a_printed_message_has_only_blocks_around_it() {
+        let page = print_html("<p>Hello</p>", printed(Pictures::new()));
+        // The document here has no shadow roots, so the host's rules name the element itself.
+        let message = in_shadow_root(&page).replace(":host", "printed-message");
+        let html = format!("<printed-message>{message}</printed-message>");
+        let mut document = blitz_html::HtmlDocument::from_html(&html, Default::default());
+        document.resolve(0.0);
+        for element in ["printed-message", "printed-html", "printed-body"] {
+            let node = document.query_selector(element).unwrap().unwrap();
+            let style = document.get_node(node).unwrap().primary_styles().unwrap();
+            assert!(!style.clone_display().is_inline_flow(), "{element}");
+        }
     }
 
     #[test]
