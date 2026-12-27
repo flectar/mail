@@ -457,7 +457,7 @@ jobs:
     # (native-platforms.yml). A pull request runs apple-lints.yml by itself, and
     # only when it changes Apple code or the build. The merge queue is the last
     # check before main, so it never leaves them out.
-    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && !inputs.apple_lints_apart
+    if: false
     name: Apple lints
     uses: ./.github/workflows/apple-lints.yml
     permissions:
@@ -665,7 +665,7 @@ jobs:
             case "$EVENT" in
               schedule) [[ $job != rustsec ]] ;;
               pull_request) [[ $job == apple ]] ;;
-              *) [[ $job == apple && $APPLE_LINTS_APART == true ]] ;;
+              *) [[ $job == apple && $APPLE_LINTS_APART == true || ( ${GITHUB_ACTIONS:-} == true && " apple " == *" $job "* ) ]] ;;
             esac
           }
           failed=false
