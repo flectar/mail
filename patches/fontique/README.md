@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus four patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus five patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -77,6 +77,35 @@ laid out is caught, so the shared fonts stay usable after one.
 Fontique 0.14 has nothing like it. Keep the
 `message_text_shares_only_the_system_fonts_of_the_ui` test.
 
+## The fonts of a Mac by name first
+
+Fontique opened every font file of a Mac to learn which families there are,
+85 ms at each start, which the first window waited for.
+
+`0005-apple-fonts-by-the-names-coretext-has.patch` takes the names from
+CoreText and opens a family's files once the family is asked for, as fontique
+does on Windows. Four things stay as they were.
+
+- A font counts under every name in its file, also those in other languages.
+  CoreText has one name for each family, so a thread reads all files after the
+  list is handed over, and only whoever asks for a name CoreText doesn't have
+  waits for it.
+- A family that can't be drawn, such as PingFang, isn't found. Its files tell
+  once it is asked for.
+- Fonts CoreText hides, such as the system's own, are read from the
+  Library/Fonts directories, now only the files that aren't on its list.
+- The fallback for a script comes from CoreText. It never waits for the other
+  files.
+
+The test in `src/backend/coretext.rs` compares every name, family and fallback
+with a scan of all files. It needs a Mac.
+
+```sh
+cargo test --manifest-path crates/fontique/Cargo.toml --lib
+```
+
+Fontique 0.14 still opens every file.
+
 ## Verification and removal
 
 ```sh
@@ -89,8 +118,8 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has all three fixes and lets collections share
-the system fonts, remove the vendored crate, this directory, the three manifest
+When the upstream version we use has all three fixes, lets collections share
+the system fonts and takes a Mac's fonts by name, remove the vendored crate, this directory, the three manifest
 patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and the fontique section of
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

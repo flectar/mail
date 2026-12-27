@@ -78,6 +78,36 @@ pub fn scan_memory<'a>(buf: &'a [u8], mut f: impl FnMut(&ScannedFont<'a>)) {
     scan_memory_impl(buf, ScanMemoryPathType::default(), &mut f);
 }
 
+/// Invokes the given function for each usable font in a file, with the names of its family. The
+/// first one is what a [`ScannedCollection`] files the family under.
+#[cfg(feature = "std")]
+pub fn scan_file(
+    path: &Path,
+    source: &super::source::SourceInfo,
+    mut f: impl FnMut(&[String], FontInfo),
+) {
+    let mut name_pool = vec![];
+    let mut names = vec![];
+    scan_paths([path], 0, |scanned_font| {
+        name_pool.append(&mut names);
+        let is_named = [NameId::TYPOGRAPHIC_FAMILY_NAME, NameId::FAMILY_NAME]
+            .into_iter()
+            .any(|id| all_names(&scanned_font.name_table, id, &mut name_pool, &mut names));
+        if !is_named
+            || scanned_font
+                .english_or_first_name(NameId::POSTSCRIPT_NAME)
+                .is_none()
+        {
+            return;
+        }
+        if let Some(font) =
+            FontInfo::from_font_ref(&scanned_font.font, source.clone(), scanned_font.index)
+        {
+            f(&names, font);
+        }
+    });
+}
+
 #[cfg(feature = "std")]
 fn scan_collection(
     paths: impl IntoIterator<Item = impl AsRef<Path>>,
