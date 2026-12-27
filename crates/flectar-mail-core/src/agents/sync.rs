@@ -91,7 +91,7 @@ pub(crate) struct SyncBaseline {
     /// When the app started.
     started_at: i64,
     /// When the user last changed what an account syncs, or its server, or
-    /// sync last stopped, by account id.
+    /// sync last stopped, or the network last came back, by account id.
     since: Mutex<HashMap<i64, i64>>,
 }
 
@@ -113,6 +113,13 @@ impl SyncBaseline {
     /// Notes that `account_id` is offline, waits as its server asked, or needs
     /// a sign-in. The next try starts later, so it counts once it is complete.
     pub(crate) fn stopped(&self, account_id: i64) {
+        self.starts_now(account_id);
+    }
+
+    /// Notes that the network came back for `account_id`, which may have been
+    /// without it unnoticed, such as while the device slept. Only for an
+    /// account that then checks by itself.
+    pub(crate) fn returned(&self, account_id: i64) {
         self.starts_now(account_id);
     }
 
