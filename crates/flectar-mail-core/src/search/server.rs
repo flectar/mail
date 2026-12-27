@@ -1,6 +1,6 @@
 //! A query as servers search with it: IMAP `UID SEARCH` criteria, a JMAP
-//! `Email/query` filter, and Gmail's own search syntax. Each finds mail this
-//! device doesn't keep.
+//! `Email/query` filter, Gmail's own search syntax, and Microsoft Graph's
+//! `$search` or `$filter`. Each finds mail this device doesn't keep.
 //!
 //! A part a server can't search for widens what it finds rather than narrows
 //! it, as finding a message too many is better than missing one: it matches
@@ -80,8 +80,8 @@ pub(crate) enum ImapSearch {
     Nothing,
 }
 
-/// Which folders of an IMAP account a search looks in. One `UID SEARCH`
-/// covers a single folder.
+/// Which folders of an account a search looks in, where one request covers a
+/// single folder: an IMAP `UID SEARCH`, or a Graph list of a folder's mail.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Folders {
     /// The folders of these roles, which every match is in.
@@ -92,9 +92,9 @@ pub(crate) enum Folders {
     Usual,
 }
 
-/// The folders an IMAP search of `tree` looks in: those the query keeps every
+/// The folders a search of `tree` looks in: those the query keeps every
 /// match to, every one for `in:anywhere`, or the usual ones.
-pub(crate) fn imap_folders(tree: &Expr) -> Folders {
+pub(crate) fn search_folders(tree: &Expr) -> Folders {
     if names(tree, &|filter| *filter == Filter::Anywhere) {
         return Folders::All;
     }
@@ -127,7 +127,7 @@ fn names(tree: &Expr, wanted: &dyn Fn(&Filter) -> bool) -> bool {
 }
 
 /// The `UID SEARCH` criteria for `tree`, with dates as days in `zone`. Folders
-/// the query names are left to [`imap_folders`]; attachments, their names,
+/// the query names are left to [`search_folders`]; attachments, their names,
 /// and folders named under `OR` or a negation widen the search.
 pub(crate) fn imap<Tz: TimeZone>(tree: &Expr, zone: &Tz) -> ImapSearch {
     let mut utf8 = false;
@@ -424,6 +424,376 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
     }
 }
 
+/// How Microsoft Graph lists what a search looks for. Its messages take
+/// `$search` or `$filter`, never both: `$search` alone looks in text,
+/// addresses, file names and sizes, and `$filter` alone knows flags, and
+/// goes on past the 1,000 messages a `$search` gives. What the one it takes
+/// can't say widens it, and [`may_match`] checks that in what comes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GraphSearch {
+    /// A query in the Keyword Query Language (KQL), for `$search`.
+    Search(String),
+    /// An OData expression for `$filter`, which starts with the time
+    /// received, as a list sorted by it has to.
+    Filter(String),
+    Nothing,
+}
+
+/// Every message's size, in KQL. A query that only leaves mail out needs
+/// something to leave it out of.
+const EVERY_SIZE: &str = "size>0";
+
+/// Part of a KQL query, and whether it's what a match must not have.
+struct Keyword {
+    text: String,
+    excluded: bool,
+}
+
+/// The Graph request for `tree`. Folders the query names are left to
+/// [`search_folders`] and [`may_match`].
+pub(crate) fn graph(tree: &Expr) -> GraphSearch {
+    if needs_keywords(tree) {
+        match keyword_part(tree, false) {
+            Part::Some(query) => return GraphSearch::Search(standing_alone(query)),
+            Part::Nothing => return GraphSearch::Nothing,
+            // Nothing is left to search for, as when `OR` joins words to a
+            // flag: every message is listed, without `$search`'s limit.
+            Part::All => {}
+        }
+    }
+    let from_the_start = "receivedDateTime ge 1900-01-01T00:00:00Z";
+    match graph_filter_part(tree, false) {
+        Part::All => GraphSearch::Filter(from_the_start.to_owned()),
+        Part::Some(filter) => GraphSearch::Filter(format!("{from_the_start} and {filter}")),
+        Part::Nothing => GraphSearch::Nothing,
+    }
+}
+
+/// The KQL `query` among the mail sent up to the end of `day`.
+pub(crate) fn sent_until(query: &str, day: &str) -> String {
+    format!("{query} AND sent<={day}")
+}
+
+/// The day of [`sent_until`] that takes in all mail sent up to `at`, or None
+/// for a time KQL can't name.
+pub(crate) fn last_day_sent(at: i64) -> Option<String> {
+    keyword_day(at, 1)
+}
+
+/// Whether `$filter` can't look for all that `tree` names.
+fn needs_keywords(tree: &Expr) -> bool {
+    match tree {
+        Expr::Text(_) => true,
+        Expr::Filter(filter) => matches!(
+            filter,
+            Filter::From(_)
+                | Filter::To(_)
+                | Filter::Filename(_)
+                | Filter::Larger(_)
+                | Filter::Smaller(_)
+        ),
+        Expr::Not(inner) => needs_keywords(inner),
+        Expr::And(parts) | Expr::Or(parts) => parts.iter().any(needs_keywords),
+    }
+}
+
+/// The parts of a KQL query that all have to match. `NOT` follows what it
+/// leaves mail out of.
+fn all_keywords(parts: Vec<Keyword>) -> Keyword {
+    let (excluded, mut wanted): (Vec<_>, Vec<_>) =
+        parts.into_iter().partition(|part| part.excluded);
+    if wanted.is_empty() {
+        wanted.push(Keyword {
+            text: EVERY_SIZE.to_owned(),
+            excluded: false,
+        });
+    }
+    let mut text = wanted
+        .into_iter()
+        .map(|part| part.text)
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    for part in excluded {
+        text.push_str(" AND NOT ");
+        text.push_str(&part.text);
+    }
+    Keyword {
+        text: format!("({text})"),
+        excluded: false,
+    }
+}
+
+/// `part` as a query of its own.
+fn standing_alone(part: Keyword) -> String {
+    if part.excluded {
+        all_keywords(vec![part]).text
+    } else {
+        part.text
+    }
+}
+
+fn any_keyword(parts: Vec<Keyword>) -> Keyword {
+    let parts = parts.into_iter().map(standing_alone).collect::<Vec<_>>();
+    Keyword {
+        text: format!("({})", parts.join(" OR ")),
+        excluded: false,
+    }
+}
+
+/// `value` as KQL takes a value: a word on its own, which also finds the
+/// longer words it starts, or in quotes, where colons, parentheses and the
+/// words `AND`, `OR` and `NOT` are text. A quote or backslash can't be in
+/// one, and Exchange reads either as the space between two words. It takes
+/// no curly quotes and no marks for the direction of text either
+/// (https://learn.microsoft.com/exchange/policy-and-compliance/ediscovery/message-properties-and-search-operators).
+/// None when nothing is left to look for.
+fn keyword_value(value: &str, phrase: bool) -> Option<String> {
+    let value = value
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{61c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+        })
+        .map(|c| match c {
+            '\u{2018}'..='\u{201b}' => '\'',
+            c => c,
+        })
+        .collect::<String>();
+    let words = value
+        .split(|c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '\\' | '*' | '\u{201c}'..='\u{201f}')
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.chars().all(|c| c.is_ascii_punctuation() || c == ' ') {
+        return None;
+    }
+    let operator = ["AND", "OR", "NOT", "NEAR", "ONEAR", "XRANK", "WORDS"]
+        .iter()
+        .any(|operator| words.eq_ignore_ascii_case(operator));
+    if !phrase && !operator && words.chars().all(char::is_alphanumeric) {
+        return Some(format!("{words}*"));
+    }
+    Some(format!("\"{words}\""))
+}
+
+/// The day of `at` in UTC, as KQL reads dates, moved by `days`. A day of
+/// room each way takes in every time zone the server could mean.
+fn keyword_day(at: i64, days: i64) -> Option<String> {
+    use chrono::Datelike;
+    let day = chrono::DateTime::from_timestamp_millis(at)?
+        .date_naive()
+        .checked_add_signed(TimeDelta::days(days))?;
+    (1000..=9999)
+        .contains(&day.year())
+        .then(|| day.format("%Y-%m-%d").to_string())
+}
+
+/// `expr`, or with `negated` what it leaves out, in KQL. Negations end at the
+/// words they are for, so a part KQL can't say always widens the search.
+fn keyword_part(expr: &Expr, negated: bool) -> Part<Keyword> {
+    let keyword = |text: Option<String>, excluded: bool| match text {
+        Some(text) => Part::Some(Keyword { text, excluded }),
+        None => Part::All,
+    };
+    let named = |property: &str, value: &str| {
+        keyword(
+            keyword_value(value, false).map(|value| format!("{property}:{value}")),
+            negated,
+        )
+    };
+    match expr {
+        Expr::Text(Text {
+            words,
+            column,
+            phrase,
+            ..
+        }) => keyword(
+            keyword_value(words, *phrase).map(|value| match column {
+                Some(column) => format!("{column}:{value}"),
+                // A search without a property leaves the recipients out.
+                None => format!("({value} OR recipients:{value})"),
+            }),
+            negated,
+        ),
+        Expr::Filter(filter) => match filter {
+            Filter::From(from) => named("from", from),
+            Filter::To(to) => named("to", to),
+            Filter::Filename(name) => named("attachment", name),
+            Filter::HasAttachment => keyword(Some(format!("hasAttachments:{}", !negated)), false),
+            Filter::Before(at) if !negated => keyword(
+                keyword_day(*at, 1).map(|day| format!("received<={day}")),
+                false,
+            ),
+            Filter::After(at) if negated => keyword(
+                keyword_day(*at, 1).map(|day| format!("received<={day}")),
+                false,
+            ),
+            Filter::Before(at) | Filter::After(at) => keyword(
+                keyword_day(*at, -1).map(|day| format!("received>={day}")),
+                false,
+            ),
+            Filter::Larger(size) if !negated => {
+                keyword(Some(format!("size>={}", size.max(&0))), false)
+            }
+            Filter::Smaller(size) if negated => {
+                keyword(Some(format!("size>={}", size.max(&0))), false)
+            }
+            Filter::Larger(size) | Filter::Smaller(size) => {
+                keyword(Some(format!("size<{}", size.max(&0))), false)
+            }
+            Filter::Anywhere if negated => Part::Nothing,
+            Filter::Anywhere
+            | Filter::In(_)
+            | Filter::Unread
+            | Filter::Starred
+            | Filter::MessageId(_) => Part::All,
+        },
+        Expr::Not(inner) => keyword_part(inner, !negated),
+        Expr::And(parts) | Expr::Or(parts) => {
+            let all = matches!(expr, Expr::And(_)) != negated;
+            let parts = parts
+                .iter()
+                .map(|part| keyword_part(part, negated))
+                .collect();
+            if all {
+                Part::all_of(parts, all_keywords)
+            } else {
+                Part::any_of(parts, any_keyword)
+            }
+        }
+    }
+}
+
+/// `expr`, or with `negated` what it leaves out, for `$filter`.
+fn graph_filter_part(expr: &Expr, negated: bool) -> Part<String> {
+    let equals = |property: &str, value: &str| {
+        Part::Some(format!(
+            "{property} {} {value}",
+            if negated { "ne" } else { "eq" }
+        ))
+    };
+    let received = |operator: &str, at: i64| {
+        use chrono::Datelike;
+        match chrono::DateTime::from_timestamp_millis(at)
+            .filter(|at| (1000..=9999).contains(&at.year()))
+        {
+            Some(at) => Part::Some(format!(
+                "receivedDateTime {operator} {}",
+                at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            )),
+            None => Part::All,
+        }
+    };
+    match expr {
+        Expr::Text(_) => Part::All,
+        Expr::Filter(filter) => match filter {
+            Filter::Unread => equals("isRead", "false"),
+            Filter::Starred => equals("flag/flagStatus", "'flagged'"),
+            Filter::HasAttachment => equals("hasAttachments", "true"),
+            Filter::MessageId(id) => equals(
+                "internetMessageId",
+                &format!("'<{}>'", id.replace('\'', "''")),
+            ),
+            Filter::Before(at) => received(if negated { "ge" } else { "lt" }, *at),
+            Filter::After(at) => received(if negated { "lt" } else { "ge" }, *at),
+            Filter::Anywhere if negated => Part::Nothing,
+            Filter::Anywhere
+            | Filter::In(_)
+            | Filter::From(_)
+            | Filter::To(_)
+            | Filter::Filename(_)
+            | Filter::Larger(_)
+            | Filter::Smaller(_) => Part::All,
+        },
+        Expr::Not(inner) => graph_filter_part(inner, !negated),
+        Expr::And(parts) | Expr::Or(parts) => {
+            let all = matches!(expr, Expr::And(_)) != negated;
+            let parts = parts
+                .iter()
+                .map(|part| graph_filter_part(part, negated))
+                .collect();
+            let join = |connector: &'static str| {
+                move |parts: Vec<String>| format!("({})", parts.join(connector))
+            };
+            if all {
+                Part::all_of(parts, join(" and "))
+            } else {
+                Part::any_of(parts, join(" or "))
+            }
+        }
+    }
+}
+
+/// What a message a server listed says of itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Listed<'a> {
+    /// The purpose of the folder it's in.
+    pub role: Option<&'a str>,
+    pub unread: bool,
+    pub starred: bool,
+    pub has_attachments: bool,
+    pub received_ms: Option<i64>,
+    pub message_id: Option<&'a str>,
+}
+
+/// Whether `message` can match `tree`, as far as what the server says of it
+/// tells. The text, names and sizes it was found by are the server's to
+/// match.
+pub(crate) fn may_match(tree: &Expr, message: &Listed) -> bool {
+    matches(tree, message) != Some(false)
+}
+
+/// Whether `message` matches `expr`, or None when that can't be told.
+fn matches(expr: &Expr, message: &Listed) -> Option<bool> {
+    let settled_by = |parts: &[Expr], settles: bool| {
+        let mut unknown = false;
+        for part in parts {
+            match matches(part, message) {
+                Some(matched) if matched == settles => return Some(settles),
+                Some(_) => {}
+                None => unknown = true,
+            }
+        }
+        (!unknown).then_some(!settles)
+    };
+    match expr {
+        Expr::Text(_) => None,
+        Expr::Filter(filter) => match filter {
+            Filter::From(_)
+            | Filter::To(_)
+            | Filter::Filename(_)
+            | Filter::Larger(_)
+            | Filter::Smaller(_) => None,
+            Filter::Anywhere => Some(true),
+            Filter::In(role) => Some(message.role == Some(role)),
+            Filter::Unread => Some(message.unread),
+            Filter::Starred => Some(message.starred),
+            Filter::HasAttachment => Some(message.has_attachments),
+            Filter::Before(at) => message.received_ms.map(|received| received < *at),
+            Filter::After(at) => message.received_ms.map(|received| received >= *at),
+            Filter::MessageId(id) => Some(
+                message
+                    .message_id
+                    .is_some_and(|own| own.trim().trim_matches(['<', '>']) == id),
+            ),
+        },
+        Expr::Not(inner) => matches(inner, message).map(|matched| !matched),
+        Expr::And(parts) => settled_by(parts, false),
+        Expr::Or(parts) => settled_by(parts, true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,14 +889,14 @@ mod tests {
 
     #[test]
     fn imap_searches_the_folders_a_query_keeps_to() {
-        assert_eq!(imap_folders(&tree("invoice")), Folders::Usual);
+        assert_eq!(search_folders(&tree("invoice")), Folders::Usual);
         assert_eq!(
-            imap_folders(&tree("in:sent invoice")),
+            search_folders(&tree("in:sent invoice")),
             Folders::Roles(vec!["sent"])
         );
-        assert_eq!(imap_folders(&tree("in:anywhere invoice")), Folders::All);
+        assert_eq!(search_folders(&tree("in:anywhere invoice")), Folders::All);
         // Under OR the folder doesn't keep every match: the usual folders.
-        assert_eq!(imap_folders(&tree("in:sent OR from:ana")), Folders::Usual);
+        assert_eq!(search_folders(&tree("in:sent OR from:ana")), Folders::Usual);
         assert_eq!(criteria("in:sent invoice"), "TEXT \"invoice\"");
     }
 
@@ -628,6 +998,149 @@ mod tests {
     }
 
     #[test]
+    fn graph_looks_for_words_with_search_and_for_flags_with_filter() {
+        let search = |query: &str| match graph(&tree(query)) {
+            GraphSearch::Search(query) => query,
+            other => panic!("{query} gives {other:?}"),
+        };
+        assert_eq!(
+            search("invoice from:ana has:attachment"),
+            "((invoice* OR recipients:invoice*) AND from:ana* AND hasAttachments:true)"
+        );
+        assert_eq!(
+            search("subject:\"next week\" body:plan filename:pdf to:ben@one.example"),
+            "(subject:\"next week\" AND body:plan* AND attachment:pdf* AND to:\"ben@one.example\")"
+        );
+        assert_eq!(
+            search("(from:ana OR from:ben) -subject:draft"),
+            "((from:ana* OR from:ben*) AND NOT subject:draft*)"
+        );
+        // Dates are days in UTC with one of room; sizes are bytes.
+        assert_eq!(
+            search("from:ana after:2026/01/05 before:2026/02/01"),
+            "(from:ana* AND received>=2026-01-03 AND received<=2026-02-01)"
+        );
+        assert_eq!(
+            search("larger:1M smaller:5M"),
+            "(size>=1000000 AND size<5000000)"
+        );
+        // A query that only leaves out says what from, in an OR too.
+        assert_eq!(search("-from:ana"), "(size>0 AND NOT from:ana*)");
+        assert_eq!(
+            search("from:ben OR -from:ana"),
+            "(from:ben* OR (size>0 AND NOT from:ana*))"
+        );
+        assert_eq!(
+            search("-(from:ana larger:1M)"),
+            "((size>0 AND NOT from:ana*) OR size<1000000)"
+        );
+
+        let filter = |query: &str| match graph(&tree(query)) {
+            GraphSearch::Filter(filter) => filter
+                .strip_prefix("receivedDateTime ge 1900-01-01T00:00:00Z")
+                .expect("the sorted property comes first")
+                .to_owned(),
+            other => panic!("{query} gives {other:?}"),
+        };
+        assert_eq!(filter("in:inbox"), "");
+        assert_eq!(
+            filter("is:unread -is:starred has:attachment"),
+            " and (isRead eq false and flag/flagStatus ne 'flagged' and hasAttachments eq true)"
+        );
+        assert_eq!(
+            filter("after:2026/01/05 OR -after:2025/01/05"),
+            " and (receivedDateTime ge 2026-01-04T23:00:00.000Z or receivedDateTime lt 2025-01-04T23:00:00.000Z)"
+        );
+        assert_eq!(
+            filter("rfc822msgid:<o'neil@one.example>"),
+            " and internetMessageId eq '<o''neil@one.example>'"
+        );
+        assert_eq!(graph(&tree("-in:anywhere")), GraphSearch::Nothing);
+        assert_eq!(graph(&tree("invoice -in:anywhere")), GraphSearch::Nothing);
+    }
+
+    #[test]
+    fn what_graph_cant_search_for_widens_the_search() {
+        let words = "(invoice* OR recipients:invoice*)";
+        for query in [
+            "invoice is:unread",
+            "invoice -is:starred",
+            "invoice in:sent",
+            "invoice rfc822msgid:a@one.example",
+            "invoice (is:unread OR from:ana)",
+        ] {
+            assert_eq!(
+                graph(&tree(query)),
+                GraphSearch::Search(words.to_owned()),
+                "{query}"
+            );
+        }
+        // Either part can match, so every message is listed.
+        assert_eq!(
+            graph(&tree("invoice OR is:unread")),
+            GraphSearch::Filter("receivedDateTime ge 1900-01-01T00:00:00Z".into())
+        );
+    }
+
+    #[test]
+    fn text_stays_text_in_a_graph_search() {
+        let from = |value: &str| {
+            let tree = Expr::Filter(Filter::From(value.to_owned()));
+            match graph(&tree) {
+                GraphSearch::Search(query) => query,
+                other => panic!("{value} gives {other:?}"),
+            }
+        };
+        assert_eq!(from("a\" OR from:\"b"), "from:\"a OR from: b\"");
+        assert_eq!(from("a\\b"), "from:\"a b\"");
+        assert_eq!(from("a\\"), "from:a*");
+        assert_eq!(from("re:(plan)"), "from:\"re:(plan)\"");
+        assert_eq!(from("not"), "from:\"not\"");
+        assert_eq!(from("\u{201c}ana\u{201d}"), "from:ana*");
+        assert_eq!(from("O\u{2019}Neil"), "from:\"O'Neil\"");
+        assert_eq!(from("\u{200f}שלום\u{200e}"), "from:שלום*");
+        assert_eq!(from("仕事"), "from:仕事*");
+        assert_eq!(from("Déjà vu"), "from:\"Déjà vu\"");
+        assert_eq!(from("Привет"), "from:Привет*");
+        assert_eq!(from("🎉"), "from:\"🎉\"");
+        // Nothing to look for is no reason to leave a message out.
+        assert_eq!(
+            graph(&Expr::Filter(Filter::From("\"*\"".into()))),
+            GraphSearch::Filter("receivedDateTime ge 1900-01-01T00:00:00Z".into())
+        );
+    }
+
+    #[test]
+    fn what_a_message_says_of_itself_settles_what_the_server_left_open() {
+        let message = Listed {
+            role: Some("sent"),
+            unread: false,
+            starred: true,
+            has_attachments: false,
+            received_ms: Some(1_790_000_000_000),
+            message_id: Some("<a@one.example>"),
+        };
+        for (query, matched) in [
+            ("invoice", true),
+            ("invoice is:starred in:sent", true),
+            ("invoice is:unread", false),
+            ("invoice -is:starred", false),
+            ("invoice in:inbox", false),
+            ("invoice OR is:unread", true),
+            ("is:unread OR in:inbox", false),
+            ("-(invoice is:starred)", true),
+            ("-(invoice OR is:starred)", false),
+            ("invoice rfc822msgid:a@one.example", true),
+            ("invoice rfc822msgid:b@one.example", false),
+            ("invoice before:1790000000", false),
+            ("invoice after:1790000000", true),
+            ("invoice -in:anywhere", false),
+        ] {
+            assert_eq!(may_match(&tree(query), &message), matched, "{query}");
+        }
+    }
+
+    #[test]
     fn a_message_id_names_its_message_on_every_server() {
         assert_eq!(
             criteria("rfc822msgid:<CAF=x+y@mail.example.com>"),
@@ -710,6 +1223,37 @@ mod core_tests {
             (vec![thread_id], vec![message_id])
         );
         assert_eq!(threads("receipt").await, (vec![], vec![]));
+        // Its size isn't known here, so the server's word counts.
+        core.remember_found("larger:5M invoice", &[message_id]);
+        assert_eq!(
+            threads("larger:5M invoice").await,
+            (vec![thread_id], vec![message_id])
+        );
+        // A download given up says only the least its size can be. The whole
+        // message then tells.
+        let sized = |size: i64, body: &'static str| {
+            let db = core.db.clone();
+            async move {
+                db.write(move |conn| {
+                    conn.execute(
+                        "UPDATE messages SET ews_id = 'm', size = ?2, body_state = ?3
+                         WHERE id = ?1",
+                        rusqlite::params![message_id, size, body],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+        };
+        core.remember_found("larger:30M invoice", &[message_id]);
+        sized(26_214_401, "none").await;
+        assert_eq!(
+            threads("larger:30M invoice").await,
+            (vec![thread_id], vec![message_id])
+        );
+        sized(26_214_401, "cached").await;
+        assert_eq!(threads("larger:30M invoice").await, (vec![], vec![]));
         // Starred is checked here, and it isn't.
         assert_eq!(threads("is:starred invoice").await, (vec![], vec![]));
 
@@ -748,9 +1292,13 @@ mod core_tests {
                 conn.execute(
                     "INSERT INTO accounts (id, email, provider, auth_kind, username,
                      incoming_host, incoming_port, smtp_host, smtp_port, created_at,
-                     mail_protocol, settings_json)
+                     mail_protocol, ews_url, settings_json)
                      VALUES (2, 'pop@test.dev', 'generic', 'password', 'pop', 'h', 995,
-                             'h', 587, 0, 'pop3', '{}')",
+                             'h', 587, 0, 'pop3', '', '{}'),
+                            (4, 'ews@one.example', 'generic', 'password', 'ews', '', 0,
+                             '', 0, 0, 'exchange', 'https://mail.one.example/ews', '{}'),
+                            (5, 'graph@one.example', 'microsoft', 'oauth2', 'graph', '', 0,
+                             '', 0, 0, 'graph', '', '{}')",
                     [],
                 )?;
                 Ok(())
@@ -759,15 +1307,13 @@ mod core_tests {
             .unwrap();
 
         let page = core
-            .search_server("invoice".into(), vec![1, 2, 3], Vec::new(), 25)
+            .search_server("invoice".into(), vec![1, 2, 3, 4, 5], Vec::new(), 25)
             .await
             .unwrap();
         // 3 is no account at all.
-        assert_eq!(page.unsearchable, [2, 3]);
-        assert_eq!(
-            page.failed,
-            [(1, "The account isn't connected.".to_owned())]
-        );
+        assert_eq!(page.unsearchable, [2, 3, 4]);
+        let offline = "The account isn't connected.".to_owned();
+        assert_eq!(page.failed, [(1, offline.clone()), (5, offline)]);
         assert!(page.threads.is_empty() && page.messages.is_empty() && page.cursors.is_empty());
 
         // An empty search has nothing to look for.
