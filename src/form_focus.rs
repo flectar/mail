@@ -3,7 +3,7 @@
 
 use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
-use i_slint_core::items::{Clip, TextInput};
+use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Global};
 use std::cell::RefCell;
@@ -23,6 +23,20 @@ fn shown(item: &ItemRc) -> bool {
         around = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     true
+}
+
+/// Whether the control is a button, also where a part of it has the focus.
+fn is_button(item: &ItemRc) -> bool {
+    let mut around = Some(item.clone());
+    while let Some(item) = around {
+        match item.accessible_role() {
+            AccessibleRole::None => {
+                around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            role => return role == AccessibleRole::Button,
+        }
+    }
+    false
 }
 
 /// Gives the focus back to a control that had it.
@@ -143,6 +157,30 @@ where
             left.len() as i32 - 1
         }
     });
+    let before_composer = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
+    let weak = window.as_weak();
+    forms.on_composer_opens({
+        let before_composer = before_composer.clone();
+        let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
+        move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if window.global::<crate::FormFocus>().get_composer_covers() {
+                return;
+            }
+            let item = focused(window.window());
+            let mut before = before_composer.borrow_mut();
+            before.clear();
+            before.extend(item.as_ref().map(|item| item.downgrade()));
+            // A form or a question can go away meanwhile, but what had the focus
+            // before it stays.
+            if opened.borrow().covers(item.as_ref()) {
+                before.extend(left.borrow().iter().rev().cloned());
+                before.push(opener.borrow().clone());
+            }
+        }
+    });
     let weak = window.as_weak();
     forms.on_question_closed(move |place, give_back| {
         // With it go those over it that closed without a word.
@@ -169,6 +207,7 @@ where
             }
         }
     });
+    let forms_open = opened.clone();
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
         let opener = opener.take();
@@ -193,6 +232,28 @@ where
             return true;
         }
         false
+    });
+    let weak = window.as_weak();
+    forms.on_composer_closed(move |page_has_keys| {
+        let before = before_composer.take();
+        let Some(window) = weak.upgrade() else {
+            return false;
+        };
+        let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
+        let window = window.window();
+        if focused(window).is_some_and(|item| shown(&item)) {
+            return true;
+        }
+        // A phone's keyboard doesn't come up for a field on the page.
+        let before = before.iter().filter_map(ItemWeak::upgrade).find(shown);
+        let Some(item) = before.filter(|item| {
+            !(phone && item.downcast::<TextInput>().is_some())
+                && !(page_has_keys && is_button(item) && !forms_open.borrow().hold(item))
+        }) else {
+            return false;
+        };
+        return_to(window, &item);
+        true
     });
     let weak = window.as_weak();
     forms.on_page_has_focus(move || {
