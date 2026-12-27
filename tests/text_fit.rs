@@ -713,10 +713,19 @@ fn apply_fixture(app: &AppWindow) {
         email: "alex.morgan@example.com".into(),
         provider: "CalDAV".into(),
         color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+        color_here: true,
         enabled: true,
         is_default: true,
         last_synced: "Synced 2 minutes ago".into(),
         ..Default::default()
+    }]));
+    app.set_calendar_agenda_filters(model(vec![CalendarAgendaFilterRow {
+        id: 1,
+        name: "Work".into(),
+        account: "alex.morgan@example.com".into(),
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
+        checked: true,
+        source: 0,
     }]));
     app.set_calendar_month_title("October 2026".into());
     app.set_calendar_period_title("Oct 19 – 25, 2026".into());
@@ -1370,11 +1379,23 @@ fn states() -> Vec<State> {
         },
         State {
             dismiss: Some("Close"),
-            // A phone's calendar has no sidebar to open them from.
+            // A phone's calendar opens them from the filter, below.
             desktop_only: true,
             ..state("calendar details", |app| {
                 app.set_active_view("calendar".into());
                 app.set_calendar_view_mode("week".into());
+                let label = translate("View details for {}").replace("{}", "Work");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("calendar details from the filter", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("month".into());
+                press(app, "Filter calendars");
+                slint::platform::update_timers_and_animations();
                 let label = translate("View details for {}").replace("{}", "Work");
                 press_labelled(app, &label);
             })
