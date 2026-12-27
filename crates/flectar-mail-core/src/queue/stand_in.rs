@@ -40,6 +40,9 @@ pub(super) struct Ways {
     pub(super) uid_validity: u32,
     /// It says which UIDs moved and copied messages got (COPYUID).
     pub(super) tells_uids: bool,
+    /// Its search looks at the headers of its mail. Without, it finds nothing
+    /// there.
+    pub(super) searches_headers: bool,
     /// The characters it takes in a command.
     pub(super) longest_command: usize,
     /// Its answer to commands that start this way.
@@ -69,6 +72,7 @@ impl Default for Ways {
             permanent: None,
             uid_validity: 7,
             tells_uids: false,
+            searches_headers: true,
             longest_command: usize::MAX,
             answers: Vec::new(),
             moves_at_once: usize::MAX,
@@ -306,6 +310,7 @@ fn respond(
     } else if let Some(criteria) = command.strip_prefix("UID SEARCH ") {
         let set = match criteria.split_once(' ') {
             Some(("UID", set)) => set,
+            Some(("HEADER", _)) if !ways.searches_headers => return Ok("* SEARCH\r\n".into()),
             Some(("HEADER", _)) => "1:*",
             _ if criteria == "ALL" => "1:*",
             _ => panic!("unexpected search: {criteria}"),
