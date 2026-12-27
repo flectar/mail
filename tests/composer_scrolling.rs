@@ -6,7 +6,7 @@ use i_slint_core::OPERATING_SYSTEM_OVERRIDE;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::{Flickable, OperatingSystemType};
+use i_slint_core::items::{Flickable, OperatingSystemType, TextInput};
 use i_slint_core::lengths::{LogicalLength, LogicalPoint};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
@@ -199,10 +199,19 @@ impl<T: ComponentHandle> Harness<T> {
     }
 
     fn item(&self, label: &str) -> ItemRc {
+        self.item_where(label, |_| true)
+    }
+
+    /// The field itself, as its hint has the same name and isn't there beside a text.
+    fn field(&self, label: &str) -> ItemRc {
+        self.item_where(label, |item| item.downcast::<TextInput>().is_some())
+    }
+
+    fn item_where(&self, label: &str, fits: fn(&ItemRc) -> bool) -> ItemRc {
         ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
             .visit_descendants(|item| {
                 let name = item.accessible_string_property(AccessibleStringProperty::Label);
-                if name.is_some_and(|name| name == label) {
+                if name.is_some_and(|name| name == label) && fits(item) {
                     ControlFlow::Break(item.clone())
                 } else {
                     ControlFlow::Continue(())
@@ -269,6 +278,16 @@ impl Harness<PhoneHarness> {
         let x = self.ui.window().size().width as f32 / 2.0;
         self.press(x, y);
         self.release(x, y);
+        self.frame();
+    }
+
+    /// Taps the middle of what no page scrolls, as the find bar.
+    fn tap_middle(&self, label: &str) {
+        let item = self.item(label);
+        let geometry = item.geometry();
+        let at = item.map_to_window(geometry.origin) + geometry.size / 2.0;
+        self.press(at.x, at.y);
+        self.release(at.x, at.y);
         self.frame();
     }
 
@@ -726,15 +745,10 @@ fn the_lowest_pages_have_the_find_bar_or_the_text() {
         phone.settle();
         phone.frame();
         phone.assert_cursor_in("Find in message");
-        assert!(phone.item("Find in message").is_visible(), "on {page}");
+        assert!(phone.field("Find in message").is_visible(), "on {page}");
         assert_eq!(find.get_query(), "cat");
 
-        let next = phone.item("Next match");
-        let geometry = next.geometry();
-        let at = next.map_to_window(geometry.origin) + geometry.size / 2.0;
-        phone.press(at.x, at.y);
-        phone.release(at.x, at.y);
-        phone.frame();
+        phone.tap_middle("Next match");
         assert!(
             phone.item("Next match").is_visible(),
             "on {page}: Next went"
@@ -1086,7 +1100,11 @@ fn the_find_bar_fits_a_low_and_narrow_page() {
                 .set_size(slint::PhysicalSize::new(width, 844));
             find.invoke_show();
             phone.frame();
-            phone.tap(field);
+            if field == TEXT {
+                phone.tap(field);
+            } else {
+                phone.tap_middle(field);
+            }
             phone.assert_cursor_in(field);
             for page in (240..=400).step_by(10) {
                 phone.raise_keyboard(844 - page);
@@ -1097,7 +1115,7 @@ fn the_find_bar_fits_a_low_and_narrow_page() {
                     phone.settle();
                     phone.frame();
                     let (send, view) = (phone.item("Send"), phone.view());
-                    let input = phone.item(field);
+                    let input = phone.field(field);
                     let (sent, at) = (place(&send), place(&input));
                     let shown = if field == TEXT {
                         at.start >= view.start - 0.5 && at.start + line <= view.end + 0.5
