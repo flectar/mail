@@ -1814,6 +1814,21 @@ pub(crate) fn normalized_uid_set(uids: &[u32]) -> Result<String> {
     Ok(uid_set(&sorted))
 }
 
+/// What one message's reply to a FETCH holds of the section at `path`.
+fn section_data<'a>(
+    attributes: &'a [AttributeValue<'_>],
+    path: &async_imap::imap_proto::SectionPath,
+) -> Option<&'a [u8]> {
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::BodySection {
+            section: Some(section),
+            data: Some(data),
+            ..
+        } if section == path => Some(&data[..]),
+        _ => None,
+    })
+}
+
 async fn fetch_sections_batch_inner(
     session: &mut Session,
     uids: &[u32],
@@ -1838,26 +1853,18 @@ async fn fetch_sections_batch_inner(
         if !requested.contains(&uid) {
             return;
         }
-        let section_bytes = |path: &async_imap::imap_proto::SectionPath| {
-            attributes.iter().find_map(|attribute| match attribute {
-                async_imap::imap_proto::AttributeValue::BodySection {
-                    section: Some(section),
-                    data: Some(data),
-                    ..
-                } if section == path => Some(data.to_vec()),
-                _ => None,
-            })
-        };
         let fetched = result.entry(uid).or_default();
         for request in &requests {
-            if let Some(body) = section_bytes(&request.body) {
+            if let Some(body) = section_data(attributes, &request.body) {
                 if fetched.iter().any(|item| item.section == request.section) {
                     continue;
                 }
                 fetched.push(FetchedSection {
                     section: request.section.clone(),
-                    mime_header: section_bytes(&request.header).unwrap_or_default(),
-                    body,
+                    mime_header: section_data(attributes, &request.header)
+                        .unwrap_or_default()
+                        .to_vec(),
+                    body: body.to_vec(),
                 });
             }
         }
@@ -1901,21 +1908,33 @@ pub async fn fetch_content_sections(
 
 /// Fetch one attachment/inline section on demand. The section is validated as
 /// a numeric BODY path before being interpolated into the IMAP command.
-pub async fn fetch_attachment_section(
+/// `read` gets its MIME header and its still-transfer-encoded content where
+/// they are in the server's answer, so that a large one isn't in memory twice.
+pub async fn fetch_attachment_section<T>(
     session: &mut Session,
     uid: u32,
     part: &PartLocation,
-) -> Result<Option<FetchedSection>> {
-    let parts = [part.clone()];
-    let mut messages = with_deadline(
+    mut read: impl FnMut(&[u8], &[u8]) -> T,
+) -> Result<Option<T>> {
+    let request = PartRequest::new(part)?;
+    let uid_set = normalized_uid_set(&[uid])?;
+    let query = section_fetch_query(std::slice::from_ref(&request));
+    let mut found = None;
+    with_deadline(
         "UID FETCH attachment section",
         ATTACHMENT_TIMEOUT,
-        fetch_sections_batch_inner(session, &[uid], &parts),
+        selective_fetch(session, &uid_set, &query, |answered, attributes| {
+            if answered != uid || found.is_some() {
+                return;
+            }
+            if let Some(body) = section_data(attributes, &request.body) {
+                let header = section_data(attributes, &request.header).unwrap_or_default();
+                found = Some(read(header, body));
+            }
+        }),
     )
     .await?;
-    Ok(messages
-        .pop()
-        .and_then(|mut message| message.sections.pop()))
+    Ok(found)
 }
 
 /// Fetch flags only, for a UID window (change detection without CONDSTORE).

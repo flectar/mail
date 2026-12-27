@@ -7,3 +7,16 @@ use std::{future::Future, pin::Pin};
 pub(crate) fn large_step<F: Future>(step: F) -> Pin<Box<F>> {
     Box::pin(step)
 }
+
+/// Run `work`, which may block for a while. On a worker thread of Tokio's
+/// multi-threaded runtime, the worker's other tasks move to another thread
+/// meanwhile. Elsewhere, as on a thread for blocking work, it just runs.
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}

@@ -6349,7 +6349,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                     session = None;
                     error.to_string()
                 });
-                let _ = complete.send(result);
+                let _ = complete.send(result.map(Into::into));
             }
             PriorityFetchCmd::Search {
                 tree,

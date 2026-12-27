@@ -4,7 +4,7 @@
 use crate::error::{CoreError, Result};
 use crate::models::{Address, Importance, SenderVerification};
 use authentication::{AuthenticationResult, AuthenticationResults};
-use mail_parser::MimeHeaders;
+use mail_parser::{Encoding, MimeHeaders, PartType};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
@@ -1507,6 +1507,330 @@ pub fn decode_attachment_section(mime_header: &[u8], encoded_body: &[u8]) -> Res
     })
     .map(|read| read.value)
     .ok_or_else(|| CoreError::Mime("unparseable attachment MIME section".into()))
+}
+
+/// An attachment's MIME section that needs no more than its transfer encoding
+/// undone, so that it can be written out in pieces. The rest goes through
+/// [`decode_attachment_section`], which holds it in memory three times.
+pub(crate) struct PlainSection<'a> {
+    encoded_body: &'a [u8],
+    base64: bool,
+}
+
+impl<'a> PlainSection<'a> {
+    /// How much of the body is decoded at a time.
+    const PIECE: usize = 96 * 1024;
+
+    /// The section, if the parser takes one with this header for a file whose
+    /// bytes it leaves alone. It's asked with a body of four letters. None for
+    /// text, which it converts, for messages and multiparts, which it takes
+    /// apart, and for quoted-printable.
+    pub(crate) fn of(mime_header: &[u8], encoded_body: &'a [u8]) -> Option<Self> {
+        const LETTERS: &[u8] = b"AAAA";
+        if encoded_body.is_empty() {
+            return None;
+        }
+        let raw = section_entity(mime_header, LETTERS);
+        let base64 = text_encoding::parsed(&raw, Reading::AsNamed, ReadPart::Whole, |msg| {
+            let [part] = &msg.parts[..] else {
+                return None;
+            };
+            let (PartType::Binary(content) | PartType::InlineBinary(content)) = &part.body else {
+                return None;
+            };
+            // A header that ends early leaves some of itself to the body.
+            let starts = part.offset_body as usize + LETTERS.len() == msg.raw_message.len();
+            if !starts || part.is_encoding_problem {
+                return None;
+            }
+            match part.encoding {
+                Encoding::Base64 if content[..] == [0, 0, 0] => Some(true),
+                Encoding::None if content[..] == *LETTERS => Some(false),
+                _ => None,
+            }
+        })?
+        .value?;
+        Some(Self {
+            encoded_body,
+            base64,
+        })
+    }
+
+    /// Writes the content to `out`. False when it's broken in a way that only
+    /// [`decode_attachment_section`] handles. What was written is worth
+    /// nothing then.
+    pub(crate) fn write_to(&self, out: &mut impl std::io::Write) -> std::io::Result<bool> {
+        if !self.base64 {
+            out.write_all(self.encoded_body)?;
+            return Ok(true);
+        }
+        let mut left = self.encoded_body;
+        while !left.is_empty() {
+            let (piece, rest) = left.split_at(whole_groups(left, Self::PIECE));
+            // The decoder ends at this byte as if the content did.
+            if piece.contains(&u8::MAX) {
+                return Ok(false);
+            }
+            let Some(decoded) = mail_parser::decoders::base64::base64_decode(piece) else {
+                return Ok(false);
+            };
+            out.write_all(&decoded)?;
+            left = rest;
+        }
+        Ok(true)
+    }
+}
+
+/// Where to cut base64 after `least` bytes or a few more, so that both sides
+/// decode by themselves: behind a whole group of four letters, or behind the
+/// padding that ends one. All of it when no such place follows.
+fn whole_groups(encoded: &[u8], least: usize) -> usize {
+    let mut letters = 0_u8;
+    for (at, byte) in encoded.iter().enumerate() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => letters = (letters + 1) % 4,
+            b'=' => letters = 0,
+            _ => {}
+        }
+        if letters == 0 && at + 1 >= least {
+            return at + 1;
+        }
+    }
+    encoded.len()
+}
+
+#[cfg(test)]
+mod plain_section_tests {
+    use super::*;
+    use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+
+    /// What [`PlainSection`] writes, or None when it leaves the section to
+    /// the parser.
+    fn in_pieces(header: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        PlainSection::of(header, body)?
+            .write_to(&mut out)
+            .unwrap()
+            .then_some(out)
+    }
+
+    fn header(rng: &mut StdRng) -> Vec<u8> {
+        let types: [&[u8]; 14] = [
+            b"application/pdf; name=\"a.pdf\"",
+            b"application/pdf",
+            b"image/jpeg;\r\n\tname=\"a b.jpg\"",
+            b"image/png; name=\"open",
+            b"application/octet-stream; name=\"\xe4\xf6\xfc.bin\"",
+            b"APPLICATION/ZIP",
+            b"application",
+            b"",
+            b"text/plain; charset=iso-8859-1",
+            b"text/html",
+            b"text/csv; name=a.csv",
+            b"message/rfc822",
+            b"multipart/mixed; boundary=AAAA",
+            b"multipart/mixed",
+        ];
+        let encodings: [&[u8]; 10] = [
+            b"base64",
+            b"BASE64",
+            b" base64 ",
+            b"base64 (as it is)",
+            b"7bit",
+            b"8bit",
+            b"binary",
+            b"quoted-printable",
+            b"x-unknown",
+            b"",
+        ];
+        let line: &[u8] = if rng.random_bool(0.8) { b"\r\n" } else { b"\n" };
+        let mut fields = Vec::new();
+        if rng.random_bool(0.95) {
+            // Files more often than the rest.
+            let few = if rng.random_bool(0.7) { 6 } else { types.len() };
+            let value = types[..few].choose(rng).unwrap();
+            fields.push([&b"Content-Type: "[..], value].concat());
+        }
+        if rng.random_bool(0.95) {
+            let few = if rng.random_bool(0.7) {
+                2
+            } else {
+                encodings.len()
+            };
+            let value = encodings[..few].choose(rng).unwrap();
+            fields.push([&b"Content-Transfer-Encoding: "[..], value].concat());
+        }
+        let others: [&[u8]; 6] = [
+            b"Content-Disposition: attachment; filename=\"a.pdf\"",
+            b"Content-Disposition: inline",
+            b"Content-ID: <a@b>",
+            b"Content-Description: =?utf-8?B?w6Q=?=",
+            b"a line that is no field",
+            b"",
+        ];
+        for other in others {
+            if rng.random_bool(0.15) {
+                let at = rng.random_range(0..=fields.len());
+                fields.insert(at, other.to_vec());
+            }
+        }
+        let mut header = fields.join(line);
+        for _ in 0..rng.random_range(0..3) {
+            header.extend_from_slice(line);
+        }
+        header
+    }
+
+    /// Letters in lines, and sometimes with what doesn't belong there.
+    fn body(rng: &mut StdRng) -> Vec<u8> {
+        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Long enough for several pieces now and then.
+        let most = *[8, 200, 200, 5_000, 5_000, 5_000, 5_000, 300_000]
+            .choose(rng)
+            .unwrap();
+        let length = rng.random_range(0..most);
+        let width = *[4, 60, 75, 76, 1_000_000].choose(rng).unwrap();
+        let line: &[u8] = if rng.random_bool(0.8) { b"\r\n" } else { b"\n" };
+        // Over and over, as picking each one takes long.
+        let letters: Vec<u8> = (0..997).map(|_| *LETTERS.choose(rng).unwrap()).collect();
+        let mut body = Vec::with_capacity(length + length / 2);
+        for at in 0..length {
+            if at > 0 && at % width == 0 {
+                body.extend_from_slice(line);
+            }
+            body.push(letters[at % letters.len()]);
+        }
+        let odd: &[&[u8]] = &[
+            b"=",
+            b"==",
+            b"===",
+            b" ",
+            b"\t",
+            b"\r",
+            b"\n",
+            b"\r\n\r\n",
+            b"          ",
+        ];
+        let foreign: &[&[u8]] = &[
+            b"-",
+            b"--",
+            b"_",
+            b"*",
+            b"\0",
+            b"\xff",
+            b"\xe4",
+            b"\x0b",
+            b"--AAAA",
+            b"--AAAA--",
+        ];
+        for (chance, what) in [(0.5, odd), (0.25, foreign)] {
+            if rng.random_bool(chance) {
+                for _ in 0..rng.random_range(1..12) {
+                    let at = rng.random_range(0..=body.len());
+                    let inserted = what.choose(rng).unwrap().iter().copied();
+                    drop(body.splice(at..at, inserted));
+                }
+            }
+        }
+        let ends: [&[u8]; 6] = [b"", b"=", b"==", b"\r\n", b"==\r\n", b"=\r\n\r\n"];
+        body.extend_from_slice(ends.choose(rng).unwrap());
+        body
+    }
+
+    /// Whatever comes, a section written in pieces is the parser's, byte for
+    /// byte.
+    #[test]
+    fn pieces_hold_what_the_parser_reads() {
+        let mut rng = StdRng::seed_from_u64(20_261_227);
+        let (mut base64, mut as_it_is, mut left) = (0, 0, 0);
+        for round in 0..3_000 {
+            let (header, body) = (header(&mut rng), body(&mut rng));
+            let Some(pieces) = in_pieces(&header, &body) else {
+                left += 1;
+                continue;
+            };
+            if pieces == body {
+                as_it_is += 1;
+            } else {
+                base64 += 1;
+            }
+            let parsed = decode_attachment_section(&header, &body).unwrap();
+            assert!(
+                pieces == parsed,
+                "round {round}: {} and {} bytes of {} with {:?}",
+                pieces.len(),
+                parsed.len(),
+                body.len(),
+                String::from_utf8_lossy(&header),
+            );
+        }
+        // Each way is taken often enough to say something.
+        assert!(
+            base64 > 500 && as_it_is > 100 && left > 500,
+            "{base64} {as_it_is} {left}"
+        );
+    }
+
+    /// Every place a piece can end at, by moving the cut through a short
+    /// text with everything the decoder skips or ends a group at.
+    #[test]
+    fn a_cut_changes_nothing() {
+        for text in [
+            &b"QUJD\r\nREVG R0hJ\tSktM"[..],
+            b"QQ==QUI=QUJD=Q=QU==\r\nQUJ",
+            b"=QUJDR\r\n\r\nEVG",
+            b"Q U J D R E V G",
+        ] {
+            let whole = mail_parser::decoders::base64::base64_decode(text).unwrap();
+            for least in 1..=text.len() + 1 {
+                let mut pieces = Vec::new();
+                let mut left = text;
+                while !left.is_empty() {
+                    let (piece, rest) = left.split_at(whole_groups(left, least));
+                    pieces.extend(mail_parser::decoders::base64::base64_decode(piece).unwrap());
+                    left = rest;
+                }
+                assert_eq!(
+                    pieces,
+                    whole,
+                    "{least} of {:?}",
+                    String::from_utf8_lossy(text)
+                );
+            }
+        }
+    }
+
+    /// The usual files take the direct way, and what the parser changes or
+    /// repairs doesn't.
+    #[test]
+    fn only_files_that_need_nothing_else_are_written_in_pieces() {
+        let of = |kind: &str, encoding: &str, body: &[u8]| {
+            let header =
+                format!("Content-Type: {kind}\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n");
+            in_pieces(header.as_bytes(), body)
+        };
+        let pdf = "application/pdf";
+        assert_eq!(of(pdf, "base64", b"cGxh\r\nbg==\r\n").unwrap(), b"plan");
+        assert_eq!(of("image/jpeg", "BASE64", b"cGxhbg").unwrap(), b"pla");
+        for encoding in ["7bit", "8bit", "binary"] {
+            assert_eq!(of(pdf, encoding, b"pl\xffn\r\n").unwrap(), b"pl\xffn\r\n");
+        }
+        for (kind, encoding, body) in [
+            (pdf, "quoted-printable", &b"pl=61n"[..]),
+            (pdf, "base64", &b""[..]),
+            (pdf, "base64", &b"cGxh*bg=="[..]),
+            (pdf, "base64", &b"cGxh\xffbg=="[..]),
+            ("text/plain", "base64", &b"cGxhbg=="[..]),
+            ("message/rfc822", "7bit", &b"Subject: plan\r\n\r\nplan"[..]),
+            (
+                "multipart/mixed; boundary=a",
+                "7bit",
+                &b"--a\r\n\r\nplan\r\n--a--"[..],
+            ),
+        ] {
+            assert_eq!(of(kind, encoding, body), None, "{kind} {encoding}");
+        }
+    }
 }
 
 #[cfg(test)]
