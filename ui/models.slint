@@ -1035,6 +1035,21 @@ export struct MailAttachment {
     // show in its place once it's opened (#257).
     holds_files: bool,
 }
+// The room a preview has for a document's page: what is left between the gaps
+// around the page, and how much of the width a scroll bar takes once the page
+// is taller than that.
+export struct PageRoom {
+    width: length,
+    height: length,
+    scroll-bar: length,
+}
+// How a page of a document is shown: how much larger than its own size, whether
+// that is to fit the room, and the room.
+export struct PageView {
+    zoom: float,
+    fitting: bool,
+    room: PageRoom,
+}
 export global MailAttachments {
     callback deliver();
     in-out property <[MailAttachment]> rows;
@@ -1053,6 +1068,12 @@ export global MailAttachments {
     in-out property <bool> is-image: false;
     in-out property <int> page: 0;
     in-out property <int> pages: 0;
+    // A document's page at 100%, which its picture has more or fewer pixels
+    // than.
+    in-out property <length> page-width;
+    in-out property <length> page-height;
+    // The page is shown in another way than before.
+    callback page-viewed(PageView);
     in-out property <int> revision: 0;
     callback command(string, string);
 }

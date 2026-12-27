@@ -564,6 +564,15 @@ impl ReaderRef {
         }
     }
 
+    /// The room a page of a PDF has in the preview of an attachment.
+    pub(crate) fn attachment_page_room(&self) -> crate::PageRoom {
+        match self {
+            Self::Main(app) => app.get_attachment_page_room(),
+            #[cfg(desktop)]
+            Self::Window { window, .. } => window.get_attachment_page_room(),
+        }
+    }
+
     /// Open a link of the message, as clicking it does.
     pub(crate) fn open_link(&self, url: slint::SharedString) {
         match self {

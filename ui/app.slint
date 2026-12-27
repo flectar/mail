@@ -5,10 +5,10 @@ export { CalendarDescription } from "components/calendar-description.slint";
 export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { AccountMailPreferences, OpenPgpReader } from "components/account-mail-preferences.slint";
-import { MailAttachments } from "models.slint";
+import { MailAttachments, PageRoom } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
 import { AttachmentPreviewDialog } from "dialogs/attachment-preview-dialog.slint";
-export { MailAttachments, MailAttachment } from "models.slint";
+export { MailAttachments, MailAttachment, PageRoom, PageView } from "models.slint";
 export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
@@ -4725,7 +4725,9 @@ export component AppWindow inherits Window {
             cancelled => { root.startup-asks = false; }
         }
     }
-    AttachmentPreviewDialog {
+    // The room a page of a PDF has in the preview of an attachment.
+    out property <PageRoom> attachment-page-room: attachment-preview.room;
+    attachment-preview := AttachmentPreviewDialog {
         x: root.content-x; y: root.content-y;
         width: root.content-width;
         height: root.content-height;

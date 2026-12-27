@@ -524,7 +524,7 @@ own. It holds what differs from one look to the next:
 | A file for each face | The faces below | `ui/look.slint` |
 | A file for each part | The parts below | `ui/look-parts.slint` |
 | `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
-| `scroll-view.slint` | `ScrollView` and `ListView` | `ui/scroll-view.slint` |
+| `scroll-view.slint` | `ScrollView` and `ListView`, and `ScrollBarRoom`, how much a bar takes from the content's room | `ui/scroll-view.slint` |
 | `host.slint` | What the Rust code sets in this look while the app runs: the colors its system chose, how the scroll bars show, the material of the window's ground or its sidebar, and the Apple-style look's icons | `ui/look-host.slint`, which `ui/app.slint` exports |
 
 Those seven files of `ui/` hand the look on. Controls and views import from
