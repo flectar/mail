@@ -533,6 +533,13 @@ it and copies that into the back buffer. Slint covers what it draws over, so it
 needs nothing of the frame before. Only a present of the whole frame, as after a
 hidden window's, draws all of it again if the texture doesn't hold it.
 
+`0044-macos-no-picture-of-a-hidden-window.patch` frees the last surface of patch
+0042 when the application hides the window, 17 MB at 1320 by 800 points on a
+Retina screen, and takes it off the layer. A closed window whose app stays in
+the menu bar kept it for as long as it was closed. A covered or minimized window
+keeps its picture, which Mission Control and the Dock show. The frame before
+the window is shown again is drawn whole, as the first one is.
+
 ## Verification and removal
 
 ```sh
@@ -611,5 +618,5 @@ backend passes them, and the kind of glide goes with the core's 0032.
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
 Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
-patch 0004.
+patch 0004, and patch 0044 with patch 0042.
 Remove the vendored crate when none is left.

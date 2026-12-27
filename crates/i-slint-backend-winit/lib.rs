@@ -99,6 +99,11 @@ mod renderer {
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
 
+        // The application took the window off the screen. Unlike a covered or minimized one, no
+        // window list shows its picture, and the next frame is drawn before the window is shown.
+        #[cfg(target_os = "macos")]
+        fn hidden(&self) {}
+
         #[cfg(any(
             target_os = "windows",
             all(target_os = "macos", feature = "renderer-software-transparency")
