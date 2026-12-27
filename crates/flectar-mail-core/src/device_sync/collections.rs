@@ -8,7 +8,9 @@
 //! describes itself in a `device` record under its own device id. Passwords,
 //! sign-ins and app keys travel sealed (`sign_ins`, `app_keys`).
 
-use super::store::{Incoming, RecordId, body_hash, set_local_hash};
+use super::store::{
+    Incoming, RecordId, body_hash, deleted_together, mirrored_deletion, set_local_hash,
+};
 use crate::accounts::mailbox_key;
 use crate::db::repo;
 use crate::error::Result;
@@ -513,10 +515,19 @@ pub(crate) fn snapshot(
     }
 
     for send in repo::synced_sends::all(conn)? {
-        let (Some(id), Some(account)) = (
-            sync_id_bytes(&send.sync_id),
-            ids.by_local.get(&send.account_id),
-        ) else {
+        let Some(id) = sync_id_bytes(&send.sync_id) else {
+            continue;
+        };
+        // A send the group has stays shared when its account no longer syncs,
+        // as one that another device removed: the devices that keep the
+        // account still agree on which of them sends it.
+        let named = mirror
+            .get(&id)
+            .and_then(|mirrored| mirrored.content.entry())
+            .and_then(|entry| super::scheduled::parse(&entry.body))
+            .map(|record| record.account);
+        let own = ids.by_local.get(&send.account_id).map(String::as_str);
+        let Some(account) = own.or(named) else {
             continue;
         };
         let (file, preview) = repo::synced_sends::file(conn, &send.sync_id)?;
@@ -689,6 +700,20 @@ enum Outcome {
     /// Nothing to take on here: another device's own record, or one this
     /// version cannot use. Never treated as this device's item.
     Ignored,
+    /// Deleted for the group, and this device has its own: a later look
+    /// shares it again if the account it belongs to syncs again.
+    Kept,
+}
+
+/// The name that a record's id derives from, for a collection of named ones.
+pub(crate) fn record_name(entry: &Entry) -> Option<String> {
+    let text = |field: &str| entry.body.get(field).and_then(Value::as_str);
+    match entry.collection.as_str() {
+        SIGNATURE => text("id").map(signature_name),
+        PROFILE => text("id").map(profile_name),
+        BLOCK => text("address").map(block_name),
+        _ => None,
+    }
 }
 
 /// What applying records changed.
@@ -702,11 +727,15 @@ pub(crate) struct Applied {
     pub threads_changed: Vec<i64>,
     /// Sends here that another device says may have gone out.
     pub maybe_sent: Vec<i64>,
+    /// Accounts with a send that this device now sends by itself.
+    pub sends_due: Vec<i64>,
     /// Another device blocked a sender, or stopped blocking one.
     pub blocked_changed: bool,
     /// Another device chose other folders for an account's roles, such as
     /// Sent (#252): the folder list and every mail list show them again.
     pub folders_changed: bool,
+    /// Accounts here that sync again, as another device added them again.
+    pub rejoined: Vec<i64>,
     /// Records taken on or left alone: see [`settle`].
     pub settled: Vec<RecordId>,
 }
@@ -798,18 +827,26 @@ pub(crate) fn apply(
                 Ok(match (previous, next) {
                     (_, Some(next)) if !readable(next) => Outcome::Waiting,
                     (_, Some(next)) => apply_put(conn, settings, &id, next, applied)?,
+                    (Some(previous), None) if went_with_account(conn, settings, &id, previous)? => {
+                        Outcome::Kept
+                    }
                     (Some(previous), None) => {
-                        apply_delete(conn, settings, &id, previous, applied)?;
+                        apply_delete(conn, settings, &id, previous, true, applied)?;
                         Outcome::Applied
                     }
                     // Deleted while this device was out of the group: its own
                     // copy goes too, rather than coming back for every device.
-                    (None, None) => {
-                        if let Some(own) = local_before.get(&id) {
-                            apply_delete(conn, settings, &id, own, applied)?;
+                    (None, None) => match local_before.get(&id) {
+                        Some(own) if went_with_account(conn, settings, &id, own)? => Outcome::Kept,
+                        Some(own) => {
+                            apply_delete(conn, settings, &id, own, false, applied)?;
+                            Outcome::Applied
                         }
-                        Outcome::Applied
-                    }
+                        // What this device keeps in an account that didn't
+                        // sync when the run started, if anything.
+                        None if belongs_to_account(conn, &id)? => Outcome::Kept,
+                        None => Outcome::Applied,
+                    },
                 })
             },
         )
@@ -823,10 +860,15 @@ pub(crate) fn apply(
         match outcome {
             Outcome::Applied => set_local_hash(conn, &id, next.map(body_hash))?,
             // Not this device's item: it never uploads or deletes it.
-            Outcome::Ignored => set_local_hash(conn, &id, None)?,
+            Outcome::Ignored | Outcome::Kept => set_local_hash(conn, &id, None)?,
             Outcome::Waiting => {}
         }
-        if outcome != Outcome::Waiting {
+        // What an account that syncs again kept here differs from the record,
+        // and goes up at the next look.
+        let shares_own = next.is_some_and(|entry| entry.collection == ACCOUNT)
+            && !applied.rejoined.is_empty()
+            && rejoined(conn, &id, &applied)?;
+        if !matches!(outcome, Outcome::Waiting | Outcome::Kept) && !shares_own {
             applied.settled.push(id);
         }
     }
@@ -926,7 +968,7 @@ fn apply_put(
                 name: name.to_owned(),
                 html: crate::signatures::sanitize_html(html),
             };
-            if joining(conn)? {
+            if joining(conn)? || applied.rejoined.contains(&account_id) {
                 adopt_signature_twin(settings, &signature);
             }
             match settings
@@ -964,6 +1006,18 @@ fn apply_put(
             };
             if joining(conn)? {
                 adopt_profile_twin(settings, &mut profile);
+            }
+            // The accounts that don't sync are in it on this device only: no
+            // other device can say that they left it.
+            for account in settings
+                .mail_profiles
+                .iter()
+                .filter(|existing| existing.id == profile.id)
+                .flat_map(|existing| &existing.account_ids)
+            {
+                if !ids.by_local.contains_key(account) && !profile.account_ids.contains(account) {
+                    profile.account_ids.push(*account);
+                }
             }
             // An account belongs to one profile at most.
             for other in settings
@@ -1042,7 +1096,7 @@ fn apply_account(
     if crate::validate_portable_account(&config).is_err() {
         return Ok(Outcome::Ignored);
     }
-    let name = config.name.as_deref().and_then(clean_account_name);
+    let mut name = config.name.as_deref().and_then(clean_account_name);
     let sync_id = sync_id_hex(id);
     let mut local = conn
         .query_row(
@@ -1051,6 +1105,7 @@ fn apply_account(
             |row| row.get::<_, i64>(0),
         )
         .optional()?;
+    let mut rejoins = false;
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
         // become one account, under one id every device agrees on.
@@ -1075,12 +1130,19 @@ fn apply_account(
                 params![existing.id],
                 |row| row.get(0),
             )?;
+            // Removed on another device, and added again since.
+            let removed = match own.as_deref().and_then(sync_id_bytes) {
+                Some(own) => mirrored_deletion(conn, &own)?.is_some(),
+                None => true,
+            };
+            rejoins = removed && (own.is_some() || !joining(conn)?);
             // An id the server already has stays unless the other one is
             // smaller: the device with the larger id adopts the smaller and
             // deletes its own, so both end with one account.
-            let keep_own = own.as_deref().is_some_and(|own| {
-                own < sync_id.as_str() && server_knows(conn, own).unwrap_or(true)
-            });
+            let keep_own = !removed
+                && own.as_deref().is_some_and(|own| {
+                    own < sync_id.as_str() && server_knows(conn, own).unwrap_or(true)
+                });
             if keep_own {
                 return Ok(Outcome::Ignored);
             }
@@ -1102,6 +1164,10 @@ fn apply_account(
             {
                 tracing::warn!("a synced account opens another way; keeping this device's");
                 return Ok(Outcome::Ignored);
+            }
+            if rejoins {
+                name = name.or_else(|| current.name.clone());
+                applied.rejoined.push(local_id);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
             let elsewhere = current.username != config.username
@@ -1209,17 +1275,26 @@ fn apply_account(
     }
     let key = local_id.to_string();
     let text = |field: &str| body.get(field).and_then(Value::as_str).map(str::to_owned);
-    set_or_remove(&mut settings.account_colors, &key, text("color"));
-    set_or_remove(&mut settings.account_themes, &key, text("theme"));
-    match body
+    let defaults = body
         .get("signatureDefaults")
-        .and_then(|value| serde_json::from_value::<SignatureDefaults>(value.clone()).ok())
-    {
-        Some(defaults) => {
-            settings.signature_defaults.insert(key, defaults);
-        }
-        None => {
-            settings.signature_defaults.remove(&key);
+        .and_then(|value| serde_json::from_value::<SignatureDefaults>(value.clone()).ok());
+    // An account that was added again has none of its own yet: what it had on
+    // this device stays, and goes to the others.
+    let keeps = |theirs: bool| rejoins && !theirs;
+    if !keeps(text("color").is_some()) {
+        set_or_remove(&mut settings.account_colors, &key, text("color"));
+    }
+    if !keeps(text("theme").is_some()) {
+        set_or_remove(&mut settings.account_themes, &key, text("theme"));
+    }
+    if !keeps(defaults.is_some()) {
+        match defaults {
+            Some(defaults) => {
+                settings.signature_defaults.insert(key, defaults);
+            }
+            None => {
+                settings.signature_defaults.remove(&key);
+            }
         }
     }
     applied.accounts_changed = true;
@@ -1552,8 +1627,14 @@ fn apply_scheduled(
     let Some(record) = super::scheduled::parse(body) else {
         return Ok(Outcome::Ignored);
     };
-    let Some(account_id) = account_ids(conn)?.by_sync.get(record.account).copied() else {
-        return Ok(Outcome::Waiting);
+    let sync_id = sync_id_hex(id);
+    let account_id = match account_ids(conn)?.by_sync.get(record.account) {
+        Some(account_id) => *account_id,
+        // Its account no longer syncs here.
+        None => match repo::synced_sends::get(conn, &sync_id)? {
+            Some(send) => send.account_id,
+            None => return Ok(Outcome::Waiting),
+        },
     };
     let shared = repo::synced_sends::Shared {
         account_id,
@@ -1567,7 +1648,6 @@ fn apply_scheduled(
         claim_until: record.claim.map(|(_, until)| until),
         sending: record.sending,
     };
-    let sync_id = sync_id_hex(id);
     if let Some(thread) = super::scheduled::put(conn, &sync_id, &shared, crate::models::now_ms())? {
         applied.threads_changed.push(thread);
     }
@@ -1671,18 +1751,145 @@ pub(crate) fn settle(
     Ok(())
 }
 
+/// Whether a record that was deleted belongs to an account: a signature, a
+/// snooze or a reminder.
+fn belongs_to_account(conn: &Connection, id: &RecordId) -> Result<bool> {
+    Ok(mirrored_deletion(conn, id)?.is_some_and(|(collection, _)| {
+        matches!(collection.as_str(), SIGNATURE | SNOOZE | REMINDER)
+    }))
+}
+
+/// Whether a record was deleted because its account went from another device,
+/// and not because somebody deleted it there: this device, which keeps the
+/// account, then keeps it too. `previous` is the record as it was.
+///
+/// The device that removed the account deleted both together. One that keeps
+/// the account deletes the record later, once it knows that the account no
+/// longer syncs. Both show in the deletions the server has, whichever of them
+/// came here first.
+fn went_with_account(
+    conn: &Connection,
+    settings: &Settings,
+    id: &RecordId,
+    previous: &Entry,
+) -> Result<bool> {
+    let account = previous.body.get("account").and_then(Value::as_str);
+    let Some((account, account_id)) =
+        account.and_then(|account| Some((account, sync_id_bytes(account)?)))
+    else {
+        return Ok(false);
+    };
+    let sync_id = sync_id_hex(id);
+    let held_by = |sql: &str| {
+        conn.query_row(sql, params![sync_id], |row| row.get::<_, i64>(0))
+            .optional()
+    };
+    let holder = match previous.collection.as_str() {
+        SIGNATURE => settings
+            .signature_list
+            .iter()
+            .find(|signature| {
+                previous.body.get("id").and_then(Value::as_str) == Some(signature.id.as_str())
+            })
+            .map(|signature| signature.account_id),
+        SNOOZE => held_by("SELECT account_id FROM synced_snoozes WHERE sync_id = ?1")?,
+        REMINDER => held_by("SELECT account_id FROM reply_reminders WHERE sync_id = ?1")?,
+        _ => return Ok(false),
+    };
+    let (Some(holder), Some((_, account_gone)), Some((_, gone))) = (
+        holder,
+        mirrored_deletion(conn, &account_id)?,
+        mirrored_deletion(conn, id)?,
+    ) else {
+        return Ok(false);
+    };
+    if deleted_together(&account_gone, &gone) {
+        return Ok(true);
+    }
+    let syncs_as: Option<String> = conn.query_row(
+        "SELECT sync_id FROM accounts WHERE id = ?1",
+        params![holder],
+        |row| row.get(0),
+    )?;
+    Ok(gone > account_gone && syncs_as.is_none_or(|sync_id| sync_id == account))
+}
+
+/// Delete what somebody deleted for good while this device was away: it had
+/// gone with its account before, stayed here, and was shared again by another
+/// device that kept it. `after` is the app's state now.
+pub(crate) fn drop_deleted_again(
+    conn: &Connection,
+    deleted_again: &[RecordId],
+    local_before: &BTreeMap<RecordId, Entry>,
+    after: &BTreeMap<RecordId, Entry>,
+) -> Result<Applied> {
+    let mut applied = Applied::default();
+    let mut settings = repo::settings::get(conn)?;
+    for id in deleted_again {
+        let Some(own) = after.get(id).filter(|_| !local_before.contains_key(id)) else {
+            continue;
+        };
+        if !belongs_to_account(conn, id)? || went_with_any_account(conn, id)? {
+            continue;
+        }
+        apply_delete(conn, &mut settings, id, own, false, &mut applied)?;
+        applied.settings_changed |= own.collection == SIGNATURE;
+    }
+    if applied.settings_changed {
+        repo::settings::set(conn, &settings)?;
+    }
+    Ok(applied)
+}
+
+/// Whether a device deleted an account together with this record.
+fn went_with_any_account(conn: &Connection, id: &RecordId) -> Result<bool> {
+    let Some((_, gone)) = mirrored_deletion(conn, id)? else {
+        return Ok(false);
+    };
+    let mut accounts = conn.prepare(
+        "SELECT record_id FROM device_sync_mirror WHERE collection = ?1 AND body IS NULL",
+    )?;
+    let accounts = accounts
+        .query_map(params![ACCOUNT], |row| row.get::<_, RecordId>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for account in accounts {
+        if let Some((_, account_gone)) = mirrored_deletion(conn, &account)?
+            && deleted_together(&account_gone, &gone)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the account of this record is one of those that sync again.
+fn rejoined(conn: &Connection, id: &RecordId, applied: &Applied) -> Result<bool> {
+    let local: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM accounts WHERE sync_id = ?1",
+            params![sync_id_hex(id)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(local.is_some_and(|local| applied.rejoined.contains(&local)))
+}
+
+/// Take on that the record is gone from the group. `last` says whether
+/// `previous` is the last version it had there.
 fn apply_delete(
     conn: &Connection,
     settings: &mut Settings,
     id: &RecordId,
     previous: &Entry,
+    last: bool,
     applied: &mut Applied,
 ) -> Result<()> {
     match previous.collection.as_str() {
         // Removed on another device. Sync alone never removes an account,
         // its sign-in or its mail here: the account stays, synced no more,
-        // for the user to remove here too if they want. Added again on any
-        // device, it syncs again (see `apply_account`).
+        // for the user to remove here too if they want, and so does what
+        // belongs to it (see `went_with_account`). Added again on any device,
+        // it syncs again (see `apply_account`).
         ACCOUNT => {
             if let Some(local_id) = conn
                 .query_row(
@@ -1692,14 +1899,6 @@ fn apply_delete(
                 )
                 .optional()?
             {
-                // One that the server no longer shares goes here as well.
-                // Until then nothing of it syncs, and what another device
-                // scheduled in it stays that device's.
-                if repo::accounts::get_config(conn, local_id)?
-                    .is_some_and(|config| config.jmap_shared_mailbox())
-                {
-                    super::store::forget_sends_of_others(conn, local_id)?;
-                }
                 conn.execute(
                     "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
                     params![local_id],
@@ -1767,9 +1966,18 @@ fn apply_delete(
             }
         }
         SCHEDULED => {
-            if let Some(thread) = super::scheduled::remove(conn, &sync_id_hex(id))? {
-                applied.threads_changed.push(thread);
-            }
+            let last = super::scheduled::parse(&previous.body).filter(|_| last);
+            let now = crate::models::now_ms();
+            let removed = super::scheduled::remove(
+                conn,
+                &sync_id_hex(id),
+                last.as_ref(),
+                &applied.rejoined,
+                now,
+            )?;
+            applied.threads_changed.extend(removed.thread);
+            applied.sends_due.extend(removed.nudge);
+            applied.maybe_sent.extend(removed.maybe_sent);
         }
         // Dismissed, or answered, on another device.
         REMINDER => {
@@ -2302,7 +2510,11 @@ mod tests {
         // device adopts it.
         let conn = testutil::conn();
         let local = account(&conn, "me@example.com", &smaller);
-        mirror_deletion(&conn, &sync_id_bytes(&smaller).unwrap(), ACCOUNT);
+        mirror_row(
+            &conn,
+            &sync_id_bytes(&smaller).unwrap(),
+            &remote(&conn, local),
+        );
         let mut waiting = BTreeMap::new();
         waiting.insert(sync_id_bytes(&larger).unwrap(), remote(&conn, local));
         apply(
@@ -3149,7 +3361,7 @@ mod tests {
 
     /// A shared mailbox that its server no longer shares goes from one device
     /// after the other. What a device scheduled in it is that device's to end,
-    /// so no other one deletes it (#1494).
+    /// so no other one deletes it (#1494), and it stays shared until then.
     #[test]
     fn a_send_another_device_scheduled_stays_when_its_mailbox_goes_here() {
         const OWN: RecordId = [1; 16];
@@ -3203,6 +3415,8 @@ mod tests {
                 let previous = local().remove(&id);
                 let next = None;
                 apply_incoming(&conn, id, Incoming { previous, next });
+                assert_eq!(track(), 0);
+                repo::accounts::delete(&conn, mailbox).unwrap();
             } else {
                 let group = super::super::GroupView {
                     me: Some(sync_id_hex(&OWN)),
@@ -3224,6 +3438,183 @@ mod tests {
             // This device's own goes from the others with its mailbox.
             assert!(outbox[&ours].content.entry().is_none());
         }
+    }
+
+    /// An account in which this device, `OWN`, and another one scheduled a
+    /// message each, which the server has.
+    struct Shared {
+        conn: Connection,
+        account: i64,
+        clock: Clock,
+    }
+
+    impl Shared {
+        const OWN: RecordId = [1; 16];
+        const ACCOUNT: RecordId = [0xcc; 16];
+        const THEIRS: RecordId = [5; 16];
+        const OURS: RecordId = [6; 16];
+
+        fn new() -> Self {
+            let conn = testutil::conn();
+            let account = account(&conn, "me@example.com", &sync_id_hex(&Self::ACCOUNT));
+            for (id, origin) in [(Self::THEIRS, [9; 16]), (Self::OURS, Self::OWN)] {
+                let send = repo::synced_sends::Shared {
+                    account_id: account,
+                    message_id: "plans@example.com",
+                    send_at: 4_000_000_000_000,
+                    origin: &sync_id_hex(&origin),
+                    draft_ref: Some("v1"),
+                    state: "scheduled",
+                    error: None,
+                    claimed_by: None,
+                    claim_until: None,
+                    sending: None,
+                };
+                repo::synced_sends::put_shared(&conn, &sync_id_hex(&id), &send, 0).unwrap();
+            }
+            let clock = Clock::new(Self::OWN, None);
+            let shared = Self {
+                conn,
+                account,
+                clock,
+            };
+            shared.track();
+            for (id, entry) in &shared.local() {
+                mirror_row(&shared.conn, id, entry);
+            }
+            shared
+                .conn
+                .execute("DELETE FROM device_sync_outbox", [])
+                .unwrap();
+            assert_eq!(shared.track(), 0);
+            shared
+        }
+
+        fn local(&self) -> BTreeMap<RecordId, Entry> {
+            let mirror = super::super::store::load_mirror(&self.conn).unwrap();
+            let own = (Self::OWN, json!({}));
+            snapshot(&self.conn, &Names::default(), &mirror, own).unwrap()
+        }
+
+        fn track(&self) -> usize {
+            super::super::store::track(&self.conn, &self.local(), &self.clock).unwrap()
+        }
+
+        /// What waits to go up of a record: `None` for nothing, and a
+        /// deletion without an entry.
+        fn waiting(&self, id: &RecordId) -> Option<Option<Entry>> {
+            let mut outbox = super::super::store::load_outbox(&self.conn).unwrap();
+            Some(outbox.remove(id)?.content.into_entry())
+        }
+    }
+
+    #[test]
+    fn scheduled_mail_stays_shared_when_another_device_removes_its_account() {
+        let shared = Shared::new();
+        let previous = shared.local().remove(&Shared::ACCOUNT);
+        let removed = Incoming {
+            previous,
+            next: None,
+        };
+        apply_incoming(&shared.conn, Shared::ACCOUNT, removed);
+        let local = shared.local();
+        assert!(!local.contains_key(&Shared::ACCOUNT));
+        assert!(local.contains_key(&Shared::THEIRS) && local.contains_key(&Shared::OURS));
+        assert_eq!(shared.track(), 0, "nothing changes for the others");
+
+        // Another device that keeps the account claims this device's.
+        let previous = local.get(&Shared::OURS).cloned();
+        let mut next = previous.clone().unwrap();
+        next.body["claim"] = json!({"device": "bb", "until": 9});
+        let claimed = Incoming {
+            previous,
+            next: Some(next),
+        };
+        apply_incoming(&shared.conn, Shared::OURS, claimed);
+        let get = |id: &RecordId| {
+            repo::synced_sends::get(&shared.conn, &sync_id_hex(id))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(get(&Shared::OURS).claimed_by.as_deref(), Some("bb"));
+
+        // One cancelled here is cancelled there.
+        let theirs = get(&Shared::THEIRS).sync_id;
+        repo::synced_sends::set_state(&shared.conn, &theirs, "cancelled", None, 1).unwrap();
+        shared.track();
+        let cancelled = shared.waiting(&Shared::THEIRS).unwrap().unwrap();
+        assert_eq!(cancelled.body["state"], "cancelled");
+    }
+
+    #[test]
+    fn a_send_that_went_with_an_account_added_again_since_may_have_gone_out() {
+        const AGAIN: RecordId = [0xdd; 16];
+        let shared = Shared::new();
+        let conn = &shared.conn;
+        let ours = sync_id_hex(&Shared::OURS);
+        let held = Some(repo::actions::HELD);
+        let payload = json!({});
+        let send = repo::actions::enqueue(conn, shared.account, "send", None, None, &payload, held);
+        let send = send.unwrap();
+        repo::synced_sends::set_action(conn, &ours, Some(send)).unwrap();
+
+        // All of it happened while this device was away.
+        let before = shared.local();
+        let account = before[&Shared::ACCOUNT].clone();
+        mirror_deletion(conn, &Shared::ACCOUNT, ACCOUNT);
+        mirror_deletion(conn, &Shared::OURS, SCHEDULED);
+        mirror_row(conn, &AGAIN, &account);
+        let change = |next| Incoming {
+            previous: None,
+            next,
+        };
+        let incoming = BTreeMap::from([
+            (Shared::ACCOUNT, change(None)),
+            (Shared::OURS, change(None)),
+            (AGAIN, change(Some(account))),
+        ]);
+        let applied = apply(conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        assert_eq!(applied.rejoined, [shared.account]);
+        assert_eq!(applied.maybe_sent, [send]);
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM pending_actions WHERE id = ?1",
+                params![send],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "failed");
+    }
+
+    #[test]
+    fn removing_an_account_here_leaves_the_other_devices_their_scheduled_mail() {
+        let shared = Shared::new();
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        assert_eq!(shared.waiting(&Shared::THEIRS), None);
+        assert_eq!(shared.waiting(&Shared::OURS), Some(None), "its own goes");
+        assert_eq!(shared.waiting(&Shared::ACCOUNT), Some(None));
+    }
+
+    #[test]
+    fn a_send_cancelled_here_just_before_its_account_goes_is_cancelled_there() {
+        let shared = Shared::new();
+        let theirs = sync_id_hex(&Shared::THEIRS);
+        repo::synced_sends::set_state(&shared.conn, &theirs, "cancelled", None, 1).unwrap();
+        let queue = |account| {
+            let accounts = [account];
+            let device = Shared::OWN;
+            super::super::scheduled::queue_changes(&shared.conn, &accounts, device, &shared.clock)
+                .unwrap();
+        };
+        queue(shared.account + 1);
+        assert_eq!(shared.waiting(&Shared::THEIRS), None, "another account's");
+        queue(shared.account);
+        assert_eq!(shared.waiting(&Shared::ACCOUNT), None);
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        let cancelled = shared.waiting(&Shared::THEIRS).unwrap().unwrap();
+        assert_eq!(cancelled.body["state"], "cancelled");
     }
 
     #[test]
@@ -4021,6 +4412,364 @@ mod tests {
                 .unwrap();
             assert_eq!((sync_id, pending), (None, 0), "it stays, synced no more");
         }
+    }
+
+    /// A device that keeps an account with a signature, a snooze and a
+    /// reminder, all of which the group has.
+    struct Keeper {
+        conn: Connection,
+        account: i64,
+        names: Names,
+        clock: Clock,
+    }
+
+    impl Keeper {
+        const ACCOUNT: RecordId = [0xcc; 16];
+        /// The id of the account once another device added it again.
+        const AGAIN: RecordId = [0xdd; 16];
+        const SIGNATURE: RecordId = [4; 16];
+        const THEIR_SIGNATURE: RecordId = [5; 16];
+
+        fn new() -> Self {
+            let (conn, thread) =
+                device_with(&sync_id_hex(&Self::ACCOUNT), Some("plans@example.com"), 7);
+            let account = 1;
+            conn.execute(
+                "INSERT INTO device_sync (id, server_url, chain, adopting, created_at)
+                 VALUES (1, 'https://sync.example', '{}', 0, 0)",
+                [],
+            )
+            .unwrap();
+            let later = crate::models::now_ms() + 86_400_000;
+            repo::snoozes::set(&conn, thread.unwrap(), account, later, None).unwrap();
+            repo::reply_reminders::set(&conn, account, "sent@example.com", later).unwrap();
+            let mut settings = repo::settings::get(&conn).unwrap();
+            settings.signature_list.push(Signature {
+                id: "mine".into(),
+                account_id: account,
+                name: "Work".into(),
+                html: crate::signatures::sanitize_html("<p>Ada</p>"),
+            });
+            let defaults = SignatureDefaults {
+                new_id: Some("mine".into()),
+                reply_id: Some("mine".into()),
+            };
+            settings
+                .signature_defaults
+                .insert(account.to_string(), defaults);
+            settings
+                .account_colors
+                .insert(account.to_string(), "#123456".into());
+            repo::settings::set(&conn, &settings).unwrap();
+            let mut names = Names::default();
+            names.insert(signature_name("mine"), Self::SIGNATURE);
+            names.insert(signature_name("theirs"), Self::THEIR_SIGNATURE);
+            let keeper = Self {
+                conn,
+                account,
+                names,
+                clock: Clock::new([1; 16], None),
+            };
+            keeper.track();
+            for (id, entry) in &keeper.local() {
+                mirror_row(&keeper.conn, id, entry);
+            }
+            keeper
+                .conn
+                .execute("DELETE FROM device_sync_outbox", [])
+                .unwrap();
+            assert_eq!(keeper.track(), 0);
+            keeper
+        }
+
+        fn local(&self) -> BTreeMap<RecordId, Entry> {
+            let mirror = super::super::store::load_mirror(&self.conn).unwrap();
+            snapshot(&self.conn, &self.names, &mirror, ([1; 16], json!({}))).unwrap()
+        }
+
+        fn track(&self) -> usize {
+            super::super::store::track(&self.conn, &self.local(), &self.clock).unwrap()
+        }
+
+        /// The account's records, itself first.
+        fn records(&self) -> Vec<(RecordId, Entry)> {
+            let mut records: Vec<_> = self
+                .local()
+                .into_iter()
+                .filter(|(_, entry)| {
+                    [ACCOUNT, SIGNATURE, SNOOZE, REMINDER].contains(&entry.collection.as_str())
+                })
+                .collect();
+            records.sort_by_key(|(_, entry)| entry.collection != ACCOUNT);
+            assert_eq!(records.len(), 4);
+            records
+        }
+
+        /// Take on a run in which `device` deleted each record at its time.
+        fn deleted(&self, records: &[(RecordId, Entry, u64)], device: u8, known: bool) {
+            let before = self.local();
+            let mut incoming = BTreeMap::new();
+            for (id, entry, ms) in records {
+                let ms = i64::try_from(*ms).unwrap();
+                mirror_deletion(&self.conn, id, &entry.collection);
+                self.conn
+                    .execute(
+                        "UPDATE device_sync_mirror SET stamp_ms = ?2, stamp_device = ?3
+                         WHERE record_id = ?1",
+                        params![&id[..], ms, &[device; 16][..]],
+                    )
+                    .unwrap();
+                let previous = known.then(|| entry.clone());
+                let change = Incoming {
+                    previous,
+                    next: None,
+                };
+                incoming.insert(*id, change);
+            }
+            self.run(&incoming, &before);
+        }
+
+        fn run(
+            &self,
+            incoming: &BTreeMap<RecordId, Incoming>,
+            before: &BTreeMap<RecordId, Entry>,
+        ) -> Applied {
+            let applied = apply(&self.conn, incoming, &BTreeMap::new(), before, before).unwrap();
+            settle(&self.conn, &applied.settled, &self.local()).unwrap();
+            applied
+        }
+
+        /// Another device added the account again.
+        fn added_again(&self, body: Value) -> Applied {
+            let config = repo::accounts::get_config(&self.conn, self.account)
+                .unwrap()
+                .unwrap();
+            let mut account = account_body(&config, &Settings::default(), 0).unwrap();
+            for (key, value) in body.as_object().unwrap() {
+                account[key] = value.clone();
+            }
+            let account = entry(ACCOUNT, account);
+            mirror_row(&self.conn, &Self::AGAIN, &account);
+            let change = Incoming {
+                previous: None,
+                next: Some(account),
+            };
+            let before = self.local();
+            self.run(&BTreeMap::from([(Self::AGAIN, change)]), &before)
+        }
+
+        /// How many of the signature, its two places as default, the snooze
+        /// for the group and here, and the reminder are left.
+        fn left(&self) -> [usize; 5] {
+            let settings = repo::settings::get(&self.conn).unwrap();
+            let defaults = settings
+                .signature_defaults
+                .get(&self.account.to_string())
+                .cloned()
+                .unwrap_or_default();
+            let count = |table: &str| {
+                let sql = format!("SELECT count(*) FROM {table}");
+                let count: i64 = self.conn.query_row(&sql, [], |row| row.get(0)).unwrap();
+                usize::try_from(count).unwrap()
+            };
+            [
+                settings.signature_list.len(),
+                [defaults.new_id, defaults.reply_id]
+                    .iter()
+                    .flatten()
+                    .count(),
+                count("synced_snoozes"),
+                count("snoozes"),
+                count("reply_reminders"),
+            ]
+        }
+    }
+
+    const ALL: [usize; 5] = [1, 2, 1, 1, 1];
+
+    fn at(records: &[(RecordId, Entry)], ms: u64) -> Vec<(RecordId, Entry, u64)> {
+        records
+            .iter()
+            .map(|(id, entry)| (*id, entry.clone(), ms))
+            .collect()
+    }
+
+    #[test]
+    fn what_belongs_to_an_account_stays_when_the_account_goes_elsewhere() {
+        // What each run brings, by when each was deleted: the account's own
+        // deletion first and last in one upload, and in an upload before that
+        // of the rest. A full read brings deletions of records this device
+        // no longer knows from the group.
+        for known in [true, false] {
+            for (account_at, rest_at) in [(50_000, 50_003), (50_003, 50_000)] {
+                let keeper = Keeper::new();
+                let records = keeper.records();
+                let mut all = at(&records[..1], account_at);
+                all.extend(at(&records[1..], rest_at));
+                keeper.deleted(&all, 9, known);
+                assert_eq!(keeper.left(), ALL, "{known} {account_at}");
+                assert_eq!(keeper.track(), 0, "it says nothing of them to the group");
+            }
+        }
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        keeper.deleted(&at(&records[..1], 50_000), 9, true);
+        keeper.deleted(&at(&records[1..], 50_003), 9, true);
+        assert_eq!(keeper.left(), ALL);
+        assert_eq!(keeper.track(), 0);
+
+        // Another device that keeps the account hears of it first, and takes
+        // the records out of the group much later.
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        keeper.deleted(&at(&records[..1], 50_000), 9, true);
+        keeper.deleted(&at(&records[1..], 90_000), 8, true);
+        assert_eq!(keeper.left(), ALL);
+    }
+
+    #[test]
+    fn what_belongs_to_an_account_goes_when_somebody_deletes_it_elsewhere() {
+        for known in [true, false] {
+            let keeper = Keeper::new();
+            let records = keeper.records();
+            keeper.deleted(&at(&records[1..], 50_000), 9, known);
+            assert_eq!(keeper.left(), [0; 5]);
+        }
+        // Also when the account goes afterwards, both heard of in one run.
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        let mut all = at(&records[..1], 90_000);
+        all.extend(at(&records[1..], 50_000));
+        keeper.deleted(&all, 9, true);
+        assert_eq!(keeper.left(), [0; 5]);
+    }
+
+    #[test]
+    fn what_stayed_with_an_account_is_shared_once_the_account_is_added_again() {
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        keeper.deleted(&at(&records, 50_000), 9, true);
+        let applied = keeper.added_again(json!({}));
+        assert_eq!(applied.rejoined, [keeper.account]);
+        assert_eq!(keeper.left(), ALL);
+        keeper.track();
+        let outbox = super::super::store::load_outbox(&keeper.conn).unwrap();
+        let again = sync_id_hex(&Keeper::AGAIN);
+        for (id, _) in &records[1..] {
+            let shared = outbox[id].content.entry().unwrap();
+            assert_eq!(shared.body["account"], json!(again));
+        }
+        let account = outbox[&Keeper::AGAIN].content.entry().unwrap();
+        assert_eq!(account.body["color"], json!("#123456"));
+        assert_eq!(account.body["signatureDefaults"]["newId"], json!("mine"));
+    }
+
+    #[test]
+    fn an_account_added_again_with_the_same_signature_has_it_once() {
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        // All of it in one run: this device was away meanwhile.
+        let signature = json!({
+            "id": "theirs", "account": sync_id_hex(&Keeper::AGAIN), "name": "Work",
+            "html": crate::signatures::sanitize_html("<p>Ada</p>"),
+        });
+        let mut account = records[0].1.clone();
+        account.body["color"] = json!("#654321");
+        account.body["signatureDefaults"] = json!({"newId": "theirs", "replyId": null});
+        let mut incoming = BTreeMap::new();
+        for (id, entry) in &records {
+            mirror_deletion(&keeper.conn, id, &entry.collection);
+            let previous = Some(entry.clone());
+            incoming.insert(
+                *id,
+                Incoming {
+                    previous,
+                    next: None,
+                },
+            );
+        }
+        for (id, entry) in [
+            (Keeper::AGAIN, account),
+            (Keeper::THEIR_SIGNATURE, entry(SIGNATURE, signature)),
+        ] {
+            mirror_row(&keeper.conn, &id, &entry);
+            let next = Some(entry);
+            incoming.insert(
+                id,
+                Incoming {
+                    previous: None,
+                    next,
+                },
+            );
+        }
+        let before = keeper.local();
+        keeper.run(&incoming, &before);
+
+        assert_eq!(keeper.left(), [1, 1, 1, 1, 1]);
+        let settings = repo::settings::get(&keeper.conn).unwrap();
+        assert_eq!(settings.signature_list[0].id, "theirs");
+        let account = keeper.account.to_string();
+        assert_eq!(settings.account_colors[&account], "#654321");
+        let defaults = &settings.signature_defaults[&account];
+        assert_eq!(defaults.new_id.as_deref(), Some("theirs"));
+    }
+
+    #[test]
+    fn what_was_shared_again_and_then_deleted_goes_from_a_device_that_was_away() {
+        let keeper = Keeper::new();
+        let records = keeper.records();
+        keeper.deleted(&at(&records, 50_000), 9, true);
+        let ids: Vec<RecordId> = records[1..].iter().map(|(id, _)| *id).collect();
+        for (deleted_at, left) in [(50_001, ALL), (90_000, [0; 5])] {
+            let before = keeper.local();
+            keeper.added_again(json!({}));
+            for id in &ids {
+                keeper
+                    .conn
+                    .execute(
+                        "UPDATE device_sync_mirror SET stamp_ms = ?2 WHERE record_id = ?1",
+                        params![&id[..], deleted_at],
+                    )
+                    .unwrap();
+            }
+            drop_deleted_again(&keeper.conn, &ids, &before, &keeper.local()).unwrap();
+            assert_eq!(keeper.left(), left);
+            // As it was before the account came again.
+            keeper
+                .conn
+                .execute("UPDATE accounts SET sync_id = NULL", [])
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_profile_keeps_the_accounts_that_no_longer_sync() {
+        let conn = testutil::conn();
+        let synced = "aa".repeat(16);
+        let here = account(&conn, "me@example.com", &synced);
+        let unsynced = account(&conn, "old@example.com", &"bb".repeat(16));
+        conn.execute(
+            "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
+            params![unsynced],
+        )
+        .unwrap();
+        let mut settings = repo::settings::get(&conn).unwrap();
+        settings.mail_profiles.push(MailProfile {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#8b5cf6".into(),
+            account_ids: vec![here, unsynced],
+        });
+        repo::settings::set(&conn, &settings).unwrap();
+        let renamed = json!({"id": "work", "name": "Office", "color": "#8b5cf6", "accounts": []});
+        let change = Incoming {
+            previous: None,
+            next: Some(entry(PROFILE, renamed)),
+        };
+        apply_incoming(&conn, [8; 16], change);
+        let settings = repo::settings::get(&conn).unwrap();
+        assert_eq!(settings.mail_profiles[0].name, "Office");
+        assert_eq!(settings.mail_profiles[0].account_ids, [unsynced]);
     }
 
     #[test]
