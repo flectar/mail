@@ -104,7 +104,7 @@ enum Load {
 pub(super) struct MailWork {
     pages: tokio::sync::watch::Sender<Option<(u64, PageRequest)>>,
     /// The pages that were read, for [`land`] to take as well.
-    results: Rc<RefCell<tokio::sync::mpsc::Receiver<(u64, PageResult)>>>,
+    results: Rc<RefCell<UiReceiver<(u64, PageResult)>>>,
     actions: tokio::sync::mpsc::Sender<ActionRequest>,
     pub generation: u64,
     pub epoch: u64,

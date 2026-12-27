@@ -318,7 +318,7 @@ fn answered(error: &CoreError) -> bool {
     }
 }
 
-fn any_waits(conn: &Connection, account_id: i64) -> Result<bool> {
+pub(crate) fn any_waits(conn: &Connection, account_id: i64) -> Result<bool> {
     let sql = format!("SELECT EXISTS (SELECT 1 FROM pending_actions WHERE {WAITING})");
     Ok(conn
         .prepare_cached(&sql)?
