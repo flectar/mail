@@ -1886,9 +1886,10 @@ A reply or a forward can take its conversation out of the way as well. Turn on
 name stands next to **Send**, under **More options** where there is no room for
 it. It archives the conversation as **Archive** would where you began to
 answer, and Undo brings back both. The conversation stays, or comes back, when
-the message can't be sent. It also stays when somebody else wrote in it after
-you began, so that you see the new message. A message you schedule archives
-nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
+the message can't be sent. One that is snoozed, or back because nobody replied,
+leaves once the message is out. A conversation also stays when somebody else
+wrote in it after you began, so that you see the new message. A message you
+schedule archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
 key, which works without the button too.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,

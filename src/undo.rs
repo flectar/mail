@@ -1245,9 +1245,11 @@ impl Undo {
             return;
         }
         let _ = refresh_from_source(&app, &self.state, &self.runtime, true, &[]);
-        if result.is_ok() {
-            composer::sent(ended.draft_id, action_id);
-        }
+        let archived = result
+            .is_ok()
+            .then(|| composer::sent(ended.draft_id, action_id))
+            .flatten()
+            .filter(|archived| !archived.action_ids.is_empty());
         let shown = Shown::Send {
             action_id,
             draft_id: ended.draft_id,
@@ -1263,6 +1265,20 @@ impl Undo {
             {
                 self.refused.set(true);
                 self.hide_notice();
+            }
+            // As for a message that had no delay.
+            Ok(()) if showing && archived.is_some() => {
+                if let Some(archived) = archived {
+                    let message = gesture_message(&archived.batch);
+                    let action_ids = archived.action_ids;
+                    self.show(
+                        &app,
+                        Shown::Gesture { action_ids },
+                        message,
+                        "undo",
+                        Some(GESTURE_NOTICE_FOR),
+                    );
+                }
             }
             Ok(()) if showing => self.show(
                 &app,
