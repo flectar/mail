@@ -396,8 +396,8 @@ async fn store_found(
                 let mut new = folder.awaits(item.received_ms, live_since);
                 // A listing starts with the newest message. What is newer
                 // than all it named came in later, also before this worker
-                // started.
-                if !new && folder.listing {
+                // started. Before its first page it has named nothing.
+                if !new && folder.listing && folder.item_state.is_some() {
                     let newest = match named.get(&folder.id) {
                         Some(newest) => *newest,
                         None => {

@@ -452,6 +452,46 @@ async fn mail_that_came_in_behind_a_listing_is_sorted_when_a_search_meets_it() {
     f._server.finish().await;
 }
 
+/// A listing that has no page yet has named nothing. The date of a message
+/// that was moved in meanwhile doesn't tell what is new.
+#[tokio::test]
+async fn mail_found_before_a_listing_has_its_first_page_is_history() {
+    let mut f = searched(vec![
+        page(None, vec![listed("later", "inbox", 90)]),
+        page(None, vec![]),
+    ])
+    .await;
+    let inbox = f.folder_id("Inbox").await;
+    f.ctx
+        .db
+        .write(move |conn| {
+            repo::ews::begin_listing(conn, inbox, None)?;
+            // As a message moved in from another folder is kept.
+            let year_ago = now_ms() - 365 * 24 * 60 * 60 * 1000;
+            conn.execute(
+                "UPDATE messages SET ews_unlisted = 0, date = ?1, internal_date = ?1
+                 WHERE ews_id = 'stable'",
+                [year_ago],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    mark_read(&f, "later", "").await;
+    let hits = search_from(&f, "plan", &ServerSearchCursor::default(), 10)
+        .await
+        .unwrap();
+    assert_eq!(found(&f, &hits).await, ["later"]);
+    assert_eq!(
+        f.messages().await,
+        [
+            kept("Inbox", "Subject later", false, true),
+            kept("Inbox", "Subject stable", false, true),
+        ]
+    );
+    f._server.finish().await;
+}
+
 #[tokio::test]
 async fn mail_a_search_finds_in_an_ignored_conversation_stays_quiet() {
     // Headers count only when they name the message, and a new subject would
