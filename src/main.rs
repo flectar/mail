@@ -2592,6 +2592,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
+    // Not before here, as a second launch has no title bar.
+    #[cfg(linux_desktop)]
+    let title_bar = window_chrome::ask(&runtime);
     #[cfg(desktop)]
     app_log::keep(Paths::log_dir());
     // Set up by the process that owns the profile, before any window: Windows
@@ -2728,7 +2731,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(width) = startup_presentation.workspace_sidebar_width {
         app.global::<SidebarPane>().set_chosen(width as f32);
     }
-    window_chrome::register(&app, &runtime);
+    window_chrome::register(
+        &app,
+        #[cfg(linux_desktop)]
+        title_bar,
+    );
     // The window comes back at the size and place it had (#254).
     #[cfg(desktop)]
     {
