@@ -1773,6 +1773,11 @@ async fn old_message_in_a_new_folder(made_anew: bool, listed_before: bool) {
         .unwrap();
     assert!(folder().await.unwrap().backfill_done);
 
+    // Somebody opens the old message.
+    let opened = ctx
+        .db
+        .write(move |conn| repo::messages::begin_body_fetch(conn, old));
+    assert!(opened.await.unwrap());
     let mut session = Some(session);
     fetch_bodies_batch(&ctx, &config, &mut session, &[old])
         .await
