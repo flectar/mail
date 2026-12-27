@@ -5,6 +5,7 @@
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
+use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
 use slint::platform::{
     Clipboard, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -230,6 +231,29 @@ fn two_taps_select_a_word_and_three_a_paragraph() {
             let (anchor, cursor) = finger.selected(scrolls);
             assert_eq!(anchor, cursor, "a later one, {what}");
         }
+    }
+}
+
+/// The text field of an iPhone asks before the finger is on the text, as its edit menu and handles
+/// go by the same count (crates/i-slint-backend-winit/ios/text_input.rs).
+#[test]
+fn a_second_tap_is_known_as_it_lands() {
+    let finger = Finger::new();
+    let taps_again = |x, y, at: Duration| {
+        WindowInner::from_pub(finger.0.window()).taps_again(LogicalPoint::new(x, y), at.into())
+    };
+    assert!(!taps_again(150., 60., CLOCK.get()), "nothing was tapped");
+    for (apart, later) in [(0., 499), (0., 500), (39., 100), (41., 100)] {
+        finger.0.set_double_clicks(0);
+        wait(2000);
+        finger.taps(110., 60., 0);
+        let at = CLOCK.get() - Duration::from_millis(100) + Duration::from_millis(later);
+        let again = taps_again(110. + apart, 60., at);
+        finger.was(TouchPhase::Started, 110. + apart, 60., Some(at));
+        finger.was(TouchPhase::Ended, 110. + apart, 60., Some(at));
+        let what = format!("{apart} px beside it, {later} ms later");
+        assert_eq!(again, finger.0.get_double_clicks() == 1, "{what}");
+        assert_eq!(again, later < 500 && apart < 40., "{what}");
     }
 }
 

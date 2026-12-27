@@ -271,6 +271,10 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// where that was. A long press can then select the word at the cursor.
     fn text_pressed(&self) {}
 
+    /// Called before the focus leaves an item. An input method may have something left to do with
+    /// the text there, such as to correct the last word.
+    fn focus_is_left(&self) {}
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -401,6 +405,9 @@ pub struct InputMethodProperties {
     /// Such text never enables the input method. On Android it still sends updates, from
     /// which the backend places the selection handles and the text menu.
     pub read_only: bool,
+    /// Whether what is pasted keeps its formatting, see
+    /// [`crate::items::TextInput::pastes_formatting`].
+    pub pastes_formatting: bool,
 }
 
 /// This struct describes layout constraints of a resizable element, such as a window.
@@ -738,6 +745,8 @@ pub struct WindowInner {
     pub(crate) prevent_focus_change: Cell<bool>,
     /// True while the focus moves between items.
     focus_changing: Cell<bool>,
+    /// True while the input method finishes a word in the text that the focus is about to leave.
+    finishing_text: Cell<bool>,
     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
 
     pinned_fields: Pin<Box<WindowPinnedFields>>,
@@ -838,6 +847,7 @@ impl WindowInner {
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
             focus_changing: Default::default(),
+            finishing_text: Default::default(),
             ctx: Default::default(),
             menubar: Default::default(),
             native_drag: Default::default(),
@@ -895,6 +905,11 @@ impl WindowInner {
     /// properties that trigger change handlers, and change handlers may
     /// make new conditionals/repeaters dirty.
     pub fn ensure_tree_instantiated(&self) {
+        // What is due could take the focus from a text, or remove that, while its last word is
+        // still on its way.
+        if self.finishing_text.get() {
+            return;
+        }
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
@@ -1328,7 +1343,19 @@ impl WindowInner {
     /// How long ago the last press reached the window. An item in something that scrolls gets it
     /// later than that, or not at all.
     pub fn time_since_press(&self) -> core::time::Duration {
-        self.click_state.time_since_press(self.context())
+        let now = crate::animations::Instant::now(self.context());
+        self.time_of_press().map_or(core::time::Duration::ZERO, |time| now.duration_since(time))
+    }
+
+    /// When that was, unless the press was cancelled.
+    pub fn time_of_press(&self) -> Option<crate::animations::Instant> {
+        self.click_state.time_of_press()
+    }
+
+    /// Whether a finger that came down there at that time goes on with the tap before.
+    pub fn taps_again(&self, position: LogicalPoint, time: crate::animations::Instant) -> bool {
+        let button = PointerEventButton::Left;
+        self.click_state.repeats(position, button, true, time, self.context())
     }
 
     /// The text input that a finger or a button is down on. On phones it doesn't need to have the
@@ -1408,6 +1435,17 @@ impl WindowInner {
             BackendDragEvent::Drop { .. } | BackendDragEvent::Leave => None,
         };
         self.process_mouse_input(event.into()).and_then(|result| result.drag_action)
+    }
+
+    /// Tells the text input that a finger rests on that the finger has been held, which moves the
+    /// cursor there as in iOS's native text fields.
+    #[cfg(target_os = "ios")]
+    pub fn finger_is_held(&self) {
+        if let Some(item) = self.pressed_text_input()
+            && let Some(text_input) = item.downcast::<crate::items::TextInput>()
+        {
+            text_input.as_pin_ref().finger_is_held(&self.window_adapter(), &item);
+        }
     }
 
     /// The position of the drag that started in this window, while it is in flight.
@@ -1668,8 +1706,10 @@ impl WindowInner {
         let mut item = self.focus_item.borrow().clone().upgrade();
 
         // A hidden item loses the focus. An item that a Flickable only scrolled out of view
-        // keeps it, and the key goes to it.
-        if item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable()) {
+        // keeps it, and the key goes to it. So does the word that is finished there as it leaves.
+        if !self.finishing_text.get()
+            && item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable())
+        {
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
             item = None;
         }
@@ -1894,10 +1934,26 @@ impl WindowInner {
         }
     }
 
+    /// Has the input method finish a word in the text that the focus is about to leave.
+    fn finish_text(&self) {
+        if let Some(w) = self.window_adapter().internal(crate::InternalToken)
+            && !self.finishing_text.replace(true)
+        {
+            w.focus_is_left();
+            self.finishing_text.set(false);
+        }
+    }
+
     /// Take the focus_item out of this Window
     ///
     /// This sends the event which must be either FocusOut or WindowLostFocus for popups
     fn take_focus_item(&self, event: &FocusEvent) -> Option<ItemRc> {
+        let focused = self.focus_item.borrow().clone();
+        self.finish_text();
+        // The application can move the focus itself as it hears of the word.
+        if *self.focus_item.borrow() != focused {
+            return None;
+        }
         self.focus_item_visibility_tracker.clear();
         self.focus_item_position_tracker.clear();
         let focus_item = self.focus_item.take();
@@ -2087,6 +2143,9 @@ impl WindowInner {
     ///
     /// This results in WindowFocusReceived and WindowFocusLost events.
     pub fn set_active(&self, have_focus: bool) {
+        if !have_focus {
+            self.finish_text();
+        }
         self.pinned_fields.as_ref().project_ref().active.set(have_focus);
 
         let event = if have_focus {
@@ -2095,7 +2154,8 @@ impl WindowInner {
             FocusEvent::FocusOut(FocusReason::WindowActivation)
         };
 
-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
+        let focus_item = self.focus_item.borrow().upgrade();
+        if let Some(focus_item) = focus_item {
             focus_item.borrow().as_ref().focus_event(&event, &self.window_adapter(), &focus_item);
         }
 
@@ -2658,6 +2718,8 @@ impl WindowInner {
         let focus_item = if matches!(window_kind, WindowKind::ToolTip) {
             Default::default()
         } else {
+            // Wherever the focus is after that, the popup takes it.
+            self.finish_text();
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::PopupActivation))
                 .map(|item| item.downgrade())
                 .unwrap_or_default()

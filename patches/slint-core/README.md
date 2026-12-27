@@ -130,6 +130,10 @@ else showed in their place.
 A finger that drags the cursor along a line soon gets a little above the text.
 The cursor then went to the start of that.
 
+On an iPhone Slint 1.19 moves the cursor as soon as a finger comes down on a
+text input, also for one that goes on to scroll, and then selects what the
+finger goes past. iOS's own text fields wait until it lifts or has been held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -446,6 +450,24 @@ fields of iOS and Android do
 ([`TextView.getLineAtCoordinate`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
 A mouse above the text still goes to its start.
 
+`0041-text-input-on-ios.patch` is the core's part of the winit backend's
+`0034-ios-text-input.patch`. A finger moves the cursor of a text input as it
+lifts, or takes it along once the backend says that it has been held. One that
+goes on before that, or that came down on the selection, leaves the text as it
+is. So does one that comes down while something is being composed, as the
+backend moves the cursor inside of that. The backend hears that an item or the
+window is about to lose the focus, as iOS's keyboard may still have the last
+word there to correct. That word still goes to an item that was hidden just
+before, and what is due then waits until it is there. The application may move
+the focus as it hears of it. For a window that becomes inactive this is also
+[Slint #15716](https://github.com/slint-ui/slint/pull/15716), which is still
+open. The backend can ask where the cursor would be at any place of a text. An
+application that draws the text itself answers that too, as with the thirtieth
+patch. It can also ask where the cursor is in what is being composed, and say
+that it keeps the formatting of what is pasted, so that a menu at the text
+leaves pasting to the application. And it can ask whether a finger that comes
+down goes on with the tap before, so that both go by one count.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -481,8 +503,8 @@ the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
 an emoji, takes a finger's second tap beside the first, counts clicks by when
 they were made, selects what is between two words by itself, takes back a whole
-emoji with Backspace and keeps a finger above a text in its first line, remove
-the vendored crate, this directory, the three manifest patches, the root
-workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
-its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+emoji with Backspace, keeps a finger above a text in its first line and moves
+the cursor on iOS as a finger lifts, remove the vendored crate, this directory,
+the three manifest patches, the root workspace exclusion, the `.gitattributes`
+entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
+Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

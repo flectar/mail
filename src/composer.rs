@@ -4324,9 +4324,15 @@ impl ComposeSession {
         }
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
+        let session = self.this.clone();
+        let keeps_formatting = move || {
+            session
+                .upgrade()
+                .is_some_and(|session| !session.plain_text.get())
+        };
         crate::input_method::shows_in_field(
             host.window(),
-            LazyComposeEditor::drawn_text(&self.editor),
+            LazyComposeEditor::drawn_text(&self.editor, keeps_formatting),
         );
     }
 
@@ -4423,7 +4429,7 @@ impl ComposeSession {
     /// A press, move or release in the editor at `x`, `y`, which is at
     /// `window` in the window, by a finger when `touch`.
     fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
-        if matches!(kind, "down" | "cancel") {
+        if matches!(kind, "down" | "touch" | "cancel") {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
@@ -4450,7 +4456,7 @@ impl ComposeSession {
         self.magnify(&host, kind, touch, dragged, (x, y), window);
         #[cfg(mobile)]
         match kind {
-            "down" => crate::input_method::text_pressed(host.window()),
+            "land" | "down" | "touch" => crate::input_method::text_pressed(host.window()),
             "up" => crate::input_method::show_keyboard_again(host.window()),
             _ => {}
         }

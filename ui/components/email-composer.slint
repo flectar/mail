@@ -1390,7 +1390,7 @@ export component EmailComposer inherits Rectangle {
                                 (self.absolute-position.y + at.y) / 1px,
                             );
                             // Placing the cursor would scroll back to it.
-                            if kind != "cancel" {
+                            if kind != "cancel" && kind != "land" {
                                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                             }
                         }
