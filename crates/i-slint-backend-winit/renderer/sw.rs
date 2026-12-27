@@ -435,6 +435,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             });
         #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
         let translucent = window_attributes.transparent;
+        #[cfg(target_os = "windows")]
+        if std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
+            dxgi::prepare_device();
+        }
         let winit_window =
             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                 PlatformError::from(format!(
@@ -886,6 +890,7 @@ mod dxgi {
     use std::cell::RefCell;
     use std::rc::{Rc, Weak};
     use std::sync::Arc;
+    use std::thread::JoinHandle;
     use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HMODULE, HWND, RECT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
@@ -925,40 +930,72 @@ mod dxgi {
 
     thread_local! {
         static DEVICE: RefCell<Weak<Device>> = const { RefCell::new(Weak::new()) };
+        static PREPARED: RefCell<Option<JoinHandle<Option<Device>>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts to make the device that a window about to be created needs, on a thread of its
+    /// own, as both take several milliseconds. [`Device::shared`] waits for it. Without the
+    /// thread, or if it fails, the device is made there.
+    pub fn prepare_device() {
+        if DEVICE.with_borrow(|shared| shared.strong_count() > 0) {
+            return;
+        }
+        PREPARED.with_borrow_mut(|prepared| {
+            if prepared.is_none() {
+                *prepared = std::thread::Builder::new()
+                    .name("slint-d3d11-device".into())
+                    .spawn(|| Device::new().ok())
+                    .ok();
+            }
+        });
     }
 
     impl Device {
         /// The shared device, made again when there is none or it was removed.
         fn shared() -> Result<Rc<Self>> {
+            let prepared = PREPARED.take().and_then(|thread| thread.join().ok().flatten());
             DEVICE.with_borrow_mut(|shared| {
                 if let Some(device) = shared.upgrade()
-                    && unsafe { device.device.GetDeviceRemovedReason() }.is_ok()
+                    && device.works()
                 {
                     return Ok(device);
                 }
-                let mut device = None;
-                let mut context = None;
-                unsafe {
-                    D3D11CreateDevice(
-                        None::<&IDXGIAdapter>,
-                        D3D_DRIVER_TYPE_WARP,
-                        HMODULE::default(),
-                        D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                        None,
-                        D3D11_SDK_VERSION,
-                        Some(&mut device),
-                        None,
-                        Some(&mut context),
-                    )?;
-                }
-                let (Some(device), Some(context)) = (device, context) else {
-                    return Err(Error::empty());
+                let device = match prepared.filter(Self::works) {
+                    Some(device) => device,
+                    None => Self::new()?,
                 };
-                let factory = unsafe { CreateDXGIFactory1()? };
-                let device = Rc::new(Self { device, context, factory });
+                let device = Rc::new(device);
                 *shared = Rc::downgrade(&device);
                 Ok(device)
             })
+        }
+
+        fn works(&self) -> bool {
+            unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
+        }
+
+        /// A device for one thread at a time, which need not be the one that made it.
+        fn new() -> Result<Self> {
+            let mut device = None;
+            let mut context = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None::<&IDXGIAdapter>,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
+            let (Some(device), Some(context)) = (device, context) else {
+                return Err(Error::empty());
+            };
+            let factory = unsafe { CreateDXGIFactory1()? };
+            Ok(Self { device, context, factory })
         }
     }
 
