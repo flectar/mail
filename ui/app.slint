@@ -2775,9 +2775,7 @@ export component AppWindow inherits Window {
 
     private property <bool> composer-open: ComposerUi.open;
     changed composer-open => {
-        if (root.composer-open) {
-            FormFocus.composer-opened();
-        } else {
+        if (!root.composer-open) {
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
@@ -2786,6 +2784,9 @@ export component AppWindow inherits Window {
             if !FormFocus.composer-closed(mail) && mail { Notice.keys-back += 1; }
         }
     }
+    // Follows only once a message is up, so not in one go with its opening.
+    private property <bool> composer-covers: ComposerUi.open && !ComposerUi.minimized;
+    changed composer-covers => { FormFocus.composer-covers = root.composer-covers; }
 
     changed theme-mode => {
         Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark

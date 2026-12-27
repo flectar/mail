@@ -338,7 +338,9 @@ impl App {
         self.settings("Accounts");
     }
 
+    /// Opens a message as src/composer.rs does.
     fn compose(&self) {
+        self.app.global::<FormFocus>().invoke_composer_opens();
         let composer = self.app.global::<ComposerUi>();
         composer.set_body("Hello there".into());
         composer.set_open(true);

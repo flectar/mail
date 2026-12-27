@@ -210,10 +210,16 @@ where
     });
     let before_composer = Rc::new(RefCell::new(ItemWeak::default()));
     let weak = window.as_weak();
-    forms.on_composer_opened({
+    forms.on_composer_opens({
         let before_composer = before_composer.clone();
         move || {
-            let item = weak.upgrade().and_then(|window| focused(window.window()));
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if window.global::<crate::FormFocus>().get_composer_covers() {
+                return;
+            }
+            let item = focused(window.window());
             before_composer.replace(item.map(|item| item.downgrade()).unwrap_or_default());
         }
     });

@@ -1,6 +1,8 @@
 //! The reply written in the field under the open message (src/quick_reply.rs).
 
-use super::tests::{find_item, labelled, press, press_key, settle, signature};
+use super::tests::{
+    click_button, find_item, labelled, on_screen, press, press_key, settle, signature,
+};
 use super::*;
 use crate::mail_window_tests::Event;
 use crate::reader_window_tests::{
@@ -1266,4 +1268,89 @@ fn a_reply_that_goes_on_elsewhere_has_one_button() {
     reading.until(|| reading.composers.in_app().is_some());
     let main = app.global::<ComposerUi>();
     assert!(main.get_body().starts_with("Yes, please."));
+}
+
+/// A message that a key or a click opens takes the focus at once. The page has
+/// it back where it was as the message closes (#1842).
+#[test]
+fn the_page_has_its_place_back_once_a_message_closes() {
+    let reading = reading();
+    let app = &reading.inbox.app;
+    crate::form_focus::connect(app);
+    on_screen(app);
+    let window = app.window();
+    let main = app.global::<ComposerUi>();
+    let focused = || {
+        WindowInner::from_pub(window)
+            .focus_item
+            .borrow()
+            .upgrade()
+            .expect("something has the focus")
+    };
+    let close = || {
+        reading.composers.in_app().unwrap().close();
+        assert!(!main.get_open());
+        settle(window);
+    };
+    let new_message = || {
+        let control: slint::SharedString = Key::Control.into();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: control.clone(),
+        });
+        press_key(window, "n");
+        window.dispatch_event(WindowEvent::KeyReleased { text: control });
+        assert!(main.get_open());
+        settle(window);
+    };
+    let to_the_list = || {
+        let notice = app.global::<Notice>();
+        notice.set_keys_back(notice.get_keys_back() + 1);
+        settle(window);
+        focused()
+    };
+    let list = to_the_list();
+    press_key(window, Key::F6);
+    settle(window);
+    let reader = focused();
+    assert!(reader != list, "the open message has the focus");
+    new_message();
+    assert!(focused() != reader);
+    close();
+    assert!(focused() == reader, "the open message has it again");
+
+    // Another message in place of a minimized one, which left the page free.
+    new_message();
+    main.set_minimized(true);
+    settle(window);
+    assert!(to_the_list() == list);
+    let openings = main.get_openings();
+    app.invoke_compose_message_action("forward".into());
+    reading.until(|| main.get_openings() > openings);
+    settle(window);
+    assert!(focused() != list);
+    close();
+    assert!(focused() == list, "the list has it again");
+
+    // A click in Contacts, which has no keys of its own.
+    app.on_usable_contact_email(|_| true);
+    app.set_contact_emails(ModelRc::new(VecModel::from(vec![crate::ContactValueRow {
+        value: "ann@example.test".into(),
+        ..Default::default()
+    }])));
+    app.set_contact_id(3);
+    app.set_contact_has_selection(true);
+    app.set_active_view("contacts".into());
+    app.invoke_show_contact_editor();
+    settle(window);
+    click_button(window, "Send email");
+    assert_eq!(main.get_to(), "ann@example.test");
+    settle(window);
+    close();
+    let button = labelled(window, "Send email").unwrap();
+    let mut around = Some(focused());
+    while let Some(item) = around.take_if(|item| *item != button) {
+        around = item.parent_item(i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups);
+    }
+    assert!(around.is_some(), "the button has it again");
+    app.hide().unwrap();
 }
