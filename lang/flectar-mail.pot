@@ -3884,6 +3884,12 @@ msgstr[1] ""
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr ""
 
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr ""
+
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
 msgstr ""
@@ -7387,6 +7393,24 @@ msgid "Remove link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Loading the original message…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "The original message is no longer available."
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
@@ -7983,6 +8007,10 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/components/email-composer.slint
+msgid "Send without the original message?"
+msgstr ""
+
+#: ui/components/email-composer.slint
 msgid "Send without a subject?"
 msgstr ""
 
@@ -7995,6 +8023,10 @@ msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to your message."
+msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -17719,11 +17751,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain, and the sender isn't verified. Reply to {}"
-msgstr ""
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.

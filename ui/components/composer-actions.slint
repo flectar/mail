@@ -1225,8 +1225,8 @@ export component ComposerAttachments inherits Rectangle {
             }
 }
 
-// What became of a forwarded message's files that couldn't be fetched, for all
-// of them, with the way to ask again.
+// What became of the original's text, or else of a forwarded message's files that
+// couldn't be fetched, for all of them, with the way to ask again.
 export component ComposerMissing inherits Rectangle {
     in property <bool> compact: false;
     in property <ComposeMissing> missing;
@@ -1235,6 +1235,11 @@ export component ComposerMissing inherits Rectangle {
     private property <bool> shown: root.missing.why != "";
     private property <bool> offers: root.missing.retry && !root.missing.trying;
     private property <string> words: !root.shown ? ""
+        : root.missing.original ? (root.missing.trying ? @tr("Loading the original message…")
+            : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+            : root.missing.why == "unreachable" ? @tr("The original message couldn't be downloaded. Check the connection and try again.")
+            : root.missing.why == "failed" ? @tr("The original message couldn't be downloaded. Try again later.")
+            : @tr("The original message is no longer available."))
         : root.missing.trying ? @tr("Attaching the original's files…")
         : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
         : root.missing.why == "unreachable" ? @tr("One file couldn't be downloaded. Check the connection and try again." | "{n} files couldn't be downloaded. Check the connection and try again." % root.missing.count)

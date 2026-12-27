@@ -25,13 +25,29 @@ impl ComposeSession {
             return;
         };
         let plain = match settings.message_format {
-            MessageFormat::PlainText => true,
+            // A draft that has formatting had it chosen.
+            MessageFormat::PlainText => self
+                .host()
+                .is_none_or(|host| host.ui().get_mode() != "draft"),
             MessageFormat::Formatted => answers_plain_text && settings.plain_text_replies,
         };
         if plain {
             self.set_plain_text(true);
             self.plain_as_original
                 .set(settings.message_format == MessageFormat::Formatted);
+        }
+    }
+
+    /// Whether a draft of the message is plain text. One whose format still depends on an
+    /// original that isn't here isn't, so that this is decided once the draft has it.
+    pub(super) fn saved_as_plain_text(&self) -> bool {
+        self.plain_text.get() && !(self.plain_as_original.get() && self.lacks_text())
+    }
+
+    /// The draft was saved before its original was here, which its format may follow.
+    pub(super) fn follow_late_original(&self) {
+        if !self.plain_text.get() && !self.document.borrow().has_formatting() {
+            self.format_pending.set(Some(true));
         }
     }
 
