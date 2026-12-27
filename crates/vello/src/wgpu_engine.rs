@@ -843,6 +843,7 @@ impl WgpuEngine {
         entries: Vec<wgpu::BindGroupLayoutEntry>,
         cache: Option<&PipelineCache>,
     ) -> WgpuShader {
+        let began = std::time::Instant::now();
         // SAFETY: We only call this with trusted shaders (written by Vello developers)
         let shader_module = unsafe {
             device.create_shader_module_trusted(
@@ -874,6 +875,7 @@ impl WgpuEngine {
             },
             cache,
         });
+        std::eprintln!("FLECTAR_GPU_STEP {:9.1} ms  painter: {label}", began.elapsed().as_secs_f64() * 1000.0);
         WgpuShader {
             pipeline: PipelineState::Compute(pipeline),
             bind_group_layout,

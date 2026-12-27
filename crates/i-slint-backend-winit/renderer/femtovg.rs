@@ -307,7 +307,11 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
     fn suspend(&self) -> Result<(), PlatformError> {
         // Also releases the winit window the callback holds on to.
         self.renderer.set_pre_present_callback(None);
-        self.renderer.clear_graphics_context()
+        let result = self.renderer.clear_graphics_context();
+        if std::env::var_os("FLECTAR_GPU_LET_GO").is_some() {
+            self.shared_backend_data.wgpu_instance.take();
+        }
+        result
     }
 
     #[cfg(target_os = "windows")]
@@ -344,7 +348,7 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
         let init = |instance| {
             self.init_device(&context, instance, &winit_window, &window_adapter_weak, transparent)
         };
-        let result = init(instance);
+        let result = i_slint_core::graphics::wgpu_30::step("device: all of it", || init(instance));
         // An instance that was kept can know adapters that are gone by now, as after a driver
         // update. A new one looks again.
         if kept && result.is_err() {

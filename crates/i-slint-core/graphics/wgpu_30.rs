@@ -228,6 +228,15 @@ pub fn any_wgpu30_adapters_with_gpu(
     instance_with_gpu(requested_graphics_api, backends_to_avoid).is_some()
 }
 
+/// Throwaway: print how long a step of the GPU start took.
+#[allow(missing_docs)]
+pub fn step<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    let began = std::time::Instant::now();
+    let result = work();
+    std::eprintln!("FLECTAR_GPU_STEP {:9.1} ms  {name}", began.elapsed().as_secs_f64() * 1000.0);
+    result
+}
+
 fn cpu_adapters_allowed() -> bool {
     std::env::var("SLINT_WGPU_CPU").is_ok()
 }
@@ -248,13 +257,13 @@ pub fn instance_with_gpu(
         Some(RequestedGraphicsAPI::WGPU30(api::WGPUConfiguration::Automatic(wgpu30_settings))) => {
             let backends = mask_backends(wgpu30_settings.backends, backends_to_avoid);
             (
-                wgpu::Instance::new(wgpu::InstanceDescriptor {
+                step("look for a card: instance", || wgpu::Instance::new(wgpu::InstanceDescriptor {
                     backends,
                     flags: wgpu30_settings.instance_flags,
                     backend_options: wgpu30_settings.backend_options,
                     memory_budget_thresholds: wgpu30_settings.instance_memory_budget_thresholds,
                     display: None,
-                }),
+                })),
                 backends,
             )
         }
@@ -283,7 +292,7 @@ pub fn instance_with_gpu(
         return None;
     }
     let has_gpu = cpu_adapters_allowed()
-        || poll_once(instance.enumerate_adapters(backends))
+        || step("look for a card: adapters", || poll_once(instance.enumerate_adapters(backends)))
             .unwrap()
             .into_iter()
             .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
@@ -451,7 +460,8 @@ async fn async_init_with_instance(
                 }
             };
 
-            let surface = create_surface(&instance)?;
+            let surface = step("device: surface", || create_surface(&instance))?;
+            let began = std::time::Instant::now();
 
             let adapter = match wgpu::util::initialize_adapter_from_env(&instance, Some(&surface))
                 .await
@@ -472,6 +482,8 @@ async fn async_init_with_instance(
                 alloc::format!("Failed to find an appropriate adapter: {e}").into()
             })?;
 
+            step(&alloc::format!("device: adapter {:?} found, in {:.1} ms", adapter.get_info().name, began.elapsed().as_secs_f64() * 1000.0), || ());
+            let began = std::time::Instant::now();
             let (device, queue) = adapter
                 .request_device(&device_descriptor_from_settings(&wgpu30_settings, &adapter))
                 .await
@@ -479,6 +491,7 @@ async fn async_init_with_instance(
                     alloc::format!("Failed to create device: {e}").into()
                 })?;
 
+            step(&alloc::format!("device: made, in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0), || ());
             (instance, adapter, device, queue, surface)
         }
         maybe_native_api @ (None
