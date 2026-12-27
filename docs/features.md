@@ -1582,6 +1582,8 @@ the last character:
 | ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
 
 A mark counts only where you typed it yourself, so pasted text stays as it is.
+On Android, a single mark or a word with one mark behind it counts as typed when
+it comes from the system's own Paste.
 Marks with a space right inside them, as in `** this **`, in names such as
 `snake_case`, in sums such as `2*3*4`, in addresses and in code stay too, and so
 do marks behind a backslash.

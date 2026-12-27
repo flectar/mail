@@ -51,7 +51,9 @@ struct Typed {
 
 impl RichComposeDocument {
     /// [`Self::synchronize_key_edit`] for text the person typed, also through an input method
-    /// or an on-screen keyboard. A paste goes there directly.
+    /// or an on-screen keyboard. A paste goes there directly, but for one from Android's own
+    /// text menu, which looks the same as typing. [`Self::typed_since`] leaves out all of those
+    /// but a single character, or a word with one mark behind it.
     pub(crate) fn type_text(
         &mut self,
         new_text: &str,
