@@ -902,6 +902,7 @@ class SlintInputView extends View {
         if (!mMagnifies) {
             mMagnifies = true;
             Choreographer.getInstance().postFrameCallback(mMagnifierFrame);
+            SlintAndroidJavaHelper.holdTextCursor(true);
         }
     }
 
@@ -917,6 +918,7 @@ class SlintInputView extends View {
             mMagnifies = false;
             Choreographer.getInstance().removeFrameCallback(mMagnifierFrame);
             mMagnifier.dismiss();
+            SlintAndroidJavaHelper.holdTextCursor(false);
         }
     }
 
@@ -1275,6 +1277,8 @@ public class SlintAndroidJavaHelper {
     public static native void onBackInvoked();
 
     public static native void moveCursorHandle(int id, int posX, int posY);
+
+    public static native void holdTextCursor(boolean holds);
 
     public static native void popupMenuAction(int id);
 

@@ -506,6 +506,9 @@ iOS's own Paste and Match Style as well. An open pull request brings composed
 text to winit's own view, without a menu, handles or a magnifying glass
 ([winit #4592](https://github.com/rust-windowing/winit/pull/4592)).
 
+`0035-the-cursor-in-the-loupe.patch` keeps the cursor in sight while the
+magnifying glass shows it, by the core's `0042-the-cursor-in-a-magnifier.patch`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -591,6 +594,7 @@ a Slint release replaces the text in one edit. Patch 0031 stays until
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
 Patch 0032 goes with the first Slint release that has #14852.
-Patch 0034 stays until winit or Slint answers `UITextInput` and shows iOS's menu
-and handles at a text. The tests of its rules, `tests/ios_text_menu.rs`, use the
-patched module. Remove the vendored crate when none is left.
+Patches 0034 and 0035 stay until winit or Slint answers `UITextInput` and shows
+iOS's menu and handles at a text. The tests of its rules,
+`tests/ios_text_menu.rs`, use the patched module. Remove the vendored crate when
+none is left.

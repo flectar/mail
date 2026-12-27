@@ -608,6 +608,8 @@ struct WindowPinnedFields {
     #[pin]
     text_input_focused: Property<bool>,
     #[pin]
+    text_cursor_is_held: Property<bool>,
+    #[pin]
     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
     #[pin]
     popups_generation: Property<u32>,
@@ -823,6 +825,10 @@ impl WindowInner {
                 text_input_focused: Property::new_named(
                     false,
                     "i_slint_core::Window::text_input_focused",
+                ),
+                text_cursor_is_held: Property::new_named(
+                    false,
+                    "i_slint_core::Window::text_cursor_is_held",
                 ),
                 menubar_shortcuts: Property::new_named(
                     SharedVector::default(),
@@ -1839,15 +1845,36 @@ impl WindowInner {
             new_blinker
         });
 
-        let ctx = self.context();
-        TextCursorBlinker::set_binding(blinker, prop, ctx, ctx.platform().cursor_flash_cycle());
+        TextCursorBlinker::set_binding(blinker, prop, self.context(), self.cursor_flash_cycle());
     }
 
     /// Shows the text cursor and starts its blinking over, as after an edit or a cursor move.
     pub(crate) fn restart_cursor_blink(&self) {
         if let Some(blinker) = self.cursor_blinker.borrow().upgrade() {
-            let ctx = self.context();
-            blinker.show(ctx, ctx.platform().cursor_flash_cycle());
+            blinker.show(self.context(), self.cursor_flash_cycle());
+        }
+    }
+
+    /// How long the text cursor takes to show and hide. Zero keeps it steady.
+    fn cursor_flash_cycle(&self) -> core::time::Duration {
+        match self.pinned_fields.as_ref().project_ref().text_cursor_is_held.get_untracked() {
+            true => core::time::Duration::ZERO,
+            false => self.context().platform().cursor_flash_cycle(),
+        }
+    }
+
+    /// Whether the text cursor stays in sight. An application that draws one itself follows this.
+    pub fn text_cursor_is_held(&self) -> bool {
+        self.pinned_fields.as_ref().project_ref().text_cursor_is_held.get()
+    }
+
+    /// Keeps the text cursor in sight, as the text fields of phones do while their magnifier shows
+    /// it. It blinks again after that.
+    pub fn hold_text_cursor(&self, holds: bool) {
+        let is_held = self.pinned_fields.as_ref().project_ref().text_cursor_is_held;
+        if is_held.get_untracked() != holds {
+            is_held.set(holds);
+            self.restart_cursor_blink();
         }
     }
 

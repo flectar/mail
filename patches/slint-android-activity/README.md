@@ -73,6 +73,8 @@ The menu at a text copies and pastes its letters alone, also where the
 application keeps their formatting. Copying more than about 1 MB of text ended
 the application, as Android passes no more than that.
 
+The cursor goes on blinking while the magnifier shows it.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
@@ -283,6 +285,13 @@ formatting, as in Android's text fields
 ([`TextView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
 Text that is too large to copy only leaves the clipboard as it was, as there.
 
+`0021-the-cursor-in-the-magnifier.patch` keeps it in sight there, as in
+Android's own text fields
+([`Editor`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/Editor.java)),
+by the core's `0042-the-cursor-in-a-magnifier.patch`. Slint 1.20 has a magnifier
+of its own from Android 10 on, which does so too
+([Slint #14827](https://github.com/slint-ui/slint/pull/14827)).
+
 ## Verification and removal
 
 ```sh
@@ -326,13 +335,14 @@ such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
 word before the finger lifts, `0017-magnify-the-letters-at-a-handle.patch` when
 one shows a magnifier, `0018-search-key-and-numbers.patch` when one asks for
 that key and leaves out what isn't a digit, `0019-when-a-mouse-clicked.patch`
-when one tells when a mouse was pressed, and
+when one tells when a mouse was pressed,
 `0020-copy-and-paste-with-formatting.patch` when one leaves these three to the
-application and copes with a text that is too large. When no patch is left,
-because Flectar Mail also takes Back as a key itself, remove
-the vendored crate, this directory, the manifest patch, the root workspace
-exclusion, the `.gitignore` and `.gitattributes` entries, the verifier, its CI
-step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the Android
-lockfile. The `android:enableOnBackInvokedCallback` attribute in
-`AndroidManifest.xml` stays until a Slint release takes one Back press once on
-Android 16.
+application and copes with a text that is too large, and
+`0021-the-cursor-in-the-magnifier.patch` when the cursor stays in sight in one's
+magnifier. When no patch is left, because Flectar Mail also takes Back as a key
+itself, remove the vendored crate, this directory, the manifest patch, the root
+workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the Android lockfile. The `android:enableOnBackInvokedCallback` attribute
+in `AndroidManifest.xml` stays until a Slint release takes one Back press once
+on Android 16.

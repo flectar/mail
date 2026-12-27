@@ -159,6 +159,10 @@ bind_java_type! {
             sig = (id: jint, pos_x: jint, pos_y: jint) -> (),
             fn = callback_move_cursor_handle,
         },
+        pub static fn hold_text_cursor {
+            sig = (holds: jboolean) -> (),
+            fn = callback_hold_text_cursor,
+        },
         pub static fn on_back_invoked {
             sig = () -> (),
             fn = callback_on_back_invoked,
@@ -906,6 +910,20 @@ fn callback_move_cursor_handle<'local>(
                     );
                 }
             }
+        }
+    })
+    .unwrap();
+    Ok(())
+}
+
+fn callback_hold_text_cursor<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    holds: bool,
+) -> Result<(), jni::errors::Error> {
+    i_slint_core::api::invoke_from_event_loop(move || {
+        if let Some(w) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+            i_slint_core::window::WindowInner::from_pub(&w.window).hold_text_cursor(holds);
         }
     })
     .unwrap();

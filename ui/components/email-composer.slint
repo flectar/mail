@@ -281,6 +281,7 @@ export component EmailComposer inherits Rectangle {
     // turned that off in their system.
     private property <duration> caret-blink-time;
     private property <int> caret-blinks-left;
+    private property <bool> caret-held: MotionSettings.cursor-is-held();
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
     private property <length> input-caret-x: 0px;
@@ -658,10 +659,11 @@ export component EmailComposer inherits Rectangle {
     changed accent-color => { root.editor-layout-changed(); }
     changed editor-caret-y => { root.reveal-editor-caret(false); }
     changed editor-caret-height => { root.reveal-editor-caret(false); }
+    changed caret-held => { root.show-caret(); }
 
     caret-timer := Timer {
         interval: root.caret-blink-time;
-        running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
+        running: root.open && body-input.has-focus && root.caret-blinks-left > 0 && !root.caret-held;
         triggered => {
             root.caret-blinks-left -= 1;
             root.caret-visible = root.caret-blinks-left == 0 || !root.caret-visible;

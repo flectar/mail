@@ -128,9 +128,10 @@ the device, its iOS version and the keyboard.
    Zhuyin becomes the first word of its list.
 4. Tap where the cursor is. The menu should show, and go with the next tap. Tap
    a word twice, then three times. Hold a finger on the text and move it, which
-   should show the magnifying glass and take the cursor along. A finger that
-   comes down beside the cursor should do that at once. As it slides a little
-   below the line, the cursor should stay in that.
+   should show the magnifying glass and take the cursor along. The cursor
+   shouldn't blink meanwhile. A finger that comes down beside the cursor should
+   do that at once. As it slides a little below the line, the cursor should stay
+   in that.
 5. Drag the handles of a selection over a few lines and scroll the message. They
    should stay at the letters and go with them.
 6. Copy text with a link and bold letters from Safari and paste it into a

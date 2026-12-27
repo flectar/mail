@@ -134,6 +134,9 @@ On an iPhone Slint 1.19 moves the cursor as soon as a finger comes down on a
 text input, also for one that goes on to scroll, and then selects what the
 finger goes past. iOS's own text fields wait until it lifts or has been held.
 
+The cursor goes on blinking while a phone's magnifier shows it, so a finger that
+rests to look where it is loses sight of it.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -468,6 +471,16 @@ that it keeps the formatting of what is pasted, so that a menu at the text
 leaves pasting to the application. And it can ask whether a finger that comes
 down goes on with the tap before, so that both go by one count.
 
+`0042-the-cursor-in-a-magnifier.patch` lets a backend keep it in sight for that
+time, as in Android's own text fields (`updateMagnifier` in
+[`Editor`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/Editor.java))
+and in those of iOS 27.2, where it was seen. An application that draws the
+cursor itself can follow that. Slint 1.20 has the same for a magnifier of its
+own on Android ([Slint #14827](https://github.com/slint-ui/slint/pull/14827)),
+which an application can't follow. The blinking's timer asks whether it was
+stopped, as one that is due together with the timer that stops it still runs
+once.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -503,8 +516,9 @@ the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
 an emoji, takes a finger's second tap beside the first, counts clicks by when
 they were made, selects what is between two words by itself, takes back a whole
-emoji with Backspace, keeps a finger above a text in its first line and moves
-the cursor on iOS as a finger lifts, remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
-Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+emoji with Backspace, keeps a finger above a text in its first line, moves the
+cursor on iOS as a finger lifts and keeps it in sight in a magnifier, remove the
+vendored crate, this directory, the three manifest patches, the root workspace
+exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

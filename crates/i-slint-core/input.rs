@@ -2545,7 +2545,10 @@ impl TextCursorBlinker {
             let toggle_cursor = {
                 let weak_blinker = pin_weak::rc::PinWeak::downgrade(self.clone());
                 move || {
-                    if let Some(blinker) = weak_blinker.upgrade() {
+                    // It still runs once if a timer that was due with it has stopped it.
+                    if let Some(blinker) = weak_blinker.upgrade()
+                        && blinker.cursor_blink_timer.running()
+                    {
                         let visible = TextCursorBlinker::FIELD_OFFSETS
                             .cursor_visible()
                             .apply_pin(blinker.as_ref())
