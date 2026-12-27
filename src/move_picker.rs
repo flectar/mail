@@ -558,7 +558,16 @@ pub(super) fn attach(
         } else {
             picker_rows_of(&request_state, reader.key(), &source, id)
         };
-        // The menus leave Move out then, but its key asks still.
+        // The menus leave Copy out for drafts, and Move for mail that stays in
+        // its folder, but their keys ask still.
+        let only_drafts = if past_loaded {
+            request_state.borrow().selected_rights().unsent
+        } else {
+            !mail.is_empty() && mail.iter().all(|message| message.rights.unsent)
+        };
+        if mode == PickerMode::Copy && only_drafts {
+            return;
+        }
         let leaves = if past_loaded {
             request_state.borrow().selected_rights().remove
         } else {

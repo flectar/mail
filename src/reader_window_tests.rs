@@ -1739,10 +1739,11 @@ fn a_folder_or_a_label_named_drafts_lists_conversations() {
     }
 }
 
-/// Drafts offers neither Archive nor Spam, and in Gmail no other folder. The
-/// keys for them do nothing there.
+/// Drafts offers neither Archive nor Spam nor a copy, and in Gmail no other
+/// folder. The keys for them do nothing there.
 #[test]
 fn drafts_offers_only_where_a_draft_can_go() {
+    use crate::mail_drop_tests::mailbox;
     let inbox = inbox();
     add_two_drafts(&inbox);
     write(
@@ -1753,8 +1754,12 @@ fn drafts_offers_only_where_a_draft_can_go() {
     let drafts = Scope::Unified(StandardMailbox::Drafts);
     let row = list(&inbox, drafts);
     let limits = crate::mail_limits::of(&row);
-    assert!(limits.no_archive && limits.no_spam);
+    assert!(limits.no_archive && limits.no_spam && limits.no_copying);
     assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+    // A folder that other mail could be copied to.
+    let mut elsewhere = mailbox(Scope::Folder(30), 30, "Travel");
+    elsewhere.account_id = 2;
+    inbox.state.borrow_mut().mailboxes = vec![elsewhere];
     let handle = inbox.runtime.handle();
     inbox.app.global::<ReaderWindows>().invoke_open(row.id);
     for action in ["archive", "spam"] {
@@ -1762,8 +1767,15 @@ fn drafts_offers_only_where_a_draft_can_go() {
         window(1).invoke_message_action(action.into());
         assert!(reader_window::row(1).is_some());
     }
+    let reader = window(1);
+    let picker = reader.global::<MovePickerUi>();
+    picker.invoke_request("copy".into(), "open".into(), -1);
+    assert!(!picker.get_open());
     assert!(!inbox.app.global::<Notice>().get_shown());
     assert_eq!(list(&inbox, drafts).id, row.id);
+    // Its received mail can be copied, from the lists that show it.
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert!(!crate::mail_limits::of(&row).no_copying);
 
     write(
         &inbox,
