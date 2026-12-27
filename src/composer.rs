@@ -969,10 +969,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         .global::<crate::KeyboardKeys>()
         .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
-    {
-        crate::look::apple::show(&window);
-        crate::look::apple::serve(&window);
-    }
+    crate::look::apple::serve(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
@@ -1118,7 +1115,10 @@ fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
     #[cfg(system_material)]
     crate::look::windows::settings::copy(app, window);
     #[cfg(appkit_look)]
-    crate::look::apple::settings::copy(window);
+    {
+        crate::look::apple::show(window);
+        crate::look::apple::settings::copy(window);
+    }
     #[cfg(target_os = "windows")]
     crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
