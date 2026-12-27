@@ -570,6 +570,8 @@ export struct AccountRow {
     outlook_contacts: bool,
     directory_available: bool,
     directory_enabled: bool,
+    // Its directory is an LDAP server and not Microsoft 365.
+    directory_server: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,

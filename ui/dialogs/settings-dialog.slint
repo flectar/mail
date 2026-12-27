@@ -4840,7 +4840,9 @@ export component SettingsDialog inherits Rectangle {
                                                 directory-description := Text {
                                                     x: 0px; y: directory-label.y + directory-label.height + 1px;
                                                     width: directory-label.width; height: max(18px, self.preferred-height);
-                                                    text: account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
+                                                    text: account.directory_server
+                                                        ? (account.directory_enabled ? @tr("Search your LDAP server in Contacts and when addressing mail.") : @tr("Find people on your organization's LDAP server."))
+                                                        : account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: word-wrap;

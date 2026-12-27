@@ -327,6 +327,7 @@ msgstr ""
 
 #: ui/ai.slint
 #: ui/certificate-trust.slint
+#: ui/components/directory-server-fields.slint
 #: ui/network.slint
 msgid "Server"
 msgstr ""
@@ -377,6 +378,7 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/folder-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/network.slint
@@ -2255,6 +2257,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Company directory search turned off."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not set up the LDAP server: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -8103,6 +8109,33 @@ msgstr ""
 msgid "Choose a date on or before {}"
 msgstr ""
 
+#: ui/components/directory-server-fields.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Port"
+msgstr ""
+
+#: ui/components/directory-server-fields.slint
+msgid "Encryption"
+msgstr ""
+
+#: ui/components/directory-server-fields.slint
+msgid "Where to search (base DN)"
+msgstr ""
+
+#: ui/components/directory-server-fields.slint
+msgid "Username, if the server asks for one"
+msgstr ""
+
+#: ui/components/directory-server-fields.slint
+#: ui/dialogs/calendar-subscription-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
+msgstr ""
+
 #: ui/components/document-preview.slint
 msgid "Previous page"
 msgstr ""
@@ -11202,13 +11235,6 @@ msgid "Username"
 msgstr ""
 
 #: ui/dialogs/calendar-subscription-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Password"
-msgstr ""
-
-#: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Couldn't reach the calendar's server. Try again later."
 msgstr ""
 
@@ -11232,6 +11258,12 @@ msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Updating directory access…"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"The LDAP server refused the sign-in. Check its username and password in "
+"Settings."
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -11267,6 +11299,13 @@ msgstr ""
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Company directory"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Search your organization in Contacts and when addressing mail. Flectar Mail "
+"sends the name or address you type to its LDAP server after two characters. "
+"Results stay separate from saved contacts."
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -14378,6 +14417,14 @@ msgid "Contacts sync error: {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Search your LDAP server in Contacts and when addressing mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Find people on your organization's LDAP server."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Search Microsoft 365 in Contacts and when addressing mail."
 msgstr ""
 
@@ -14886,12 +14933,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "imap.example.com"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/network.slint
-#: ui/views/onboarding-view.slint
-msgid "Port"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

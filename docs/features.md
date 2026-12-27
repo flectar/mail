@@ -1401,10 +1401,17 @@ choose **Enable directory search**. You can also set it up or turn it off
 under **Settings → Accounts → Company directory**. Each device has its own
 setting. You can use this feature independently of Outlook Contacts.
 
+Other accounts can search their organization's
+[LDAP server](carddav-contacts.md#company-directory-on-an-ldap-server) in the
+same places. Enter its address, the base DN to search and, if the server asks
+for them, a username and password. To change them later, open **Settings →
+Accounts → Company directory** and type the password again.
+
 Enter at least two characters of a name or email address. After a short pause,
-Flectar Mail sends the search to Microsoft for the selected account. **Write
-email** starts a message from that account. **Add to contacts** opens a local
-contact for review. Choose **Save** to keep it. In To, Cc and Bcc, results
+Flectar Mail sends the search to Microsoft or the LDAP server for the selected
+account. **Write email** starts a message from that account. **Add to
+contacts** opens a local contact for review. Choose **Save** to keep it. In To,
+Cc and Bcc, results
 from the From account's [directory](carddav-contacts.md#microsoft-365-company-directory)
 appear after local matches with a **Directory** label. Local suggestions
 still work offline.

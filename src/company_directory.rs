@@ -1,7 +1,10 @@
 //! Live company directory results are window-local, not ContactRecords.
 //! Only Add opens a new contact, and saving uses the ordinary editor.
+mod server;
+
 use super::*;
 use flectar_mail_core::{
+    directory_server::DirectoryServer,
     error::CoreError,
     graph::directory::{self, Person},
     models::{Address, ContactName},
@@ -130,6 +133,7 @@ pub(super) fn install(
             let ui = app.global::<CompanyDirectory>();
             ui.set_account_id(-1);
             ui.set_query("".into());
+            ui.set_server(server::blank());
             clear(&ui);
         }
     });
@@ -145,8 +149,15 @@ pub(super) fn install(
 
 fn clear(ui: &CompanyDirectory<'_>) {
     ui.set_status(DirectoryStatus::Idle);
+    ui.set_server_error("".into());
     ui.set_rows(ModelRc::default());
     ui.set_more(false);
+}
+
+fn show_server_error(app: &AppWindow, error: &CoreError) {
+    let message = UiMessage::detail("Could not set up the LDAP server: {}", error);
+    app.global::<CompanyDirectory>()
+        .set_server_error(translated(app, &message));
 }
 
 fn status(error: &CoreError) -> DirectoryStatus {
@@ -186,7 +197,7 @@ fn row(person: &Person) -> DirectoryRow {
 }
 
 impl Controller {
-    fn select(&self, index: usize) {
+    fn select(self: &Rc<Self>, index: usize) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -197,10 +208,46 @@ impl Controller {
         let ui = app.global::<CompanyDirectory>();
         clear(&ui);
         ui.set_query("".into());
+        ui.set_server(server::blank());
         ui.set_account_index(index as i32);
         ui.set_connected(row.directory_enabled);
+        ui.set_ldap(row.directory_server);
         ui.set_can_compose(!row.receive_only);
         ui.set_account_id(row.id);
+        if row.directory_server && row.directory_enabled {
+            self.show_server(row.id);
+        }
+    }
+
+    /// Fills the form in with the account's server.
+    fn show_server(self: &Rc<Self>, id: i32) {
+        let Some(source) = self.state.borrow().core.clone() else {
+            return;
+        };
+        let ticket = self.lookup.cancel();
+        let core = source.account_preferences_core();
+        let task = self
+            .runtime
+            .spawn(async move { core.directory_server(i64::from(id)).await });
+        self.lookup.track(&task);
+        let weak = Rc::downgrade(self);
+        let _ = slint::spawn_local(async move {
+            let Ok(saved) = task.await else { return };
+            let Some(app) = weak
+                .upgrade()
+                .filter(|c| c.lookup.current(ticket))
+                .and_then(|c| c.app.upgrade())
+            else {
+                return;
+            };
+            match saved {
+                Ok(Some(saved)) => app
+                    .global::<CompanyDirectory>()
+                    .set_server(server::form(&saved)),
+                Ok(None) => {}
+                Err(error) => show_server_error(&app, &error),
+            }
+        });
     }
 
     fn connect(&self, enabled: bool) {
@@ -215,11 +262,14 @@ impl Controller {
             return;
         };
         let id = ui.get_account_id();
+        let ldap = ui.get_ldap();
+        let server: DirectoryServer = server::typed(&ui.get_server());
+        let signs_in = enabled && !ldap;
         self.lookup.cancel();
         clear(&ui);
         ui.set_query("".into());
         ui.set_saving(true);
-        if enabled {
+        if signs_in {
             app.set_oauth_authorization_url("".into());
             app.set_oauth_browser_error(false);
             app.set_oauth_in_progress(true);
@@ -229,12 +279,18 @@ impl Controller {
         let window = self.app.clone();
         let updates = self.updates.clone();
         self.runtime.spawn(async move {
-            let result = source
-                .account_preferences_core()
-                .set_company_directory(i64::from(id), enabled, move |url| {
+            let core = source.account_preferences_core();
+            let account = i64::from(id);
+            let result = if !ldap {
+                core.set_company_directory(account, enabled, move |url| {
                     oauth_browser::begin(browser, url, opener)
                 })
-                .await;
+                .await
+            } else if enabled {
+                core.set_directory_server(account, server).await
+            } else {
+                core.remove_directory_server(account).await
+            };
             if result.is_ok() {
                 source.account_change_notice().note();
             }
@@ -260,6 +316,7 @@ impl Controller {
                     Err(CoreError::Auth(ref reason)) if reason == "sign-in cancelled" => {
                         ui.set_status(DirectoryStatus::Idle)
                     }
+                    Err(error) if ldap && enabled => show_server_error(&app, &error),
                     Err(error) => ui.set_status(status(&error)),
                 }
             });
@@ -273,7 +330,7 @@ impl Controller {
                     calendar_error: None,
                     clear_account_form: false,
                     finishes_account_setup: false,
-                    finishes_oauth: enabled,
+                    finishes_oauth: signs_in,
                 })
                 .await;
         });

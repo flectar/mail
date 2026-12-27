@@ -529,9 +529,10 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
-                directory_available: config.can_search_company_directory(),
-                directory_enabled: config.can_search_company_directory()
+                directory_available: config.can_have_company_directory(),
+                directory_enabled: config.can_have_company_directory()
                     && config.settings.company_directory,
+                directory_server: config.can_use_directory_server(),
                 outlook_contacts: carddav.map_or_else(
                     || config.can_sync_outlook_contacts(),
                     |connection| {

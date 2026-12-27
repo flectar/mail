@@ -70,7 +70,7 @@ export { MessageTemplate }
 import { EmailTemplates } from "components/email-templates.slint";
 export { ContactImport } from "contact-import.slint";
 export { CalendarFiles } from "calendar-files.slint";
-export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
+export { CompanyDirectory, DirectoryServerForm, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
 import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
@@ -748,6 +748,7 @@ export global I18n {
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
         if (key == "Company directory search enabled.") { return @tr("Company directory search enabled."); }
         if (key == "Company directory search turned off.") { return @tr("Company directory search turned off."); }
+        if (key == "Could not set up the LDAP server: {}") { return @tr("Could not set up the LDAP server: {}", argument); }
         if (key == "Outlook Contacts connected and initial sync started.") { return @tr("Outlook Contacts connected and initial sync started."); }
         if (key == "Could not connect Outlook Contacts: {}") { return @tr("Could not connect Outlook Contacts: {}", argument); }
         if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }

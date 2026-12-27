@@ -447,7 +447,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 55] = [
+const FORMS: [Form; 56] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -519,6 +519,17 @@ const FORMS: [Form; 55] = [
             Ok(())
         },
         true,
+    ),
+    (
+        "Company directory",
+        |app| {
+            let directory = app.app.global::<CompanyDirectory>();
+            directory.set_connected(false);
+            directory.set_ldap(true);
+            directory.set_account_id(1);
+            Ok(())
+        },
+        false,
     ),
     (
         "Quarterly plan.pdf",

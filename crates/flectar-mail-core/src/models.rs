@@ -1369,6 +1369,19 @@ impl AccountConfig {
         self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
     }
 
+    /// Whether an LDAP server can be the account's company directory: it
+    /// isn't Google's or Microsoft's, and has settings of its own.
+    pub fn can_use_directory_server(&self) -> bool {
+        self.provider == Provider::Generic
+            && self.mail_protocol != MailProtocol::Local
+            && !self.is_shared_mailbox()
+    }
+
+    /// Whether the account can have a company directory, whoever answers.
+    pub fn can_have_company_directory(&self) -> bool {
+        self.can_search_company_directory() || self.can_use_directory_server()
+    }
+
     /// Whether this is a personal Microsoft account, such as an Outlook.com
     /// one, rather than a work or school one: by the tenant it last signed in
     /// from, or else by its address.

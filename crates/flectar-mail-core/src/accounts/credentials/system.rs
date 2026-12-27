@@ -515,7 +515,8 @@ mod tests {
             | Slot::OAuthBundle
             | Slot::AccountCaldavPassword
             | Slot::CarddavPassword
-            | Slot::SmtpPassword => Of::Account,
+            | Slot::SmtpPassword
+            | Slot::DirectoryServer => Of::Account,
             Slot::CaldavPassword(_)
             | Slot::CalendarSubscription(_)
             | Slot::LinkServicePassword(_) => Of::Noted,
@@ -555,6 +556,7 @@ mod tests {
                 Slot::AccountCaldavPassword,
                 Slot::CarddavPassword,
                 Slot::SmtpPassword,
+                Slot::DirectoryServer,
             ]
         );
         assert!(whose(Of::Noted).is_empty());
