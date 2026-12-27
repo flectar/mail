@@ -1,5 +1,5 @@
 //! Construction of the paint tree (`Node::paint_children` and
-//! `Node::stacking_context`) from the laid-out box tree.
+//! `Node::stacking_context()`) from the laid-out box tree.
 //!
 //! The pass runs once per frame after layout and builds *topology* only: which
 //! node ids each node paints itself and which z-indexed descendants are hoisted
@@ -212,7 +212,7 @@ impl BaseDocument {
     ///
     /// Subtrees whose stored damage lacks `REBUILD_STACKING_CONTEXT` are skipped: their
     /// own lists are still valid and the entries they contributed to the
-    /// enclosing stacking context are replayed from `Node::sc_contribution_cache`.
+    /// enclosing stacking context are replayed from `RareNodeData::sc_contribution_cache`.
     pub(crate) fn build_paint_tree(&mut self, root_id: NodeId) {
         self.build_paint_tree_impl(root_id, None);
     }
@@ -237,7 +237,7 @@ impl BaseDocument {
             // parent (z-indexed flex/grid items), which does not damage the
             // node itself, so the role the caller resolved must match the one
             // this node was last built with.
-            let role_unchanged = node.stacking_context.is_some() == stacking_context.is_none();
+            let role_unchanged = node.stacking_context().is_some() == stacking_context.is_none();
             let clean = role_unchanged
                 && !node
                     .damage()
@@ -245,7 +245,9 @@ impl BaseDocument {
                     .contains(RestyleDamage::REBUILD_STACKING_CONTEXT)
                 && !node.is_anonymous();
             if clean {
-                if let Some(stacking_context) = stacking_context {
+                if let Some(stacking_context) = stacking_context
+                    && let Some(node) = node.rare.get()
+                {
                     stacking_context.extend(node.sc_contribution_cache.borrow().iter().cloned());
                 }
                 return;
@@ -261,15 +263,13 @@ impl BaseDocument {
         // context for a root, otherwise its contribution cache (from which
         // they are copied into the enclosing stacking context below).
         let mut entries = {
-            let node = &mut self.nodes[node_id];
-            let mut entries = match stacking_context {
-                None => node
-                    .stacking_context
-                    .take()
-                    .map(|sc| sc.children)
-                    .unwrap_or_default(),
-                Some(_) => std::mem::take(&mut *node.sc_contribution_cache.borrow_mut()),
-            };
+            let rare = self.nodes[node_id].rare.get_mut();
+            let mut entries = rare
+                .and_then(|rare| match stacking_context {
+                    None => Some(rare.stacking_context.take()?.children),
+                    Some(_) => Some(std::mem::take(rare.sc_contribution_cache.get_mut())),
+                })
+                .unwrap_or_default();
             entries.clear();
             entries
         };
@@ -286,8 +286,7 @@ impl BaseDocument {
             // its layout parent neither visits nor lists it.
             let owned_here = |doc: &Self, child_id: NodeId| -> bool {
                 doc.nodes[child_id]
-                    .oof_containing_block
-                    .get()
+                    .oof_containing_block()
                     .is_none_or(|cb| cb == node_id)
             };
             // Boxes hoisted to this node from further down the tree, keyed by
@@ -296,9 +295,10 @@ impl BaseDocument {
             // Appendix E). Boxes whose layout-parent chain does not lead through
             // a layout child of this node come after all of them.
             let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
-                .hoisted_children
-                .borrow()
-                .iter()
+                .hoisted_children()
+                .as_deref()
+                .into_iter()
+                .flatten()
                 .copied()
                 .filter(|&id| {
                     self.nodes
@@ -367,12 +367,16 @@ impl BaseDocument {
 
         let node = &mut self.nodes[node_id];
         if let Some(stacking_context) = stacking_context {
-            node.stacking_context = None;
             stacking_context.extend(entries.iter().cloned());
-            *node.sc_contribution_cache.borrow_mut() = entries;
+            if !entries.is_empty() || node.rare.get().is_some() {
+                let rare = node.rare_mut();
+                rare.stacking_context = None;
+                *rare.sc_contribution_cache.get_mut() = entries;
+            }
         } else {
-            node.sc_contribution_cache.borrow_mut().clear();
-            node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
+            let rare = node.rare_mut();
+            rare.sc_contribution_cache.get_mut().clear();
+            rare.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
         }
     }
 

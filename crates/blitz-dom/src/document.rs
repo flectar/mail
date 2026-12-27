@@ -1124,7 +1124,7 @@ impl BaseDocument {
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
-            for &anon_id in &node.anonymous_blocks {
+            for &anon_id in node.anonymous_blocks() {
                 self.deallocate_anonymous_block(anon_id);
             }
         }
@@ -1141,7 +1141,7 @@ impl BaseDocument {
         }
 
         // Free any anonymous blocks that this block owns before removing it.
-        let nested = std::mem::take(&mut self.nodes[anon_id].anonymous_blocks);
+        let nested = self.nodes[anon_id].take_anonymous_blocks();
         for nested_id in nested {
             self.deallocate_anonymous_block(nested_id);
         }
@@ -1201,7 +1201,7 @@ impl BaseDocument {
                 for &child in &node.children {
                     remove_pe_ignoring_parent(doc, child);
                 }
-                for &anon_id in &node.anonymous_blocks {
+                for &anon_id in node.anonymous_blocks() {
                     doc.deallocate_anonymous_block(anon_id);
                 }
             }

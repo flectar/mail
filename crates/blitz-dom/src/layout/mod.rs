@@ -1044,13 +1044,16 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
 
     fn clear_hoisted_children(&mut self, node_id: NodeId) {
         let containing_block = dom_node_id(node_id);
-        let mut hoisted = self.node_from_id(node_id).hoisted_children.borrow_mut();
+        let Some(rare) = self.node_from_id(node_id).rare.get() else {
+            return;
+        };
+        let mut hoisted = rare.hoisted_children.borrow_mut();
         for &hoisted_id in hoisted.iter() {
             // A box which has since been claimed by another containing block
             // must keep pointing at that one.
-            if let Some(node) = self.nodes.get(hoisted_id) {
-                if node.oof_containing_block.get() == Some(containing_block) {
-                    node.oof_containing_block.set(None);
+            if let Some(rare) = self.nodes.get(hoisted_id).and_then(|node| node.rare.get()) {
+                if rare.oof_containing_block.get() == Some(containing_block) {
+                    rare.oof_containing_block.set(None);
                 }
             }
         }
@@ -1058,13 +1061,18 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
     }
 
     fn add_hoisted_children(&mut self, node_id: NodeId, hoisted: &[NodeId]) {
+        if hoisted.is_empty() {
+            return;
+        }
         let containing_block = dom_node_id(node_id);
         let node = self.node_from_id(node_id);
-        node.hoisted_children
+        node.make_rare()
+            .hoisted_children
             .borrow_mut()
             .extend(hoisted.iter().copied().map(dom_node_id));
         for &hoisted_id in hoisted {
             self.node_from_id(hoisted_id)
+                .make_rare()
                 .oof_containing_block
                 .set(Some(containing_block));
         }
@@ -1224,11 +1232,12 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn hoisted_child_count(&self, node_id: NodeId) -> usize {
-        self.node_from_id(node_id).hoisted_children.borrow().len()
+        let hoisted = self.node_from_id(node_id).hoisted_children();
+        hoisted.map_or(0, |hoisted| hoisted.len())
     }
 
     fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
-        taffy_node_id(self.node_from_id(node_id).hoisted_children.borrow()[index])
+        taffy_node_id(self.node_from_id(node_id).hoisted_children().unwrap()[index])
     }
 }
 
