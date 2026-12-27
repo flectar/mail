@@ -416,6 +416,13 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0049-fonts-prepared-on-the-font-thread.patch` adds
+`font_collection::prefetch_with`. Slint collects the system's fonts on a thread,
+which it starts as the backend is chosen, and then waits for it: Fontconfig
+takes 10 to 20 ms for a few hundred fonts, and creating the event loop a tenth
+of that. The application starts the thread at the very beginning instead, and
+lets it look up the fonts that text falls back to as well.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -432,8 +439,8 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-one for text without spare room only save memory and time, and don't have to
-outlive the others. When a Slint release
+ones for text without spare room and for fonts on the font thread only save
+memory and time, and don't have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets

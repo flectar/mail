@@ -27,6 +27,29 @@ impl Drop for PrefetchGuard {
     }
 }
 
+/// Starts to collect the system's fonts before a backend is chosen, and lets `prepare` add to the
+/// collection on the thread that makes it. The platform set next on this thread waits for both.
+///
+/// Returns false, and drops `prepare`, where a platform is set, a collection is there already, or
+/// there is no thread to be had.
+#[cfg(all(feature = "std", feature = "shared-parley", not(target_family = "wasm")))]
+pub fn prefetch_with(
+    prepare: impl FnOnce(&mut sharedfontique::fontique::Collection) + Send + 'static,
+) -> bool {
+    if crate::SlintContext::current().is_some() || PENDING.with_borrow(Option::is_some) {
+        return false;
+    }
+    let worker =
+        std::thread::Builder::new().name("slint-font-collection".into()).spawn(move || {
+            let mut collection = sharedfontique::system_collection(true);
+            prepare(&mut collection);
+            collection
+        });
+    let Ok(worker) = worker else { return false };
+    PENDING.set(Some(Pending::Prefetching(worker)));
+    true
+}
+
 #[must_use = "the prefetched collection is discarded when the guard is dropped"]
 pub fn prefetch() -> Option<PrefetchGuard> {
     #[cfg(all(feature = "std", feature = "shared-parley", not(target_family = "wasm")))]

@@ -235,6 +235,7 @@ mod tile_rows;
 mod translation;
 mod tray;
 mod ui_dispatch;
+mod ui_fonts;
 mod ui_language;
 use ui_language::normalized_language_preference;
 mod ui_message;
@@ -2570,6 +2571,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     normalize_appimage_environment();
     // Threads read the environment, so they come after the line above.
     let mut saved_start = SavedStart::read(&platform.paths);
+    let ui_fonts = ui_fonts::UiFonts::collect();
     #[cfg(linux_desktop)]
     launch_code::read_ahead();
     // Overlaps the system's font lookups with the rest of startup.
@@ -2719,14 +2721,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ))]
     slint::set_xdg_app_id("com.flectar.mail")?;
 
-    // Register the deterministic emoji face and the Han fallback before any
-    // initial text is measured.
-    let noto_emoji = emoji_font::use_for_emoji()?;
-    let mut fonts = slint::fontique_012::shared_collection();
-    han_fallback::install_ui(&mut fonts);
-    let symbols = emoji_font::symbols(&mut fonts);
-    emoji_font::ask_last(&mut fonts, symbols.into_iter().chain([noto_emoji]));
-    renderer::share_system_fonts(&fonts);
+    // Before any initial text is measured.
+    ui_fonts.finish()?;
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from
