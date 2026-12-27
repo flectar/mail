@@ -254,6 +254,28 @@ fn reply_to_list_names_the_address() {
     assert_eq!(title(), None);
 }
 
+/// Continue editing opens the draft that is open, or one beside the message
+/// that is.
+#[test]
+fn continue_editing_needs_a_draft_in_the_conversation() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&asked);
+    app.on_compose_message_action(move |action| list.borrow_mut().push(action.to_string()));
+    let command = || menus.command(Some(&front), "edit-draft");
+    let reader = app.global::<ReaderUi>();
+    assert!(command().is_none());
+    reader.set_draft_beside(true);
+    (command().unwrap().run)();
+    assert!(menus.command(Some(&front), "reply").is_some());
+    reader.set_draft_beside(false);
+    reader.set_selected_is_draft(true);
+    (command().unwrap().run)();
+    assert_eq!(*asked.borrow(), ["edit_draft"; 2]);
+}
+
 /// Mail in a mailbox someone shares to be read keeps the commands that change
 /// nothing there, as in the list and in a conversation.
 #[test]
