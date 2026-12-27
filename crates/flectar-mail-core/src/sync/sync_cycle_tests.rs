@@ -2000,10 +2000,11 @@ async fn a_draft_loses_its_copy(thrown_away: bool) {
 
 /// New mail the server won't search for isn't passed over: the UIDs past
 /// the last one seen wait for a search that answers. Taking the refusal for
-/// "nothing new" skipped them for good (#939).
+/// "nothing new" skipped them for good (#939). Only more UIDs than are asked
+/// for as they are take a search.
 #[tokio::test]
 async fn a_refused_search_for_new_mail_skips_none() {
-    let next = 44;
+    let next = 43 + UNSEARCHED_MOST + 1;
     let refusal = "NO [SERVERBUG] Internal error occurred";
     let (port, server) = server_answering_search(refusal, "", next).await;
     let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
@@ -6709,8 +6710,17 @@ async fn a_check_that_was_cut_short_keeps_no_mail_from_the_next() {
             account.check().await.unwrap();
             account.check().await.unwrap();
 
-            account.server().put("INBOX", "second", "");
-            account.server().put("Lists", "third", "");
+            // A few come without a search.
+            let more = if command == "SEARCH " {
+                UNSEARCHED_MOST
+            } else {
+                0
+            };
+            for number in 0..=more {
+                let mut server = account.server();
+                server.put("INBOX", &format!("second{number}"), "");
+                server.put("Lists", &format!("third{number}"), "");
+            }
             account.server().cut_at = Some((command, time));
             let cut = account.check().await.is_err();
             assert!(cut || (command, time) == ("LIST ", 2), "{command} {time}");
