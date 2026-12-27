@@ -25,7 +25,8 @@ fn embedded(data: &'static [u8]) -> Image {
 /// Whether it is parsed only as it is drawn.
 fn waits(image: &Image) -> bool {
     let inner: &ImageInner = image.into();
-    format!("{inner:?}").contains("EmbeddedSVG")
+    // A `VRc` itself prints only where it points to.
+    matches!(inner, ImageInner::Svg(svg) if format!("{:?}", **svg).contains("EmbeddedSVG"))
 }
 
 fn drawn(image: &Image, size: Option<(u32, u32)>) -> Vec<u8> {
