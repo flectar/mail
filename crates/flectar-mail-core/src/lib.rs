@@ -9285,6 +9285,27 @@ impl Core {
             .await
     }
 
+    /// The folders that all of each of `mail` is in, in its order.
+    pub async fn folders_of_all(&self, mail: Vec<ActionTarget>) -> Result<Vec<Vec<i64>>> {
+        self.db
+            .read(move |conn| {
+                mail.iter()
+                    .map(|target| {
+                        let mut shared: Option<Vec<i64>> = None;
+                        for (thread_id, only) in scopes(conn, target)? {
+                            let folders = shared_folders(conn, thread_id, only.as_deref())?;
+                            match &mut shared {
+                                Some(shared) => shared.retain(|id| folders.contains(id)),
+                                None => shared = Some(folders),
+                            }
+                        }
+                        Ok(shared.unwrap_or_default())
+                    })
+                    .collect()
+            })
+            .await
+    }
+
     /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
     /// a folder inside them, for the user to go on with it. The message itself
     /// moves, here and then on its server, so there is always one of it. A
@@ -20417,6 +20438,59 @@ fn drafts_alone(
         drafts.push(id);
     }
     Ok((!drafts.is_empty()).then_some(drafts))
+}
+
+/// The folders that all of the conversation is in, or all of the messages
+/// `only` of it. The user's replies in Sent and Drafts stay there wherever the
+/// conversation is filed, so they count only when there is no other mail.
+fn shared_folders(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+) -> Result<Vec<i64>> {
+    use roles::{ALL, DRAFTS, INBOX, SENT};
+
+    let messages = conn
+        .prepare_cached("SELECT id, account_id FROM messages WHERE thread_id = ?1 ORDER BY id")?
+        .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    let mut archived = None;
+    let (mut mail, mut replies) = (Vec::new(), Vec::new());
+    for (id, account_id) in messages {
+        if only.is_some_and(|only| !only.contains(&id)) {
+            continue;
+        }
+        let mut filed = repo::messages::filed_in(conn, id)?;
+        let has = |filed: &Filed, wanted: &[&str]| {
+            filed
+                .iter()
+                .any(|(_, role)| role.as_deref().is_some_and(|role| wanted.contains(&role)))
+        };
+        let in_inbox = has(&filed, &[INBOX]);
+        // Mail in the Inbox isn't archived yet, though Gmail has all mail in
+        // All Mail and a JMAP message can be in Archive as well.
+        if in_inbox {
+            if archived.is_none() {
+                archived = Some(repo::folders::archived(conn, account_id)?);
+            }
+            let archived = archived.as_ref();
+            filed.retain(|(id, role)| {
+                role.as_deref() != Some(ALL)
+                    && archived.is_none_or(|archived| !archived.contains(id))
+            });
+        }
+        let reply = only.is_none() && !in_inbox && has(&filed, &[SENT, DRAFTS]);
+        let folders = filed.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let kept = if reply { &mut replies } else { &mut mail };
+        kept.push(folders);
+    }
+    let counted = if mail.is_empty() { replies } else { mail };
+    let mut counted = counted.into_iter();
+    let mut shared = counted.next().unwrap_or_default();
+    for folders in counted {
+        shared.retain(|id| folders.contains(id));
+    }
+    Ok(shared)
 }
 
 /// Refuse a move of mail that isn't a draft into Drafts, where it would be

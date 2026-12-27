@@ -577,6 +577,7 @@ pub(super) fn accounts(state: &InboxState) -> Vec<i64> {
 /// list shows.
 pub(super) fn filed_mail(state: &InboxState) -> Vec<(MailTarget, Option<i64>)> {
     let whole = &state.whole_list;
+    let listed_in = state.listed_in();
     let more = whole
         .more(&state.checked_ids)
         .filter_map(|id| state.messages.iter().find(|message| message.id == id))
@@ -585,8 +586,13 @@ pub(super) fn filed_mail(state: &InboxState) -> Vec<(MailTarget, Option<i64>)> {
         .rows()
         .map(|row| (row.target, row.account_id))
         .chain(more)
-        .map(|(target, account_id)| (target, listed_folder(state, account_id, state.scope)))
+        .map(|(target, account_id)| (target, listed_folder(state, account_id, listed_in)))
         .collect()
+}
+
+/// Where the mail of the selection is already.
+pub(super) fn filed(state: &InboxState, runtime: &tokio::runtime::Handle) -> Filed {
+    Filed::read(state.core.as_ref(), runtime, filed_mail(state))
 }
 
 /// What an action does to the selection.
@@ -595,11 +601,13 @@ pub(super) enum Intent {
     /// An action of the bulk toolbar or a key, such as "archive".
     Action(String),
     /// A move or a copy to a folder the picker offers, from the list's
-    /// mailbox `from`.
+    /// mailbox `from`, unless it is a search. Mail stays that is there
+    /// already, as `filed` says.
     Pick {
         mode: PickerMode,
         target: MoveTarget,
-        from: Scope,
+        from: Option<Scope>,
+        filed: Rc<Filed>,
     },
     /// A move or a copy to a folder just made on this device, named `name`,
     /// with `local` the account of the mail kept here.
@@ -611,11 +619,13 @@ pub(super) enum Intent {
     },
     /// The key of a label, or 0 for the one that takes all labels off.
     Label(i32),
-    /// A drop on a mailbox of the sidebar.
+    /// A drop on a mailbox of the sidebar, where mail stays that is there
+    /// already, as `filed` says.
     Drop {
         scope: Scope,
         account_id: i32,
         folder_id: i32,
+        filed: Rc<Filed>,
     },
 }
 
@@ -721,13 +731,24 @@ fn operations(
             .map(mail::account_label)
             .unwrap_or_default()
     };
-    let moving = |from: Scope, scope: Scope, account_id: i32, folder_id: i32, copies: bool| {
+    let moving = |from: Option<Scope>,
+                  filed: &Filed,
+                  scope: Scope,
+                  account_id: i32,
+                  folder_id: i32,
+                  copies: bool| {
         // Mail with the label already has where it goes.
         let has_label = |row: &ListedRow| match scope {
             Scope::Label { id, .. } => row.labels.contains(&id),
             _ => false,
         };
         let moves = rows.clone().filter(|row| !has_label(row)).map(|row| {
+            if filed.holds(state, row.target, scope, i64::from(folder_id)) {
+                return (
+                    true,
+                    Err("message is already in this destination".to_owned()),
+                );
+            }
             let message = row.message(&listed.folder, &account(row.account_id));
             let found = resolve_mail_move(state, &message, from, scope, account_id, folder_id);
             let operation = found.map(|(_, destination)| {
@@ -736,7 +757,7 @@ fn operations(
             });
             (draft_stays(&message, scope, account_id), operation)
         });
-        without_drafts_that_stay(moves, false)
+        without_mail_that_stays(moves, false)
     };
     let (question, operations) = match intent {
         // Drafts have neither, so their keys do nothing there.
@@ -757,9 +778,11 @@ fn operations(
             mode: PickerMode::Move,
             target,
             from,
+            filed,
         } => {
             let operations = moving(
                 *from,
+                filed,
                 target.scope,
                 i32::try_from(target.account_id).unwrap_or(-1),
                 i32::try_from(target.folder_id).unwrap_or(-1),
@@ -856,12 +879,20 @@ fn operations(
             scope,
             account_id,
             folder_id,
+            filed,
         } => {
             // A copy goes where none of it may leave its folder.
             let copies = !rows
                 .clone()
                 .any(|row| row.rights.remove || row.rights.unsent);
-            let operations = moving(state.scope, *scope, *account_id, *folder_id, copies)?;
+            let operations = moving(
+                state.listed_in(),
+                filed,
+                *scope,
+                *account_id,
+                *folder_id,
+                copies,
+            )?;
             let mut question = dropped(*scope, names(*scope));
             if operations
                 .iter()
@@ -1362,6 +1393,7 @@ mod tests {
             scope,
             account_id: 1,
             folder_id,
+            filed: Rc::default(),
         };
         let trash = Scope::Account {
             account_id: 1,
@@ -1391,6 +1423,7 @@ mod tests {
             scope: Scope::Folder(20),
             account_id: 2,
             folder_id: 20,
+            filed: Rc::default(),
         };
         let mut draft = free.clone();
         draft.id += 1;
@@ -1414,6 +1447,34 @@ mod tests {
         assert_eq!(asks(&state, archive()), ("archive", 1, 0));
         assert_eq!(asks(&state, drop(Scope::Folder(12), 12)), ("copy", 1, 1));
         assert_eq!(asks(&state, drop(trash, 11)), ("trash", 1, 0));
+    }
+
+    /// A search finds mail in every folder. What is in the Inbox already
+    /// stays, and the question doesn't count it.
+    #[test]
+    fn a_move_from_a_search_leaves_what_is_there_already() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        state.query = "plans".into();
+        state.whole_list = selected(&[row(1), row(2)]);
+        let filed = Filed::of(
+            [
+                (MailTarget::Thread(10), vec![10]),
+                (MailTarget::Thread(20), vec![12]),
+            ]
+            .into_iter(),
+        );
+        let intent = Intent::Drop {
+            scope: Scope::Account {
+                account_id: 1,
+                mailbox: StandardMailbox::Inbox,
+            },
+            account_id: 1,
+            folder_id: 10,
+            filed: Rc::new(filed),
+        };
+        let named = |_| "Inbox".to_owned();
+        let planned = operations(&state, &intent, &named).unwrap().unwrap();
+        assert_eq!((ids(&planned.operations), planned.allowed), (vec![2], 1));
     }
 
     #[test]
