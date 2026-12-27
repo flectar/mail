@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-seven patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -459,6 +459,19 @@ pixels instead of copying them one by one. A shared vector can also be resized
 to nothing, which panicked before. `tests/shared_vector.rs` compares it with a
 `Vec`.
 
+`0048-no-layout-for-an-unseen-input.patch` lays out the text of an input that
+shows nothing only while something reads the window's texts, as a screen reader
+does. The app draws a message's text itself and keeps such an input over it for
+the keyboard. Slint shaped the whole text there with every letter, and kept the
+layout: 2.9 MB for 42,000 characters and 71 MB for a very long quote. The input
+now has its cursor at its origin, as high as a line, and the app puts that where
+it draws the cursor. It takes no presses then, as those are the app's. The window
+adapter says whether there is a reader (`has_text_reader`) and when that changes
+(`text_reader_changed`), and the app hears the cursor's place again then. A key
+that moves the cursor by lines, and a focus that brings a short text into view,
+still lay it out, for as long as they take. The tests are in
+`tests/unseen_input.rs`.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -523,11 +536,12 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and that of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
-0041, 0043, 0046, 0047, 0050, 0051 and 0052 only save memory and time, and don't
-have to outlive the others. 0042 only saves memory, but `src/packed_tiles.rs`
-calls it. When a Slint release counts clicks by when they were made, keeps
-flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
-reports a reliable layer texture limit, places the Android text menu of
+0041, 0043, 0046, 0047, 0048, 0050, 0051 and 0052 only save memory and time, and
+don't have to outlive the others. 0042 only saves memory, but
+`src/packed_tiles.rs` calls it. When a Slint release counts clicks by when they
+were made, keeps flings with reduced motion, scrolls a `Flickable` for a drag
+near its edge, reports a reliable layer texture limit, places the Android text
+menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's

@@ -106,10 +106,10 @@ index 9563e835fc..78f5813862 100644
  
                  return MouseEvent::Pressed {
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index 9835fd41f7..8ee6580c2e 100644
+index c08f8d44f0..d33a799526 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
-@@ -716,6 +716,7 @@ pub struct WindowInner {
+@@ -723,6 +723,7 @@ pub struct WindowInner {
      /// When the scroll event that is being handled happened, on the animation clock, where the
      /// backend knows.
      pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
@@ -117,7 +117,7 @@ index 9835fd41f7..8ee6580c2e 100644
      pub(crate) swipe_glide: Cell<crate::input::SwipeGlide>,
      /// How the window adapter shows the current mouse cursor, `None` before the window asked.
      mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
-@@ -806,6 +807,7 @@ impl WindowInner {
+@@ -813,6 +814,7 @@ impl WindowInner {
              scrolling_timer: Default::default(),
              scrolling_pointer: Default::default(),
              scroll_time: Default::default(),
@@ -125,7 +125,7 @@ index 9835fd41f7..8ee6580c2e 100644
              swipe_glide: Default::default(),
              mouse_cursor_handling: Default::default(),
              software_cursor_position: Default::default(),
-@@ -985,7 +987,7 @@ impl WindowInner {
+@@ -992,7 +994,7 @@ impl WindowInner {
          self.track_scrolling_pointer(&event);
  
          // handle multiple press release
@@ -134,7 +134,7 @@ index 9835fd41f7..8ee6580c2e 100644
  
          let window_adapter = self.window_adapter();
          let mut mouse_input_state = self.mouse_input_state.take();
-@@ -1255,7 +1257,7 @@ impl WindowInner {
+@@ -1262,7 +1264,7 @@ impl WindowInner {
  
          if last_top_item != mouse_input_state.top_item_including_delayed() {
              self.click_state.reset();
@@ -143,7 +143,7 @@ index 9835fd41f7..8ee6580c2e 100644
          }
  
          if !had_delay && mouse_input_state.has_delayed_event() {
-@@ -1323,6 +1325,18 @@ impl WindowInner {
+@@ -1330,6 +1332,18 @@ impl WindowInner {
          self.scroll_time.set(time);
      }
  

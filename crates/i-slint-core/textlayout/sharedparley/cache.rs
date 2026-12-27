@@ -98,6 +98,10 @@ impl TextLayoutCache {
         self.inner.component_destroyed(component);
         self.content_widths.component_destroyed(component);
     }
+    /// Drops the layout of `item_rc`.
+    pub(crate) fn release(&self, item_rc: &crate::item_tree::ItemRc) {
+        self.inner.release(item_rc);
+    }
     pub fn clear_all(&self) {
         self.inner.clear_all();
         self.content_widths.clear_all();
