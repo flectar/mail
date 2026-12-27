@@ -574,7 +574,20 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    private property <bool> focus-waits;
+    private property <bool> covered: TemplateForm.from-message;
+    changed covered => {
+        if !root.covered && root.focus-waits && root.open { root.take-opening-focus(); }
+    }
+
     function take-opening-focus() {
+        // The editor of a template made from a message lies over this one, and
+        // keeps the keyboard until it closes.
+        if TemplateForm.from-message {
+            root.focus-waits = true;
+            return;
+        }
+        root.focus-waits = false;
         // The recipients' row takes focus only while it is empty. A signature has none.
         if root.to != "" || root.signature-mode {
             body-input.focus();

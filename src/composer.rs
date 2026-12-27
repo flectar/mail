@@ -7913,9 +7913,34 @@ mod tests {
         template.invoke_start(-1, "".into(), "".into(), "".into(), "".into());
         template.set_from_message(true);
         settle(app.window());
+        // Its editor keeps the keyboard while the message opens beneath it.
+        let focused = || {
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            let item = window.focus_item.borrow().upgrade();
+            item.expect("something has the focus")
+        };
+        let field = focused();
         share(&app, "Third", &[]);
         assert_eq!(ui.get_subject(), "Third");
         assert!(template.get_from_message() && template.get_editing());
+        assert!(focused() == field, "an open composer takes the keyboard");
+        composers.in_app().unwrap().close();
+        settle(app.window());
+        let shared = mailto_links::Shared {
+            link: Some("mailto:ana@example.test?subject=Fourth".into()),
+            ..Default::default()
+        };
+        mailto_links::open_from_share(&app, shared);
+        settle(app.window());
+        assert_eq!(ui.get_subject(), "Fourth");
+        assert!(focused() == field, "a new composer takes the keyboard");
+        template.set_editing(false);
+        template.set_from_message(false);
+        settle(app.window());
+        assert!(
+            focused() != field,
+            "the message has it once the editor closes"
+        );
     }
 
     #[test]

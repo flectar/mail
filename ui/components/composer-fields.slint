@@ -6,6 +6,7 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TemplateForm } from "../template-form.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
@@ -894,10 +895,23 @@ export component ComposerRecipients inherits Rectangle {
         }
     }
 
+    private property <bool> focus-waits;
+    private property <bool> covered: TemplateForm.from-message;
+    changed covered => {
+        if !root.covered && root.focus-waits && root.open { root.take-opening-focus(); }
+    }
+
     // A message that already has recipients, such as a reply, a draft or
     // one moved into its own window, goes on in its body.
     function take-opening-focus() {
         root.active-recipient = 0;
+        // The editor of a template made from a message lies over this one, and
+        // keeps the keyboard until it closes.
+        if TemplateForm.from-message {
+            root.focus-waits = true;
+            return;
+        }
+        root.focus-waits = false;
         if root.to == "" {
             to-row.focus();
         }
