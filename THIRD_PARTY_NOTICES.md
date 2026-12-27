@@ -125,6 +125,14 @@ under MIT. Its copyright and license are included in
 [`LICENSES/Parley-Emoji-MIT.txt`](LICENSES/Parley-Emoji-MIT.txt).
 Published packages and checksums are pinned in `Cargo.lock`.
 
+## Google Calendar's colors
+
+How Google Calendar draws the colors its API names is taken from the
+documentation of
+[Google Calendar Simple API](https://github.com/kuzmoyev/google-calendar-simple-api),
+copyright © 2017, which is licensed under MIT. Its license is included in
+[`LICENSES/Google-Calendar-Simple-API-MIT.txt`](LICENSES/Google-Calendar-Simple-API-MIT.txt).
+
 ## cosmic-text
 
 The composer uses [cosmic-text](https://github.com/pop-os/cosmic-text)

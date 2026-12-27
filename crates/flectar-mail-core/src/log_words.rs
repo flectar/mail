@@ -24,6 +24,8 @@ const KINDS: &[(&str, &str)] = &[
         "Another app has scheduled this message. Cancel it there to send it from here.",
         "scheduled_elsewhere",
     ),
+    (crate::error::CHANGED_ELSEWHERE, "not_sent"),
+    (crate::error::VERSION_NOT_KEPT, "not_sent"),
     ("smtp error: ", "smtp"),
     ("tls error: ", "tls"),
     ("auth failed: ", "auth"),
@@ -36,6 +38,26 @@ const KINDS: &[(&str, &str)] = &[
     ("mime error: ", "mime"),
     ("caldav error: ", "caldav"),
     ("carddav error: ", "carddav"),
+    ("the address doesn't lead to a calendar", "not_a_calendar"),
+    ("the calendar is too large", "calendar_too_large"),
+    ("the calendar breaks off", "calendar_breaks_off"),
+    (
+        "the calendar's server sent no calendar: ",
+        "calendar_not_sent",
+    ),
+    ("the address isn't on the public internet", "not_public"),
+    (
+        "the calendar can't be reached over a secure connection",
+        "no_secure_connection",
+    ),
+    (
+        "this device subscribes to the calendar already",
+        "already_subscribed",
+    ),
+    (
+        "the address of the calendar isn't on this device",
+        "no_stored_address",
+    ),
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
@@ -930,6 +952,8 @@ mod tests {
             CoreError::NeedsSendPermission(crate::SendPermission::Upload),
             CoreError::SendUncertain(text()),
             CoreError::ScheduledElsewhere,
+            CoreError::NotSent(crate::error::CHANGED_ELSEWHERE),
+            CoreError::NotSent(crate::error::VERSION_NOT_KEPT),
             CoreError::Smtp(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
@@ -963,6 +987,17 @@ mod tests {
             CoreError::Mime(text()),
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
+            CoreError::NotACalendar,
+            CoreError::CalendarTooLarge,
+            CoreError::CalendarBreaksOff,
+            CoreError::CalendarNotSent {
+                retry_after: None,
+                detail: text(),
+            },
+            CoreError::NotPublic,
+            CoreError::NoSecureConnection,
+            CoreError::AlreadySubscribed,
+            CoreError::NoStoredAddress,
             CoreError::NotFound(text()),
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
@@ -1012,6 +1047,7 @@ mod tests {
             | CoreError::NeedsSendPermission(_)
             | CoreError::SendUncertain(_)
             | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
             | CoreError::Smtp(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
@@ -1023,6 +1059,14 @@ mod tests {
             | CoreError::Mime(_)
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
+            | CoreError::NotACalendar
+            | CoreError::CalendarTooLarge
+            | CoreError::CalendarBreaksOff
+            | CoreError::CalendarNotSent { .. }
+            | CoreError::NotPublic
+            | CoreError::NoSecureConnection
+            | CoreError::AlreadySubscribed
+            | CoreError::NoStoredAddress
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)

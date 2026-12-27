@@ -17,9 +17,11 @@
 //! Nothing runs here while the system reports nothing.
 
 use crate::Core;
+use crate::calendar_subscriptions::THIS_DEVICE;
 use crate::db::repo;
 use crate::error::CoreError;
-use crate::models::now_ms;
+use crate::events::CoreEvent;
+use crate::models::{CheckInterval, now_ms};
 use crate::net::slept;
 use crate::sync::engine::SyncCmd;
 use crate::sync::pacing;
@@ -355,6 +357,8 @@ struct Asleep {
     offline: bool,
     /// Its server refused its sign-in, which another network doesn't change.
     refused: bool,
+    /// It checks for new mail only when asked.
+    only_when_asked: bool,
 }
 
 impl Core {
@@ -413,11 +417,15 @@ impl Core {
             // The proxy may be another one here, and kept connections dead.
             crate::net::proxy::system_changed();
         }
+        self.bus.emit(CoreEvent::NetworkBack);
         self.device_sync_network(returned);
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();
         if unmetered {
             self.prefetch.notify_one();
+        }
+        if self.calendars_to_wake(THIS_DEVICE, returned).await {
+            self.cal_tasks.network_back(THIS_DEVICE).await;
         }
         let accounts = match self.accounts_to_wake().await {
             Ok(accounts) => accounts,
@@ -426,6 +434,15 @@ impl Core {
                 return;
             }
         };
+        if returned {
+            // Agents hear that the accounts catch up before the first turn,
+            // as the device may have slept. Only of those that then check.
+            for account in &accounts {
+                if !account.refused && !account.only_when_asked {
+                    self.sync_baseline.returned(account.id);
+                }
+            }
+        }
         let started = Instant::now();
         let mut turn = 0;
         for account in accounts {
@@ -467,14 +484,18 @@ impl Core {
     async fn accounts_to_wake(&self) -> crate::error::Result<Vec<Asleep>> {
         self.db
             .read(|conn| {
-                let mut accounts = repo::accounts::sync_states(conn)?
-                    .into_iter()
-                    .map(|(id, state)| Asleep {
+                let mut accounts = Vec::new();
+                for (id, state) in repo::accounts::sync_states(conn)? {
+                    let config = repo::accounts::get_config(conn, id)?;
+                    accounts.push(Asleep {
                         id,
                         offline: state == "offline",
                         refused: state == "needs_reauth",
-                    })
-                    .collect::<Vec<_>>();
+                        only_when_asked: config.is_some_and(|config| {
+                            config.settings.check_interval == CheckInterval::Manual
+                        }),
+                    });
+                }
                 accounts.sort_by_key(|account| !account.offline);
                 Ok(accounts)
             })

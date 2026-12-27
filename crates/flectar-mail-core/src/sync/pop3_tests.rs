@@ -1832,7 +1832,7 @@ async fn a_pop3_account_is_back_soon_after_its_server() {
     };
     let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
     server
-        .passes(&fixture.ctx.db, || {
+        .passes(&fixture.ctx, fixture.config.id, || {
             commands
                 .try_send(SyncCmd::SyncNow { complete: None })
                 .unwrap()

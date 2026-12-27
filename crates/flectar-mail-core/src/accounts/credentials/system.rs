@@ -516,7 +516,9 @@ mod tests {
             | Slot::AccountCaldavPassword
             | Slot::CarddavPassword
             | Slot::SmtpPassword => Of::Account,
-            Slot::CaldavPassword(_) | Slot::LinkServicePassword(_) => Of::Noted,
+            Slot::CaldavPassword(_)
+            | Slot::CalendarSubscription(_)
+            | Slot::LinkServicePassword(_) => Of::Noted,
         }
     }
 

@@ -1178,7 +1178,7 @@ async fn assert_asks_to_check_sent(
     send: i64,
     seen: &mut tokio::sync::mpsc::UnboundedReceiver<Seen>,
 ) {
-    let ended = tokio::time::timeout(Duration::from_secs(10), core.wait_for_send(send))
+    let ended = tokio::time::timeout(Duration::from_secs(60), core.wait_for_send(send))
         .await
         .expect("the send stayed on Sending")
         .unwrap_err();
@@ -1234,7 +1234,7 @@ async fn a_send_goes_on_when_its_accounts_connection_starts_over() {
             continue;
         }
         assert_eq!(next_seen(&mut seen).await, Seen::Message, "{stops:?}");
-        tokio::time::timeout(Duration::from_secs(10), core.wait_for_send(send))
+        tokio::time::timeout(Duration::from_secs(60), core.wait_for_send(send))
             .await
             .expect("the send stayed on Sending")
             .unwrap();

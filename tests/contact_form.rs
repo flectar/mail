@@ -230,6 +230,43 @@ fn a_contact_shows_the_name_fields_it_uses() {
     assert_eq!(shown(&ui).len(), FIELDS.len());
 }
 
+/// A new contact starts with the cursor in its first name, also where it takes
+/// the place of one that is scrolled down.
+#[test]
+fn a_new_contact_starts_in_its_name() {
+    let (ui, draw) = form(700, 500, false);
+    draw("");
+    let name = ui.global::<ContactNameForm>();
+    type_key(&ui, "x");
+    assert_eq!(name.get_given(), "", "nothing has the cursor before");
+    let first = place(&ui, "FIRST NAME");
+    // Over the form, as the list of contacts is beside it.
+    let [x, y, ..] = first.unwrap();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(x + 5.0, y + 5.0),
+        delta_x: 0.0,
+        delta_y: -300.0,
+    });
+    draw("");
+    // The wheel's glide ends first.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    draw("");
+    assert_ne!(place(&ui, "FIRST NAME"), first, "it is scrolled");
+    name.invoke_start();
+    draw("new-contact");
+    assert_eq!(place(&ui, "FIRST NAME"), first);
+    type_key(&ui, "x");
+    assert_eq!(name.get_given(), "x");
+    // Again, and where the last name comes first.
+    name.set_surname_first(true);
+    draw("");
+    name.invoke_start();
+    draw("");
+    type_key(&ui, "y");
+    assert_eq!(name.get_surname(), "y");
+    assert_eq!(name.get_to_focus(), "");
+}
+
 #[test]
 fn the_last_name_comes_first_where_names_do() {
     let (ui, draw) = form(1280, 900, false);

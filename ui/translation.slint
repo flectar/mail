@@ -361,8 +361,6 @@ component LanguageList inherits VerticalLayout {
 // Settings → Translation: the service, then what is translated into what.
 export component TranslationPage inherits VerticalLayout {
     in property <bool> compact: false;
-    // The page shows, which brings what it lists up to date.
-    in property <bool> shown: false;
     in property <color> surface;
     in property <color> border-subtle;
     in property <color> heading;
@@ -378,16 +376,15 @@ export component TranslationPage inherits VerticalLayout {
     callback open-ai();
     private property <bool> service-changed: false;
 
-    changed shown => {
-        if self.shown {
-            Translation.refresh();
-        }
+    // The page is built when it shows: what it lists comes up to date.
+    init => {
+        Translation.refresh();
     }
 
     spacing: 14px;
 
     Text {
-        text: @tr("Translate messages in other languages with a service you choose. Nothing is sent until you translate a message, or ask for a language to be translated always.");
+        text: @tr("Translate messages in other languages with a service you choose. None of your mail is sent until you translate a message, or ask for a language to be translated always.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;

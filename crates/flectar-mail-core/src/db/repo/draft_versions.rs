@@ -12,7 +12,7 @@
 //! a save, the draft shows once here, and the server ends up with one version.
 
 use super::actions;
-use crate::error::Result;
+use crate::error::{CoreError, Result, SENT_ALREADY};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Note that the server is about to get a new version of the draft from the
@@ -187,6 +187,40 @@ pub fn went_out(conn: &Connection, draft_id: i64) -> Result<bool> {
         params![draft_id, crate::models::roles::SCHEDULED],
         |row| row.get(0),
     )?)
+}
+
+/// What scheduling a draft whose message [`went_out`] ends with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parted {
+    /// Its send that waited for another time.
+    pub send: Option<i64>,
+    pub thread: Option<i64>,
+}
+
+/// Before the draft is scheduled: when its message [`went_out`], end a send of it
+/// that waits, and make the draft a message of its own, saved as such. None when
+/// it didn't, or while a send of the draft is on its way.
+pub fn part_if_out(conn: &Connection, draft_id: i64) -> Result<Option<Parted>> {
+    let sends: Vec<(i64, bool)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, state = 'inflight' OR {} FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             ORDER BY id",
+            actions::SEND_TAKEN
+        ))?
+        .query_map(params![draft_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if sends.iter().any(|(_, leaving)| *leaving) || !went_out(conn, draft_id)? {
+        return Ok(None);
+    }
+    let error = CoreError::SendUncertain(SENT_ALREADY.into());
+    actions::end_sends(conn, draft_id, &error)?;
+    actions::save_with_new_id(conn, draft_id)?;
+    forget_import(conn, draft_id)?;
+    Ok(Some(Parted {
+        send: sends.last().map(|(id, _)| *id),
+        thread: super::messages::get_row(conn, draft_id)?.and_then(|row| row.thread_id),
+    }))
 }
 
 /// Link the draft to its version on the server, Email `email_id`. When that
