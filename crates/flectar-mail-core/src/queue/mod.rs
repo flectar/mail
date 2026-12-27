@@ -858,8 +858,9 @@ async fn execute_on_imap(
                 folder.account_id == config.id
                     && still_deletes(action, folder.id, folder.role.as_deref())
             });
-            // Whoever took it out of there sees where it is, so there is
-            // nothing to tell, as with JMAP.
+            // Either somebody took it out of there and sees where it is, or
+            // the folder is no longer Trash or Junk and the mail stays in it.
+            // Neither is told, as with JMAP.
             let Some(folder) = still else {
                 return Ok(());
             };
