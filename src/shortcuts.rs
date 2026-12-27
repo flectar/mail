@@ -76,6 +76,7 @@ actions! {
     "open-message-in-window" => get_open_message_in_window set_open_message_in_window,
     "select-message" => get_select_message set_select_message,
     "switch-pane" => get_switch_pane set_switch_pane,
+    "command-palette" => get_command_palette set_command_palette,
     "find" => get_find set_find,
     "zoom-in" => get_zoom_in set_zoom_in,
     "zoom-out" => get_zoom_out set_zoom_out,
@@ -98,6 +99,7 @@ const RUST_HANDLED: &[&str] = &[
     "reopen-tab",
     "next-tab",
     "previous-tab",
+    "command-palette",
     "quit",
 ];
 
@@ -107,7 +109,7 @@ const RUST_HANDLED: &[&str] = &[
 const MOST_KEYS: usize = 4;
 
 /// Whether this build has the action: Quit is a Linux desktop's key, and
-/// tabs and message windows are a computer's.
+/// tabs, message windows and the command palette are a computer's.
 fn available(action: &str) -> bool {
     if action == "quit" {
         return cfg!(linux_desktop);
@@ -120,6 +122,7 @@ fn available(action: &str) -> bool {
                 | "reopen-tab"
                 | "next-tab"
                 | "previous-tab"
+                | "command-palette"
                 | "open-message-in-window"
         )
 }
@@ -948,6 +951,7 @@ pub(crate) fn use_listed_defaults() -> listed::ShortcutList {
             "reopen-tab" => shortcuts.get_reopen_tab(),
             "next-tab" => shortcuts.get_next_tab(),
             "previous-tab" => shortcuts.get_previous_tab(),
+            "command-palette" => shortcuts.get_command_palette(),
             "quit" => shortcuts.get_quit(),
             _ => ModelRc::default(),
         };

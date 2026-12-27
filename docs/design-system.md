@@ -249,6 +249,11 @@ does, in the window in front. One that can't act now is gray and never missing.
 It shows its key from `ui/shortcuts.slint` unless that is a letter alone, which
 types text elsewhere. Give a new command an item there.
 
+**The command palette** (`ui/dialogs/command-palette.slint` and
+`src/command_palette.rs`) finds those commands, the mailboxes and the settings
+by name on every computer. Add a new command to its `COMMANDS` and a new setting
+to `CommandPaletteUi.settings`, with the title Settings has for it.
+
 **Badge** (`badge.slint`) shows a short status or count beside what it
 describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's

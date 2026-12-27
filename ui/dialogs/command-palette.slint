@@ -1,0 +1,304 @@
+import { AppTheme, ControlMetrics, LayoutMetrics, LookSettings, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons, PressSurface } from "../look.slint";
+import { MailboxRole } from "../models.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
+import { KbdShortcut } from "../components/kbd.slint";
+import { PickerCard, PickerRowArea } from "../components/picker-card.slint";
+import { InstalledFonts } from "../components/font-picker.slint";
+import { AgentAccess } from "../agent-access.slint";
+import { Ai } from "../ai.slint";
+import { AppIcon } from "../app-icon.slint";
+import { DefaultEmailApp } from "../default-email-app.slint";
+import { Network } from "../network.slint";
+import { RendererSettings } from "../renderer-settings.slint";
+import { SystemNotifications } from "../system-notifications.slint";
+import { Translation } from "../translation.slint";
+import { Updates } from "../updates.slint";
+import { WindowChrome } from "../window-chrome.slint";
+
+export enum CommandPaletteKind { command, mailbox, label, account, setting }
+
+// One thing the palette found.
+export struct CommandPaletteRow {
+    // What `CommandPaletteUi.choose` takes.
+    key: int,
+    kind: CommandPaletteKind,
+    name: string,
+    // Where it is: a folder's account and the folders it is in, a setting's
+    // page.
+    detail: string,
+    // The action whose keys a command shows, by its name in `Shortcuts`.
+    action: string,
+    // The standard mailbox it is, or none.
+    role: MailboxRole,
+    // A label's color, or the one chosen for a folder; clear without one.
+    color: color,
+}
+
+// A page of Settings, or a setting on one.
+export struct CommandPaletteSetting {
+    // The page by its name in `AppWindow.settings_tab`.
+    page: string,
+    title: string,
+    // Whether this device has it.
+    offered: bool,
+}
+
+// Finds anything the app can do or show by its name (#255). Rust lists what
+// there is as the palette opens and as the search changes, and does what is
+// chosen (src/command_palette.rs).
+export global CommandPaletteUi {
+    in-out property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[CommandPaletteRow]> rows: [];
+    // How many were found, of which `rows` has the first.
+    in property <int> matches;
+    // Opens the palette.
+    callback request();
+    callback search(string);
+    callback choose(/* key */ int);
+
+    // What a command is called, or while it would take back what it did.
+    // The others have the name Settings has for their keys.
+    public pure function title(command: string, opposite: bool) -> string {
+        if command == "toggle-read" { return opposite ? @tr("Mark as unread") : @tr("Mark as read"); }
+        if command == "toggle-star" { return opposite ? @tr("Remove star") : @tr("Star message"); }
+        if command == "trash" { return opposite ? @tr("Delete permanently…") : @tr("Move to trash"); }
+        if command == "message-source" { return opposite ? @tr("Hide message source") : @tr("Show message source"); }
+        if command == "sidebar" { return opposite ? @tr("Show sidebar") : @tr("Hide sidebar"); }
+        if command == "edit-draft" { return @tr("Continue editing"); }
+        if command == "forward-attachment" { return @tr("Forward as attachment"); }
+        if command == "mark-all-read" { return @tr("Mark all as read…"); }
+        if command == "save-eml" { return @tr("Save as .eml…"); }
+        if command == "print" { return @tr("Print…"); }
+        if command == "settings" { return @tr("Settings…"); }
+        if command == "view:mail" { return @tr("Mail"); }
+        if command == "view:calendar" { return @tr("Calendar"); }
+        if command == "view:files" { return @tr("Files"); }
+        if command == "view:contacts" { return @tr("Contacts"); }
+        return Shortcuts.title(command);
+    }
+
+    out property <string> settings-title: @tr("Settings");
+
+    // The pages of Settings, as its sidebar lists them.
+    public pure function pages() -> [CommandPaletteSetting] {
+        return [
+            { page: "General", title: @tr("General"), offered: true },
+            { page: "Accounts", title: @tr("Accounts"), offered: true },
+            { page: "Sync", title: @tr("Sync"), offered: true },
+            { page: "Contacts", title: @tr("Contacts"), offered: true },
+            { page: "Rules", title: @tr("Rules"), offered: true },
+            { page: "Translation", title: @tr("Translation"), offered: true },
+            { page: "AI", title: @tr("AI"), offered: Ai.offered },
+            { page: "Notifications", title: @tr("Notifications"), offered: SystemNotifications.availability != "" },
+            { page: "Shortcuts", title: @tr("Shortcuts"), offered: true },
+            { page: "Data", title: @tr("Storage"), offered: true },
+            { page: "Network", title: @tr("Network"), offered: true },
+            { page: "Agents", title: @tr("AI agents"), offered: AgentAccess.available },
+            { page: "Services", title: @tr("Services"), offered: true },
+            { page: "About", title: @tr("About"), offered: true },
+        ];
+    }
+
+    // The settings on them. Settings finds one of the General page by the
+    // title it has here, so `general-card-terms` there has every one.
+    public pure function settings(spelling: bool, integrations: bool, launch-at-login: bool, downloads: bool) -> [CommandPaletteSetting] {
+        return [
+            { page: "General", title: @tr("Message appearance"), offered: true },
+            { page: "General", title: @tr("Look"), offered: LookSettings.omarchy-available || LookSettings.system-look != "" },
+            { page: "General", title: @tr("Theme"), offered: !LookSettings.follows-system-theme },
+            { page: "General", title: @tr("Color scheme"), offered: !LookSettings.follows-system-theme },
+            { page: "General", title: @tr("Palette"), offered: SettingsMetrics.offers-palette && !LookSettings.follows-system-theme },
+            { page: "General", title: @tr("App icon"), offered: AppIcon.available },
+            { page: "General", title: @tr("Monochrome sidebar icons"), offered: SettingsMetrics.offers-palette && !LookSettings.follows-system-theme },
+            { page: "General", title: @tr("No avatars"), offered: true },
+            { page: "General", title: @tr("Message list density"), offered: true },
+            { page: "General", title: @tr("Message preview"), offered: true },
+            { page: "General", title: @tr("Tabs"), offered: true },
+            { page: "General", title: @tr("Frameless window"), offered: WindowChrome.available },
+            { page: "General", title: @tr("Reduce motion"), offered: true },
+            { page: "General", title: @tr("Interface text size"), offered: true },
+            { page: "General", title: @tr("Corners"), offered: SettingsMetrics.offers-palette && !LookSettings.follows-system-theme },
+            { page: "General", title: @tr("Workspace layout"), offered: true },
+            { page: "General", title: @tr("Sidebar"), offered: true },
+            { page: "General", title: @tr("Include Spam and Trash in account unread counts"), offered: true },
+            { page: "General", title: @tr("Group messages by date"), offered: true },
+            { page: "General", title: @tr("Conversation view"), offered: true },
+            { page: "General", title: @tr("Keep messages open"), offered: true },
+            { page: "General", title: @tr("Mark messages as read"), offered: true },
+            { page: "General", title: @tr("Show messages as"), offered: true },
+            { page: "General", title: @tr("Plain text in a fixed-width font"), offered: true },
+            { page: "General", title: @tr("Read receipts"), offered: true },
+            { page: "General", title: @tr("Add invitations to my calendar"), offered: true },
+            { page: "General", title: @tr("Calendar subscriptions"), offered: true },
+            { page: "General", title: @tr("Load images from all senders"), offered: true },
+            { page: "General", title: @tr("Remove tracking from links"), offered: true },
+            { page: "General", title: @tr("Send new messages from"), offered: true },
+            { page: "General", title: @tr("Font"), offered: true },
+            { page: "General", title: @tr("Text size"), offered: true },
+            { page: "General", title: @tr("Write in a new window"), offered: WindowChrome.available },
+            { page: "General", title: @tr("Reply under the open message"), offered: WindowChrome.available },
+            { page: "General", title: @tr("Check spelling"), offered: spelling },
+            { page: "General", title: @tr("Undo send"), offered: true },
+            { page: "General", title: @tr("Large files"), offered: true },
+            { page: "General", title: @tr("Display language"), offered: true },
+            { page: "General", title: @tr("Time format"), offered: true },
+            { page: "General", title: @tr("First day of week"), offered: true },
+            { page: "General", title: @tr("Keep running in the background"), offered: integrations },
+            { page: "General", title: @tr("Hide Dock icon in the background"), offered: integrations && WindowChrome.platform == "macos" },
+            { page: "General", title: @tr("Start automatically"), offered: integrations && launch-at-login },
+            { page: "General", title: @tr("Start in the background"), offered: integrations && launch-at-login },
+            { page: "General", title: @tr("Default email app"), offered: integrations && DefaultEmailApp.status != "" },
+            { page: "General", title: @tr("Check for new mail"), offered: true },
+            { page: "General", title: @tr("Renderer"), offered: RendererSettings.available },
+            { page: "General", title: @tr("Download location"), offered: downloads },
+            { page: "Contacts", title: @tr("Remember people I email"), offered: true },
+            { page: "Contacts", title: @tr("Remember incoming senders"), offered: true },
+            { page: "Contacts", title: @tr("Use suggestions from all accounts"), offered: true },
+            { page: "Contacts", title: @tr("Use suggestions when composing"), offered: true },
+            { page: "Rules", title: @tr("Empty Trash"), offered: true },
+            { page: "Rules", title: @tr("Empty Junk"), offered: true },
+            { page: "Translation", title: @tr("Translate with"), offered: true },
+            { page: "Translation", title: @tr("Translate into"), offered: Translation.service-index > 0 },
+            { page: "Translation", title: @tr("Offer to translate"), offered: Translation.service-index > 0 },
+            { page: "Notifications", title: @tr("Notification sounds"), offered: true },
+            { page: "Notifications", title: @tr("Unread count on the app icon"), offered: SystemNotifications.badge-supported },
+            { page: "Shortcuts", title: @tr("Single-key shortcuts"), offered: true },
+            { page: "Data", title: @tr("Database snapshot"), offered: true },
+            { page: "Data", title: @tr("Transfer account setup"), offered: true },
+            { page: "Network", title: @tr("Connect through"), offered: true },
+            { page: "Network", title: @tr("Pause downloads"), offered: Network.metered-known },
+            { page: "About", title: @tr("Check for new versions"), offered: Updates.offered },
+        ];
+    }
+}
+
+export component CommandPalette inherits Rectangle {
+    in property <bool> compact: false;
+
+    // A mouse's back button closes it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { CommandPaletteUi.open = false; }
+
+    picker := PickerCard {
+        property <[CommandPaletteRow]> rows: CommandPaletteUi.rows;
+
+        compact: root.compact;
+        title: @tr("Command palette");
+        search-label: @tr("Search commands, mailboxes and settings");
+        empty-text: @tr("Nothing found");
+        note: CommandPaletteUi.matches > self.rows.length
+            ? @tr("Showing {} of {}. Type more to narrow them down.", self.rows.length, CommandPaletteUi.matches) : "";
+        pointer-width: 600px;
+        most-rows: 10;
+        row-count: self.rows.length;
+        query <=> CommandPaletteUi.query;
+        changed rows => { self.reset(); }
+        search(value) => { CommandPaletteUi.search(value); }
+        picked(index) => {
+            let key = self.rows[index].key;
+            CommandPaletteUi.open = false;
+            CommandPaletteUi.choose(key);
+        }
+        close => { CommandPaletteUi.open = false; }
+
+        for row[index] in picker.rows : line := PressSurface {
+            property <bool> lit: index == picker.highlighted || hit.pressed;
+            property <bool> inverse: ControlMetrics.contrast && self.lit;
+            property <[Shortcut]> shortcuts: Shortcuts.keys-of(row.action);
+            property <int> shortcut: Shortcuts.first-on(line.shortcuts);
+            property <string> keys-text: Shortcuts.menu-text(line.shortcuts);
+
+            pressed: hit.pressed;
+            press-x: hit.pressed-x;
+            press-y: hit.pressed-y;
+            x: 0px;
+            y: picker.row-y(index);
+            width: picker.row-width;
+            height: picker.row-height;
+            border-radius: LayoutMetrics.small-radius;
+            background: self.lit ? picker.row-fill : transparent;
+
+            icon := Image {
+                x: 10px;
+                y: (parent.height - self.height) / 2;
+                width: LayoutMetrics.icon-size;
+                height: LayoutMetrics.icon-size;
+                source: row.kind == CommandPaletteKind.command ? Icons.chevron-right
+                    : row.kind == CommandPaletteKind.setting ? (SidebarMetrics.plain-icons ? Icons.gear : Icons.gear-filled)
+                    : row.kind == CommandPaletteKind.account ? Icons.account-filled
+                    : row.kind == CommandPaletteKind.label ? Icons.tag-filled
+                    : row.role == MailboxRole.inbox ? Icons.inbox-flectar-filled
+                    : row.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                    : row.role == MailboxRole.sent ? Icons.paper-airplane-filled
+                    : row.role == MailboxRole.archive ? Icons.archive-filled
+                    : row.role == MailboxRole.spam ? Icons.alert-filled
+                    : row.role == MailboxRole.trash ? Icons.trash-filled
+                    : row.role == MailboxRole.drafts ? Icons.draft-filled
+                    : row.role == MailboxRole.snoozed ? Icons.alarm-clock-filled
+                    : row.role == MailboxRole.scheduled ? Icons.clock-filled
+                    : Icons.file-directory-filled;
+                // As the sidebar shows mailboxes and labels.
+                colorize: line.inverse ? ControlMetrics.contrast-ink
+                    : row.color.alpha > 0 ? row.color
+                    : SidebarMetrics.plain-icons ? AppTheme.heading
+                    : row.role == MailboxRole.inbox || row.role == MailboxRole.important ? MailIconPalette.inbox
+                    : row.role == MailboxRole.starred ? MailIconPalette.starred
+                    : row.role == MailboxRole.sent ? MailIconPalette.sent
+                    : row.role == MailboxRole.archive ? MailIconPalette.archive
+                    : row.role == MailboxRole.spam ? MailIconPalette.spam
+                    : row.role == MailboxRole.trash ? MailIconPalette.trash
+                    : row.role == MailboxRole.drafts ? MailIconPalette.drafts
+                    : row.role == MailboxRole.snoozed ? MailIconPalette.snoozed
+                    : row.role == MailboxRole.scheduled ? MailIconPalette.scheduled
+                    : row.role == MailboxRole.other ? MailIconPalette.other
+                    : row.kind == CommandPaletteKind.mailbox ? MailIconPalette.folders
+                    : AppTheme.secondary;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            HorizontalLayout {
+                x: icon.x + icon.width + 10px;
+                width: parent.width - self.x - 10px;
+                spacing: 8px;
+
+                Text {
+                    text: row.name;
+                    color: line.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
+                    font-size: TypeScale.body;
+                    font-weight: SidebarMetrics.label-weight;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    text: row.detail;
+                    color: line.inverse ? ControlMetrics.contrast-ink
+                        : line.lit ? picker.row-muted : AppTheme.muted;
+                    font-size: TypeScale.secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if line.shortcut >= 0 : KbdShortcut {
+                    keys: line.shortcuts[line.shortcut].keys;
+                    lit: line.lit;
+                }
+            }
+            hit := PickerRowArea {
+                accessible-role: button;
+                accessible-label: row.name + (row.detail == "" ? "" : ", " + row.detail)
+                    + (line.keys-text == "" ? "" : ", " + line.keys-text);
+                accessible-item-index: index;
+                accessible-action-default => { picker.pick(index); }
+                pointed-at => { picker.highlighted = index; }
+                clicked => { picker.pick(index); }
+            }
+        }
+    }
+}

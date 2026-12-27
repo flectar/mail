@@ -19,14 +19,15 @@ use flectar_mail::{
     CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay,
     CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
     CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
-    ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
-    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
-    ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
-    MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
-    OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    CommandPaletteKind, CommandPaletteRow, CommandPaletteUi, ComposerUi, ComposerWindow,
+    ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
+    ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText, ImportAccountRow,
+    ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn, ListColumnsUi,
+    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
+    MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow,
+    ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -955,6 +956,7 @@ fn reset(app: &AppWindow) {
     app.global::<AppTheme>().set_preset("default".into());
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
+    app.global::<CommandPaletteUi>().set_open(false);
     app.global::<FilesUi>().set_transfers_open(false);
     WindowInner::from_pub(app.window()).close_all_popups();
 }
@@ -1336,6 +1338,42 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        State {
+            desktop_only: true,
+            ..state("command palette", |app| {
+                let palette = app.global::<CommandPaletteUi>();
+                let commands = ["compose", "forward-attachment", "mark-all-read"];
+                let mut rows: Vec<_> = commands
+                    .into_iter()
+                    .map(|id| CommandPaletteRow {
+                        name: palette.invoke_title(id.into(), false),
+                        action: id.into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let place = |kind, name: &str, detail: &str| CommandPaletteRow {
+                    kind,
+                    name: name.into(),
+                    detail: detail.into(),
+                    ..Default::default()
+                };
+                rows.extend([
+                    place(CommandPaletteKind::Mailbox, "Alpha", "Projects · Work"),
+                    place(CommandPaletteKind::Label, "Invoices/Paid", "Work"),
+                    place(CommandPaletteKind::Account, "Work", "alex@example.com"),
+                ]);
+                let settings = palette.invoke_settings(true, true, true, true);
+                rows.extend(settings.iter().take(4).map(|setting| CommandPaletteRow {
+                    kind: CommandPaletteKind::Setting,
+                    name: setting.title,
+                    detail: palette.get_settings_title(),
+                    ..Default::default()
+                }));
+                palette.set_matches(120);
+                palette.set_rows(model(rows));
+                palette.set_open(true);
+            })
+        },
         State {
             desktop_only: true,
             ..state("mail quick reply", |app| {

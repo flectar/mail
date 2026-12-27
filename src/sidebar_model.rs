@@ -342,6 +342,30 @@ pub(super) fn reload_mailbox_names(app: &AppWindow) {
     MAILBOX_NAMES.set(MailboxNames(names));
 }
 
+/// Every mailbox and label the sidebar can show, in its order, as if nothing
+/// in it were closed or under More. An account's labels come in a flat list,
+/// with their whole names.
+#[cfg(desktop)]
+pub(super) fn every_row(state: &InboxState) -> Vec<SidebarRow> {
+    let open = |mailboxes| {
+        make_mailbox_rows(
+            mailboxes,
+            &state.profile_avatar_images,
+            &state.labels,
+            &HashSet::new(),
+            false,
+        )
+    };
+    make_sidebar_rows(
+        &SidebarAccounts::for_view(state),
+        open(&state.mailboxes),
+        open(&state.unified_mailboxes),
+        make_label_rows(&state.labels, None, ""),
+        &HashSet::new(),
+        &HashSet::new(),
+    )
+}
+
 pub(super) fn refresh_sidebar(state: &Rc<RefCell<InboxState>>) {
     refresh_sidebar_with_motion(state, false);
 }

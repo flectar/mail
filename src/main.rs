@@ -44,6 +44,8 @@ mod certificate_trust;
 #[path = "../crates/flectar-mail-core/tests/support/closed_port.rs"]
 mod closed_port;
 mod closing;
+#[cfg(desktop)]
+mod command_palette;
 mod company_directory;
 mod compose_controller;
 mod compose_editor;
@@ -112,7 +114,7 @@ mod mail_window_tests;
 mod mail_work;
 mod mailto_links;
 mod memory;
-#[cfg(any(target_os = "macos", all(test, desktop)))]
+#[cfg(desktop)]
 mod menu_bar;
 #[cfg(any(target_os = "macos", uikit_look, test))]
 mod menu_titles;
@@ -3288,6 +3290,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     mail_work::register(&app, &state, &runtime);
     move_picker::register(&app, &state, &runtime);
+    #[cfg(desktop)]
+    command_palette::register(&app, &state);
     files_controller::register(
         &app,
         &state,

@@ -618,7 +618,7 @@ pub(super) fn with_composers<R>(f: impl FnOnce(&Rc<Composers>) -> R) -> Option<R
 
 /// Start a new message in a window of its own, as from the menu bar while
 /// another window than the main one is in front.
-#[cfg(any(target_os = "macos", all(test, desktop)))]
+#[cfg(desktop)]
 pub(super) fn open_new_window(app: &AppWindow) {
     with_composers(|composers| {
         if let Some(session) = composers.open_new_window(app) {

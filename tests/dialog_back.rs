@@ -6,10 +6,10 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender,
-    CalendarEditorForm, CalendarEventRow, CalendarFiles, CalendarSubscriptions, ComposerUi,
-    ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi, LinkWarning, MailListEntry,
-    MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi,
-    SyncUi, TabsUi, TemplateForm, Unsubscribe, WhenUi, WindowChrome,
+    CalendarEditorForm, CalendarEventRow, CalendarFiles, CalendarSubscriptions, CommandPaletteUi,
+    ComposerUi, ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
+    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
+    SavedSearchUi, SyncUi, TabsUi, TemplateForm, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -115,7 +115,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 14] = [
+const DIALOGS: [Dialog; 15] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -170,6 +170,11 @@ const DIALOGS: [Dialog; 14] = [
         "move picker",
         |app| app.global::<MovePickerUi>().set_open(true),
         |app| app.global::<MovePickerUi>().get_open(),
+    ),
+    (
+        "command palette",
+        |app| app.global::<CommandPaletteUi>().set_open(true),
+        |app| app.global::<CommandPaletteUi>().get_open(),
     ),
     (
         "date picker",

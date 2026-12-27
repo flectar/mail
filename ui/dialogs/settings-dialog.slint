@@ -559,6 +559,9 @@ export component SettingsDialog inherits Rectangle {
     in property <[ProfileMemberRow]> profile_members: [];
     // Set to open the profile editor for a new profile.
     in-out property <bool> new-profile-requested: false;
+    // Set to search for `requested-search`.
+    in property <string> requested-search;
+    in-out property <bool> search-requested: false;
     in property <bool> custom_oauth_configured: false;
     in property <bool> google_oauth_available: false;
     in property <bool> microsoft_oauth_available: false;
@@ -1421,11 +1424,19 @@ export component SettingsDialog inherits Rectangle {
             root.new-profile-requested = false;
             root.open-new-profile(-1);
         }
+        root.take-search();
     }
     changed new-profile-requested => {
         if root.new-profile-requested {
             root.new-profile-requested = false;
             root.open-new-profile(-1);
+        }
+    }
+    changed search-requested => { root.take-search(); }
+    function take-search() {
+        if root.search-requested {
+            root.search-requested = false;
+            root.update-settings-search(root.requested-search);
         }
     }
 
@@ -5308,7 +5319,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
-                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]
+                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane", "command-palette"]
                                     : ["previous-message", "next-message", "open-message", "select-message", "switch-pane"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
