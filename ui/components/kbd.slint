@@ -50,7 +50,10 @@ export global KeyboardKeys {
 
     // The binding as one line, as screen readers and tooltips need it.
     public pure function text(keys: keys) -> string {
-        let chord = chord(keys);
+        return chord-text(chord(keys));
+    }
+
+    public pure function chord-text(chord: KeyChord) -> string {
         let joiner = apple ? "" : "+";
         return (chord.meta ? label("Meta") + joiner : "")
             + (!apple && chord.control ? label("Control") + joiner : "")

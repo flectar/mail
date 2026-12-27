@@ -1,0 +1,31 @@
+import { KeyboardKeys } from "kbd.slint";
+
+// The keys for lists and quotes in a text, as webmail has them. They go by the
+// digit printed on the key: with Shift most keyboards type something else on
+// it, and not the same everywhere.
+export global NumberKeys {
+    // The digit on the key pressed last, or -1 where the system doesn't tell
+    // (src/label_keys.rs).
+    callback printed-digit() -> int;
+    printed-digit => { -1 }
+
+    out property <string> number: shown("7");
+    out property <string> bullet: shown("8");
+    out property <string> quote: shown("9");
+
+    pure function shown(digit: string) -> string {
+        return KeyboardKeys.chord-text({ control: true, shift: true, key: digit });
+    }
+
+    // What the pressed key makes of a paragraph, as `format` takes it, or
+    // nothing.
+    public function format(event: KeyEvent) -> string {
+        if !event.modifiers.control || !event.modifiers.shift || event.modifiers.alt || event.modifiers.meta {
+            return "";
+        }
+        let printed = printed-digit();
+        let digit = printed >= 0 ? printed
+            : event.text == "7" ? 7 : event.text == "8" ? 8 : event.text == "9" ? 9 : -1;
+        return digit == 7 ? "number" : digit == 8 ? "bullet" : digit == 9 ? "quote" : "";
+    }
+}

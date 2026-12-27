@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::mail::{DraftRefused, NotQueued, NotSent};
-use crate::rich_compose::{EditMark, EditState, PastedLayout};
+use crate::rich_compose::{EditMark, EditState, Markdown, PastedLayout};
 use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
@@ -19,6 +19,8 @@ use std::rc::Weak;
 mod answered;
 #[cfg(all(test, desktop))]
 mod answered_tests;
+#[cfg(all(test, desktop))]
+mod as_you_type_tests;
 #[cfg(all(test, desktop))]
 mod cursor_reopened_tests;
 #[cfg(all(test, desktop))]
@@ -1104,6 +1106,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     window
         .global::<KeyboardKeys>()
         .on_chord(crate::keyboard_keys::chord);
+    crate::label_keys::find_number_keys(&window.global::<crate::NumberKeys>());
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -3262,6 +3265,7 @@ impl ComposeSession {
                 && event.state.is_pressed()
                 && let Some(window) = help.upgrade()
             {
+                crate::label_keys::note_digit(event);
                 window.global::<crate::ActionTooltip>().set_keyboard(true);
             }
             #[cfg(linux_desktop)]
@@ -3753,8 +3757,19 @@ impl ComposeSession {
         let weak = self.reference();
         ui.on_edit_body(move |body, anchor, cursor, key_text| {
             if let Some(session) = weak.upgrade() {
+                let typed = !session.plain_text.get()
+                    && session.host().is_some_and(|host| !host.ui().get_pasting());
+                let markdown = session
+                    .composers()
+                    .and_then(|composers| composers.app.upgrade())
+                    .filter(|app| app.get_compose_markdown())
+                    .map_or(Markdown::Off, |_| Markdown::Message);
                 session.edit(|document| {
-                    document.synchronize_key_edit(&body, anchor, cursor, &key_text)
+                    if typed {
+                        document.type_text(&body, anchor, cursor, &key_text, markdown)
+                    } else {
+                        document.synchronize_key_edit(&body, anchor, cursor, &key_text)
+                    }
                 });
             }
         });
