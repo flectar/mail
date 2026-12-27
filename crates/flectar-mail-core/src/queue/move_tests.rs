@@ -1600,10 +1600,9 @@ async fn send_out(core: &Core, config: &AccountConfig, draft_id: i64) {
                 rusqlite::params![draft_id, config.email],
             )?;
             let left = repo::sent_drafts::leave_imap_version(conn, draft_id, false)?;
-            let payload = serde_json::json!({ "draftId": draft_id });
+            let payload = serde_json::json!({ "draftId": draft_id, "imapVersion": left });
             let send =
                 repo::actions::enqueue(conn, 1, "send", Some(draft_id), None, &payload, None)?;
-            repo::sent_drafts::note_imap_version(conn, send, left.as_ref())?;
             Ok((AccountConfig { settings, ..config }, send))
         })
         .await

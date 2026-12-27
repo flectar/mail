@@ -2755,11 +2755,14 @@ mod tests {
             assert_eq!(core.save_draft(draft).await.unwrap(), 9);
 
             let scheduled = core.db.write(move |conn| {
-                let left = repo::sent_drafts::leave_imap_version(conn, 9, !changed)?;
                 let draft = repo::messages::get_row(conn, 9)?.unwrap();
                 let policy = crate::mail_security::MailSecurity::default();
-                let action = crate::schedule_shared_send(conn, &draft, &policy, AT, ORIGIN, false)?;
-                repo::sent_drafts::note_imap_version(conn, action, left.as_ref())?;
+                let action = crate::schedule_shared_send(
+                    conn, &draft, &policy, AT, ORIGIN, false, !changed,
+                )?;
+                // By this the server's draft is found once this one went out.
+                let theirs = repo::sent_drafts::imap_version_id(conn, action)?;
+                assert_eq!(theirs.as_deref(), Some("plans@example.com"));
                 conn.execute(
                     "INSERT INTO messages (id, thread_id, account_id, folder_id, message_id,
                                            subject, from_addr, date, uid)
@@ -2810,7 +2813,8 @@ mod tests {
             let policy = crate::mail_security::MailSecurity::default();
             let later = AT + 24 * 60 * 60_000;
             let again =
-                crate::schedule_shared_send(&conn, &draft, &policy, later, ORIGIN, false).unwrap();
+                crate::schedule_shared_send(&conn, &draft, &policy, later, ORIGIN, false, false)
+                    .unwrap();
             assert_eq!(again, action);
             drive(&conn, ORIGIN, AT + 2, Reach::Usable).unwrap();
             let sends = synced_sends::all(&conn).unwrap();
