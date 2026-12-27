@@ -2129,7 +2129,8 @@ app's language and your system's languages as the ones you read. The bar's menu
 translates a language always, or never offers it again. **Translate message**
 in a message's menu works on any message. The translation shows in place of
 the message, links and formatting included, and **Show original** brings the
-message back. Translations stay on your device for 15 days, so a message opened
+message back. A reply or a forward takes what the sender wrote along, not the
+translation. Translations stay on your device for 15 days, so a message opened
 again isn't sent again, and search never sees them.
 
 When the service leaves out parts of a message, those stay as they were and

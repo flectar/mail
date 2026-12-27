@@ -123,6 +123,23 @@ pub(super) fn email_viewport_size(host: &ReaderRef) -> (f32, f32) {
     }
 }
 
+/// The text `html` would show in this reader, while that shows something else.
+/// Laid out by a renderer of its own, so what is shown stays as it is and
+/// nothing is loaded.
+pub(super) fn text_shown(host: &ReaderRef, html: &str) -> Option<String> {
+    let mut renderer = GpuEmailRenderer::default();
+    renderer.set_appearance(crate::message_appearance::EmailAppearance::of(
+        &host.colors(),
+    ));
+    let (width, height) = email_viewport_size(host);
+    renderer.prepare_for(width, height, host.window().scale_factor());
+    renderer
+        .prepare_email_html(html, false)
+        .inspect_err(|error| tracing::warn!(%error, "a message's own text could not be read"))
+        .ok()
+        .map(|email| email.plain_text.clone())
+}
+
 /// Remove every actionable part of the previous body on empty/error transitions.
 /// Source and fallback text are owned by the caller and remain readable.
 pub(super) fn clear_reader_projection(host: &ReaderRef) {
