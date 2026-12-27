@@ -7,7 +7,7 @@ use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{Flickable, OperatingSystemType};
-use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::lengths::{LogicalLength, LogicalPoint};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -47,10 +47,16 @@ slint::slint! {
         out property <length> scroll-y: composer.editor-scroll-y;
         // Where the message was scrolled to when the editor last drew its text.
         in-out property <length> drawn-at;
+        in property <bool> windowed;
+        // Who else gets the message, which opens Cc and Bcc.
+        in property <string> copies;
 
         composer := EmailComposer {
             width: parent.width;
             height: parent.height;
+            windowed: root.windowed;
+            cc: root.copies;
+            bcc: root.copies;
             body <=> root.body;
             selection-start: root.caret;
             selection-end: root.caret;
@@ -184,6 +190,26 @@ impl<T: ComponentHandle> Harness<T> {
             });
         self.settle();
     }
+
+    fn set_text_size(&self, size: f32) {
+        WindowInner::from_pub(self.ui.window())
+            .context()
+            .set_platform_default_font_size(Some(LogicalLength::new(size)));
+        self.settle();
+    }
+
+    fn item(&self, label: &str) -> ItemRc {
+        ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if name.is_some_and(|name| name == label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
+    }
 }
 
 impl Harness<PhoneHarness> {
@@ -270,6 +296,29 @@ impl Harness<PhoneHarness> {
         );
     }
 
+    /// Whether a button with this label is whole within the window's width.
+    fn shown(&self, label: &str) -> bool {
+        let width = self.ui.window().size().width as f32;
+        ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                let geometry = item.geometry();
+                let start = item.map_to_window(geometry.origin).x;
+                if name.is_some_and(|name| name == label)
+                    && item.is_visible()
+                    && geometry.width() >= 44.0
+                    && geometry.height() >= 44.0
+                    && start >= 0.0
+                    && start + geometry.width() <= width
+                {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_some()
+    }
+
     /// Send has to be whole above the keyboard.
     #[track_caller]
     fn assert_send_above(&self, edge: u32) {
@@ -295,19 +344,6 @@ impl Harness<PhoneHarness> {
             names.iter().any(|name| name == label),
             "the cursor is in {names:?}, not in {label}"
         );
-    }
-
-    fn item(&self, label: &str) -> ItemRc {
-        ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
-            .visit_descendants(|item| {
-                let name = item.accessible_string_property(AccessibleStringProperty::Label);
-                if name.is_some_and(|name| name == label) {
-                    ControlFlow::Break(item.clone())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            })
-            .unwrap_or_else(|| panic!("no {label}"))
     }
 }
 
@@ -913,6 +949,174 @@ fn a_match_stays_above_the_keyboard_of_the_find_bar() {
     assert!(grown > 10.0, "the bar grew by {grown}");
     phone.assert_line_in_view();
     phone.assert_send_above(367);
+}
+
+/// In a narrow window what the bar says in words has a line of its own as well. The
+/// text gives it the room, so that the match at its end and Send stay in view.
+#[test]
+fn a_match_stays_in_view_as_the_find_bar_grows_in_a_narrow_window() {
+    let harness = Harness::new();
+    harness.set_text_size(18.0);
+    harness.ui.set_windowed(true);
+    harness
+        .ui
+        .window()
+        .set_size(slint::PhysicalSize::new(420, 480));
+    let find = harness.ui.global::<FindInText>();
+    find.set_query("cat".into());
+    find.set_places(12);
+    find.invoke_show();
+    harness.settle();
+    harness.ui.set_caret_y(1000.0);
+    harness.settle();
+    let height = || {
+        let bar = place(&harness.item("Find and replace"));
+        bar.end - bar.start
+    };
+    // The input starts at the cursor's line, which is 20px high here.
+    let assert_line_in_view = || {
+        let input = harness.item(TEXT);
+        let (line, view) = (place(&input).start, page_around(&input));
+        assert!(
+            line >= view.start && line + 20.0 <= view.end,
+            "the line is at {line} and {view:?} shows"
+        );
+    };
+    assert_line_in_view();
+    let before = height();
+    find.set_replaced(5_000);
+    harness.settle();
+    let grown = height() - before;
+    assert!(grown > 15.0, "the bar grew by {grown}");
+    assert_line_in_view();
+    harness.ui.set_copies("bob@example.com".into());
+    harness.settle();
+    harness.item("Bcc");
+    let send = place(&harness.item("Send"));
+    assert!(send.end <= 480.0, "Send is at {send:?}");
+    assert_line_in_view();
+}
+
+/// Someone who has scrolled away from the cursor stays there as the bar opens.
+#[test]
+fn the_find_bar_leaves_a_message_scrolled_away_from_the_cursor() {
+    let harness = Harness::new();
+    harness.ui.set_caret_y(1960.0);
+    harness.settle();
+    harness.wheel(450.0, 560.0, 600.0);
+    let there = harness.ui.get_scroll_y();
+    assert!(there > 0.0);
+    harness.ui.global::<FindInText>().invoke_show();
+    harness.settle();
+    assert_eq!(harness.ui.get_scroll_y(), there);
+}
+
+/// A narrow phone's page beside its keyboard, at the usual text sizes and the largest.
+/// Send is always there, and so is the line that is written, or the field with the cursor
+/// and buttons for it.
+#[test]
+fn the_find_bar_fits_a_low_and_narrow_page() {
+    let phone = Harness::phone(320, 844);
+    let composer = phone.ui.global::<ComposerUi>();
+    phone.write_a_long_message();
+    let find = phone.ui.global::<FindInText>();
+    find.set_query("cat".into());
+    let mut wrong = Vec::new();
+    for size in [12.0, 14.0, 18.0, 21.0, 25.5] {
+        phone.set_text_size(size);
+        let line = 1.5 * size;
+        composer.set_editor_caret_height(line);
+        for (width, field) in [320, 360]
+            .into_iter()
+            .flat_map(|width| ["Find in message", "Replace with", TEXT].map(|field| (width, field)))
+        {
+            phone.raise_keyboard(0);
+            phone
+                .ui
+                .window()
+                .set_size(slint::PhysicalSize::new(width, 844));
+            find.invoke_show();
+            phone.frame();
+            phone.tap(field);
+            phone.assert_cursor_in(field);
+            for page in (240..=400).step_by(10) {
+                phone.raise_keyboard(844 - page);
+                for (place_now, places, replaced) in [(3, 12, 0), (0, 0, 0), (0, 0, 5_000)] {
+                    find.set_place(place_now);
+                    find.set_places(places);
+                    find.set_replaced(replaced);
+                    phone.settle();
+                    phone.frame();
+                    let (send, view) = (phone.item("Send"), phone.view());
+                    let input = phone.item(field);
+                    let (sent, at) = (place(&send), place(&input));
+                    let shown = if field == TEXT {
+                        at.start >= view.start - 0.5 && at.start + line <= view.end + 0.5
+                    } else {
+                        let buttons = phone.shown("Close find")
+                            || (field == "Replace with" && phone.shown("Replace"));
+                        input.is_visible()
+                            && buttons
+                            && at.end <= view.start
+                            && view.end - view.start >= 24.0
+                    };
+                    if !(shown
+                        && send.is_visible()
+                        && view.end <= sent.start
+                        && sent.end <= page as f32)
+                    {
+                        wrong.push(format!(
+                            "{size}px on {width}x{page}, {places} places, {replaced} replaced: \
+                             {field} is at {at:?}, the text at {view:?} and Send at {sent:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// With the largest text a narrow phone has no room for both buttons in a row, in English
+/// either. Each is as wide as the field then.
+#[test]
+fn the_find_bars_buttons_stand_one_under_the_other() {
+    let phone = Harness::phone(320, 844);
+    phone.set_text_size(25.5);
+    phone.write();
+    phone.ui.global::<FindInText>().invoke_show();
+    phone.settle();
+    phone.frame();
+    let [first, second] = ["Replace", "Replace all"].map(|label| phone.item(label));
+    assert!(place(&first).end <= place(&second).start);
+    // The bar's padding is 18px and 8px.
+    for button in [first, second] {
+        let geometry = button.geometry();
+        assert_eq!(button.map_to_window(geometry.origin).x, 18.0);
+        assert_eq!(geometry.width(), 320.0 - 18.0 - 8.0);
+    }
+}
+
+/// The bar has its height for a whole search, also as the count gets longer.
+#[test]
+fn a_longer_count_moves_nothing_in_the_find_bar() {
+    let phone = Harness::phone(320, 844);
+    phone.write();
+    let find = phone.ui.global::<FindInText>();
+    find.invoke_show();
+    find.set_query("cat".into());
+    find.set_places(1_200);
+    for size in [12.0, 14.0, 18.0, 21.0, 25.5] {
+        phone.set_text_size(size);
+        let heights = [1, 99, 1_200].map(|at| {
+            find.set_place(at);
+            phone.settle();
+            phone.frame();
+            let bar = place(&phone.item("Find and replace"));
+            bar.end - bar.start
+        });
+        assert_eq!(heights, [heights[0]; 3], "at {size}px");
+    }
 }
 
 /// Someone who has scrolled away from the cursor to read stays there as the
