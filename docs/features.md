@@ -1695,7 +1695,8 @@ With **Reply under the open message** on in Settings → General → Composing,
 **Your reply** under the message takes a short answer without opening the
 composer first, in a window with room for it. It is a reply like any other: it
 quotes the original, gets the signature, and makes the usual checks when you
-press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+press **Send** or Ctrl+Return (Cmd+Return on a Mac), or [**Send and
+archive**](#undo-send). The composer opens when
 something keeps the reply from going out, and for **Schedule send**. Choose
 **Reply all** above the field to answer everyone, or the button beside it to go
 on in the composer with what you wrote. Above the field you see who the reply
@@ -1879,6 +1880,17 @@ shows, takes the message back and opens it again as the draft it was,
 attachments included. Choose 5, 10, 20 or 30 seconds, or turn the delay off,
 with **Undo send** in Settings → General → Composing. With it off, the composer
 stays open until the message is sent, and keeps it to fix if sending fails.
+
+A reply or a forward can take its conversation out of the way as well. Turn on
+**Send and archive** in Settings → General → Composing, and a button of that
+name stands next to **Send**, under **More options** where there is no room for
+it. It archives the conversation as **Archive** would where you began to
+answer, and Undo brings back both. The conversation stays, or comes back, when
+the message can't be sent. One that is snoozed, or back because nobody replied,
+leaves once the message is out. A conversation also stays when somebody else
+wrote in it after you began, so that you see the new message. A message you
+schedule archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
+key, which works without the button too.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take
