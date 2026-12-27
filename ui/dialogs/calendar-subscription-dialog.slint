@@ -145,7 +145,8 @@ export component CalendarSubscriptionDialog inherits Rectangle {
                 even: true;
                 button-height: root.control-height;
                 cancel-label: @tr("Cancel");
-                confirm-label: CalendarSubscriptions.signs-in ? @tr("Sign in") : @tr("Subscribe");
+                confirm-label: CalendarSubscriptions.signs-in ? @tr("Sign in")
+                    : @tr("a calendar on the web" => "Subscribe");
                 can-confirm: root.can-subscribe;
                 cancelled => { CalendarSubscriptions.close(); }
                 confirmed => { root.subscribe(); }

@@ -9959,12 +9959,10 @@ msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/calendar-subscription-dialog.slint
 msgid "Subscribe"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr ""
@@ -10708,6 +10706,11 @@ msgid "Local"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscription"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "CalDAV"
 msgstr ""
 
@@ -10972,6 +10975,11 @@ msgstr ""
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/link-services.slint
 msgid "Sign in"
+msgstr ""
+
+#: ui/dialogs/calendar-subscription-dialog.slint
+msgctxt "a calendar on the web"
+msgid "Subscribe"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
