@@ -3,7 +3,7 @@
 use super::kept_drafts_tests::{
     a_sent_message, drafts, setup_that_downloads, setup_that_loads_drafts, setup_with_core,
 };
-use super::tests::{Event, Setup, on_screen, pick_time, press, settle};
+use super::tests::{Event, Setup, on_screen, pick_time, press, press_key, settle};
 use super::*;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
 use flectar_mail_core::models::{Address, AttachmentMeta};
@@ -73,7 +73,7 @@ fn run_until(setup: &Setup, events: &Receiver<Event>, done: impl Fn() -> bool) {
 }
 
 fn run_a_little(setup: &Setup, events: &Receiver<Event>) {
-    let wait = tokio::time::sleep(Duration::from_millis(5));
+    let wait = async { tokio::time::sleep(Duration::from_millis(5)).await };
     setup._runtime.block_on(wait);
     events.try_iter().for_each(|event| event());
 }
@@ -120,8 +120,17 @@ impl Late {
         self.setup.app.global()
     }
 
+    /// The text field has its cursor behind it, as when it was typed there.
     fn type_in(&self, text: &str) {
-        self.session.edit(|document| document.insert_text(text));
+        self.session
+            .edit_outside_field(|document| document.insert_text(text));
+        settle(self.setup.app.window());
+    }
+
+    fn move_cursor(&self, to: i32) {
+        self.session
+            .edit_outside_field(|document| document.update_selection(to, to));
+        settle(self.setup.app.window());
     }
 
     /// The original as the app reads it once it's here.
@@ -205,8 +214,7 @@ fn a_forward_takes_the_text_that_comes_later() {
 
     late.type_in("See ");
     late.type_in("below");
-    late.session
-        .edit(|document| document.update_selection(2, 2));
+    late.move_cursor(2);
     late.ui().set_quote_expanded(false);
     // Once in the text it couldn't be filled in.
     late.session.edit_quote();
@@ -402,16 +410,17 @@ fn an_original_that_comes_later_goes_above_the_reply() {
     let mut late = Late::open("reply");
     late.session.answers_below.set(Some(true));
     late.type_in("Yes, please");
-    late.session
-        .edit(|document| document.update_selection(3, 3));
+    late.move_cursor(3);
     late.arrives();
     let body = late.ui().get_body().to_string();
     assert!(body.contains(WHOLE), "{body}");
     assert!(body.ends_with("\n\nYes, please"), "{body}");
     assert!(late.quote().is_empty());
-    let document = late.session.document.borrow();
-    let at = usize::try_from(document.selection().start).unwrap();
-    assert_eq!(&document.text()[at..], ", please");
+    // What is typed next goes on where the person was.
+    press_key(late.setup.app.window(), "!");
+    settle(late.setup.app.window());
+    let body = late.ui().get_body().to_string();
+    assert!(body.ends_with("\n\nYes!, please"), "{body}");
 }
 
 fn file(id: i64, name: &str) -> AttachmentMeta {
@@ -635,70 +644,81 @@ fn trying_again_goes_on_waiting_to_send() {
     assert_eq!(late.sent().len(), 1);
 }
 
-/// The forward goes once the files that its text told of are here as well.
+/// The forward goes once the files that its text told of are here as well. An event loop is
+/// there once in a process, so each case is a test.
+fn send_with_a_file_known_later(picked: Option<chrono::DateTime<chrono::Local>>, comes: bool) {
+    let (setup, core, _events) = setup_that_downloads();
+    when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
+    on_screen(&setup.app);
+    a_message_from_ana(&setup, &core);
+    let session = setup
+        .composers
+        .open_from_message(&setup.app, ReaderKey::Main, "forward", None)
+        .unwrap();
+    let mut late = Late::of(setup, core, session);
+    late.type_in("See below");
+    match picked {
+        Some(at) => pick_time(&late.session, TimeFor::Send, Some(at)),
+        None => late.send(),
+    }
+    let whole = ComposeSource {
+        attachments: vec![file(74, "key.txt")],
+        ..late.whole()
+    };
+    late.answer(Ok(whole));
+    assert!(late.sent().is_empty());
+    assert!(late.ui().get_sending());
+    assert!(late.ui().notice_is(&UiMessage::plain("Sending message…")));
+
+    let missing = late.session.missing_files().remove(0);
+    let path = late.setup._dir.path().join("key.txt");
+    std::fs::write(&path, "key").unwrap();
+    let fetched = if comes {
+        Ok(vec![FetchedFile {
+            path,
+            filename: "key.txt".into(),
+            size: 3,
+            temporary: None,
+        }])
+    } else {
+        Err(WhyMissing::Failed)
+    };
+    late.session.count_attaching(false);
+    late.session
+        .originals_fetched(vec![(missing, fetched)], false);
+    late.session.go_on_sending();
+    settle(late.setup.app.window());
+    if !comes {
+        assert_eq!(late.asks().as_deref(), Some("files"));
+        press(late.setup.app.window(), "Send without it");
+    }
+    assert_eq!(late.sent().len(), 1);
+    let times: Vec<_> = picked.iter().map(|at| at.timestamp_millis()).collect();
+    assert_eq!(late.scheduled(), times);
+    let store = late.core.file_core();
+    let files = store.db.read(|conn| {
+        let sql = "SELECT COUNT(*) FROM draft_attachments WHERE filename = 'key.txt'";
+        Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?)
+    });
+    let files = late.setup._runtime.block_on(files).unwrap();
+    assert_eq!(files, i64::from(comes));
+}
+
 #[test]
 fn a_send_waits_for_the_files_known_only_with_the_text() {
-    let at = chrono::Local::now() + chrono::Duration::days(2);
-    with_each(
-        [(None, true), (Some(at), true), (Some(at), false)],
-        |(picked, comes)| {
-            let (setup, core, _events) = setup_that_downloads();
-            when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
-            on_screen(&setup.app);
-            a_message_from_ana(&setup, &core);
-            let session = setup
-                .composers
-                .open_from_message(&setup.app, ReaderKey::Main, "forward", None)
-                .unwrap();
-            let mut late = Late::of(setup, core, session);
-            late.type_in("See below");
-            match picked {
-                Some(at) => pick_time(&late.session, TimeFor::Send, Some(at)),
-                None => late.send(),
-            }
-            let whole = ComposeSource {
-                attachments: vec![file(74, "key.txt")],
-                ..late.whole()
-            };
-            late.answer(Ok(whole));
-            assert!(late.sent().is_empty());
-            assert!(late.ui().get_sending());
-            assert!(late.ui().notice_is(&UiMessage::plain("Sending message…")));
+    send_with_a_file_known_later(None, true);
+}
 
-            let missing = late.session.missing_files().remove(0);
-            let path = late.setup._dir.path().join("key.txt");
-            std::fs::write(&path, "key").unwrap();
-            let fetched = if comes {
-                Ok(vec![FetchedFile {
-                    path,
-                    filename: "key.txt".into(),
-                    size: 3,
-                    temporary: None,
-                }])
-            } else {
-                Err(WhyMissing::Failed)
-            };
-            late.session.count_attaching(false);
-            late.session
-                .originals_fetched(vec![(missing, fetched)], false);
-            late.session.go_on_sending();
-            settle(late.setup.app.window());
-            if !comes {
-                assert_eq!(late.asks().as_deref(), Some("files"));
-                press(late.setup.app.window(), "Send without it");
-            }
-            assert_eq!(late.sent().len(), 1);
-            let times: Vec<_> = picked.iter().map(|at| at.timestamp_millis()).collect();
-            assert_eq!(late.scheduled(), times);
-            let store = late.core.file_core();
-            let files = store.db.read(|conn| {
-                let sql = "SELECT COUNT(*) FROM draft_attachments WHERE filename = 'key.txt'";
-                Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?)
-            });
-            let files = late.setup._runtime.block_on(files).unwrap();
-            assert_eq!(files, i64::from(comes));
-        },
-    );
+#[test]
+fn a_picked_time_outlives_the_wait_for_the_files() {
+    let at = chrono::Local::now() + chrono::Duration::days(2);
+    send_with_a_file_known_later(Some(at), true);
+}
+
+#[test]
+fn a_picked_time_outlives_a_file_that_does_not_come() {
+    let at = chrono::Local::now() + chrono::Duration::days(2);
+    send_with_a_file_known_later(Some(at), false);
 }
 
 /// The end of the download itself is what the send goes on with.
@@ -740,6 +760,8 @@ fn a_kept_reply_gets_its_original_above_where_the_account_answers_below() {
     with_each([true, false], |settings_first| {
         let late = Late::open("reply");
         late.type_in("Yes, please");
+        // The draft opens in the same text field, and has a cursor of its own.
+        late.move_cursor(0);
         late.session.save_to_drafts();
         let Late { setup, core, .. } = late;
         write(
@@ -773,6 +795,9 @@ fn a_kept_reply_gets_its_original_above_where_the_account_answers_below() {
         }
         assert!(body().contains(WHOLE), "{}", body());
         assert!(body().trim_end().ends_with("Yes, please"), "{}", body());
+        let cursor = session.document.borrow().selection().end;
+        let at = usize::try_from(cursor).unwrap();
+        assert!(body()[..at].ends_with("Yes, please"), "{at} {}", body());
         assert!(session.quote.borrow().is_none());
     });
 }
@@ -812,33 +837,39 @@ fn a_message_is_edited_as_new_only_with_its_text() {
     assert_eq!(body.trim_end(), WHOLE);
 }
 
-/// It opens beside a message that was started meanwhile.
+fn edit_as_new_once_here(busy: bool) {
+    let (setup, core, events) = setup_that_downloads();
+    a_sent_message(&setup, &core);
+    store_the_text(&setup, &core);
+    if busy {
+        setup.app.invoke_open_compose("ben@example.test".into());
+        let started = setup.composers.in_app().unwrap();
+        started.edit(|document| document.insert_text("Hello"));
+    }
+    setup
+        .composers
+        .edit_once_here(&setup.app, &core, ReaderKey::Main, 50);
+    let bodies = || {
+        let sessions = setup.composers.sessions.borrow().clone();
+        let body = |session: &Rc<ComposeSession>| session.host().unwrap().ui().get_body();
+        let bodies = sessions.iter().map(body);
+        bodies
+            .map(|body| body.trim().into())
+            .collect::<Vec<String>>()
+    };
+    let expected: &[_] = if busy { &["Hello", WHOLE] } else { &[WHOLE] };
+    run_until(&setup, &events, || bodies() == expected);
+    assert_eq!(bodies(), expected);
+}
+
 #[test]
 fn a_message_to_edit_opens_once_its_text_came() {
-    with_each([false, true], |busy| {
-        let (setup, core, events) = setup_that_downloads();
-        a_sent_message(&setup, &core);
-        store_the_text(&setup, &core);
-        if busy {
-            setup.app.invoke_open_compose("ben@example.test".into());
-            let started = setup.composers.in_app().unwrap();
-            started.edit(|document| document.insert_text("Hello"));
-        }
-        setup
-            .composers
-            .edit_once_here(&setup.app, &core, ReaderKey::Main, 50);
-        let bodies = || {
-            let sessions = setup.composers.sessions.borrow().clone();
-            let body = |session: &Rc<ComposeSession>| session.host().unwrap().ui().get_body();
-            let bodies = sessions.iter().map(body);
-            bodies
-                .map(|body| body.trim().into())
-                .collect::<Vec<String>>()
-        };
-        let expected: &[_] = if busy { &["Hello", WHOLE] } else { &[WHOLE] };
-        run_until(&setup, &events, || bodies() == expected);
-        assert_eq!(bodies(), expected);
-    });
+    edit_as_new_once_here(false);
+}
+
+#[test]
+fn a_message_to_edit_opens_beside_one_that_was_started_meanwhile() {
+    edit_as_new_once_here(true);
 }
 
 /// A phone has one window, where what was open goes to Drafts.
