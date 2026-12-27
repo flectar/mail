@@ -633,8 +633,7 @@ Patch 0040 goes with
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
 Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
-patch 0004, and patch 0044 with patch 0042. Patch 0048 goes with the core's
-0048.
-patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves time, and
-its test is in `tests/window_buffers.rs`.
+patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
+time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
+core's 0048.
 Remove the vendored crate when none is left.
