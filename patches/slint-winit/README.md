@@ -296,8 +296,8 @@ Softbuffer took about 33 ms a frame. The IOSurfaces don't raise the footprint,
 since softbuffer's per-frame buffers and the window server's copies of them go.
 
 `0012-macos-surrounding-text-for-the-input-method.patch` gives winit on macOS
-up to 4000 bytes of the focused text input's text around the cursor, with the
-cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
+the focused text input's text around the cursor, with the cursor and selection
+(all of it since patch 0028), and turns `Ime::DeleteSurrounding` into an empty
 composition commit whose replacement range covers those bytes and the
 selection.
 
@@ -425,6 +425,37 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
+`0028-macos-give-the-input-method-the-whole-text.patch` replaces patch 0012's
+excerpt of 4000 bytes with the whole text. macOS counts the cursor's place
+[from the start of the text](https://developer.apple.com/documentation/appkit/nstextinputclient/selectedrange()),
+and an input method that sees it stand still takes the next letter for a new
+word. In a text above 4000 bytes the excerpt moved along with the cursor, and at
+the end of the text it could stop one letter before it. Korean syllables fell
+apart there. The limit is winit 0.31's, for Wayland, and macOS has none. With
+1 MB of Korean text, copying and counting for one key take about 3 ms.
+
+`0029-replace-text-in-one-edit.patch` gives the text field one edit where winit
+gives `Ime::DeleteSurrounding` and then `Ime::Commit`. As two edits, bold
+chosen right before a Korean word was gone after its first letter, because the
+composer takes the style of the text before the cursor after a deletion, and
+undo stopped at a text without the syllable. The deletion waits for the commit
+in `surrounding_deletion.rs`. Any other event, or the end of the events at
+hand, does it alone, as before. In the message each edit is one step of undo.
+In the subject and the other line fields Slint takes two for any text that
+replaces some, also typed over a selection, and that is unchanged. An input
+method also puts a finished syllable in again, unchanged, before the key that
+ends it, and that is no edit. The deletion isn't done once the field, its text
+or its selection changed. On Wayland winit 0.30 doesn't pass deletions on. Its
+tests are `tests/surrounding_deletion.rs`.
+
+`0030-scroll-as-far-as-other-apps-with-a-touchpad.patch` is for a touchpad under
+Wayland, which arrives in pixels and scrolled one to one. The content now goes
+2.5 pixels for each, as in
+[GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkscrolledwindow.c).
+On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
+wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
+core's patch 0032 has the glide that follows.
+
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
 between two updates of the tree. The first change after a pause is sent at once.
 So are a change of focus, coming back to the window, and what changes in the
@@ -439,6 +470,12 @@ again there if Slint has no pace of its own by then.
 has yet. The number of a part that is gone, such as a row scrolled away, isn't
 given to the next new one, so a screen reader that still holds the old row
 doesn't reach another one.
+
+`0033-tell-when-a-touchpad-scrolled.patch` gives the core's glide after a swipe
+on a touchpad the times of the swipe, which winit's patch 0017 takes from
+Wayland, and tells it whether to glide as on KDE. Only events with a time are
+from a touchpad. The parts of a step that some compositors send for a wheel have
+none and go one to one, as before.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -467,6 +504,7 @@ cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
+cargo test --locked --test surrounding_deletion
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -494,7 +532,7 @@ until a Slint release leaves the icon alone where it is not shown, draws an SVG
 icon at the size window switchers show and draws it once. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
-Patch 0012 goes together with the patched winit, as
+Patches 0012 and 0028 go together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
 presents a transparent window's software frames with their alpha on Windows,
 and patches 0019 and 0027 until one does on macOS and keeps a framed window
@@ -518,8 +556,13 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0031 stays until
-a Slint release no longer builds the tree in every frame. Its tests in
-`tests/accesskit_pace.rs` use the patched module directly.
-Patch 0032 goes with the first Slint release that has #14852.
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0029 stays until
+a Slint release replaces the text in one edit. Patch 0030 stays
+until a Slint release scrolls as far as GTK and Qt with a touchpad. Its test is
+in `tests/wheel_step.rs` too. Patch 0031 stays until a Slint release no longer
+builds the tree in every frame. Its tests in `tests/accesskit_pace.rs` use the
+patched module directly. Patch 0032 goes with the first Slint release that has
+#14852. Of patch 0033 the times go once a release has
+[slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
+backend passes them, and the kind of glide goes with the core's 0032.
 Remove the vendored crate when none is left.

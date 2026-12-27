@@ -23,6 +23,7 @@ import { LabelKeys } from "../label-keys.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
+import { MessageFiles } from "../message-files.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -763,6 +764,10 @@ export component MailListPane inherits FocusScope {
     // and a search, which looks through the whole account.
     private property <MailboxRole> mailbox: root.search_query == "" ? root.scope_role : MailboxRole.none;
     private property <bool> own-folder: root.search_query == "" && SwipeSettings.own-folder;
+    // Save as .eml… takes loaded mail and no drafts, where the system's picker
+    // gives a folder.
+    private property <bool> can-save-files: MessageFiles.to-folder && !WholeListUi.past-loaded
+        && root.mailbox != MailboxRole.drafts && root.mailbox != MailboxRole.scheduled;
 
     // Whether a message leaves this list for certain when it gets `action`.
     // Archived mail leaves a folder, but stays under Starred, in a label and
@@ -1472,12 +1477,13 @@ export component MailListPane inherits FocusScope {
                                 bulk-more-menu := PopupMenu {
                                     label: @tr("More message actions");
                                     entries: [
-                                        // Tabs, a forward, a snooze and ignoring take loaded mail
+                                        // Tabs, forward, files, snooze and ignore take loaded mail
                                         // only.
                                         { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled || WholeListUi.past-loaded },
                                         { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: MailLimitsUi.checked.no_moving },
                                         { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
                                         { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1, hidden: WholeListUi.past-loaded },
+                                        { id: "save_eml", title: @tr("Save as .eml…"), group: 1, hidden: !root.can-save-files },
                                         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
                                         { id: "ignore", title: IgnoreMail.checked-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), group: 1, hidden: !IgnoreMail.can-ignore-checked || WholeListUi.past-loaded },
                                         { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1, hidden: MailLimitsUi.checked.no_marking },
@@ -2022,7 +2028,7 @@ export component MailListPane inherits FocusScope {
                                                 sender-indicators := HorizontalLayout {
                                                     property <int> shown: (mail-data.high_importance ? 1 : 0)
                                                         + (mail-data.has_attachments ? 1 : 0)
-                                                        + (mail-data.has_replied && mail-data.message_count <= 1 ? 1 : 0);
+                                                        + (mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent ? 1 : 0);
                                                     x: mail-data.message_count > 1
                                                         ? thread-count.x - self.width - (self.width > 0px ? 8px : 0px)
                                                         : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width - self.width
@@ -2057,7 +2063,7 @@ export component MailListPane inherits FocusScope {
                                                         image-fit: contain;
                                                         accessible-role: none;
                                                     }
-                                                    if mail-data.has_replied && mail-data.message_count <= 1 : Image {
+                                                    if mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent : Image {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
@@ -2078,7 +2084,9 @@ export component MailListPane inherits FocusScope {
                                                     background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                     accessible-role: text;
-                                                    accessible-label: @tr("{} messages in this conversation", mail-data.message_count);
+                                                    accessible-label: mail-data.counts_unsent
+                                                        ? @tr("{} messages", mail-data.message_count)
+                                                        : @tr("{} messages in this conversation", mail-data.message_count);
 
                                                     HorizontalBox {
                                                         padding-left: 7px;
@@ -2429,7 +2437,6 @@ export component MailListPane inherits FocusScope {
                                                                     ? max(self.least-width, mail-row.kept-label-room) : self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 name: MailboxWords.label-name(label);
-                                                                name-has-emoji: label.name_has_emoji;
                                                                 use-label-icon: mail-data.account_uses_labels;
                                                                 label-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-ink : label.color;
@@ -2769,6 +2776,7 @@ export component MailListPane inherits FocusScope {
             { id: "ignore", title: root.row-menu-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), group: 1, hidden: root.row-menu-local || WholeListUi.past-loaded },
             { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: root.row-menu-limits.no_moving },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
+            { id: "save_eml", title: @tr("Save as .eml…"), group: 1, hidden: !root.can-save-files },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
             {
                 id: root.row-menu-deletes ? "delete_permanently" : "trash",

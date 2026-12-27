@@ -124,6 +124,8 @@ struct InboxBaseline {
 
 #[derive(Debug, Clone)]
 struct CycleMode {
+    /// When the cycle started, from before it read the account's settings.
+    started: i64,
     /// Cycles completed so far; every fifth checks every folder in full.
     cycle: u64,
     foreground_only: bool,
@@ -195,15 +197,18 @@ pub struct AccountHandle {
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
     /// Wake the SMTP or Exchange worker, or let Gmail check for sends
-    /// during a draft upload. One wake-up covers all due sends.
+    /// during a draft upload, and JMAP during a sync. One wake-up covers all
+    /// due sends.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
     restore_tx: Option<mpsc::Sender<RestoreRequest>>,
     /// Unset for local mail, which has no settings.
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
-    /// The account's server timeout, which its tasks wait by (#252).
-    server_timeout: std::time::Duration,
+    /// The account's server timeout (#252), which limits how long an
+    /// attachment is waited for. Unset where the account's worker ends a
+    /// download by itself when the server is silent, see [`ends_by_itself`].
+    attachment_timeout: Option<std::time::Duration>,
     /// IMAP, JMAP and Exchange accounts: folders opened that the account's
     /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
@@ -243,6 +248,19 @@ pub(crate) enum PriorityFetchCmd {
         limit: usize,
         complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
     },
+}
+
+/// What a message downloads for, which says how long it may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyFetch {
+    /// Somebody opened it, or a rule reads it. It comes for as long as its
+    /// data does (#1701).
+    Open,
+    /// As `Open`, and also when it's cached, as its file disappeared.
+    Refresh,
+    /// Ahead of time. The account's sync waits for it, so it ends after the
+    /// server timeout, however much of it came.
+    Background,
 }
 
 /// What a server search of one account found: its messages, kept here as
@@ -430,7 +448,15 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
-    pub async fn fetch_attachment(&self, attachment_id: i64) -> Result<Vec<u8>> {
+    /// The file of attachment `attachment_id`, from a message of
+    /// `message_size` bytes, all of which may have to come for it. It's
+    /// waited for as long as its data comes, or on IMAP and Gmail, whose
+    /// workers don't tell, as long as a message of that size may take.
+    pub async fn fetch_attachment(
+        &self,
+        attachment_id: i64,
+        message_size: Option<i64>,
+    ) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -442,15 +468,21 @@ impl AccountHandle {
         .await
         .map_err(|_| CoreError::Other("attachment reader queue is busy".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?;
-        tokio::time::timeout(
-            crate::net::timeouts::stretch(imap::ATTACHMENT_TIMEOUT, self.server_timeout)
-                + std::time::Duration::from_secs(10),
-            rx,
-        )
-        .await
-        .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
-        .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
-        .map_err(CoreError::Other)
+        let answer = match self.attachment_timeout {
+            Some(timeout) => {
+                let least = imap::ATTACHMENT_TIMEOUT;
+                let size = message_size.map_or(0, |size| size.max(0) as u64);
+                let wait = crate::net::timeouts::for_size(least, size);
+                let wait = crate::net::timeouts::stretch(wait, timeout);
+                tokio::time::timeout(wait + std::time::Duration::from_secs(10), rx)
+                    .await
+                    .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
+            }
+            None => rx.await,
+        };
+        answer
+            .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
+            .map_err(CoreError::Other)
     }
 }
 
@@ -466,7 +498,7 @@ impl AccountHandle {
             send_tx: None,
             restore_tx: None,
             settings_tx: None,
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Default::default(),
@@ -485,6 +517,18 @@ impl AccountHandle {
             ..Self::for_test(account_id, mpsc::channel(1).0)
         };
         (handle, settings_rx)
+    }
+
+    /// [`Self::for_test`], whose wake-ups of the sends go to `send_tx`.
+    pub(crate) fn for_test_sends(
+        account_id: i64,
+        tx: mpsc::Sender<SyncCmd>,
+        send_tx: mpsc::Sender<()>,
+    ) -> Self {
+        Self {
+            send_tx: Some(send_tx),
+            ..Self::for_test(account_id, tx)
+        }
     }
 
     /// A handle whose body requests go to `body_tx`, with `task` as its
@@ -525,7 +569,7 @@ mod account_handle_tests {
             send_tx: Some(send_tx),
             restore_tx: None,
             settings_tx: Some(settings_tx),
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: None,
             contacts_tx: None,
             tasks: Default::default(),
@@ -534,6 +578,44 @@ mod account_handle_tests {
         assert!(handle.send(SyncCmd::RunActions));
         assert!(matches!(rx.recv().await, Some(SyncCmd::RunActions)));
         assert_eq!(send_rx.recv().await, Some(()));
+    }
+
+    /// An attachment that takes an hour still comes where the worker ends by
+    /// itself when the server is silent. Elsewhere it has the time its
+    /// message's size takes (#1701).
+    #[tokio::test(start_paused = true)]
+    async fn issue_1701_an_attachment_is_waited_for_while_its_data_comes() {
+        use std::time::Duration;
+        let hour = Duration::from_secs(60 * 60);
+        for (protocol, limited) in [
+            (MailProtocol::Jmap, false),
+            (MailProtocol::Exchange, false),
+            (MailProtocol::Graph, false),
+            (MailProtocol::Imap, true),
+            (MailProtocol::Gmail, true),
+        ] {
+            let (body_tx, mut body_rx) = mpsc::channel(1);
+            let worker = tokio::spawn(async move {
+                while let Some(PriorityFetchCmd::Attachment { complete, .. }) = body_rx.recv().await
+                {
+                    tokio::time::sleep(hour).await;
+                    let _ = complete.send(Ok(b"plan".to_vec()));
+                }
+            });
+            let mut handle = AccountHandle::for_test_bodies(7, body_tx, worker);
+            handle.attachment_timeout =
+                (!ends_by_itself(protocol)).then_some(crate::net::timeouts::STANDARD);
+            let started = tokio::time::Instant::now();
+            let fetched = handle.fetch_attachment(1, Some(16 * 1024 * 1024)).await;
+            if limited {
+                assert!(fetched.is_err(), "{protocol:?}");
+                // 256 seconds for 16 MiB, and 10 more.
+                assert_eq!(started.elapsed(), Duration::from_secs(266), "{protocol:?}");
+            } else {
+                assert_eq!(fetched.unwrap(), b"plan", "{protocol:?}");
+                assert_eq!(started.elapsed(), hour, "{protocol:?}");
+            }
+        }
     }
 }
 
@@ -558,10 +640,15 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// From when a complete sync of each account counts for agents (#1025).
+    pub(crate) sync_baseline: Arc<crate::agents::sync::SyncBaseline>,
     /// The accounts' workers.
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
     pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
+    /// The sends that ended while a JMAP account's worker runs. Each worker
+    /// starts with its own.
+    pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
 }
 
 impl SyncCtx {
@@ -611,8 +698,21 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
+            jmap_sends: Default::default(),
+        }
+    }
+}
+
+/// Whether the worker that opens the mail of a `protocol` account ends a
+/// download when the server is silent, and only then (#1701).
+fn ends_by_itself(protocol: MailProtocol) -> bool {
+    match protocol {
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => true,
+        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+            false
         }
     }
 }
@@ -629,6 +729,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // Every task of the account waits for its servers as long as its server
     // timeout says (#252).
     let server_timeout = config.settings.connection.server_timeout();
+    let attachment_timeout = (!ends_by_itself(config.mail_protocol)).then_some(server_timeout);
     let folder_checks = matches!(
         config.mail_protocol,
         MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
@@ -637,9 +738,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
-    // Gmail and JMAP own their submission queues. SMTP-based protocols and
-    // Exchange get a dedicated submission worker that never waits behind
-    // mailbox sync.
+    // Gmail and JMAP send from their own worker, Gmail also during an upload
+    // and JMAP during a sync. SMTP-based protocols and Exchange get a
+    // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
@@ -654,19 +755,19 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 joins.push(rules);
                 (joins, Some(send_tx), None)
             }
-            MailProtocol::Jmap => (
-                crate::jmap::sync::spawn(
+            MailProtocol::Jmap => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let joins = crate::jmap::sync::spawn(
                     ctx,
                     config,
                     rx,
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
-                    contacts_rx,
-                ),
-                None,
-                None,
-            ),
+                    (contacts_rx, send_rx),
+                );
+                (joins, Some(send_tx), None)
+            }
             MailProtocol::Imap => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 // These carry idempotent wakeups rather than work. A single
@@ -776,6 +877,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
+                    send_tx.downgrade(),
                 ));
                 (joins, Some(send_tx), None)
             }
@@ -787,7 +889,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         send_tx,
         restore_tx,
         settings_tx: Some(settings_tx),
-        server_timeout,
+        attachment_timeout,
         folder_checks,
         contacts_tx,
         tasks: Arc::new(std::sync::Mutex::new(joins)),
@@ -806,7 +908,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         send_tx: None,
         restore_tx: None,
         settings_tx: None,
-        server_timeout: crate::net::timeouts::STANDARD,
+        attachment_timeout: Some(crate::net::timeouts::STANDARD),
         folder_checks: None,
         contacts_tx: None,
         tasks: Arc::new(std::sync::Mutex::new(vec![join])),
@@ -840,6 +942,20 @@ async fn run_send_dispatcher(
                 }
             }
             Err(error) => {
+                // A change to an Exchange draft may have waited for this.
+                if matches!(
+                    config.mail_protocol,
+                    MailProtocol::Exchange | MailProtocol::Graph
+                ) && ctx
+                    .db
+                    .read(move |conn| {
+                        repo::actions::has_due_except_send(conn, account_id, now_ms())
+                    })
+                    .await
+                    .unwrap_or(true)
+                {
+                    let _ = action_tx.try_send(SyncCmd::RunActions);
+                }
                 // The executor already persisted retry/failure state. Keep the
                 // worker alive. A short floor also prevents corrupt queue data
                 // or a database read failure from creating a hot retry loop.
@@ -851,41 +967,55 @@ async fn run_send_dispatcher(
             }
         }
 
-        let next_due = ctx
-            .db
-            .read(move |conn| repo::actions::next_send_due_at(conn, account_id))
-            .await;
-        match next_due {
-            Ok(Some(due_at)) if due_at <= now_ms() => {
-                // A newly queued action may have arrived between the pass and
-                // this query. Yield once for fairness, then claim it.
-                tokio::task::yield_now().await;
-            }
-            Ok(Some(due_at)) => {
-                let delay =
-                    std::time::Duration::from_millis(due_at.saturating_sub(now_ms()).max(1) as u64);
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    wake = wake_rx.recv() => {
-                        if wake.is_none() {
-                            return;
-                        }
-                        while wake_rx.try_recv().is_ok() {}
-                    }
-                }
-            }
-            Ok(None) => match wake_rx.recv().await {
-                Some(()) => while wake_rx.try_recv().is_ok() {},
-                None => return,
-            },
-            Err(error) => {
-                tracing::warn!(account_id, error = %error, "could not schedule SMTP dispatcher");
-                tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                    wake = wake_rx.recv() => if wake.is_none() { return },
-                }
-            }
+        // A newly queued action may have arrived between the pass and this
+        // query. It is claimed at once then.
+        if !until_next_send(&ctx, account_id, &mut wake_rx, std::time::Duration::ZERO).await {
+            return;
         }
+    }
+}
+
+/// Waits until the account's next send comes due, or `wake_rx` tells of a new
+/// one. One that is due by now, but couldn't be claimed, is looked at again
+/// after `again`. Returns false once nothing can tell of new ones any more.
+/// Dropped before it is done, it loses nothing.
+pub(crate) async fn until_next_send(
+    ctx: &SyncCtx,
+    account_id: i64,
+    wake_rx: &mut mpsc::Receiver<()>,
+    again: std::time::Duration,
+) -> bool {
+    let next_due = ctx
+        .db
+        .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
+        .await;
+    let delay = match next_due {
+        Ok(Some(due_at)) if due_at <= now_ms() => {
+            if again.is_zero() {
+                // Yield once for fairness.
+                tokio::task::yield_now().await;
+                return true;
+            }
+            Some(again)
+        }
+        Ok(Some(due_at)) => Some(std::time::Duration::from_millis(
+            due_at.saturating_sub(now_ms()).max(1) as u64,
+        )),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(account_id, error = %error, "could not schedule the next send");
+            Some(std::time::Duration::from_secs(1))
+        }
+    };
+    let due = async {
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = due => true,
+        woken = wake_rx.recv() => woken.is_some(),
     }
 }
 
@@ -894,6 +1024,11 @@ pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
         .read(|conn| Ok(repo::settings::get(conn)?.sync_interval_minutes))
         .await
         .unwrap_or(5);
+    sync_interval(minutes)
+}
+
+/// The app's interval between checks, for `minutes` of its settings.
+pub(crate) fn sync_interval(minutes: i64) -> std::time::Duration {
     let minutes = match minutes {
         1 | 5 | 15 => minutes as u64,
         _ => 5,
@@ -1430,7 +1565,7 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     pool_tx: mpsc::Sender<()>,
     hist_tx: mpsc::Sender<()>,
-    settings_rx: watch::Receiver<AccountSettings>,
+    mut settings_rx: watch::Receiver<AccountSettings>,
     folder_checks: FolderChecks,
 ) {
     let account_id = config.id;
@@ -1585,7 +1720,10 @@ async fn run_actor(
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
         set_state(&ctx, account_id, "syncing").await;
-        let settings = settings_rx.borrow().clone();
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
+        let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
         // Folders opened since the last cycle; a foreground pass leaves them
@@ -1607,6 +1745,7 @@ async fn run_actor(
             &mut inbox_baseline,
             &mut listing,
             CycleMode {
+                started,
                 cycle,
                 foreground_only,
                 immediate_follow_up,
@@ -1970,6 +2109,32 @@ pub(crate) async fn set_throttled(ctx: &SyncCtx, account_id: i64, pause: &Pause)
         Some(pause.until_ms),
     )
     .await;
+}
+
+/// The account's settings for the next piece of work of a worker, from the
+/// store. What a worker stores as complete is compared with the stored
+/// settings, and those sent to the worker can be older: two changes can be sent
+/// in the opposite order, and a change during a restart of the worker isn't
+/// sent to it. Those sent wake the worker, and serve only if the store can't be
+/// read.
+pub(crate) async fn current_settings(
+    ctx: &SyncCtx,
+    account_id: i64,
+    sent: &mut watch::Receiver<AccountSettings>,
+) -> AccountSettings {
+    // Seen before the read, so that a later change wakes the worker again.
+    let sent = sent.borrow_and_update().clone();
+    match ctx
+        .db
+        .read(move |conn| repo::accounts::get_config(conn, account_id))
+        .await
+    {
+        Ok(stored) => stored.map_or(sent, |config| config.settings),
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not read the account's settings");
+            sent
+        }
+    }
 }
 
 /// How long the account waits between checks for new mail, as its settings
@@ -2420,6 +2585,7 @@ async fn run_cycle(
     mode: CycleMode,
 ) -> Result<bool> {
     let CycleMode {
+        started,
         cycle,
         foreground_only,
         immediate_follow_up,
@@ -2428,7 +2594,6 @@ async fn run_cycle(
         folders: folder_sync,
     } = mode;
     let account_id = config.id;
-    let started = now_ms();
 
     // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
     let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());
@@ -2551,6 +2716,7 @@ async fn run_cycle(
         .map(|folder| folder.id)
         .collect();
     let mut left_inbox = false;
+    let mut folders_remaining = false;
     let mut refused = Vec::new();
     // The folders the server turned down before, which show what it said
     // until a sync of them goes through (#979).
@@ -2589,7 +2755,12 @@ async fn run_cycle(
         )
         .await
         {
-            Ok(_) => {
+            Ok(forward_remaining) => {
+                // A folder with more mail than one cycle reads, such as one
+                // synced again, goes on in a follow-up cycle straight away.
+                // One only opened isn't part of that cycle.
+                folders_remaining |=
+                    forward_remaining && repo::folders::syncs(folder, &folder_sync.unsynced);
                 listing.refused_but_listed.remove(&folder.id);
                 if refusals.remove(&folder.id).is_some() {
                     note_refusal(ctx, account_id, folder.id, None).await?;
@@ -2664,7 +2835,7 @@ async fn run_cycle(
 
     // Last, once every folder was compared.
     let moved_remaining = fetch_moved_mail(ctx, config, session, &synced).await?;
-    Ok(listed_new || moved_remaining)
+    Ok(listed_new || folders_remaining || moved_remaining)
 }
 
 /// Fetch the mail that left the folder the app had it in but is still on the
@@ -3237,13 +3408,18 @@ async fn sync_folder(
         } else {
             Vec::new()
         };
-        let chunk_len = new_uids.len().min(HEADER_CHUNK);
-        forward_remaining = new_uids.len() > chunk_len;
-        if let Some(scanned_through) = new_uids
-            .get(..chunk_len)
-            .and_then(|uids| uids.last())
-            .copied()
-        {
+        // One search serves for as much of the mail as fits in a slice. The
+        // next cycle goes on from there, so that the account's other folders
+        // and the user's changes have their turn.
+        let ends = std::time::Instant::now() + crate::queue::MAX_SLICE_DURATION;
+        let mut scanned_through = last_seen;
+        for uids in new_uids.chunks(HEADER_CHUNK) {
+            if scanned_through > last_seen && std::time::Instant::now() >= ends {
+                forward_remaining = true;
+                break;
+            }
+            let after = scanned_through;
+            scanned_through = uids[uids.len() - 1];
             // New Inbox mail brings the headers rules test (#238).
             let rule_headers = if is_inbox {
                 ctx.db
@@ -3261,24 +3437,24 @@ async fn sync_folder(
                 ctx,
                 session,
                 &fresh_folder,
-                &new_uids[..chunk_len],
+                uids,
                 &rule_headers,
                 notify_min_uid,
             )
             .await?;
             let new: Vec<FetchedHeader> = headers
                 .into_iter()
-                .filter(|h| h.uid > last_seen && h.uid <= scanned_through)
+                .filter(|h| h.uid > after && h.uid <= scanned_through)
                 .collect();
-            arrivals = u32::try_from(new.len()).unwrap_or(u32::MAX);
-            unseen_arrivals =
+            arrivals += u32::try_from(new.len()).unwrap_or(u32::MAX);
+            unseen_arrivals +=
                 u32::try_from(new.iter().filter(|h| !h.flags.seen).count()).unwrap_or(u32::MAX);
             if !new.is_empty() {
                 tracing::info!(
                     account_id,
                     folder = %folder.path,
                     count = new.len(),
-                    since_uid = last_seen,
+                    since_uid = after,
                     "receive: new mail on server",
                 );
                 let (thread_ids, fresh) = store_headers(
@@ -3323,7 +3499,9 @@ async fn sync_folder(
             if let Some(closed) = closed {
                 return Err(closed);
             }
-        } else if let Some(selected_high) = selected_high
+        }
+        if new_uids.is_empty()
+            && let Some(selected_high) = selected_high
             && selected_high > last_seen
         {
             // UIDNEXT can advance across expunged gaps. Once SEARCH confirms
@@ -3435,36 +3613,17 @@ async fn run_history_backfill(
     let account_id = config.id;
     let mut session: Option<Session> = None;
     loop {
-        let (closed, settings_changed) = tokio::select! {
+        let closed = tokio::select! {
             result = tokio::time::timeout(
                 std::time::Duration::from_secs(CYCLE_SECS),
                 rx.recv(),
-            ) => (matches!(result, Ok(None)), false),
-            result = settings_rx.changed() => (result.is_err(), result.is_ok()),
+            ) => matches!(result, Ok(None)),
+            result = settings_rx.changed() => result.is_err(),
         };
         if closed {
             return; // channel closed: account removed / shutdown
         }
         while rx.try_recv().is_ok() {} // coalesce piled-up nudges
-        if settings_changed {
-            settings_rx.borrow_and_update();
-            // The settings write initially reopens every folder, but an
-            // in-flight step using the previous period may finish afterward
-            // and mark its old boundary complete. Reopen once more only after
-            // this worker has observed the new value so that widening or
-            // narrowing the period cannot be lost to that race.
-            if let Err(error) = ctx
-                .db
-                .write(move |conn| repo::folders::reopen_backfill_for_account(conn, account_id))
-                .await
-            {
-                tracing::warn!(
-                    account_id,
-                    error = %error,
-                    "could not reopen history after settings change"
-                );
-            }
-        }
 
         // While the server asks to wait, or refused the account's sign-in,
         // older mail waits too.
@@ -3502,6 +3661,9 @@ async fn run_history_backfill(
                     break 'work;
                 }
             };
+            // Read before the folders, which a change of the mail history
+            // reopens.
+            let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
             let folders = match ctx
                 .db
                 .read(move |conn| repo::folders::list(conn, Some(account_id)))
@@ -3512,10 +3674,11 @@ async fn run_history_backfill(
             };
             // Folders this device leaves out of its sync stay as they are
             // (#253).
-            let unsynced = settings_rx.borrow().unsynced_folders.clone();
             let mut ordered: Vec<&Folder> = folders
                 .iter()
-                .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+                .filter(|folder| {
+                    folder.selectable && repo::folders::syncs(folder, &settings.unsynced_folders)
+                })
                 .collect();
             ordered.sort_by_key(|f| match f.role.as_deref() {
                 Some(roles::INBOX) => 0,
@@ -3557,8 +3720,7 @@ async fn run_history_backfill(
                     if fresh.backfill_cursor.is_none() || fresh.backfill_done {
                         return Ok::<bool, CoreError>(false);
                     }
-                    let mail_history = { settings_rx.borrow().mail_history };
-                    match mail_history {
+                    match settings.mail_history {
                         crate::models::MailHistory::All => {
                             extend_history(&ctx, &config, s, &fresh).await?;
                         }
@@ -3611,8 +3773,8 @@ async fn run_history_backfill(
             if !progressed {
                 // Fully caught up. Don't hold an idle connection open between
                 // ticks - servers reap them and the next step would fail.
-                let unsynced = settings_rx.borrow().unsynced_folders.clone();
-                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, &unsynced).await {
+                let unsynced = &settings.unsynced_folders;
+                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, unsynced).await {
                     tracing::warn!(account_id, error = %e, "could not settle mail without a UID; retrying later");
                     note_limit(&ctx, account_id, &e);
                 }
@@ -4106,7 +4268,15 @@ async fn bounded_history_backfill(
     let fid = folder.id;
     let changed = ctx
         .db
-        .write(move |conn| repo::folders::set_backfill(conn, fid, Some(min_uid), complete))
+        .write(move |conn| {
+            // A step for an earlier mail history doesn't complete the one the
+            // account has now. The app can stop before the worker sees the
+            // new setting, so the store must not say that it does.
+            let complete = complete
+                && repo::accounts::get_config(conn, account_id)?
+                    .is_some_and(|stored| stored.settings.mail_history == mail_history);
+            repo::folders::set_backfill(conn, fid, Some(min_uid), complete)
+        })
         .await?;
     if changed {
         ctx.bus
@@ -4244,6 +4414,17 @@ fn store_known_plan(
     thread_id: Option<i64>,
     plan: &crate::mime::MimePlan,
 ) -> Result<Option<i64>> {
+    // The files of a draft edited here are those its save kept.
+    let edited: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages
+                           WHERE id = ?1 AND is_draft = 1 AND body_state = 'cached'
+                             AND mime_plan_json IS NOT NULL)",
+        )?
+        .query_row([message_id], |row| row.get(0))?;
+    if edited {
+        return Ok(None);
+    }
     repo::messages::set_mime_plan(conn, message_id, Some(plan))?;
     repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
     if !plan.has_file_attachments() {
@@ -5566,6 +5747,42 @@ mod content_batch_tests {
         }
     }
 
+    /// A sync meets a draft edited here again, as after a move whose new UID
+    /// the server didn't tell: the files the user took out stay out.
+    #[test]
+    fn the_files_of_a_draft_edited_here_do_not_come_back() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let (thread_id, id) =
+            crate::db::testutil::seed_message(&conn, "me@mail.example", "Plans", false);
+        let mut plan = item(id, 10).plan;
+        plan.attachments.push(crate::mime::PlannedAttachment {
+            section: "2".into(),
+            filename: Some("report.pdf".into()),
+            mime_type: "application/pdf".into(),
+            size: 9,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message: None,
+            whole_body: false,
+        });
+        let files = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+                .unwrap()
+        };
+        conn.execute("UPDATE messages SET is_draft = 1, body_state = 'none'", [])
+            .unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 1);
+        // Its body came, and a save replaced it.
+        conn.execute("UPDATE messages SET body_state = 'cached'", [])
+            .unwrap();
+        conn.execute("DELETE FROM attachments", []).unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 0);
+    }
+
     #[test]
     fn batch_packing_uses_two_fetches_for_three_hundred_small_messages() {
         let items = (1..=300).map(|id| item(id, 1_000)).collect();
@@ -5708,7 +5925,10 @@ async fn drain_missing_bodies(
     let mut under_way = None;
 
     // Most ticks find nothing to download, which one read tells.
-    let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+    let mail_history = current_settings(ctx, account_id, settings_rx)
+        .await
+        .mail_history;
+    let cutoff_ms = mail_history.cutoff_ms_at(now_ms());
     let text_waits = ctx
         .db
         .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
@@ -5722,14 +5942,12 @@ async fn drain_missing_bodies(
         // queued IDs across accounts and always takes the planning permit
         // before any worker can take the body-byte permit.
         let plan_page = Arc::new(reserve_background_plan_page().await);
-        let (mail_history, download, unsynced) = {
-            let settings = settings_rx.borrow_and_update();
-            (
-                settings.mail_history,
-                settings.download,
-                settings.unsynced_folders.clone(),
-            )
-        };
+        let AccountSettings {
+            mail_history,
+            download,
+            unsynced_folders: unsynced,
+            ..
+        } = current_settings(ctx, account_id, settings_rx).await;
         // Only the headers are wanted, or the device waits for an unmetered
         // connection: messages download when they're opened (#253).
         if download == crate::models::DownloadPolicy::Headers || ctx.metered.downloads_wait() {
@@ -7353,23 +7571,57 @@ mod sent_identity_tests {
     /// which then never comes. The draft is the copy by then.
     #[tokio::test]
     async fn a_copy_that_came_before_its_send_ended_ends_it_too() {
-        let mail = MayBeOut::sending(None).await;
-        mail.copy_arrives().await;
-        assert_eq!(mail.stored().await, [(1, Some(99), true)]);
-        assert!(mail.end_sends().await.is_empty());
-        mail.stopped().await;
-        assert_eq!(mail.end_sends().await, [mail.send]);
-        mail.assert_sent().await;
-        let draft = mail.draft;
-        let sent = mail
-            .core
-            .db
-            .read(move |c| {
-                let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
-                Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
-            })
-            .await;
-        assert!(sent.unwrap());
+        for undo_waits in [false, true] {
+            let mail = MayBeOut::sending(None).await;
+            // As Undo does while the message can be taken back.
+            let _files = undo_waits.then(|| mail.core.hold_draft_files(mail.draft));
+            mail.copy_arrives().await;
+            assert_eq!(mail.stored().await, [(1, Some(99), true)]);
+            assert!(mail.end_sends().await.is_empty());
+            mail.stopped().await;
+            assert_eq!(mail.end_sends().await, [mail.send]);
+            mail.assert_sent().await;
+            let draft = mail.draft;
+            let sent = mail
+                .core
+                .db
+                .read(move |c| {
+                    let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
+                    Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
+                })
+                .await;
+            assert!(sent.unwrap());
+        }
+    }
+
+    /// The server's own draft goes too, whether its row took the place of the
+    /// copy or not.
+    #[tokio::test]
+    async fn a_copy_in_sent_takes_the_servers_draft_along() {
+        for during_the_send in [false, true] {
+            let mail = MayBeOut::sending(Some(12)).await;
+            let there = serde_json::json!({ "places": [], "size": 100 });
+            let (send, noted) = (mail.send, there.clone());
+            let note = mail
+                .core
+                .db
+                .write(move |c| repo::sent_drafts::note_imap_draft(c, send, Some(noted)));
+            note.await.unwrap();
+            if during_the_send {
+                mail.copy_arrives().await;
+                mail.stopped().await;
+                assert_eq!(mail.end_sends().await, [send]);
+            } else {
+                mail.stopped().await;
+                mail.copy_arrives().await;
+            }
+            let queued = mail.core.db.read(|c| {
+                let sql = "SELECT payload FROM pending_actions WHERE kind = 'delete_draft'";
+                Ok(c.query_row(sql, [], |row| row.get::<_, String>(0))?)
+            });
+            let queued: serde_json::Value = serde_json::from_str(&queued.await.unwrap()).unwrap();
+            assert_eq!(queued, there, "{during_the_send}");
+        }
     }
 
     #[tokio::test]

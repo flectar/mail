@@ -513,6 +513,8 @@ export component SettingsLinkRow inherits Rectangle {
     in property <color> body-text;
     in property <color> muted-text;
     in property <color> hover-background;
+    // It opens outside the app, which the icon at its end shows.
+    in property <bool> external: true;
     out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
 
@@ -548,7 +550,7 @@ export component SettingsLinkRow inherits Rectangle {
         link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; }
     }
     link-words := Text { x: 0px; y: 0px; visible: false; text: root.text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; accessible-role: none; }
-    Image {
+    if root.external : Image {
         x: parent.width - 27px;
         y: (parent.height - self.height) / 2;
         width: 16px;
@@ -969,6 +971,8 @@ export component FormField inherits VerticalBox {
     // What is wrong with the text, shown under the field, or "".
     in property <string> error;
     callback edited(string);
+    // Return was pressed.
+    callback accepted();
     forward-focus: field;
 
     padding: 0px;
@@ -993,6 +997,7 @@ export component FormField inherits VerticalBox {
         invalid: root.error != "";
         input-description: root.error;
         edited(value) => { root.edited(value); }
+        accepted => { root.accepted(); }
     }
     if root.error != "" : Text {
         text: root.error;

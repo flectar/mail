@@ -23,7 +23,7 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
         JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
-        ThreadCursor, normalized_workspace_list_pane_width,
+        ThreadCursor, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
+    #[serde(default)]
+    pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -133,6 +135,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
+            in_scheduled: message.in_scheduled,
         }
     }
 }
@@ -188,6 +191,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_block: false,
             reply_list: None,
             in_drafts: message.in_drafts,
+            in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),
@@ -655,6 +659,8 @@ pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
+    /// The calendars the filter hides, None where that couldn't be read.
+    pub(crate) hidden_calendars: Option<std::collections::HashSet<i64>>,
 }
 
 pub(crate) enum StartupUpdate {
@@ -854,7 +860,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
@@ -865,6 +871,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
             }
         },
         core.load_calendars(None),
+        core.hidden_calendars(),
     );
 
     StartupCalendarSnapshot {
@@ -878,6 +885,11 @@ pub(crate) async fn load_startup_calendar_snapshot(
             .collect(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
+        hidden_calendars: hidden
+            .inspect_err(
+                |error| tracing::warn!(%error, "could not read which calendars are hidden"),
+            )
+            .ok(),
     }
 }
 
@@ -1368,6 +1380,7 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::quick_reply::offer(app, settings.reply_under_message);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -1456,6 +1469,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::SidebarPane>().set_chosen(
+        settings
+            .workspace_sidebar_width
+            .map_or(0, normalized_workspace_sidebar_width) as f32,
+    );
 }
 
 /// The light or dark mode, palette and custom colors.
@@ -2094,6 +2112,7 @@ mod warm_start_tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),

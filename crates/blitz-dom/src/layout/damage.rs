@@ -640,7 +640,8 @@ impl BaseDocument {
                                 None, // Don't pass node_id, we'll handle via pending_images
                                 self.shell_provider.clone(),
                                 ImageHandler::new(kind.image_type(idx))
-                                    .with_limits(self.image_decode_limits),
+                                    .with_limits(self.image_decode_limits)
+                                    .with_signal(self.abort_signal.as_ref()),
                             ),
                         );
 
@@ -710,7 +711,9 @@ impl BaseDocument {
                         doc_id,
                         None,
                         self.shell_provider.clone(),
-                        ImageHandler::new(ImageType::Content).with_limits(self.image_decode_limits),
+                        ImageHandler::new(ImageType::Content)
+                            .with_limits(self.image_decode_limits)
+                            .with_signal(self.abort_signal.as_ref()),
                     ),
                 );
                 ImageResourceData::new(new_url)

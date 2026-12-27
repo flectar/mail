@@ -737,6 +737,52 @@ async fn the_mail_history_skips_old_mail_without_retrieving_it() {
     assert_eq!(fixture.inbox().await, ["New", "Old"]);
 }
 
+/// A session gets the mail of the stored mail history, also when the settings
+/// sent to the worker are older.
+#[tokio::test]
+async fn a_session_uses_the_stored_mail_history() {
+    let mut fixture = fixture(vec![
+        message("old", "Old", "Mon, 06 Jan 2020 10:00:00 +0000"),
+        recent("new", "New"),
+    ])
+    .await;
+    // The store has the whole history (see `fixture`).
+    fixture.config.settings.mail_history = MailHistory::OneMonth;
+    let (_commands, commands) = mpsc::channel(1);
+    let (_reads, reads) = mpsc::channel(1);
+    let (_restores, restores) = mpsc::channel(1);
+    let (_settings, settings_rx) = watch::channel(fixture.config.settings.clone());
+    let mut events = fixture.ctx.bus.subscribe();
+    let worker = tokio::spawn(run(
+        fixture.ctx.clone(),
+        fixture.config.clone(),
+        Inputs {
+            commands,
+            reads,
+            restores,
+            settings: settings_rx,
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let CoreEvent::AccountState { sync_state, .. } = events.recv().await.unwrap()
+                && sync_state == "idle"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first session didn't end");
+    worker.abort();
+    let first = fixture.server.lock().unwrap().sessions[0].clone();
+    let retrieved = first
+        .iter()
+        .filter(|command| command.starts_with("RETR"))
+        .collect::<Vec<_>>();
+    assert_eq!(retrieved, ["RETR 2", "RETR 1"]);
+}
+
 #[tokio::test]
 async fn without_top_the_mail_history_cannot_apply() {
     let old = message("old", "Old", "Mon, 01 Jan 2018 10:00:00 +0000");
@@ -1025,6 +1071,7 @@ async fn the_server_login_delay_postpones_the_next_sign_in() {
 /// The network's return keeps to it as well.
 #[tokio::test]
 async fn the_networks_return_waits_for_the_server_login_delay() {
+    use crate::sync::outage::{settle_with, until};
     let fixture = fixture(vec![recent("a", "A")]).await;
     fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP", "LOGIN-DELAY 900"];
     let mut events = fixture.ctx.bus.subscribe();
@@ -1053,15 +1100,16 @@ async fn the_networks_return_waits_for_the_server_login_delay() {
     let checks = || fixture.server.lock().unwrap().sessions.len();
     let before = checks();
     tokio::time::pause();
-    crate::sync::outage::settle().await;
+    settle_with(&fixture.ctx.db).await;
     while events.try_recv().is_ok() {}
     commands.try_send(SyncCmd::NetworkBack).unwrap();
-    crate::sync::outage::settle().await;
+    // The worker takes the word.
+    until(|| commands.capacity() == commands.max_capacity()).await;
+    settle_with(&fixture.ctx.db).await;
     tokio::time::advance(Duration::from_secs(10)).await;
-    crate::sync::outage::settle().await;
+    settle_with(&fixture.ctx.db).await;
     assert_eq!(checks(), before);
-    // The worker took the word, and didn't begin a check that ends at once.
-    assert_eq!(commands.capacity(), commands.max_capacity());
+    // It didn't begin a check that ends at once.
     assert!(events.try_recv().is_err());
     worker.abort();
 }
@@ -1784,7 +1832,7 @@ async fn a_pop3_account_is_back_soon_after_its_server() {
     };
     let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
     server
-        .passes(|| {
+        .passes(&fixture.ctx.db, || {
             commands
                 .try_send(SyncCmd::SyncNow { complete: None })
                 .unwrap()
@@ -1813,7 +1861,9 @@ async fn a_pop3_account_tries_once_the_network_is_back() {
     };
     let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
     server
-        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+        .is_tried_once_the_network_is_back(&fixture.ctx.db, || {
+            commands.try_send(SyncCmd::NetworkBack).unwrap()
+        })
         .await;
     worker.abort();
 }

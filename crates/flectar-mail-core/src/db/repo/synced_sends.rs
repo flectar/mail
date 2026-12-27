@@ -289,6 +289,13 @@ pub fn by_action(conn: &Connection, action_id: i64) -> Result<Option<SyncedSend>
         .optional()?)
 }
 
+/// Whether send `action_id` may go out at `now_ms`: a shared one only while
+/// this device's claim on it holds.
+pub fn may_go_out(conn: &Connection, action_id: i64, now_ms: i64) -> Result<bool> {
+    Ok(by_action(conn, action_id)?
+        .is_none_or(|send| send.may_send_until.is_some_and(|until| until > now_ms)))
+}
+
 /// Every shared send, soonest first.
 pub fn all(conn: &Connection) -> Result<Vec<SyncedSend>> {
     let mut statement = conn.prepare(&format!(
@@ -551,6 +558,10 @@ mod tests {
         assert_eq!(send.action_id, Some(7));
         assert_eq!(send.may_send_until, Some(9_000));
         assert_eq!(by_action(&conn, 7).unwrap(), Some(send));
+        assert!(may_go_out(&conn, 7, 8_999).unwrap());
+        assert!(!may_go_out(&conn, 7, 9_000).unwrap());
+        // One that isn't shared has no claim to keep to.
+        assert!(may_go_out(&conn, 8, 9_000).unwrap());
 
         // Moving it keeps the claim: only its holder gives it up.
         reschedule(&conn, &sync_id, 5_000, 2).unwrap();

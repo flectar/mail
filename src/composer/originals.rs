@@ -144,6 +144,7 @@ impl ComposeSession {
         let mut failure = None;
         let mut parts = Vec::new();
         let mut messages = Vec::new();
+        let mut arrived = Vec::new();
         for (file, result) in fetched {
             let mut originals = self.originals.borrow_mut();
             let Some(at) = originals.iter().position(|original| original.file == file) else {
@@ -153,6 +154,7 @@ impl ComposeSession {
             match result {
                 Ok(files) => {
                     originals.remove(at);
+                    arrived.push(file);
                     for file in files {
                         match file.temporary {
                             Some(path) => messages.push(NewAttachment {
@@ -199,6 +201,14 @@ impl ComposeSession {
                     .iter()
                     .map(|file| (file.filename.clone(), file.size)),
             );
+        }
+        // A draft that gets its files now is another one than it was saved as.
+        if ui.get_mode() == "edit_as_new" {
+            let added = self.files.borrow()[before..]
+                .iter()
+                .map(|file| (file.path.clone(), file.size))
+                .collect();
+            self.opened_with_files(&arrived, added);
         }
         if let Some(failure) = failure.filter(|_| !again) {
             ui.set_notice(failure, true);

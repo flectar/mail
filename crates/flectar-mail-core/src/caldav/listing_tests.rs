@@ -39,6 +39,8 @@ pub(crate) struct Server {
     pub(crate) takes: Mutex<std::time::Duration>,
     /// It asks everyone to wait for this many seconds, where it is served.
     pub(crate) asks_to_wait: Mutex<Option<u64>>,
+    /// What it answers to every change, when it takes none.
+    pub(crate) refuses: Mutex<Option<(u16, &'static str)>>,
 }
 
 impl Server {
@@ -207,6 +209,9 @@ impl Server {
             ),
             "REPORT" => (207, event("")),
             "PUT" | "DELETE" => {
+                if let Some((status, body)) = *self.refuses.lock().unwrap() {
+                    return (status, body.to_owned());
+                }
                 if method == "PUT" {
                     self.puts.lock().unwrap().push(body.to_owned());
                 }

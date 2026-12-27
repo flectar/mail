@@ -182,6 +182,42 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         }
     }
 
+    // The note on a rule that an AI agent wrote wraps inside the editor,
+    // above the rule, and goes with the agent's rule.
+    let note = "A desktop assistant with a long name of its own wrote this rule. Check it, and \
+                save it only if it's right.";
+    rules.set_editing_id(0);
+    for (width, height, compact) in [(1320, 800, false), (390, 844, true), (320, 568, true)] {
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        ui.set_compact(compact);
+        rules.set_review_note(note.into());
+        rules.set_editing(true);
+        draw();
+        let editor = open_editor(&ui).expect("the editor opens with a note");
+        let shown = labelled_in(&editor, note).expect("the note is in the editor");
+        assert!(shown.is_visible(), "the note shows at {width}x{height}");
+        // Screen readers say it as it comes.
+        assert_eq!(
+            shown
+                .accessible_string_property(AccessibleStringProperty::LiveRegion)
+                .as_deref(),
+            Some("polite")
+        );
+        let bottom = shown.map_to_window(shown.geometry().origin).y + shown.geometry().height();
+        let heading = labelled_in(&editor, "When new mail meets").unwrap();
+        let conditions = heading.map_to_window(heading.geometry().origin).y;
+        assert!(
+            shown.geometry().height() >= 34.0 && bottom < conditions,
+            "the note ends at {bottom}, over the conditions at {conditions}, at {width}x{height}"
+        );
+        rules.set_review_note("".into());
+        draw();
+        assert!(labelled_in(&editor, note).is_none());
+        rules.set_editing(false);
+        draw();
+    }
+
     // Large text on a desktop makes the four labels wider than the editor,
     // as a long translation does, so the buttons stack in the editor's full
     // 640 px, Save rule on top and Cancel at the bottom, with Delete rule just
@@ -232,4 +268,108 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         ControlFlow::<()>::Continue(())
     });
     assert_eq!(read, stack, "the stack in reading order with large text");
+}
+
+/// Of a rule that an AI agent wrote, the user sees every condition to its last
+/// letter, also where a field is too narrow for it (#1020).
+#[test]
+fn an_agents_rule_shows_long_texts_whole_under_their_fields() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = RuleEditorHarness::new().unwrap();
+    ui.show().unwrap();
+    let rules = ui.global::<MailRules>();
+    rules.set_name("Bills".into());
+    rules.set_actions(ModelRc::new(VecModel::from(vec![RuleActionRow {
+        kind: 2,
+        target: 0,
+    }])));
+    rules.set_editing(true);
+    // The editor draws a condition on `field` with this header and value, for
+    // the user to check.
+    let draw = |field: i32, header: &str, value: &str| {
+        rules.set_conditions(ModelRc::new(VecModel::from(vec![RuleConditionRow {
+            field,
+            header: header.into(),
+            op: if field == 7 { 2 } else { 0 },
+            value: value.into(),
+        }])));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        let size = window.size();
+        let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        });
+        pixels
+    };
+    // Where a text that is on the screen whole starts and ends.
+    let whole = |text: &str| {
+        let shown = open_editor(&ui)?.visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.is_visible() && label.as_deref() == Some(text) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        let size = shown.geometry().size;
+        let start = shown.map_to_window(shown.geometry().origin);
+        Some((start, start + size.to_vector()))
+    };
+    let note = "Claude wrote this rule. Check it, and save it only if it's right.";
+    let unbroken = "abcdefghij".repeat(100);
+    let spaced = format!("invoice{}and more", " ".repeat(600));
+    let hebrew = "חשבונית חודשית ".repeat(20);
+    let header = "X-Department-Of-Invoices-And-Receipts-For-The-Whole-Of-The-Year-";
+
+    // Tall enough for all of the editor.
+    for (width, height, compact) in [(1320, 1400, false), (390, 2400, true)] {
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        ui.set_compact(compact);
+        for (field, text) in [
+            (4, unbroken.as_str()),
+            (4, &spaced),
+            (4, &hebrew),
+            (7, header),
+        ] {
+            let case = format!("{text:.20} at {width}x{height}");
+            // Two texts of the most characters there may be, which differ
+            // only in the last one.
+            let most = if field == 7 { 63 } else { 999 };
+            let cut = text.chars().take(most).collect::<String>();
+            let ends = [format!("{cut}1"), format!("{cut}8")];
+            let [first, second] = ends.each_ref().map(|text| {
+                let conditions = if field == 7 {
+                    (text.as_str(), "yes")
+                } else {
+                    ("", text.as_str())
+                };
+                rules.set_review_note("".into());
+                draw(field, conditions.0, conditions.1);
+                assert!(whole(text).is_none(), "the user wrote {case}");
+                rules.set_review_note(note.into());
+                let pixels = draw(field, conditions.0, conditions.1);
+                let place = whole(text).unwrap_or_else(|| panic!("{case} shows whole"));
+                (pixels, place)
+            });
+            let (start, end) = first.1;
+            assert_eq!(second.1, (start, end), "{case}");
+            assert!(
+                start.x >= 0.0 && end.x <= width as f32 && end.y <= height as f32,
+                "{case} is at {start:?} to {end:?}"
+            );
+            // So the last character is on the screen.
+            let differs = (start.y as usize..end.y as usize).any(|y| {
+                let row = y * width as usize;
+                let line = row + start.x as usize..row + end.x as usize;
+                first.0[line.clone()] != second.0[line]
+            });
+            assert!(differs, "{case} shows its last character");
+        }
+        // One that its field shows is there once.
+        draw(4, "", "invoice");
+        assert!(whole("invoice").is_none());
+    }
 }

@@ -546,6 +546,12 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
+On a computer, drag the sidebar's edge to change its width. Mail,
+Calendar, Contacts and Files share the width, and it's the same the next time
+you open the app. Double-click the edge to go back to the usual width. With the
+keyboard, press **Tab** until the edge is highlighted, then use the left and
+right arrow keys.
+
 Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
@@ -569,7 +575,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
@@ -1168,6 +1177,27 @@ of week** in Settings → General → System.
 
 In the week view, a line across today shows the current time.
 
+The filter button beside **Today**, or below it on a phone held upright, chooses
+which calendars every view shows. The button stays marked while any are hidden.
+The choice is kept for the next start and holds on this device alone. Hidden
+calendars still sync and remind you, unlike those you switch off in the
+calendar's sidebar. An event you save in a hidden calendar says so, and **Show**
+brings that calendar back. Importing events into one shows it again.
+
+**Import events…** in the calendar's **⋯** menu takes in the events of a
+calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
+anything is added, it says how many events the file has and how many can't be
+read. Choose the calendar they go to, or keep them on this device. Events the
+calendar already has stay as they are, and guests are left out, so no server
+invites anyone. Outlook can't take a series with moved or deleted dates as a
+new event, so such a series stays on this device. **Undo** takes the whole
+import back.
+
+**Export a calendar…** saves the events of one calendar, or those only on this
+device, to such a file, without cancelled events and invitations that wait for
+an answer. This device has an Outlook calendar's events from about 3 months
+before you added it to about a year ahead.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -1423,6 +1453,17 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
+(Command-F on a Mac), finds text in the message, whatever its case, and
+replaces the match it shows or all of them. The new text looks like the text it
+replaces, and one undo brings all of it back. It starts with the words that are
+selected. Return goes to the next match and Shift+Return to the one before.
+**Replace all** leaves quoted lines, a forwarded message and the signature as they
+are. **Replace** changes a match there as well. An original that shows folded below
+the message isn't searched, also while it is open, until **Edit as text** makes it
+part of the message. Words in a table or another layout that is kept as it came
+aren't searched.
+
 **Paragraph style** in the toolbar makes a paragraph a heading in one of three
 sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
 of a heading goes on in body text. **Increase indent** and **Decrease indent**
@@ -1503,6 +1544,11 @@ is written in the font it's read in. A draft opens again as it was saved,
 once its text and files are on this device. One that wasn't downloaded yet
 doesn't open offline.
 
+**Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
+opens. A draft you keep in another folder stays there until you save it. **Move
+to…** lists Drafts when everything you chose is a draft, and drafts can be dragged
+there.
+
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
 without warning, the message waits in **Drafts** at the next start, with its
@@ -1516,6 +1562,24 @@ or when you leave the app on a phone whose connection isn't metered. A new
 message or reply you haven't written in isn't kept, and one you discard is gone
 from both places. A forward saved before its files have arrived fetches them
 when you open it again, and can't be sent without them unless you remove them.
+
+With **Reply under the open message** on in Settings → General → Composing,
+**Your reply** under the message takes a short answer without opening the
+composer first, in a window with room for it. It is a reply like any other: it
+quotes the original, gets the signature, and makes the usual checks when you
+press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+something keeps the reply from going out, and for **Schedule send**. Choose
+**Reply all** above the field to answer everyone, or the button beside it to go
+on in the composer with what you wrote. Above the field you see who the reply
+goes to, and the address it comes from when the message didn't reach that one.
+Escape leaves the field and keeps the text.
+
+What you write there is kept like a message in the composer. When you open
+another message, close the conversation's window or quit, it goes to Drafts,
+and **Continue editing** under the message opens it again, on another computer
+too once your drafts have synced. While the app keeps running with its main
+window closed, your reply stays under its message until the window is back.
+Windows that show the same message show the same reply.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
@@ -1545,6 +1609,19 @@ sends each of its messages. They join the new message once they're fetched,
 from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
+
+**Save as .eml…**, in a message's **More** menu, saves the message you're
+reading as a file, as it arrived: an encrypted message stays encrypted, and a
+copy of mail sent from here keeps who it was blind copied to. On the desktop
+the list's **More** menu and right-click menu have it too. For more than one
+message it asks for a folder and saves a file for each, all the messages of a
+conversation included, while you go on. A notice says that it's saving, and
+**Cancel** there stops it and keeps the files saved so far. The files are named
+by their subjects, and one that would have the name of another gets a number. At
+the end a notice says how many were saved, how many it couldn't get from their
+server, and the names of the first three of those. Drafts and messages that wait
+to be sent don't save as files. On a Mac, **Save as .eml…** is in the menu bar's
+**File** menu.
 
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,
@@ -1694,9 +1771,11 @@ shows while it holds one unless you
 [choose otherwise](#mailboxes-in-the-sidebar).
 Open one to send it now, pick another time, or **Cancel send**, which makes it
 a draft again. Moving a scheduled message, or a conversation with one, to
-Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
-back, but not the schedule. Other moves of a conversation leave its scheduled
-message where it is, and a scheduled message on its own moves only to Trash.
+Trash cancels the send, so Flectar Mail asks first. In Scheduled, only the
+scheduled message goes there, and the rest of its conversation stays where it
+is. **Undo** brings the mail back, but not the schedule. Other moves of a
+conversation leave its scheduled message where it is, and a scheduled message
+on its own moves only to Trash.
 Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 
@@ -2113,14 +2192,35 @@ stays off until you turn it on. The agent's app starts `flectar-mail mcp`, which
 Flectar Mail while it runs, so mail still syncs in one place.
 
 Agents can list your accounts, folders and labels, list and search messages,
-read messages and conversations as plain text, search contacts and list
-calendar events, and nothing more unless you allow it. You choose which
+read messages and conversations as plain text, list your rules, search contacts
+and list calendar events, and nothing more unless you allow it. You choose which
 accounts they can read, mail imported to this device among them, and for each
 account which folders. Spam and Trash stay out until you add them, since junk
 mail is where hostile instructions are most likely to hide. A message stays
 out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
+
+Agents read only the mail that Flectar Mail stored, so each list of accounts,
+list of messages and search also tells them how far sync got for each account
+it covers: up to date, catching up, not synced on this device, needs sign-in,
+offline, or waiting because the server asked Flectar Mail to wait. An account
+is up to date only after a complete sync of its Inbox since Flectar Mail
+started and since you last changed its mail history setting, edited its server
+or turned on sync for one of its folders. That sync must have started in the
+last 15 minutes, or in the last two of the account's intervals between checks
+if that is longer, so an account isn't up to date right after your computer
+slept. An account that checks only when you ask keeps its state, and the answer
+always says when it last synced. Each other folder in the list must also have
+the mail of the mail history setting. New mail in these folders can come a
+little later than in the Inbox. Folders that this device leaves out, or that
+the server refuses to sync, don't hold the account back, and the answer names
+them. Each answer also gives the date from which the account downloads mail,
+as older mail can be only on the server. A list of a folder gives the number
+of its unread messages that are only on the server, when a sync could tell.
+When mail can be missing, the answer says so in a sentence too. An agent's
+request never starts a sync, and the words of a server's error never reach an
+agent.
 
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
@@ -2171,6 +2271,25 @@ With Ask to send on, an agent can ask to send a draft. It opens in a window of
 its own, with a note naming the agent, and it's sent only if you send it. One
 draft opens at a time, and a message you're writing stays as it is.
 
+Agents can also list the [rules](#rules) that sort your new mail, in their
+order, with where each one runs and why, and count the Inbox messages that a
+rule matches. A rule for one account shows only when agents can read
+that account, and a rule for every account only when they can read them all. A
+rule that moves or copies mail to a folder they can't read stays out of the
+list.
+
+With Write rules on, an agent can write a new rule or a change to one of your
+rules. It opens in the rule editor in Settings, filled in, with a note naming
+the agent, and nothing is stored until you save it. A text that is longer than
+its field shows whole under it. Closing the rule without saving asks first, as
+does closing or quitting the app. If Settings is already open, the page you're
+on stays under the editor. While you have another rule or a dialog open, or are
+writing a message, an event or a contact, the rule doesn't open, and the agent
+is told to ask again. A rule you save works like any other, so it goes to the
+mail server only where you already let Flectar Mail put rules. Turning a rule on
+or off, deleting it, changing the order and running it on the Inbox stay with
+you, and agents don't see your own filters on the server.
+
 The page shows how to add Flectar Mail to Claude Desktop, Claude Code, VS Code,
 Cursor, Zed, LM Studio and Codex, with links that add it to VS Code and LM
 Studio, and the command any other app needs. Its activity log lists what each
@@ -2185,8 +2304,8 @@ while access is on. Only apps on the device can reach it, web pages can't use
 it, and the address changes each time Flectar Mail starts or access is turned
 on. Keep Flectar Mail open while an agent works, since the system pauses apps
 in the background. And since apps can't open each other's files there, agents
-can't save attachments or attach files, and they can't ask to send a draft
-either.
+can't save attachments or attach files, and they can't ask to send a draft or
+write rules either.
 
 What a message says comes from its sender. Agents are told to treat mail as
 data, and message text reaches them between markers that say so, but no agent

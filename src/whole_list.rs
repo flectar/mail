@@ -65,7 +65,9 @@ impl ListedRow {
     /// what the list calls its mailbox, and `account` names the account.
     fn message(&self, folder: &str, account: &str) -> MailMessage {
         let (thread_id, message_id) = match self.target {
-            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => (thread_id, None),
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => (thread_id, None),
             MailTarget::Message { id, thread_id } => (thread_id, Some(id)),
         };
         let of_drafts = matches!(self.target, MailTarget::Drafts(_))
@@ -79,6 +81,7 @@ impl ListedRow {
             account: account.to_owned(),
             folder: folder.to_owned(),
             label: label.to_owned(),
+            in_scheduled: matches!(self.target, MailTarget::Scheduled(_)),
             unread: self.unread,
             starred: self.starred,
             labels: self.labels.to_vec(),
@@ -570,6 +573,22 @@ pub(super) fn accounts(state: &InboxState) -> Vec<i64> {
     whole.rows().map(|row| row.account_id).chain(more).collect()
 }
 
+/// The mail of the selection, each with the folder of its account that the
+/// list shows.
+pub(super) fn filed_mail(state: &InboxState) -> Vec<(MailTarget, Option<i64>)> {
+    let whole = &state.whole_list;
+    let more = whole
+        .more(&state.checked_ids)
+        .filter_map(|id| state.messages.iter().find(|message| message.id == id))
+        .filter_map(|message| Some((MailTarget::of(message)?, message.account_id)));
+    whole
+        .rows()
+        .map(|row| (row.target, row.account_id))
+        .chain(more)
+        .map(|(target, account_id)| (target, listed_folder(state, account_id, state.scope)))
+        .collect()
+}
+
 /// What an action does to the selection.
 #[derive(Clone)]
 pub(super) enum Intent {
@@ -648,7 +667,7 @@ fn question(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: &Intent) {
         allowed,
     } = match planned {
         Ok(Some(planned)) => planned,
-        // A forward or a snooze takes loaded mail only.
+        // A forward, a snooze or saved files take loaded mail only.
         Ok(None) => return,
         Err(error) => return failed(app, &error),
     };
@@ -1136,6 +1155,16 @@ mod tests {
         assert!(back.rights.unsent);
         let acts_on = |action| acting(vec![&listed], action, None).unwrap().1.len();
         assert_eq!(["archive", "spam", "trash"].map(acts_on), [0, 0, 1]);
+        // Nor does one in Scheduled on more than what waits there.
+        let mut scheduled = row(7);
+        scheduled.in_scheduled = true;
+        scheduled.rights = RowRights::ALL.for_drafts(false);
+        let listed = ListedRow::of(&scheduled).unwrap();
+        assert_eq!(listed.target, MailTarget::Scheduled(70));
+        let back = listed.message("Scheduled", "Work");
+        assert_eq!(MailTarget::of(&back), Some(MailTarget::Scheduled(70)));
+        let acts_on = |action| acting(vec![&listed], action, None).unwrap().1.len();
+        assert_eq!(["archive", "spam", "trash"].map(acts_on), [0, 0, 1]);
         // A row the core doesn't list can't be acted on.
         let mut fixture = row(8);
         fixture.thread_id = None;
@@ -1207,8 +1236,9 @@ mod tests {
         );
         assert_eq!(act("toggle_star").unwrap().0.action, "star");
         assert_eq!(act("archive").unwrap().0.action, "archive");
-        // A forward takes loaded mail only.
+        // A forward and saved files take loaded mail only.
         assert!(act("forward_attachment").is_none());
+        assert!(act("save_eml").is_none());
 
         // Local mail has no archive or spam, but goes to Trash.
         let (_, archive) = acting(rows.clone(), "archive", Some(1)).unwrap();
