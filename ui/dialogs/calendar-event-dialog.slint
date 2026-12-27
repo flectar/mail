@@ -35,6 +35,9 @@ export struct CalendarEditorTarget {
 export global CalendarEditorCalendars {
     in property <[CalendarEditorTarget]> targets;
     in property <[string]> labels;
+    // The addresses of the accounts whose calendars are all read-only, when
+    // a new event can only stay on this device for it, or none.
+    in property <[string]> read-only-accounts;
     in-out property <int> current-index: 0;
     out property <bool> local: CalendarEditorCalendars.current-index >= 0
         && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
@@ -498,6 +501,28 @@ export component CalendarEventDialog inherits Rectangle {
                                 color: root.muted-text;
                                 font-size: TypeScale.caption;
                                 wrap: word-wrap;
+                            }
+                            if CalendarEditorCalendars.read-only-accounts.length == 1 && !root.calendar_event_editing : Text {
+                                text: @tr("The calendars of {} are read-only, so new events can't be saved to them.", CalendarEditorCalendars.read-only-accounts[0]);
+                                color: root.muted-text;
+                                font-size: TypeScale.caption;
+                                wrap: word-wrap;
+                            }
+                            // Several, one under the other, which needs no
+                            // word or mark to join them.
+                            if CalendarEditorCalendars.read-only-accounts.length > 1 && !root.calendar_event_editing : VerticalLayout {
+                                Text {
+                                    text: @tr("The calendars of these accounts are read-only, so new events can't be saved to them:");
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    wrap: word-wrap;
+                                }
+                                for address in CalendarEditorCalendars.read-only-accounts : Text {
+                                    text: address;
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    wrap: word-wrap;
+                                }
                             }
                             if CalendarEditorCalendars.plain-events-only && !root.calendar_event_editing : Text {
                                 text: @tr("You don't have permission to invite people in this calendar.");
