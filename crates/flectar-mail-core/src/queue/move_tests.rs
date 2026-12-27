@@ -1732,7 +1732,8 @@ async fn a_conversation_comes_to_the_inbox_without_replies_and_deleted_mail() {
 /// Conversations with their messages in `places`, the folders of each, its
 /// home first. Beside the folders of [`draft_account`] there are Sent (6),
 /// Archive (7) with one for a year (8) and the user's own division of it (9),
-/// and Receipts (10). Returns each conversation with its messages.
+/// Receipts (10), a folder inside Trash (11), and Spam (12) with one inside
+/// (13). Returns each conversation with its messages.
 async fn seed_places(
     core: &Core,
     places: &'static [&'static [&'static [i64]]],
@@ -1743,7 +1744,8 @@ async fn seed_places(
                 "INSERT INTO folders (id, account_id, path, role, parent_id)
                    VALUES (6, 1, 'Sent', 'sent', NULL), (7, 1, 'Archive', 'archive', NULL),
                           (8, 1, 'Archive/2026', NULL, 7), (9, 1, 'Archive/Old', NULL, 7),
-                          (10, 1, 'Receipts', NULL, NULL);",
+                          (10, 1, 'Receipts', NULL, NULL), (11, 1, 'Trash/Old', NULL, 3),
+                          (12, 1, 'Spam', 'spam', NULL), (13, 1, 'Spam/Old', NULL, 12);",
             )?;
             let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
             settings.archived_by_date = true;
@@ -1821,6 +1823,52 @@ async fn a_conversation_leaves_a_folder_with_the_mail_that_is_there() {
         assert!(core.undo_actions(moved.action_ids).await.unwrap());
         assert_eq!(homes_of(&core, ids).await, [1, 5, 6, 3], "out of {from}");
     }
+}
+
+/// A search in Trash or Spam also finds the mail in the folders inside, so
+/// that goes with the rest. A folder inside opened by itself has only its own.
+#[tokio::test]
+async fn a_conversation_leaves_trash_and_spam_with_the_folders_inside() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let places: &[&[&[i64]]] = &[
+        &[&[1], &[3], &[11], &[13]],
+        &[&[6], &[11]],
+        &[&[1], &[12], &[13], &[11]],
+        &[&[3], &[11]],
+        &[&[1], &[11]],
+    ];
+    let seeded = seed_places(&core, places).await;
+    for (at, from, to, after) in [
+        (0, 3, 10, vec![1, 10, 10, 13]),
+        (1, 3, 10, vec![6, 10]),
+        (2, 12, 10, vec![1, 10, 10, 11]),
+        (3, 11, 10, vec![3, 10]),
+    ] {
+        let (thread, ids) = &seeded[at];
+        let whole = ActionTarget::Threads(vec![*thread]);
+        assert!(
+            core.folder_lists(whole, from).await.unwrap(),
+            "out of {from}"
+        );
+        let moved = move_out(&core, *thread, Some(from), to).await;
+        assert!(!moved.gone, "out of {from}");
+        assert_eq!(homes_of(&core, ids).await, after, "out of {from}");
+    }
+
+    // A deleted reply that nobody sent goes back into Drafts.
+    let (thread, ids) = &seeded[4];
+    let reply = ids[1];
+    core.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [reply])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let whole = ActionTarget::Threads(vec![*thread]);
+    assert!(core.all_drafts(vec![(whole, Some(3))]).await.unwrap());
+    move_out(&core, *thread, Some(3), 2).await;
+    assert_eq!(homes_of(&core, ids).await, [1, 2]);
 }
 
 /// Out of a search or another list of no folder, sent replies and deleted

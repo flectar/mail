@@ -9270,12 +9270,17 @@ impl Core {
         self.db
             .read(move |conn| {
                 for (target, folder) in &mail {
+                    let listed = folder
+                        .map(|opened| FolderList::of(conn, opened))
+                        .transpose()?;
                     let scopes = scopes(conn, target)?;
                     if scopes.is_empty() {
                         return Ok(false);
                     }
                     for (thread_id, only) in scopes {
-                        if drafts_alone(conn, thread_id, only.as_deref(), *folder)?.is_none() {
+                        if drafts_alone(conn, thread_id, only.as_deref(), listed.as_ref())?
+                            .is_none()
+                        {
                             return Ok(false);
                         }
                     }
@@ -9318,9 +9323,9 @@ impl Core {
     pub async fn folder_lists(&self, mail: ActionTarget, folder_id: i64) -> Result<bool> {
         self.db
             .read(move |conn| {
-                let folders = listed_folders(conn, folder_id)?;
+                let list = FolderList::of(conn, folder_id)?;
                 for (thread_id, only) in scopes(conn, &mail)? {
-                    let listed = mail_in(conn, thread_id, &folders)?;
+                    let listed = list.mail(conn, thread_id)?;
                     if listed
                         .iter()
                         .any(|id| only.as_ref().is_none_or(|only| only.contains(id)))
@@ -20436,15 +20441,20 @@ impl Applied {
 }
 
 /// The drafts among the messages of a conversation, or among `only` of them,
-/// if those are all drafts. With `folder`, the conversation is what that
-/// folder has of it: a reply thrown away is all that Trash has, though the
-/// message it answers is in the Inbox.
+/// if those are all drafts. With `listed`, the conversation is what that list
+/// has of it: a reply thrown away is all that Trash has, though the message it
+/// answers is in the Inbox.
 fn drafts_alone(
     conn: &rusqlite::Connection,
     thread_id: i64,
     only: Option<&[i64]>,
-    folder: Option<i64>,
+    listed: Option<&FolderList>,
 ) -> Result<Option<Vec<i64>>> {
+    let chosen: Option<HashSet<i64>> = match (only, listed) {
+        (Some(only), _) => Some(only.iter().copied().collect()),
+        (None, Some(listed)) => Some(listed.mail(conn, thread_id)?),
+        (None, None) => None,
+    };
     let mut stmt =
         conn.prepare_cached("SELECT id, is_draft FROM messages WHERE thread_id = ?1 ORDER BY id")?;
     let messages = stmt
@@ -20454,12 +20464,7 @@ fn drafts_alone(
         .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
     let mut drafts = Vec::new();
     for (id, is_draft) in messages {
-        let chosen = match (only, folder) {
-            (Some(only), _) => only.contains(&id),
-            (None, Some(folder)) => folder_ids(conn, id)?.contains(&folder),
-            (None, None) => true,
-        };
-        if !chosen {
+        if chosen.as_ref().is_some_and(|chosen| !chosen.contains(&id)) {
             continue;
         }
         if !is_draft {
@@ -20504,64 +20509,66 @@ fn filed_mail(
     Ok(if mail.is_empty() { others } else { mail })
 }
 
-/// The folders whose mail the list of folder `opened` shows. Archive lists
-/// what is in its folders for years and months too.
-fn listed_folders(conn: &rusqlite::Connection, opened: i64) -> Result<HashSet<i64>> {
-    match repo::folders::get(conn, opened)? {
-        Some(folder) if folder.role.as_deref() == Some(roles::ARCHIVE) => {
-            repo::folders::archived(conn, folder.account_id)
-        }
-        _ => Ok(HashSet::from([opened])),
-    }
+/// What the list of a folder shows.
+struct FolderList {
+    /// The folders whose mail it has.
+    folders: HashSet<i64>,
+    /// What the folder it is opened from is for.
+    role: Option<String>,
 }
 
-/// The folders whose mail the open list shows, that of folder `opened`, or
-/// none in a list of no folder, and whether it is the Inbox.
-fn open_list(
-    conn: &rusqlite::Connection,
-    opened: Option<i64>,
-) -> Result<(Option<HashSet<i64>>, bool)> {
-    let Some(opened) = opened else {
-        return Ok((None, false));
-    };
-    let is_inbox = repo::folders::get(conn, opened)?
-        .is_some_and(|folder| folder.role.as_deref() == Some(roles::INBOX));
-    Ok((Some(listed_folders(conn, opened)?), is_inbox))
-}
-
-/// The messages of the conversation that are in one of `folders`.
-fn mail_in(
-    conn: &rusqlite::Connection,
-    thread_id: i64,
-    folders: &HashSet<i64>,
-) -> Result<HashSet<i64>> {
-    let messages = conn
-        .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
-        .query_map([thread_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    let mut found = HashSet::new();
-    for id in messages {
-        if folder_ids(conn, id)?.iter().any(|id| folders.contains(id)) {
-            found.insert(id);
-        }
+impl FolderList {
+    /// The list of folder `opened`. Archive lists what is in its folders for
+    /// years and months too. A search in Trash or Spam also finds what is in
+    /// the folders inside.
+    fn of(conn: &rusqlite::Connection, opened: i64) -> Result<Self> {
+        let folder = repo::folders::get(conn, opened)?;
+        let account_id = folder.as_ref().map(|folder| folder.account_id);
+        let role = folder.and_then(|folder| folder.role);
+        let folders = match (account_id, role.as_deref()) {
+            (Some(account_id), Some(roles::ARCHIVE)) => repo::folders::archived(conn, account_id)?,
+            (Some(account_id), Some(role @ (roles::TRASH | roles::SPAM))) => {
+                repo::folders::in_role(conn, account_id, role)?
+            }
+            _ => HashSet::from([opened]),
+        };
+        Ok(Self { folders, role })
     }
-    Ok(found)
+
+    fn is_inbox(&self) -> bool {
+        self.role.as_deref() == Some(roles::INBOX)
+    }
+
+    /// The messages it has of the conversation.
+    fn mail(&self, conn: &rusqlite::Connection, thread_id: i64) -> Result<HashSet<i64>> {
+        let messages = conn
+            .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
+            .query_map([thread_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let mut found = HashSet::new();
+        for id in messages {
+            let filed = folder_ids(conn, id)?;
+            if filed.iter().any(|folder| self.folders.contains(folder)) {
+                found.insert(id);
+            }
+        }
+        Ok(found)
+    }
 }
 
 /// The mail that a move or a copy of the whole conversation takes: what the
-/// folders `listed` of the open list have of it, or without any what
-/// [`filed_mail`] counts. The Inbox also lists a conversation for a reply that
-/// is overdue, wherever its mail is, so out of there (`from_inbox`) it takes
-/// that mail too when nothing is in the Inbox.
+/// open list `listed` has of it, or in a list of no folder what [`filed_mail`]
+/// counts. The Inbox also lists a conversation for a reply that is overdue,
+/// wherever its mail is, so out of there it takes that mail too when nothing
+/// is in the Inbox.
 fn mail_to_move(
     conn: &rusqlite::Connection,
     thread_id: i64,
-    listed: Option<&HashSet<i64>>,
-    from_inbox: bool,
+    listed: Option<&FolderList>,
 ) -> Result<HashSet<i64>> {
     if let Some(listed) = listed {
-        let mail = mail_in(conn, thread_id, listed)?;
-        if !mail.is_empty() || !from_inbox {
+        let mail = listed.mail(conn, thread_id)?;
+        if !mail.is_empty() || !listed.is_inbox() {
             return Ok(mail);
         }
     }
@@ -20628,8 +20635,14 @@ fn check_move_into_drafts(
     };
     let into_drafts = repo::folders::get(conn, target)?
         .is_some_and(|folder| folder.role.as_deref() == Some(roles::DRAFTS));
-    let from = params.and_then(|params| params.source_folder_id);
-    if into_drafts && drafts_alone(conn, thread_id, only, from)?.is_none() {
+    if !into_drafts {
+        return Ok(());
+    }
+    let listed = params
+        .and_then(|params| params.source_folder_id)
+        .map(|opened| FolderList::of(conn, opened))
+        .transpose()?;
+    if drafts_alone(conn, thread_id, only, listed.as_ref())?.is_none() {
         return Err(CoreError::Other("only drafts can move to Drafts".into()));
     }
     Ok(())
@@ -20695,12 +20708,17 @@ pub(crate) fn apply_thread_action_in(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
+    // The open list that a move or a copy is made from, unless it is one of no
+    // folder.
+    let listed = params
+        .filter(|_| matches!(kind, ActionKind::Move | ActionKind::Copy))
+        .and_then(|p| p.source_folder_id)
+        .map(|opened| FolderList::of(tx, opened))
+        .transpose()?;
     // A move of a conversation takes no drafts along, but where drafts are
-    // all it has in the folder it moves out of, they are what moves.
+    // all that list has of it, they are what moves.
     let drafts = match (kind, only) {
-        (ActionKind::Move, None) => {
-            drafts_alone(tx, thread_id, None, params.and_then(|p| p.source_folder_id))?
-        }
+        (ActionKind::Move, None) => drafts_alone(tx, thread_id, None, listed.as_ref())?,
         _ => None,
     };
     let only = drafts.as_deref().or(only);
@@ -21160,12 +21178,10 @@ pub(crate) fn apply_thread_action_in(
                     "messages cannot be moved between accounts".into(),
                 ));
             }
-            let opened = params.and_then(|p| p.source_folder_id);
-            let (listed, from_inbox) = open_list(tx, opened)?;
             let taken = if message_only {
                 None
             } else {
-                Some(mail_to_move(tx, thread_id, listed.as_ref(), from_inbox)?)
+                Some(mail_to_move(tx, thread_id, listed.as_ref())?)
             };
             let goes = |id: i64| taken.as_ref().is_none_or(|taken| taken.contains(&id));
             if !msgs.iter().any(|(id, ..)| goes(*id)) {
@@ -21177,11 +21193,11 @@ pub(crate) fn apply_thread_action_in(
                     continue;
                 }
                 let filed = filed_in(*id, *f, role)?;
-                let source = listed
-                    .as_ref()
-                    .and_then(|listed| filed.iter().find(|(folder, _)| listed.contains(folder)))
-                    .map(|(folder, _)| *folder)
-                    .or(*f);
+                let in_list = |folder: &i64| {
+                    let listed = listed.as_ref();
+                    listed.is_some_and(|listed| listed.folders.contains(folder))
+                };
+                let source = filed.iter().map(|(folder, _)| *folder).find(in_list).or(*f);
                 if source.is_none() || source == Some(target) {
                     continue;
                 }
@@ -21216,8 +21232,9 @@ pub(crate) fn apply_thread_action_in(
             }
             // Out of another folder than the Inbox, the Inbox can still have
             // some of the conversation.
-            let whole =
-                !message_only && applied.refused.is_empty() && (opened.is_none() || from_inbox);
+            let whole = !message_only
+                && applied.refused.is_empty()
+                && listed.as_ref().is_none_or(FolderList::is_inbox);
             if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::reply_reminders::clear_thread(tx, thread_id, true)?;
             }
@@ -21240,11 +21257,10 @@ pub(crate) fn apply_thread_action_in(
                     "this account keeps each message in one folder".into(),
                 ));
             }
-            let (listed, from_inbox) = open_list(tx, params.and_then(|p| p.source_folder_id))?;
             let taken = if message_only {
                 None
             } else {
-                Some(mail_to_move(tx, thread_id, listed.as_ref(), from_inbox)?)
+                Some(mail_to_move(tx, thread_id, listed.as_ref())?)
             };
             // What is in the target already is still in the list. So are
             // drafts, which stay out of a copy.
