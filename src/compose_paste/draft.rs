@@ -144,11 +144,11 @@ fn read_nodes(reader: &mut Reader, nodes: &[Node], pictures: &Pictures, blocks: 
 }
 
 /// The files of a draft's pictures, which its HTML holds, out of the way while it's read.
-pub(super) struct Pictures(Vec<String>);
+pub(crate) struct Pictures(Vec<String>);
 
 const PICTURE: &str = "cid:flectar-picture-";
 
-pub(super) fn take_pictures(html: &str) -> (String, Pictures) {
+pub(crate) fn take_pictures(html: &str) -> (String, Pictures) {
     let mut without = String::with_capacity(html.len().min(MAX_HTML_BYTES));
     let mut pictures = Vec::new();
     let mut rest = html;
@@ -193,7 +193,24 @@ impl Pictures {
         uris.filter_map(|uri| crate::rich_compose::data_uri_file(uri))
     }
 
-    fn put_back(&self, html: &str) -> String {
+    /// Whether they take more room in `html` than they did where they came from, as one does
+    /// that a rule of a style sheet gives to many elements.
+    pub(crate) fn have_grown_in(&self, html: &str) -> bool {
+        let mut used = 0;
+        for piece in html.split(PICTURE).skip(1) {
+            let digits = piece
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(piece.len());
+            let picture = piece[..digits]
+                .parse()
+                .ok()
+                .and_then(|at: usize| self.0.get(at));
+            used += picture.map_or(0, String::len);
+        }
+        used > self.0.iter().map(String::len).sum::<usize>()
+    }
+
+    pub(crate) fn put_back(&self, html: &str) -> String {
         let mut pieces = html.split(PICTURE);
         let mut whole = pieces.next().unwrap_or_default().to_owned();
         for piece in pieces {

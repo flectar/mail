@@ -760,8 +760,9 @@ fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     )
 }
 
-/// The largest message whose style sheets a quote copies onto its elements.
-/// Replies are built as the composer opens, so bigger ones skip that work.
+/// The largest message, without its pictures, whose style sheets a quote copies
+/// onto its elements. Replies are built as the composer opens, so bigger ones
+/// skip that work.
 const MAX_INLINED_HTML_BYTES: usize = 2 * 1024 * 1024;
 
 /// One direction per blockquote, in opening order. A quote can start with
@@ -1118,9 +1119,21 @@ pub(crate) fn quoted_body(html: &str) -> QuotedBody {
 /// `html` with its style sheets' rules copied onto the elements they match,
 /// or `None` when it has no sheet or is too big to do that as a reply opens.
 fn inline_style_sheets(html: &str) -> Option<String> {
-    if html.len() > MAX_INLINED_HTML_BYTES || !contains_ascii_case_insensitive(html, b"<style") {
+    if !contains_ascii_case_insensitive(html, b"<style") {
         return None;
     }
+    if html.len() <= MAX_INLINED_HTML_BYTES {
+        return with_styles_inlined(html);
+    }
+    let (text, pictures) = crate::compose_paste::draft::take_pictures(html);
+    if text.len() > MAX_INLINED_HTML_BYTES {
+        return None;
+    }
+    let inlined = with_styles_inlined(&text)?;
+    (!pictures.have_grown_in(&inlined)).then(|| pictures.put_back(&inlined))
+}
+
+fn with_styles_inlined(html: &str) -> Option<String> {
     // css-inline writes its result out with a call per nested element, on
     // the thread the composer opens on. Markup the reader shows as text, such
     // as thousands of nested elements, would overflow that thread's stack.
@@ -1406,6 +1419,24 @@ mod tests {
         let mut html = "<style>p{color:red}</style><p>x</p>".to_owned();
         html.push_str(&"<br>".repeat(MAX_INLINED_HTML_BYTES / 4));
         assert!(quoted_body(&html).html.starts_with("<p>x</p>"));
+    }
+    #[test]
+    fn photos_leave_a_quote_the_look_of_its_style_sheets() {
+        let photo = format!(
+            "data:image/jpeg;base64,{}",
+            "A".repeat(MAX_INLINED_HTML_BYTES)
+        );
+        let html = format!("<style>p{{color:red}}</style><p>x</p><img src=\"{photo}\">");
+        let quoted = quoted_body(&html);
+        assert!(!quoted.unstyled);
+        assert!(quoted.html.contains("style=\"color:"), "its look");
+        assert!(quoted.html.contains(&format!("src=\"{photo}\"")));
+
+        // One that a rule gives to each line would be there as often.
+        let html = format!("<style>p{{background:url({photo})}}</style><p>x</p><p>y</p>");
+        let quoted = quoted_body(&html);
+        assert!(quoted.unstyled);
+        assert!(quoted.html.len() < photo.len());
     }
     #[test]
     fn escaping_reserves_only_the_final_unicode_output() {
