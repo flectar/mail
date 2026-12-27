@@ -1,0 +1,40 @@
+name: Managed Windows package
+
+# Test the administrator's path with published binaries, without rebuilding
+# the app or using a release certificate.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/managed-msix.yml"
+      - "platform/windows/msix/**"
+      - "scripts/build-msix.py"
+      - "scripts/release-metadata.py"
+      - "scripts/test-msix.ps1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  managed-msix:
+    name: Install the managed MSIX bundle
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Verify the release and package x64 and arm64 together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python -I scripts/build-msix.py managed --version 0.1.0-beta.2
+          --publisher "CN=Flectar Mail package test" --publisher-display-name "Example & Co"
+          target/managed.msixbundle
+      - name: Sign a copy, install it, start the app and uninstall it
+        shell: powershell
+        run: ./scripts/test-msix.ps1 -Package target/managed.msixbundle

@@ -1,13 +1,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Installs a Microsoft Store package with a throwaway signature, starts the app
+Installs an MSIX package with a throwaway signature, starts the app
 with its package identity, and removes it again.
 
 .DESCRIPTION
 Run this only on a disposable machine such as a CI runner: it trusts a new
-self-signed certificate for package installs while it runs. The Store signs
-uploaded packages itself, so only the tested copy carries this signature.
+self-signed certificate for package installs while it runs. Only the tested
+copy carries this signature. The Store or the organization signs the original.
 
 The checks cover what packaging changes for the app: the package installs
 and starts, the app's AppData writes land in the package's private folder,

@@ -1258,6 +1258,89 @@ else:
                     self.assertIn(f"{name} is missing", result.stderr)
                     (layout / name).write_text(name)
 
+    def test_managed_windows_bundle_uses_the_organizations_identity(self):
+        msix = load_script("build-msix")
+        publisher = 'CN="Reyes, Ana", O=Salt & Co, C=ES'
+        display_name = "Salt & Co"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "mail.msixbundle"
+            archives = {}
+            for arch in ("x64", "arm64"):
+                archives[arch] = root / f"{arch}.zip"
+                with zipfile.ZipFile(archives[arch], "w") as archive:
+                    archive.writestr("flectar-mail.exe", arch)
+
+            def pack(archive, text, package):
+                arch = archive.read("flectar-mail.exe").decode()
+                # The exact certificate subject survives XML quoting. All
+                # extensions and their original namespace prefixes survive too.
+                original = msix.manifest("1.100.1002.0", arch)
+                expected = ET.fromstring(original)
+                identity = expected.find(f"{msix.MANIFEST}Identity")
+                self.assertNotEqual(identity.get("Name"), "Flectar.FlectarMail.Managed")
+                identity.set("Name", "Flectar.FlectarMail.Managed")
+                identity.set("Publisher", publisher)
+                expected.find(f"{msix.MANIFEST}Properties/{msix.MANIFEST}PublisherDisplayName").text = display_name
+                self.assertEqual(ET.tostring(ET.fromstring(text)), ET.tostring(expected))
+                for prefix in expected.get("IgnorableNamespaces").split():
+                    self.assertIn(f"xmlns:{prefix}=", text)
+                package.write_text(arch)
+
+            def bundle(version, packages, staged):
+                self.assertEqual(version, "1.100.1002.0")
+                self.assertEqual(sorted(path.read_text() for path in packages), ["arm64", "x64"])
+                staged.write_text("bundle")
+
+            with (patch.object(msix, "release_archives", return_value=archives) as download,
+                  patch.object(msix, "pack", pack), patch.object(msix, "bundle", bundle)):
+                for subject, label in (("", display_name), (msix.PLACEHOLDER_PUBLISHER, display_name), (publisher, " ")):
+                    with self.subTest(subject=subject, label=label), self.assertRaises(ValueError):
+                        msix.managed("0.1.0-beta.2", subject, label, output)
+                with self.assertRaises(ValueError):
+                    msix.managed("../version", publisher, display_name, output)
+                download.assert_not_called()
+                version = msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                self.assertEqual(version, "1.100.1002.0")
+                self.assertEqual(output.read_text(), "bundle")
+                with self.assertRaises(ValueError):
+                    msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                download.assert_called_once()
+
+                def interrupted(version, packages, staged):
+                    staged.write_text("partial bundle")
+                    raise subprocess.CalledProcessError(1, "makeappx")
+
+                with patch.object(msix, "bundle", interrupted), self.assertRaises(subprocess.CalledProcessError):
+                    msix.managed("0.1.0-beta.2", publisher, display_name, root / "interrupted.msixbundle")
+                self.assertEqual(set(root.iterdir()), {output, *archives.values()})
+
+    def test_managed_windows_downloads_must_match_the_attested_release(self):
+        msix = load_script("build-msix")
+        with tempfile.TemporaryDirectory() as directory, patch.object(msix, "run") as run:
+            root = Path(directory)
+            archives = {arch: root / f"flectar-mail-0.1.0-beta.2-windows-{arch}.zip" for arch in ("x64", "arm64")}
+            checksums = root / "SHA256SUMS"
+            lines = []
+            for arch, path in archives.items():
+                path.write_bytes(arch.encode())
+                lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+            checksums.write_text("".join(lines))
+            self.assertEqual(msix.release_archives("0.1.0-beta.2", root), archives)
+            run.assert_called_with(
+                "gh", "attestation", "verify", checksums, "--hostname", "github.com", "--repo", "flectar/mail",
+                "--signer-workflow", "flectar/mail/.github/workflows/native-platforms.yml",
+                "--source-ref", "refs/tags/v0.1.0-beta.2", "--deny-self-hosted-runners",
+            )
+            # Even two genuine downloads can't trade names.
+            archives["arm64"].write_bytes(archives["x64"].read_bytes())
+            with self.assertRaisesRegex(ValueError, "arm64"):
+                msix.release_archives("0.1.0-beta.2", root)
+            archives["arm64"].write_bytes(b"arm64")
+            run.side_effect = [None, subprocess.CalledProcessError(1, "gh attestation verify")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                msix.release_archives("0.1.0-beta.2", root)
+
     def test_windows_packages_stage_the_pinned_shader_compiler(self):
         stage_dxc = load_script("stage-dxc")
         package = io.BytesIO()
