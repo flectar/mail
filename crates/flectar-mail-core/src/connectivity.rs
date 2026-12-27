@@ -412,7 +412,8 @@ impl Core {
 
     /// Have every account check its connection and look for mail, or only
     /// those that couldn't reach their server unless `returned`. A few go at
-    /// once and the rest in turns, as at the start.
+    /// once and the rest in turns, as at the start: one more for each that is
+    /// through with its check.
     pub(crate) async fn wake_accounts(&self, returned: bool, unmetered: bool) {
         if returned {
             self.pace.note_network_return();
@@ -446,7 +447,7 @@ impl Core {
             }
         }
         let started = Instant::now();
-        let mut turn = 0;
+        let turns = pacing::Turns::default();
         for account in accounts {
             let checks = returned || account.offline;
             let id = account.id;
@@ -457,9 +458,8 @@ impl Core {
             if !(checks || sends || calendars || contacts || resumes) {
                 continue;
             }
-            let delay = pacing::start_delay_with(turn, rand::random());
-            tokio::time::sleep_until(started + delay).await;
-            turn += 1;
+            turns.next(started).comes().await;
+            self.pace.goes(&turns, id);
             if checks {
                 self.pace.note_return(id);
             }
