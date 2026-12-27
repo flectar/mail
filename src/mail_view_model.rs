@@ -1937,6 +1937,9 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.starred == b.starred
         && a.has_attachments == b.has_attachments
         && a.has_replied == b.has_replied
+        && a.reply_due == b.reply_due
+        && a.ignored == b.ignored
+        && a.high_importance == b.high_importance
         && a.message_count == b.message_count
         && a.counts_unsent == b.counts_unsent
         && a.label_summary == b.label_summary
@@ -3722,6 +3725,30 @@ mod tests {
             &AccountPresentationSettings::default(),
         )
         .remove(0)
+    }
+
+    /// Whether a row that `mark` marks is another one than before.
+    fn marking_shows(mark: impl Fn(&mut EmailRow)) -> bool {
+        let row = project_row(&message(1));
+        let mut marked = row.clone();
+        mark(&mut marked);
+        assert!(same_email_row(&row, &row.clone()));
+        !same_email_row(&row, &marked)
+    }
+
+    #[test]
+    fn a_row_changes_once_its_conversation_is_ignored() {
+        assert!(marking_shows(|row| row.ignored = true));
+    }
+
+    #[test]
+    fn a_row_changes_once_a_reply_is_due() {
+        assert!(marking_shows(|row| row.reply_due = true));
+    }
+
+    #[test]
+    fn a_row_changes_with_its_importance() {
+        assert!(marking_shows(|row| row.high_importance = true));
     }
 
     #[test]

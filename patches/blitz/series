@@ -55,4 +55,6 @@
 0056-nested-inline-pseudo-elements.patch
 0057-tall-images-in-strips.patch
 0058-marks-to-the-end-of-a-cluster.patch
+0059-decorations-without-a-windows-ascent.patch
+0060-text-without-spare-room.patch
 0090-svg-images-load-nothing.patch

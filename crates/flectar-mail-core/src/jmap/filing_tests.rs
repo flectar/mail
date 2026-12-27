@@ -826,6 +826,42 @@ async fn deleting_permanently_keeps_mail_that_is_elsewhere_too() {
     mock.task.abort();
 }
 
+/// A conversation is deleted from Trash, so what it has in Spam alone stays
+/// (#1793). A message that is named goes from there too, as when Spam empties
+/// itself of old mail.
+#[tokio::test]
+async fn deleting_a_conversation_for_good_leaves_its_mail_in_spam() {
+    let mail: [(&str, &[&str], &[&str]); 6] = [
+        ("trash", &[TRASH], &[]),
+        ("trash-and-spam", &[SPAM, TRASH], &[]),
+        ("trash-and-project", &[PROJECT, TRASH], &[PROJECT]),
+        ("spam", &[SPAM], &[SPAM]),
+        ("spam-and-project", &[PROJECT, SPAM], &[PROJECT, SPAM]),
+        ("inbox", &[INBOX], &[INBOX]),
+    ];
+    let before = mail.map(|(id, mailboxes, _)| (id, mailboxes));
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &before).await;
+    let queued = ctx.db.write(|conn| {
+        let thread: i64 =
+            conn.query_row("SELECT MIN(thread_id) FROM messages", [], |row| row.get(0))?;
+        conn.execute("UPDATE messages SET thread_id = ?1", [thread])?;
+        let delete = ActionKind::DeletePermanently;
+        crate::apply_thread_action(conn, thread, None, delete, None)
+    });
+    assert_eq!(queued.await.unwrap().actions.len(), 3);
+    run_due(&ctx, &config, &mock).await;
+    for (id, _, after) in mail {
+        assert_eq!(there(&mock, id), after, "{id}, on the server");
+        assert_eq!(here(&ctx, id).await, after, "{id}");
+    }
+
+    let nowhere = (None, None);
+    act(&ctx, "spam", ActionKind::DeletePermanently, nowhere).await;
+    run_due(&ctx, &config, &mock).await;
+    assert!(there(&mock, "spam").is_empty());
+    mock.task.abort();
+}
+
 /// Random numbers, the same in every run, from Knuth's linear congruential
 /// generator.
 struct Dice(u64);

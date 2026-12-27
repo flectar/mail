@@ -139,6 +139,31 @@ thread_local! {
     static IDLE_RELEASE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
+/// Whether a window was used since [`take_used`] last asked.
+#[cfg(desktop)]
+static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A window's event, other than a repaint: what it freed is returned once the
+/// windows go still, and what was read for it can fill the page caches.
+#[cfg(desktop)]
+pub(crate) fn window_used() {
+    USED.store(true, std::sync::atomic::Ordering::Relaxed);
+    release_free_heap_when_idle();
+}
+
+/// Whether a window was used since the last call. On phones no window's event
+/// comes here, so there one always may have been.
+pub(crate) fn take_used() -> bool {
+    #[cfg(desktop)]
+    {
+        USED.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(desktop))]
+    {
+        true
+    }
+}
+
 /// Register, on the UI thread, the working memory the app frees once the
 /// window goes idle: what the next input or paint can allocate again.
 pub(crate) fn on_ui_idle(release: impl Fn() + 'static) {
@@ -357,7 +382,7 @@ mod tests {
     use super::{
         DISPATCH_CRITICAL, DISPATCH_NORMAL, DISPATCH_WARN, MemoryPressure, REPEAT_INTERVAL,
         UI_IDLE, UI_IDLE_DELAY, dispatch_pressure, on_ui_idle, release_free_heap_when_idle,
-        should_handle,
+        should_handle, take_used, window_used,
     };
     use std::{
         cell::Cell,
@@ -445,15 +470,22 @@ mod tests {
             move || released.set(released.get() + 1)
         });
 
+        take_used();
         release_free_heap_when_idle();
         advance(UI_IDLE_DELAY / 2);
         release_free_heap_when_idle();
+        // Repaints call it too.
+        assert!(!take_used(), "only a window's events count as use");
         advance(UI_IDLE_DELAY / 2);
         assert!(pending(), "more activity restarts the countdown");
         assert_eq!(released.get(), 0);
         advance(UI_IDLE_DELAY / 2);
         assert!(!pending(), "the release runs once the window stays idle");
         assert_eq!(released.get(), 1, "the app's idle release runs with it");
+
+        window_used();
+        assert!(pending());
+        assert!(take_used() && !take_used());
     }
 
     /// Where the kernel keeps its huge page settings.

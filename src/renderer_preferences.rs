@@ -283,8 +283,8 @@ pub(crate) fn restart_cpu(error: &dyn std::error::Error) -> Result<(), Box<dyn s
 /// The fallback reopens the window rather than the tray: GPU failures
 /// surface while the window is being created or shown, and a hidden
 /// restart could leave the user with neither. So it drops what starts the
-/// app hidden: a sign-in launch's argument, and a notification click's,
-/// whose click went to this process.
+/// app hidden: the argument of a sign-in launch or an upgrade, and a
+/// notification click's, whose click went to this process.
 ///
 /// What stands beside [`MAILTO_OPTION`](crate::mailto_links::MAILTO_OPTION)
 /// may not come from the user, and is dropped with it.
@@ -303,7 +303,10 @@ fn restart_arguments(
         own
     };
     own.into_iter()
-        .filter(|argument| argument != crate::autostart::BACKGROUND_ARGUMENT)
+        .filter(|argument| {
+            argument != crate::autostart::BACKGROUND_ARGUMENT
+                && argument != crate::autostart::TRAY_ARGUMENT
+        })
         .filter(|argument| !crate::notifications::click_argument(argument))
         .filter(|argument| !crate::mailto_links::link_argument(argument))
         .chain(links.iter().map(Into::into))
@@ -355,6 +358,7 @@ mod tests {
             &["--mailto", old, "mcp"],
             &["MAILTO:old@example.com", old],
             &["--background"],
+            &["--in-tray"],
             &[],
         ] {
             assert_eq!(arguments(own, &[]), [""; 0], "{own:?}");
