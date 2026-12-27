@@ -4,17 +4,16 @@ use crate::models::{
     SearchCursor, SearchPage, ThreadSummary, roles,
 };
 use crate::search::{Expr, Filter, ParsedQuery};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
 /// What the search index holds of each message: its subject, who it is from
 /// and to, and its text, or its snippet while it has no text, with the text
 /// of the messages inside its files. `search_text` cuts up what has no spaces
 /// between words ([`crate::search::unspaced`]).
-macro_rules! search_rows {
+macro_rules! search_texts {
     () => {
-        "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body)
-         SELECT m.id,
+        "SELECT m.id,
                 search_text(m.subject),
                 search_text(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')),
                 search_text(m.to_json || ' ' || m.cc_json),
@@ -35,8 +34,11 @@ macro_rules! search_rows {
 
 /// Indexes the messages numbered above `?1`, up to `?2`. A store that is
 /// rebuilt makes its index anew with this ([`crate::db::repair`]).
-pub(crate) const INDEX_MESSAGES_UP_TO: &str =
-    concat!(search_rows!(), " WHERE m.id > ?1 AND m.id <= ?2");
+pub(crate) const INDEX_MESSAGES_UP_TO: &str = concat!(
+    "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body) ",
+    search_texts!(),
+    " WHERE m.id > ?1 AND m.id <= ?2"
+);
 
 /// What the file library's search holds of each attachment, as its triggers
 /// have it.
@@ -101,13 +103,41 @@ pub(crate) fn index_files(conn: &Connection, message_id: i64) -> Result<()> {
 
 /// Index (or re-index) a message into the contentless FTS table.
 pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
+    index_messages(conn, vec![message_id])
+}
+
+/// Index (or re-index) the messages a transaction stored, once it has stored
+/// them all.
+pub(crate) fn index_messages(conn: &Connection, mut message_ids: Vec<i64>) -> Result<()> {
+    // FTS5 collects what it is given and writes it out as one piece of the
+    // index, which it merges with others later. But it writes out what it has
+    // when a message has a lower number than the one before, and at every
+    // savepoint (`fts5SavepointMethod`). Any statement that can write several
+    // rows opens one, INSERT ... SELECT too. So the row is read first, and
+    // nothing else is written between two messages.
+    message_ids.sort_unstable();
+    message_ids.dedup();
     // Migration 013 enables contentless-delete mode, so this removes all old
     // terms without needing to reproduce the values that were indexed before
     // the message changed.
-    conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
-        .execute(params![message_id])?;
-    conn.prepare_cached(concat!(search_rows!(), " WHERE m.id = ?1"))?
-        .execute(params![message_id])?;
+    let mut remove = conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?;
+    let mut read = conn.prepare_cached(concat!(search_texts!(), " WHERE m.id = ?1"))?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for message_id in message_ids {
+        remove.execute([message_id])?;
+        let texts = read
+            .query_row([message_id], |row| {
+                let text = |column| row.get::<_, rusqlite::types::Value>(column);
+                Ok([text(1)?, text(2)?, text(3)?, text(4)?])
+            })
+            .optional()?;
+        if let Some([subject, from, to, body]) = texts {
+            insert.execute(params![message_id, subject, from, to, body])?;
+        }
+    }
     Ok(())
 }
 
@@ -1287,6 +1317,53 @@ mod tests {
         // Reversed input, reversed output; missing ids are skipped.
         let out = hydrate(&c, &[t1, 9999, t3, t2]).unwrap();
         assert_eq!(out.iter().map(|t| t.id).collect::<Vec<_>>(), [t1, t3, t2]);
+    }
+
+    /// Each piece costs merges later.
+    #[test]
+    fn messages_indexed_together_make_one_piece_of_the_index() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let mut ids: Vec<i64> = (0..30)
+            .map(|n| testutil::seed_message(&c, "a@test.dev", &format!("Topic{n}"), false).1)
+            .collect();
+        // The newest mail is stored first.
+        ids.reverse();
+        let pieces = || -> i64 {
+            c.query_row(
+                "SELECT COUNT(DISTINCT origin) FROM messages_fts_docsize",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // Twice, as with the headers and then with the texts.
+        for word in ["header", "letter"] {
+            let tx = c.unchecked_transaction().unwrap();
+            for &id in &ids {
+                tx.execute(
+                    "UPDATE messages SET snippet = ?2 WHERE id = ?1",
+                    params![id, word],
+                )
+                .unwrap();
+            }
+            // One of them twice, and one that isn't in the store.
+            let stored = ids.iter().copied().chain([ids[3], i64::MAX]).collect();
+            index_messages(&tx, stored).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(pieces(), 1, "{word}");
+        }
+        let found = |words: &str| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?1",
+                [words],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(found("letter"), 30);
+        assert_eq!(found("header"), 0);
+        assert_eq!(found("topic7 letter"), 1);
     }
 
     #[test]
