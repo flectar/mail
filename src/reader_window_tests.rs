@@ -1736,7 +1736,9 @@ fn a_folder_or_a_label_named_drafts_lists_conversations() {
         assert_eq!(row.folder, "Drafts");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(1)));
         assert!(row.rights.archive && !row.in_drafts);
+        assert!(!row.is_unsent(), "its people can be saved as contacts");
     }
+    assert!(list(&inbox, Scope::Unified(StandardMailbox::Drafts)).is_unsent());
 }
 
 /// Drafts offers neither Archive nor Spam nor a copy, and in Gmail no other

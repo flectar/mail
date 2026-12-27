@@ -336,11 +336,10 @@ pub(super) fn apply_email(
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());
-    let draft = email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT";
     let own = crate::sender_contact::own_addresses();
     // No one is offered from a draft, nor from the list's row that stands in
     // for the message while its conversation loads.
-    let withheld = draft || !crate::sender_contact::loaded(host, &email);
+    let withheld = email.is_unsent() || !crate::sender_contact::loaded(host, &email);
     ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
