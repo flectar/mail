@@ -8,6 +8,8 @@ export struct MailLimits {
     no_trash: bool,
     // It stays in its folder: it neither goes to another nor is deleted there.
     no_moving: bool,
+    // Drafts, for which Copy to is not offered.
+    no_copying: bool,
     // Not as read or unread.
     no_marking: bool,
     no_starring: bool,
