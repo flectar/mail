@@ -1472,6 +1472,89 @@ fn a_device_that_updates_later_takes_on_a_new_account_setting() {
     });
 }
 
+/// The phone's app is closed while the laptop updates and chooses how to
+/// archive, so the phone hasn't heard of the choice when it updates.
+#[test]
+fn a_device_that_updates_after_its_app_was_closed_keeps_a_choice_made_elsewhere() {
+    let credentials = [(); 2].map(|()| Arc::new(MemoryCredentials::default()));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start = async |device: usize| {
+        start_core_with(dirs[device].path(), credentials[device].clone()).await
+    };
+    // Change the settings of the only account.
+    let change = async |core: &Core, change: fn(&mut AccountSettings)| {
+        let account = core.list_accounts().await.unwrap()[0].id;
+        core.db
+            .write(move |conn| {
+                use flectar_mail_core::db::repo::accounts;
+                let mut settings = accounts::get_config(conn, account)?.unwrap().settings;
+                change(&mut settings);
+                accounts::set_settings(conn, account, &settings)
+            })
+            .await
+            .unwrap();
+    };
+    let first = runtime();
+    let Some(server) = first.block_on(start_server()) else {
+        return;
+    };
+    first.block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        share_account(&server, &laptop, &phone, imap_account("me@example.com")).await;
+        // Neither the devices nor what they know of the group have the
+        // setting yet, as with the version before.
+        for core in [&laptop, &phone] {
+            core.db
+                .write(|conn| {
+                    conn.execute_batch(
+                        "UPDATE accounts SET settings_json =
+                           json_remove(settings_json, '$.archiveBy', '$.archivedByDate');
+                         UPDATE device_sync_mirror SET body = json_remove(body,
+                           '$.settings.archiveBy', '$.settings.archivedByDate')
+                         WHERE collection = 'account';",
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    });
+    drop(first);
+
+    let synced = async |core: &Core| {
+        core.notify_ui_ready();
+        eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;
+        core.device_sync_run().await.unwrap();
+    };
+    runtime().block_on(async {
+        let laptop = start(0).await;
+        change(&laptop, |settings| {
+            settings.archive_by = ArchiveBy::Year;
+            settings.archived_by_date = true;
+        })
+        .await;
+        synced(&laptop).await;
+
+        // The phone also has something of its own to send.
+        let phone = start(1).await;
+        change(&phone, |settings| settings.sender_name = Some("Ada".into())).await;
+        synced(&phone).await;
+        synced(&laptop).await;
+        for core in [&laptop, &phone] {
+            let account = core.list_accounts().await.unwrap()[0].id;
+            let config = core
+                .db
+                .read(move |conn| flectar_mail_core::db::repo::accounts::get_config(conn, account))
+                .await
+                .unwrap();
+            let settings = config.unwrap().settings;
+            assert_eq!(settings.archive_by, ArchiveBy::Year);
+            assert!(settings.archived_by_date);
+            assert_eq!(settings.sender_name.as_deref(), Some("Ada"));
+        }
+    });
+}
+
 /// An older version on the phone takes the laptop's message out of the group
 /// as it removes the account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
