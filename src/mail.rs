@@ -16,9 +16,9 @@ use flectar_mail_core::{
         ArchiveFrom, BlockOffer, BlockResult, CalendarChange, CalendarConnection, CalendarEvent,
         CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
-        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, ListedMail,
-        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
+        Favorite, FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard,
+        JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner,
+        ListedMail, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
         MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
         MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
         QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
@@ -826,6 +826,8 @@ pub struct MailMetadata {
     /// sidebar's "If not empty" (#665).
     pub non_empty_views: crate::sidebar_views::NonEmptyViews,
     pub saved_searches: Vec<SavedSearchEntry>,
+    /// The folders and labels kept at the top of the sidebar, in their order.
+    pub favorites: Vec<Favorite>,
     /// The account of local mail, which an import or its first folder
     /// creates.
     pub local_mail: Option<i64>,
@@ -1699,6 +1701,7 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
+        let favorites = self.favorites().await?;
         let folder_refusals = self
             .core
             .folder_refusals()
@@ -1708,6 +1711,7 @@ impl CoreMailSource {
             account_revision: self.account_revision(),
             scope,
             saved_searches,
+            favorites,
             inbox_count: badges
                 .iter()
                 .map(|counts| counts.inbox.max(0) as usize)
@@ -3132,6 +3136,36 @@ impl CoreMailSource {
     pub async fn create_device_folder(&self, name: String) -> Result<i64, String> {
         self.core
             .create_device_folder(name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The favorites at the top of the sidebar, in their order.
+    pub async fn favorites(&self) -> Result<Vec<Favorite>, String> {
+        self.core
+            .favorites()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Keep a folder or Gmail label at the top of the sidebar, or take it off
+    /// again.
+    pub async fn set_favorite(&self, favorite: Favorite, kept: bool) -> Result<(), String> {
+        self.core
+            .set_favorite(favorite, kept)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Put a folder or Gmail label above the favorite `before`, or below them
+    /// all.
+    pub async fn place_favorite(
+        &self,
+        moved: Favorite,
+        before: Option<Favorite>,
+    ) -> Result<(), String> {
+        self.core
+            .place_favorite(moved, before)
             .await
             .map_err(|error| error.to_string())
     }

@@ -573,6 +573,16 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
+**Add to Favorites** in the menu of a folder or a Gmail label keeps it at the
+top of the sidebar, above **All accounts**. With several accounts, the row says
+which one it's in. It stays in its account too. The number on a favorite counts
+its own unread mail, without that of the folders or labels in it. **Move up**
+and **Move down** in a favorite's menu put favorites in any order, and **Remove
+from Favorites** takes one off the list. With a mouse, you can also drag a
+favorite to another place, or drag any other folder or Gmail label in between.
+Flectar Mail Sync takes favorites to your other devices, except folders of mail
+kept on this device.
+
 On a computer, drag the sidebar's edge to change its width. Mail,
 Calendar, Contacts and Files share the width, and it's the same the next time
 you open the app. Double-click the edge to go back to the usual width. With the

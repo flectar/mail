@@ -66,6 +66,7 @@ mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
+mod favorite_folders;
 mod file_kinds;
 mod filed;
 mod files_controller;
@@ -858,6 +859,8 @@ struct InboxState {
     folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
+    /// The folders and labels kept at the top of the sidebar, in their order.
+    favorites: Vec<flectar_mail_core::models::Favorite>,
     /// The search of the servers for the list's search.
     server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
@@ -1922,6 +1925,7 @@ impl InboxState {
             server_only: None,
             folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
+            favorites: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
@@ -2076,6 +2080,7 @@ impl InboxState {
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
         self.saved_searches = metadata.saved_searches;
+        self.favorites = metadata.favorites;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
         self.folder_refusals = metadata.folder_refusals;
@@ -2259,6 +2264,7 @@ impl InboxState {
                 mailboxes: &self.mailboxes,
                 unified_mailboxes: &self.unified_mailboxes,
                 non_empty_views: &self.non_empty_views,
+                favorites: &self.favorites,
             }));
     }
 }
@@ -3319,6 +3325,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_drag_start = Rc::clone(&state);
     app.global::<MailDragApi>().on_drag_started(move || {
         state_for_drag_start.borrow_mut().drag_opened_rows.start();
+    });
+    let app_for_drag_cancel = app.as_weak();
+    app.global::<MailDragApi>().on_cancel_drag(move || {
+        let app = app_for_drag_cancel.clone();
+        // Once the key press is through: the pointer leaving the window ends
+        // a drag without a drop.
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(app) = app.upgrade() {
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+            }
+        });
     });
     let app_for_drag_end = app.as_weak();
     let state_for_drag_end = Rc::clone(&state);
@@ -8600,6 +8618,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.paths.temp_dir(),
     );
     saved_searches::install(&app, &state, &runtime);
+    favorite_folders::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
     whole_list::install(&app, &state, &runtime);
