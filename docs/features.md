@@ -2518,6 +2518,11 @@ Desktop builds offer two renderers in Settings → General → System:
 
 Changing the renderer takes effect after restarting the app.
 
+In GPU mode the window shows before the GPU can draw messages, which can take
+the graphics driver several seconds. A message that opens before then is drawn
+by the CPU until another one opens. It looks the same but for the edges of its
+letters.
+
 When the graphics stack reports that it can't start, the app uses CPU for that
 run and tries the GPU again at the next launch. It does the same when the
 graphics device is lost while the window is open, as a driver update can cause.

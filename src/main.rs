@@ -73,6 +73,8 @@ mod flatpak_secrets;
 mod folder_roles;
 mod folder_visibility;
 pub mod form_focus;
+#[cfg(feature = "gpu-renderer")]
+mod gpu_build;
 #[cfg(desktop)]
 mod gpu_start;
 mod han_fallback;
@@ -2505,6 +2507,10 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
         system_look::starting_again();
         return renderer_preferences::restart_cpu(error.as_ref());
     }
+    #[cfg(desktop)]
+    if result.is_ok() {
+        gpu_start::end_during_build();
+    }
     result
 }
 
@@ -2975,13 +2981,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let app_weak_for_notifier = app.as_weak();
         let startup_completed = gpu_startup_completed.clone();
         let mut reported_device = false;
-        let mut email_gpu_unavailable = None::<String>;
         app.window()
             .set_rendering_notifier(move |state, graphics_api| {
                 if matches!(&state, slint::RenderingState::RenderingTeardown) {
                     email_renderer_for_notifier.borrow_mut().teardown_gpu();
                     reported_device = false;
-                    email_gpu_unavailable = None;
                     return;
                 }
 
@@ -2991,18 +2995,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let slint::GraphicsAPI::WGPU30 { device, queue, .. } = graphics_api else {
                     return;
                 };
+                email_renderer_for_notifier.borrow_mut().use_gpu(device, queue);
                 // The first frame's calls into the driver are the last that
-                // a GPU start can end in.
+                // the window waits for.
                 #[cfg(desktop)]
-                if gpu_start::frame() {
+                let starting = gpu_start::frame();
+                #[cfg(not(desktop))]
+                let starting = false;
+                if starting || !reported_device {
                     // Runs once this frame is presented.
                     let app = app_weak_for_notifier.clone();
+                    let renderer = Rc::downgrade(&email_renderer_for_notifier);
                     Timer::single_shot(Duration::ZERO, move || {
-                        gpu_start::presented();
-                        window_chrome::launch_shown();
-                        if let Some(app) = app.upgrade() {
-                            mailto_links::open_pending_soon(&app);
+                        gpu_build::begin(renderer);
+                        #[cfg(desktop)]
+                        if starting {
+                            gpu_start::presented();
+                            window_chrome::launch_shown();
+                            if let Some(app) = app.upgrade() {
+                                mailto_links::open_pending_soon(&app);
+                            }
                         }
+                        #[cfg(not(desktop))]
+                        let _ = app;
                     });
                 }
                 if !reported_device {
@@ -3011,46 +3026,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     i_slint_core::item_rendering::set_max_layer_dimension(
                         device.limits().max_texture_dimension_2d,
                     );
-                    let initialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        email_renderer_for_notifier.borrow_mut().initialize_gpu(device, queue)
-                    })).unwrap_or_else(|_| Err("GPU initialization panicked".into()));
-                    let info = device.adapter_info();
-                    if let Err(error) = initialized {
-                        email_renderer_for_notifier.borrow_mut().teardown_gpu();
-                        eprintln!("FLECTAR_RENDERER {}", serde_json::json!({
-                            "event": "email_gpu_init_fallback", "slint": "femtovg-wgpu",
-                            "blitz": "vello-cpu", "error": error.clone(),
-                        }));
-                        email_gpu_unavailable = Some(error);
-                    }
-                    eprintln!("FLECTAR_RENDERER {}", serde_json::json!({
-                        "event": "gpu_ready", "wgpu_version": 30,
-                        "backend": format!("{:?}", info.backend), "adapter": info.name,
-                        "device_type": format!("{:?}", info.device_type),
-                        "wgpu_initialized": true, "instance_owner": "slint",
-                        "shared_device": email_renderer_for_notifier.borrow().shares_gpu(device, queue),
-                        "slint": "femtovg-wgpu",
-                        "blitz": if email_gpu_unavailable.is_some() { "vello-cpu" } else { "vello-gpu" },
-                    }));
                     reported_device = true;
                     startup_completed.set(true);
-                }
-                // A Vello pipeline failure must degrade only the email body,
-                // never terminate the application event loop. Keep Slint's
-                // working WGPU shell and render mail tiles in software.
-                if email_gpu_unavailable.is_none()
-                    && email_renderer_for_notifier.borrow().has_document()
-                    && !email_renderer_for_notifier
-                        .borrow()
-                        .prefers_software_rendering()
-                {
-                    let initialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        email_renderer_for_notifier.borrow_mut().initialize_gpu(device, queue)
-                    })).unwrap_or_else(|_| Err("GPU initialization panicked".into()));
-                    if let Err(error) = initialized {
-                        email_renderer_for_notifier.borrow_mut().teardown_gpu();
-                        email_gpu_unavailable = Some(error);
-                    }
                 }
                 let Some(app) = app_weak_for_notifier.upgrade() else {
                     return;
@@ -3062,7 +3039,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let complex_message = email_renderer_for_notifier
                     .borrow()
                     .prefers_software_rendering();
-                if complex_message || email_gpu_unavailable.is_some() {
+                // A Vello pipeline that is still being built, or that failed,
+                // holds up only itself: the CPU paints the message meanwhile.
+                if email_renderer_for_notifier.borrow_mut().paints_on_cpu() {
                     let fallback = email_renderer_for_notifier
                         .borrow_mut()
                         .render_cpu(
@@ -3082,7 +3061,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 app.set_render_status(UiMessage::plain(
                                     "Large message rendered in compatibility mode.",
                                 ));
-                            } else if let Some(error) = email_gpu_unavailable.as_ref() {
+                            } else if let Some(error) =
+                                email_renderer_for_notifier.borrow().gpu_error()
+                            {
                                 app.set_render_status(UiMessage::detail(
                                     "Rendered with software fallback after GPU error: {}",
                                     error,
