@@ -10439,10 +10439,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         mail_view_model::release_sender_images();
         #[cfg(desktop)]
-        {
-            packed_tiles::pack_all();
-            spare_frames::release_now(app.window());
-        }
+        spare_frames::return_now();
         let core = state.borrow().core.clone();
         pressure_runtime.spawn_task(async move {
             if let Some(core) = core {
@@ -10456,7 +10453,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let idle_state = Rc::downgrade(&state);
     let idle_runtime = runtime.clone();
     #[cfg(desktop)]
-    let idle_app = app.as_weak();
+    let resting_app = app.as_weak();
     memory::on_ui_idle(move || {
         if let Some(renderer) = idle_renderer.upgrade()
             && let Ok(mut renderer) = renderer.try_borrow_mut()
@@ -10480,10 +10477,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         #[cfg(desktop)]
         {
             packed_tiles::pack_resting();
-            if let Some(app) = idle_app.upgrade() {
-                spare_frames::release_resting(app.window());
-            }
+            spare_frames::return_after_rest();
         }
+    });
+    #[cfg(desktop)]
+    spare_frames::on_rest(move || {
+        use slint::winit_030::WinitWindowAccessor;
+        packed_tiles::pack_all();
+        resting_app
+            .upgrade()
+            .is_some_and(|app| app.window().release_spare_frames())
     });
 
     if start_hidden {

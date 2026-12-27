@@ -3,73 +3,115 @@
 //! On Wayland the software renderer draws into two buffers of the window's
 //! size, as some compositors read the one they show for as long as it is on
 //! screen. While nothing changes, the other one holds a picture nobody will
-//! see: 4 MB for a small window and 32 MB for one of 4K. The idle step of
-//! [`crate::memory`] returns its pages, and the next frame starts with a copy
-//! of what is shown. On macOS there are up to two such pictures, of 17 MB
+//! see: 4 MB for a small window and 32 MB for one of 4K. Once no window has
+//! drawn for a while its pages are returned, and the next frame starts with a
+//! copy of what is shown. On macOS there are up to two such pictures, of 17 MB
 //! each for a small window on a Retina screen. On X11 and Windows a frame is
 //! drawn into one picture and shown from another, and the first is returned.
+//! The painted tiles of messages are packed in the same step.
+//!
+//! The first frame afterwards takes longer, on a 4K screen by about one
+//! refresh. So the step waits until a pause is longer than reading what is on
+//! screen takes, and doesn't come with the idle step of [`crate::memory`].
 
-use slint::winit_030::WinitWindowAccessor;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
-/// A window that drew within this time of the idle step still draws, as with
-/// a text cursor that blinks. Its buffers wait until that ends.
-const STILL_DRAWN: Duration = Duration::from_secs(2);
+/// How long no window has drawn a frame when the memory goes. Reading a
+/// screen of a message takes 5 to 20 seconds, and scrolling on after that is
+/// as quick as before.
+pub(crate) const REST: Duration = Duration::from_secs(30);
+
+/// Slint counts whole milliseconds, so a timer can be up to one early.
+const TIMER_STEP: Duration = Duration::from_millis(2);
 
 thread_local! {
+    /// The last frame since the memory was returned.
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Whether the idle step comes again after a frame that no input led to.
+    /// Whether the next frame takes memory again, even one that no input led
+    /// to.
     static AGAIN: Cell<bool> = const { Cell::new(false) };
+    static TIMER: slint::Timer = slint::Timer::default();
+    static RELEASE: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
 }
 
-/// A window draws a frame. The idle step follows the last one, so drawing
-/// again and again wakes the app once more in all.
+/// Register, on the UI thread, what returns the memory. It answers whether
+/// the next frame takes some again.
+pub(crate) fn on_rest(release: impl Fn() -> bool + 'static) {
+    RELEASE.with_borrow_mut(|current| *current = Some(Box::new(release)));
+}
+
+/// A window draws a frame.
 pub(crate) fn drawn() {
-    LAST_FRAME.set(Some(Instant::now()));
+    LAST_FRAME.set(Some(now()));
     if AGAIN.get() {
-        crate::memory::release_free_heap_when_idle();
+        return_after_rest();
     }
 }
 
-/// Return what the windows don't need while they rest, in the idle step.
-/// `window` is any of them.
-pub(crate) fn release_resting(window: &slint::Window) {
-    release_after_the_last_frame(|| window.release_spare_frames());
-}
-
-fn release_after_the_last_frame(release: impl FnOnce() -> bool) {
-    if LAST_FRAME
-        .get()
-        .is_some_and(|last| last.elapsed() < STILL_DRAWN)
+/// Return the memory once the windows have rested, if any drew since it was
+/// last returned. Frames push that back without starting the timer again: it
+/// looks at the last one when it fires.
+pub(crate) fn return_after_rest() {
+    if let Some(last) = LAST_FRAME.get()
+        && !TIMER.with(slint::Timer::running)
     {
-        // The step comes once more, whether or not another frame does, and
-        // every frame until then pushes it back.
-        AGAIN.set(true);
-        crate::memory::release_free_heap_when_idle();
-    } else {
-        AGAIN.set(release());
+        wait(REST.saturating_sub(now() - last));
     }
 }
 
-/// Return it now, as the system is short of memory.
-pub(crate) fn release_now(window: &slint::Window) {
-    AGAIN.set(window.release_spare_frames());
+fn wait(left: Duration) {
+    TIMER.with(|timer| {
+        timer.start(slint::TimerMode::SingleShot, left + TIMER_STEP, || {
+            let left = LAST_FRAME
+                .get()
+                .map_or(Duration::ZERO, |last| REST.saturating_sub(now() - last));
+            if left.is_zero() {
+                return_now();
+                crate::memory::release_free_heap();
+            } else {
+                wait(left);
+            }
+        });
+    });
+}
+
+/// Return it now, as the windows rest or the system is short of memory.
+pub(crate) fn return_now() {
+    LAST_FRAME.set(None);
+    AGAIN.set(RELEASE.with_borrow(|release| release.as_ref().is_some_and(|release| release())));
+}
+
+fn now() -> Instant {
+    #[cfg(test)]
+    return tests::now();
+    #[cfg(not(test))]
+    Instant::now()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AGAIN, LAST_FRAME, STILL_DRAWN, drawn, release_after_the_last_frame};
-    use crate::memory::{on_ui_idle, release_free_heap_when_idle};
+    use super::{AGAIN, REST, drawn, on_rest, return_after_rest, return_now};
     use std::{
         cell::Cell,
         rc::Rc,
+        sync::LazyLock,
         time::{Duration, Instant},
     };
 
-    struct Clock(Rc<Cell<Duration>>);
+    thread_local! {
+        static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    /// Frames and Slint's timers go by the same clock.
+    pub(super) fn now() -> Instant {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        *START + CLOCK.get()
+    }
+
+    struct Clock;
 
     impl slint::platform::Platform for Clock {
         fn create_window_adapter(
@@ -79,78 +121,92 @@ mod tests {
         }
 
         fn duration_since_start(&self) -> Duration {
-            self.0.get()
+            CLOCK.get()
         }
     }
 
-    /// The idle steps that came and those that released, with `held` as what
-    /// a release answers.
-    fn count_steps(held: bool) -> (Rc<Cell<u32>>, Rc<Cell<u32>>, impl Fn(u64)) {
-        let clock = Rc::new(Cell::new(Duration::ZERO));
-        slint::platform::set_platform(Box::new(Clock(clock.clone()))).unwrap();
-        let (steps, released) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        on_ui_idle({
-            let (steps, released) = (steps.clone(), released.clone());
+    /// How often the memory was returned, with `held` as what that answers.
+    fn count_returns(held: bool) -> Rc<Cell<u32>> {
+        slint::platform::set_platform(Box::new(Clock)).unwrap();
+        let returned = Rc::new(Cell::new(0));
+        on_rest({
+            let returned = returned.clone();
             move || {
-                steps.set(steps.get() + 1);
-                release_after_the_last_frame(|| {
-                    released.set(released.get() + 1);
-                    held
-                });
+                returned.set(returned.get() + 1);
+                held
             }
         });
-        let pass = move |seconds: u64| {
-            for _ in 0..seconds * 10 {
-                clock.set(clock.get() + Duration::from_millis(100));
-                slint::platform::update_timers_and_animations();
-            }
-        };
-        (steps, released, pass)
+        returned
     }
 
-    /// The last frame was a while ago. Slint's clock is the test's own, the
-    /// one frames are timed with isn't.
-    fn frames_are_over() {
-        LAST_FRAME.set(Instant::now().checked_sub(STILL_DRAWN));
-    }
-
-    #[test]
-    fn a_frame_shortly_before_the_step_brings_one_more() {
-        let (steps, released, pass) = count_steps(false);
-        release_free_heap_when_idle();
-        pass(2);
-        drawn();
-        pass(2);
-        assert_eq!((steps.get(), released.get()), (1, 0), "it still drew");
-
-        frames_are_over();
-        pass(4);
-        assert_eq!((steps.get(), released.get()), (2, 1), "without a new frame");
-        pass(60);
-        assert_eq!(steps.get(), 2, "and then not again");
-    }
-
-    #[test]
-    fn frames_push_the_step_back() {
-        let (steps, released, pass) = count_steps(true);
-        drawn();
-        release_free_heap_when_idle();
-        pass(4);
-        // A cursor that blinks for ten seconds.
-        for _ in 0..10 {
-            drawn();
-            pass(1);
+    /// Lets `seconds` pass and counts the wakeups in them.
+    fn pass(seconds: u64) -> u32 {
+        let end = CLOCK.get() + Duration::from_secs(seconds);
+        let mut wakeups = 0;
+        while let Some(next) = slint::platform::duration_until_next_timer_update()
+            && CLOCK.get() + next <= end
+        {
+            CLOCK.set(CLOCK.get() + next);
+            slint::platform::update_timers_and_animations();
+            wakeups += 1;
         }
-        assert_eq!((steps.get(), released.get()), (1, 0));
-        frames_are_over();
-        pass(4);
-        assert_eq!((steps.get(), released.get()), (2, 1));
+        CLOCK.set(end);
+        wakeups
+    }
 
-        // A frame by itself takes the memory again, and one step returns it.
+    #[test]
+    fn a_frame_during_the_wait_pushes_it_back() {
+        let returned = count_returns(false);
+        drawn();
+        assert_eq!(pass(3), 0);
+        return_after_rest();
+        assert_eq!(pass(17), 0);
+        // Read for 20 seconds, then scroll on.
+        for _ in 0..60 {
+            drawn();
+            CLOCK.set(CLOCK.get() + Duration::from_millis(16));
+        }
+        return_after_rest();
+        assert_eq!(pass(28), 1, "the timer looks at the last frame");
+        assert_eq!(returned.get(), 0);
+        assert_eq!(pass(2), 1);
+        assert_eq!(returned.get(), 1);
+        assert_eq!(pass(600), 0, "nothing wakes the app at rest");
+    }
+
+    #[test]
+    fn a_frame_by_itself_takes_and_returns_it_once_more() {
+        let returned = count_returns(true);
+        drawn();
+        return_after_rest();
+        assert_eq!((pass(REST.as_secs() + 1), returned.get()), (1, 1));
         assert!(AGAIN.get());
         drawn();
-        frames_are_over();
+        assert_eq!((pass(REST.as_secs() + 1), returned.get()), (1, 2));
+        assert_eq!((pass(60), returned.get()), (0, 2));
+    }
+
+    #[test]
+    fn input_that_draws_nothing_starts_no_timer() {
+        let returned = count_returns(true);
+        return_after_rest();
+        assert_eq!((pass(60), returned.get()), (0, 0));
+        drawn();
+        return_after_rest();
         pass(60);
-        assert_eq!((steps.get(), released.get()), (3, 2));
+        assert_eq!(returned.get(), 1);
+        return_after_rest();
+        assert_eq!((pass(60), returned.get()), (0, 1));
+    }
+
+    #[test]
+    fn a_frame_after_a_return_that_left_nothing_waits_for_input() {
+        let returned = count_returns(false);
+        drawn();
+        return_now();
+        drawn();
+        assert_eq!((pass(60), returned.get()), (0, 1));
+        return_after_rest();
+        assert_eq!((pass(1), returned.get()), (1, 2));
     }
 }

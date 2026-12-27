@@ -10,19 +10,15 @@
 //! Only the software renderer asks for the pixels with every frame. The GPU
 //! renderer draws from textures, so its tiles are left as they are.
 
+use crate::spare_frames::REST;
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 type Pixels = SharedPixelBuffer<Rgb8Pixel>;
-
-/// A tile drawn within this time of the idle step waits for the next one:
-/// something on it still moves. The step comes three seconds after the last
-/// input, which mostly draws within a second.
-const STILL_DRAWN: Duration = Duration::from_secs(2);
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
@@ -56,21 +52,19 @@ pub(crate) fn image(pixels: Pixels) -> Image {
     }
 }
 
-/// Pack the tiles that nothing draws any more, in the idle step of
-/// [`crate::memory`], before that returns the freed pages.
+/// Pack the tiles that nothing has drawn for [`REST`], in the idle step of
+/// [`crate::memory`]: those of one window while another is in use.
 pub(crate) fn pack_resting() {
-    if pack(|tile| tile.drawn.get().elapsed() >= STILL_DRAWN) {
-        crate::memory::release_free_heap_when_idle();
-    }
+    pack(|tile| tile.drawn.get().elapsed() >= REST);
 }
 
-/// Pack every tile now, as the system is short of memory.
+/// Pack every tile now, as all windows rest or the system is short of memory.
 pub(crate) fn pack_all() {
     pack(|_| true);
 }
 
-/// Pack the tiles `ready` picks. Returns whether there are others.
-fn pack(ready: impl Fn(&Tile) -> bool) -> bool {
+/// Pack the tiles `ready` picks.
+fn pack(ready: impl Fn(&Tile) -> bool) {
     let mut room = Vec::new();
     UNPACKED.with_borrow_mut(|tiles| {
         tiles.retain(|tile| {
@@ -83,8 +77,7 @@ fn pack(ready: impl Fn(&Tile) -> bool) -> bool {
             }
             !ready
         });
-        !tiles.is_empty()
-    })
+    });
 }
 
 impl Tile {
@@ -122,7 +115,7 @@ impl Tile {
         *held = Held::Pixels(pixels.clone());
         self.list_unpacked();
         // Not every frame follows input, which has the idle step come too.
-        crate::memory::release_free_heap_when_idle();
+        crate::spare_frames::return_after_rest();
         pixels
     }
 
@@ -244,11 +237,11 @@ mod tests {
     #[test]
     fn a_tile_drawn_a_moment_ago_waits() {
         let (moving, still) = (Tile::new(page(600, 256)), Tile::new(page(600, 256)));
-        still.drawn.set(Instant::now() - STILL_DRAWN);
+        still.drawn.set(Instant::now().checked_sub(REST).unwrap());
         pack_resting();
         assert!(still.is_packed());
         assert!(!moving.is_packed());
-        moving.drawn.set(Instant::now() - STILL_DRAWN);
+        moving.drawn.set(Instant::now().checked_sub(REST).unwrap());
         pack_resting();
         assert!(moving.is_packed());
     }
@@ -261,7 +254,8 @@ mod tests {
         assert!(gone.upgrade().is_some());
         drop(shown);
         assert!(gone.upgrade().is_none());
-        assert!(!pack(|_| true));
+        pack_all();
+        assert!(UNPACKED.with_borrow(Vec::is_empty));
     }
 
     struct Headless(Rc<MinimalSoftwareWindow>);
