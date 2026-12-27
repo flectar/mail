@@ -536,11 +536,12 @@ whole frame, as after a hidden window's, draws all of it again if the texture
 doesn't hold it.
 
 `0044-macos-no-picture-of-a-hidden-window.patch` frees the last surface of patch
-0042 when the application hides the window, 17 MB at 1320 by 800 points on a
-Retina screen, and takes it off the layer. A closed window whose app stays in
-the menu bar kept it for as long as it was closed. A covered or minimized window
-keeps its picture, which Mission Control and the Dock show. The frame before
-the window is shown again is drawn whole, as the first one is.
+0042 a second after the application hid the window, 17 MB at 1320 by 800 points
+on a Retina screen, and takes it off the layer. A closed window whose app stays
+in the menu bar kept it for as long as it was closed. Done at once, it left one
+in 18 closing windows empty for a frame. A covered or minimized window keeps its
+picture, which Mission Control and the Dock show. The frame before the window is
+shown again is drawn whole, as the first one is.
 
 ## Verification and removal
 
