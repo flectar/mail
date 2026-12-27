@@ -63,6 +63,7 @@ export component CalendarEvent inherits Rectangle {
     in property <string> detail;
     in property <color> fill-color;
     in property <color> event-border-color;
+    in property <color> outline-color: root.event-border-color;
     in property <color> title-color;
     in property <color> detail-color;
     in property <bool> compact: false;
@@ -86,7 +87,7 @@ export component CalendarEvent inherits Rectangle {
 
     border-radius: LayoutMetrics.corner-base * 0.7;
     border-width: root.pending ? 1.5px : 1px;
-    border-color: root.event-border-color;
+    border-color: root.outline-color;
     background: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-fill
         : event-hit.has-hover ? root.fill-color.brighter(8%) : root.fill-color;
     clip: true;
@@ -380,6 +381,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         x: SidebarStyle.icon-left;
                         y: (parent.height - self.height) / 2;
                         calendar-color: CalendarColors.mark(calendar.color);
+                        line-color: CalendarColors.line(calendar.color, AppTheme.sidebar-tint);
                         checked: calendar.enabled;
                     }
 
@@ -841,6 +843,11 @@ export component FunctionalCalendarView inherits Rectangle {
         return CalendarColors.mark(event.color);
     }
 
+    // The outline says that an event waits for an answer.
+    pure function event-outline(event: CalendarEventRow) -> color {
+        return root.pending(event) ? CalendarColors.line(event.color, root.surface-color) : root.event-color(event);
+    }
+
     calendar-sidebar := FunctionalCalendarSidebar {
         active: root.active && !root.compact;
         visible: !root.compact;
@@ -1010,6 +1017,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         spoken: root.spoken(bar.event);
                         fill-color: root.event-fill(bar.event);
                         event-border-color: root.event-color(bar.event);
+                        outline-color: root.event-outline(bar.event);
                         title-color: root.event-ink(bar.event, root.title-color);
                         detail-color: root.event-ink(bar.event, root.body-color);
                         clicked => { root.show-event(bar.event); }
@@ -1098,6 +1106,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     spoken: root.spoken(block.event);
                     fill-color: root.event-fill(block.event);
                     event-border-color: root.event-color(block.event);
+                    outline-color: root.event-outline(block.event);
                     title-color: root.event-ink(block.event, root.title-color);
                     detail-color: root.event-ink(block.event, root.body-color);
                     now-y: root.now-shown && root.week-days[block.column].is-today ? root.now-y - self.y : -1px;
@@ -1149,7 +1158,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 height: root.month-bar-height;
                 border-radius: LayoutMetrics.corner-base * 0.4;
                 border-width: ControlMetrics.contrast || root.pending(bar.event) ? 1px : 0px;
-                border-color: root.event-color(bar.event);
+                border-color: root.event-outline(bar.event);
                 background: ControlMetrics.contrast && bar-hit.has-hover ? ControlMetrics.contrast-fill
                     : bar-hit.has-hover ? root.event-fill(bar.event).brighter(8%) : root.event-fill(bar.event);
                 Rectangle { x: 0px; width: 3px; height: parent.height; border-radius: self.width / 2; background: root.event-color(bar.event); }
@@ -1412,9 +1421,9 @@ export component FunctionalCalendarView inherits Rectangle {
                     height: agenda-detail.y + agenda-detail.height + 10px;
                     border-radius: LayoutMetrics.corner-base * 0.9;
                     border-width: root.pending(event) ? 1.5px : 1px;
-                    border-color: root.event-color(event);
+                    border-color: root.event-outline(event);
                     background: root.event-fill(event);
-                    Rectangle { x: 0px; width: 4px; height: parent.height; border-radius: self.width / 2; background: parent.border-color; }
+                    Rectangle { x: 0px; width: 4px; height: parent.height; border-radius: self.width / 2; background: root.event-color(event); }
                     agenda-title := Text { x: 14px; y: 8px; width: parent.width - 28px; height: max(24px, self.preferred-height); text: event.title; color: root.event-ink(event, root.title-color); font-size: TypeScale.body-large; font-weight: 700; overflow: elide; vertical-alignment: center; }
                     if root.faded(event) : Rectangle { x: agenda-title.x; y: agenda-title.y + agenda-title.height / 2; width: min(agenda-title.width, agenda-title.preferred-width); height: 1px; background: agenda-title.color; }
                     agenda-detail := Text { x: 14px; y: agenda-title.y + agenda-title.height + 2px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: root.event-ink(event, root.body-color); font-size: TypeScale.secondary; overflow: elide; vertical-alignment: center; }

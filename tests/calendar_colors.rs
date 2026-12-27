@@ -139,7 +139,8 @@ fn described(window: &slint::Window, label: &str) -> Vec<String> {
             && text(AccessibleStringProperty::Label).is_some_and(|text| text == label)
         {
             found.extend(
-                text(AccessibleStringProperty::Description).map(|description| description.to_string()),
+                text(AccessibleStringProperty::Description)
+                    .map(|description| description.to_string()),
             );
         }
         ControlFlow::<()>::Continue(())
@@ -303,7 +304,10 @@ macro_rules! check_look {
                     let heard = described(ui.window(), "View details for Title 3.");
                     assert!(!heard.is_empty(), "{case}");
                     for heard in heard {
-                        assert!(heard.starts_with("Cancelled · Calendar 3."), "{heard}: {case}");
+                        assert!(
+                            heard.starts_with("Cancelled · Calendar 3."),
+                            "{heard}: {case}"
+                        );
                     }
                 }
                 for (ink, ground) in written {
@@ -320,6 +324,13 @@ macro_rules! check_look {
                 let mark = over(colors.invoke_mark(color), surface);
                 let seen = utilities.invoke_contrast(mark, surface);
                 assert!(seen >= 1.5, "{theme}: {color:?} has {seen}");
+                // An empty box and an outline can be seen by themselves.
+                let sidebar = ui.global::<AppTheme>().get_sidebar_tint();
+                for ground in [surface, sidebar] {
+                    let line = colors.invoke_line(color, ground);
+                    let seen = utilities.invoke_contrast(line, ground);
+                    assert!(seen >= 3.0, "{theme}: a line in {color:?} has {seen}");
+                }
                 let check = utilities.invoke_contrast(colors.invoke_check(mark), mark);
                 assert!(check >= 3.0, "{theme}: the check on {color:?} has {check}");
             }

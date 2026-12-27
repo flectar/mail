@@ -106,7 +106,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                     height: 18px;
                                     border-radius: LayoutMetrics.check-radius;
                                     border-width: 1px;
-                                    border-color: CalendarColors.mark(filter.color);
+                                    border-color: filter.checked ? CalendarColors.mark(filter.color) : CalendarColors.line(filter.color, AppTheme.surface);
                                     background: filter.checked ? self.border-color : transparent;
                                     Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
                                 }
@@ -285,8 +285,8 @@ export component CalendarAgenda inherits Rectangle {
                         border-radius: self.width / 2;
                         // Hollow while it waits for an answer.
                         border-width: agenda-row.pending ? 1px : 0px;
-                        border-color: CalendarColors.mark(entry.event.color);
-                        background: agenda-row.pending ? transparent : self.border-color;
+                        border-color: CalendarColors.line(entry.event.color, AppTheme.surface);
+                        background: agenda-row.pending ? transparent : CalendarColors.mark(entry.event.color);
                     }
                     VerticalBox {
                         horizontal-stretch: 1;

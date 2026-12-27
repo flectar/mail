@@ -52,6 +52,14 @@ export global CalendarColors {
         return ThemeUtilities.contrast(value, AppTheme.surface) >= 1.5 ? value : value.mix(AppTheme.title, 0.5);
     }
 
+    // The color as a thin line that says something by itself, such as an empty
+    // check box: at least 3:1 on its ground (WCAG 2.2, 1.4.11).
+    public pure function line(value: color, ground: color) -> color {
+        return ThemeUtilities.contrast(value, ground) >= 3 ? value
+            : ThemeUtilities.contrast(value.mix(AppTheme.title, 0.5), ground) >= 3 ? value.mix(AppTheme.title, 0.5)
+            : value.mix(AppTheme.title, 0.2);
+    }
+
     // The check in a box of the color, white as long as a mark can be seen so.
     public pure function check(box: color) -> color {
         return ThemeUtilities.contrast(white, box) >= 3 ? white : black;
