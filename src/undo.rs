@@ -249,7 +249,8 @@ pub(super) fn sending(
             "undo",
             None,
         );
-        if let Some(archived) = archived {
+        // Another device may have archived it before.
+        if let Some(archived) = archived.filter(|archived| !archived.action_ids.is_empty()) {
             app.global::<Notice>()
                 .set_note(gesture_message(&archived.batch));
         }
