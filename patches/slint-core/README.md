@@ -471,6 +471,13 @@ that moves the cursor by lines, and a focus that brings a short text into view,
 still lay it out, for as long as they take. The tests are in
 `tests/unseen_input.rs`.
 
+`0049-fonts-prepared-on-the-font-thread.patch` adds
+`font_collection::prefetch_with`. Slint collects the system's fonts on a thread,
+which it starts as the backend is chosen, and then waits for it: Fontconfig
+takes 10 to 20 ms for a few hundred fonts, and creating the event loop a tenth
+of that. The application starts the thread at the very beginning instead, and
+lets it look up the fonts that text falls back to as well.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -536,3 +543,29 @@ KDE's glide isn't in either), remove the vendored crate, this directory, the
 three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
 Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
+ones for text without spare room and for fonts on the font thread only save
+memory and time, and don't have to outlive the others. When a Slint release
+keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
+edge, reports a reliable layer texture limit, places the Android text menu of
+read-only text, shows an image the application draws at the size it takes, lets
+the application choose its own motion preference, stops blinking the text cursor
+after a while, doesn't repaint an input of which nothing shows, gives a list's
+rows the swipes across them and a list the quick drags over its scroll bar,
+keeps a touch when the mouse pointer leaves, lets the application ask for the
+keyboard, clicks nothing with two fingers, gives the hover to what is under the
+mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
+line of a tall text input in view, tells the backend when an input is pressed
+and which part of it shows, lets a list on iOS give at its top, taps nothing
+with a finger that stops a list, takes a swipe by the finger's own times, asks
+the application where the text is that it draws itself, places each end of a
+selection beside its own letter, pastes a line without its line break, asks the
+font for emoji first for an emoji and glides after a touchpad as other apps do
+(the times of patch 0032 can go before that, once a release has slint#15678 and
+its winit backend passes the time, which master doesn't yet, and GTK's measure
+and glide with slint#15680, though KDE's glide isn't in either),
+remove the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
