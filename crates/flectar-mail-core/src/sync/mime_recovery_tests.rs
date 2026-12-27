@@ -815,7 +815,13 @@ async fn two_rounds(
         })
         .await
         .unwrap();
-    let headers = imap::fetch_headers(&mut session, "1:3").await.unwrap();
+    let mut headers = imap::fetch_headers(&mut session, "1:3").await.unwrap();
+    // The server has the same three messages in every folder, and mail the
+    // account has already isn't stored again.
+    for header in &mut headers {
+        let own = String::from_utf8_lossy(&header.header_bytes).replace("<fixture-", "<plans-");
+        header.header_bytes = own.into_bytes();
+    }
     store_headers(
         &f.ctx,
         &f.config,
@@ -848,19 +854,19 @@ async fn two_rounds(
     .await
     .unwrap()
     .unwrap();
-    let missing: i64 = f
+    let texts: (i64, i64) = f
         .ctx
         .db
         .read(|conn| {
             Ok(conn.query_row(
-                "SELECT COUNT(*) FROM messages WHERE body_state != 'cached'",
+                "SELECT COUNT(*) FILTER (WHERE body_state = 'cached'), COUNT(*) FROM messages",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?)
         })
         .await
         .unwrap();
-    assert_eq!(missing, 0);
+    assert_eq!(texts, (6, 6));
     // Nothing the account downloads in the background is open any more.
     let pace = f.ctx.pace.account(account_id);
     let mut places = Vec::new();

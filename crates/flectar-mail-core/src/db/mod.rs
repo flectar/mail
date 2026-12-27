@@ -2054,6 +2054,10 @@ mod connection_profile_tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
 
+        // A reader holds the log only while it has something not yet copied.
+        mail.write(|conn| Ok(conn.execute("INSERT INTO log_probe VALUES (x'00')", [])?))
+            .await
+            .unwrap();
         let reading = pinned_reader(&path).unwrap();
         let asked = std::time::Instant::now();
         mail.release_cache_memory().await.unwrap();
@@ -2070,7 +2074,7 @@ mod connection_profile_tests {
             })
             .await
             .unwrap();
-        assert_eq!(rows, 7 * 1_500);
+        assert_eq!(rows, 7 * 1_500 + 1);
     }
 
     /// The downloads go on during a long copy, and wait for a short one or once
