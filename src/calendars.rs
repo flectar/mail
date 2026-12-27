@@ -183,8 +183,18 @@ fn show(
     ui.set_rows(ModelRc::new(VecModel::from(rows(&calendars))));
 }
 
+/// What a change to the calendars fails with when the server doesn't let
+/// the user make it, such as a change to a calendar someone shares that
+/// the server keeps as the owner has it.
+pub(crate) const REFUSED: &str = "refused";
+
 /// What says that `change`, or reading the calendars, failed, and why.
 fn failure(change: Option<&CalendarChange>, error: String) -> UiMessage {
+    if error == REFUSED
+        && let Some(change) = change
+    {
+        return refused(change);
+    }
     match change {
         None => UiMessage::detail("Could not read the calendars: {}", error),
         Some(CalendarChange::Create { .. }) => {
@@ -207,6 +217,33 @@ fn failure(change: Option<&CalendarChange>, error: String) -> UiMessage {
         }) => UiMessage::detail("Could not stop syncing the calendar: {}", error),
         Some(CalendarChange::MakeDefault { .. }) => {
             UiMessage::detail("Could not make the calendar the default: {}", error)
+        }
+    }
+}
+
+/// What says that the server didn't let the user make `change`.
+fn refused(change: &CalendarChange) -> UiMessage {
+    match change {
+        CalendarChange::Create { .. } => {
+            UiMessage::plain("The server doesn't let you create calendars.")
+        }
+        CalendarChange::Rename { .. } => {
+            UiMessage::plain("The server doesn't let you rename this calendar.")
+        }
+        CalendarChange::Recolor { .. } => {
+            UiMessage::plain("The server doesn't let you change this calendar's color.")
+        }
+        CalendarChange::Delete { .. } => {
+            UiMessage::plain("The server doesn't let you delete this calendar.")
+        }
+        CalendarChange::Subscribe {
+            subscribed: true, ..
+        } => UiMessage::plain("The server doesn't let you sync this calendar."),
+        CalendarChange::Subscribe {
+            subscribed: false, ..
+        } => UiMessage::plain("The server doesn't let you stop syncing this calendar."),
+        CalendarChange::MakeDefault { .. } => {
+            UiMessage::plain("The server doesn't let you make this calendar the default.")
         }
     }
 }
@@ -281,6 +318,28 @@ mod tests {
         );
         let read = failure(None, "offline".into());
         assert_eq!(read.key(), "Could not read the calendars: {}");
+        // A change the server doesn't let the user make says so plainly.
+        let rename = CalendarChange::Rename {
+            id: "c1".into(),
+            name: "Mine".into(),
+        };
+        assert_eq!(
+            failure(Some(&rename), REFUSED.into()).english(),
+            "The server doesn't let you rename this calendar."
+        );
+        let stop = CalendarChange::Subscribe {
+            id: "c1".into(),
+            subscribed: false,
+        };
+        assert_eq!(
+            failure(Some(&stop), REFUSED.into()).key(),
+            "The server doesn't let you stop syncing this calendar."
+        );
+        // Reading them has no change to name.
+        assert_eq!(
+            failure(None, REFUSED.into()).key(),
+            "Could not read the calendars: {}"
+        );
     }
 
     /// A calendar here without a color shows in the one the calendar view

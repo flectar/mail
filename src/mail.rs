@@ -4312,7 +4312,10 @@ impl CoreMailSource {
         self.core
             .change_jmap_calendars(account_id, change)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| match error {
+                CoreError::JmapRefused(_) => crate::calendars::REFUSED.to_owned(),
+                error => error.to_string(),
+            })
     }
 
     /// Ask the account's provider for delegated contacts access.

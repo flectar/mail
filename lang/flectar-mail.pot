@@ -2384,6 +2384,34 @@ msgid "The server kept its default calendar."
 msgstr ""
 
 #: ui/app.slint
+msgid "The server doesn't let you create calendars."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you rename this calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you change this calendar's color."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you delete this calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you sync this calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you stop syncing this calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "The server doesn't let you make this calendar the default."
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
