@@ -133,7 +133,8 @@ pub enum CoreEvent {
         sync_retry_at: Option<i64>,
     },
     /// What the app knows of an account's automatic replies changed, read
-    /// from its server or saved to it.
+    /// from its server or saved to it, or the account's address did, or the
+    /// account is gone.
     AutoReplyChanged {
         account_id: i64,
     },

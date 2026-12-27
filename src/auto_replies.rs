@@ -25,7 +25,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
+use tokio::{
+    runtime::Handle,
+    sync::{Notify, broadcast::error::RecvError},
+};
 
 /// Connects the tab's Save and the strip's buttons.
 pub(crate) fn register(
@@ -59,6 +62,23 @@ pub(crate) fn register(
     });
 }
 
+/// The language or the way dates are written changed, and with it the strip.
+static WORDS_CHANGED: Notify = Notify::const_new();
+
+pub(crate) fn words_changed() {
+    WORDS_CHANGED.notify_one();
+}
+
+/// Whether the strip can show something else after `event`: replies were
+/// saved, read back from their server or removed with their account, or
+/// another device changed the accounts. Not after each step of a sync.
+fn concerns_strip(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::AutoReplyChanged { .. } | CoreEvent::AccountsChanged
+    )
+}
+
 /// Keeps the strip over the mail list up to date once the core is ready:
 /// when replies change, and when the last day of some ends.
 pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
@@ -75,11 +95,11 @@ pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
             loop {
                 tokio::select! {
                     event = events.recv() => match event {
-                        Ok(CoreEvent::AutoReplyChanged { .. } | CoreEvent::AccountState { .. })
-                        | Err(RecvError::Lagged(_)) => break,
-                        Ok(_) => {}
+                        Ok(event) if !concerns_strip(&event) => {}
+                        Ok(_) | Err(RecvError::Lagged(_)) => break,
                         Err(RecvError::Closed) => return,
                     },
+                    () = WORDS_CHANGED.notified() => break,
                     () = &mut sleep => break,
                 }
             }
@@ -566,6 +586,25 @@ mod tests {
                 ConnectionSecurity::Starttls,
             )),
         }
+    }
+
+    #[test]
+    fn a_check_does_not_read_the_strip_again() {
+        let state = CoreEvent::AccountState {
+            account_id: 1,
+            sync_state: "idle".into(),
+            sync_error: None,
+            sync_retry_at: None,
+        };
+        assert!(!concerns_strip(&state));
+        let caught_up = CoreEvent::AccountCaughtUp {
+            account_id: 1,
+            at: 0,
+        };
+        assert!(!concerns_strip(&caught_up));
+        let changed = CoreEvent::AutoReplyChanged { account_id: 1 };
+        assert!(concerns_strip(&changed));
+        assert!(concerns_strip(&CoreEvent::AccountsChanged));
     }
 
     #[test]
