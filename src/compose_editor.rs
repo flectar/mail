@@ -4592,6 +4592,48 @@ mod tests {
     }
 
     #[test]
+    fn bold_text_takes_the_bold_file_of_its_family_or_a_variable_font() {
+        use cosmic_text::fontdb::{Database, FaceInfo, ID, Language};
+        let mut db = Database::new();
+        let variable = db.load_font_source(Source::Binary(Arc::new(UI_FONT_DATA)))[0];
+        let outline = db.load_font_source(Source::Binary(Arc::new(
+            include_bytes!("../resources/test-fonts/ComposerFallback.ttc").as_slice(),
+        )))[1];
+        let mut add = |family: &str, like: ID, weight| {
+            let face = db.face(like).unwrap().clone();
+            db.push_face_info(FaceInfo {
+                families: vec![(family.to_owned(), Language::English_UnitedStates)],
+                weight,
+                ..face
+            })
+        };
+        let one_file = add("One file", outline, Weight::NORMAL);
+        let normal = add("Two files", outline, Weight::NORMAL);
+        let bold = add("Two files", outline, Weight::BOLD);
+        add("Both", variable, Weight::NORMAL);
+        let both_bold = add("Both", outline, Weight::BOLD);
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut face_of = |family: &str, text: &str, weight| {
+            let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
+            let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+            buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().unwrap();
+            run.glyphs[0].font_id
+        };
+        // Twice, as the weights of a font are kept after the first time.
+        for _ in 0..2 {
+            for weight in [Weight::NORMAL, Weight::BOLD] {
+                assert_eq!(face_of(UI_FONT_FAMILY, "a", weight), variable);
+                assert_eq!(face_of("One file", "漢", weight), one_file);
+            }
+            assert_eq!(face_of("Two files", "漢", Weight::NORMAL), normal);
+            assert_eq!(face_of("Two files", "漢", Weight::BOLD), bold);
+            assert_eq!(face_of("Both", "漢", Weight::BOLD), both_bold);
+        }
+    }
+
+    #[test]
     fn serif_and_monospace_text_use_installed_fonts() {
         let editor = CosmicComposeEditor::default();
         let db = editor.font_system.db();
