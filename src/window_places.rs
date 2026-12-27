@@ -249,15 +249,28 @@ pub(crate) fn changed<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     let Some(places) = places() else {
         return;
     };
-    let weak = component.as_weak();
-    places
-        .windows(kind)
-        .read
-        .start(TimerMode::SingleShot, Duration::ZERO, move || {
+    once_handled(
+        &places.windows(kind).read,
+        component.as_weak(),
+        move |weak| {
             if let Some(component) = weak.upgrade() {
                 follow(kind, component.window());
             }
-        });
+        },
+    );
+}
+
+/// Calls `read` once, after the events of this turn, with what the last of
+/// them came with. A timer keeps its closure after it has run, so `about` is
+/// taken out of it: a weak reference to a closed window still keeps the memory
+/// the window was in.
+fn once_handled<T: 'static>(timer: &Timer, about: T, read: impl Fn(T) + 'static) {
+    let about = Cell::new(Some(about));
+    timer.start(TimerMode::SingleShot, Duration::ZERO, move || {
+        if let Some(about) = about.take() {
+            read(about);
+        }
+    });
 }
 
 fn follow(kind: Kind, window: &slint::Window) {
@@ -452,6 +465,37 @@ mod tests {
             height,
             position,
             ..WindowState::default()
+        }
+    }
+
+    struct NoWindow;
+
+    impl slint::platform::Platform for NoWindow {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Err(slint::PlatformError::NoPlatform)
+        }
+    }
+
+    /// Several events in one turn lead to one reading, of the window the last
+    /// one was about, and none is held on to after that.
+    #[test]
+    fn a_window_is_read_once_and_then_let_go() {
+        slint::platform::set_platform(Box::new(NoWindow)).unwrap();
+        let timer = Timer::default();
+        let read = Rc::new(RefCell::new(Vec::new()));
+        let windows = [Rc::new(1), Rc::new(2)];
+        for turn in 1..=2 {
+            for window in [&windows[0], &windows[1], &windows[1]] {
+                let read = Rc::clone(&read);
+                once_handled(&timer, Rc::downgrade(window), move |window| {
+                    read.borrow_mut().push(*window.upgrade().unwrap());
+                });
+            }
+            slint::platform::update_timers_and_animations();
+            assert_eq!(*read.borrow(), vec![2; turn]);
+            assert_eq!(windows.each_ref().map(Rc::weak_count), [0, 0]);
         }
     }
 
