@@ -5,6 +5,8 @@
 
 use super::shaping::{TextParagraph, paragraph_ranges};
 use super::*;
+use crate::items::{TextCursorAffinity, TextCursorDirection};
+use alloc::{format, string::String, vec};
 
 fn paragraphs(text: &str) -> Vec<&str> {
     paragraph_ranges(text).map(|r| &text[r]).collect()
@@ -202,6 +204,214 @@ fn test_cursor_affinity_at_soft_line_break() {
     assert_eq!(line_of(upstream.origin.y), 0);
     assert_eq!(line_of(downstream.origin.y), 1);
     assert!(upstream.origin.x > downstream.origin.x);
+}
+
+/// A place in the text, and the side of it the cursor shows on.
+type TextCursor = (usize, TextCursorAffinity);
+
+/// Where a key goes on in the order of the text, which is for the caller to find out.
+const IN_ORDER: TextCursor = (usize::MAX, TextCursorAffinity::NextCharacter);
+
+fn after_key(
+    layout: &Layout,
+    text: &str,
+    cursor: TextCursor,
+    direction: &TextCursorDirection,
+) -> TextCursor {
+    layout.cursor_after_key(text, cursor, 0..0, direction, false, IN_ORDER)
+}
+
+/// Where the cursor comes by while a key is held down, until it stays where it is.
+fn way(
+    layout: &Layout,
+    text: &str,
+    mut cursor: TextCursor,
+    direction: TextCursorDirection,
+) -> Vec<TextCursor> {
+    let mut way = vec![];
+    while way.len() <= text.len() {
+        let next = after_key(layout, text, cursor, &direction);
+        if next == cursor || next == IN_ORDER {
+            break;
+        }
+        way.push(next);
+        cursor = next;
+    }
+    way
+}
+
+fn places(way: Vec<TextCursor>) -> Vec<usize> {
+    way.into_iter().map(|(place, _)| place).collect()
+}
+
+fn layout_wrapped_text(text: &str, max_width: PhysicalLength) -> Layout {
+    layout_text_with_builder(
+        text,
+        super::shaping::wrap_builder_for_tests(),
+        LayoutOptions {
+            max_width: Some(LogicalLength::new(max_width.get())),
+            ..Default::default()
+        },
+    )
+}
+
+/// Where the cursor is drawn, by its left edge and its top.
+fn drawn_at(layout: &Layout, (place, affinity): TextCursor) -> PhysicalPoint {
+    layout.cursor_rect_for_byte_offset(place, affinity, PhysicalLength::new(1.)).origin
+}
+
+const START: TextCursor = (0, TextCursorAffinity::NextCharacter);
+
+#[test]
+fn an_arrow_key_moves_the_cursor_to_its_own_side() {
+    let end = |text: &str| (text.len(), TextCursorAffinity::PreviousCharacter);
+    let way = |layout: &Layout, text: &str, cursor, direction| {
+        places(way(layout, text, cursor, direction))
+    };
+
+    // The two letters in the middle go from right to left
+    let text = "ab \u{5d0}\u{5d1} c";
+    let layout = layout_text(text);
+    assert_eq!(way(&layout, text, START, TextCursorDirection::Right), [1, 2, 3, 5, 7, 8, 9]);
+    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Left), [8, 7, 5, 3, 2, 1, 0]);
+    // A selection is left at the end that is on the arrow's side
+    let from_selection =
+        |direction| layout.cursor_after_key(text, end(text), 3..7, &direction, false, START).0;
+    assert_eq!(from_selection(TextCursorDirection::Left), 3);
+    assert_eq!(from_selection(TextCursorDirection::Right), 7);
+
+    // The last place is at the end of the line, not beside the last letter
+    let text = "Hi \u{5de}\u{5e9}\u{5d4}";
+    let layout = layout_text(text);
+    assert_eq!(way(&layout, text, START, TextCursorDirection::Right), [1, 2, 3, 7, 5, 9]);
+    let last = after_key(&layout, text, START, &TextCursorDirection::EndOfLine);
+    assert_eq!(last, (9, TextCursorAffinity::LineEnd));
+    assert_eq!(way(&layout, text, last, TextCursorDirection::Left), [5, 7, 3, 2, 1, 0]);
+    // A letter that was typed there has the cursor beside it
+    assert!(drawn_at(&layout, end(text)).x < drawn_at(&layout, last).x);
+
+    // With Shift each arrow selects one letter more, or one less
+    for (text, goes_left) in [(text, false), ("\u{5de}\u{5e9}\u{5d4} Hi", true)] {
+        let layout = layout_text(text);
+        let select = |place, left| {
+            let cursor = (place, TextCursorAffinity::NextCharacter);
+            let direction =
+                if left { TextCursorDirection::Left } else { TextCursorDirection::Right };
+            layout.cursor_after_key(text, cursor, 0..0, &direction, true, IN_ORDER).0
+        };
+        let places: Vec<_> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+        for &[place, next] in places.array_windows() {
+            assert_eq!(select(place, goes_left), next);
+            assert_eq!(select(next, !goes_left), place);
+        }
+    }
+
+    // The second word of the first paragraph is on a line of its own, below
+    let text = "\u{5d0}\u{5d1} \u{5d2}\u{5d3}\nab";
+    let word = PhysicalLength::new(layout_text("\u{5d0}\u{5d1}").paragraphs[0].layout.width());
+    let layout = layout_wrapped_text(text, word * 1.5);
+    assert_eq!(layout.paragraphs[0].layout.len(), 2);
+    assert_eq!(way(&layout, text, START, TextCursorDirection::Left), [2, 4, 5, 7, 9, 10]);
+    let last_letter = (9, TextCursorAffinity::PreviousCharacter);
+    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::Right), [7, 5, 4, 2, 0]);
+
+    // By word, down over the end of the line and back up
+    assert_eq!(way(&layout, text, START, TextCursorDirection::LeftByWord), [4, 9, 12]);
+    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::RightByWord), [5, 0]);
+
+    // An empty line and one of digits go the way of the letters above them, or else below
+    let text = "\n\u{5d0}\n\n12\n\u{5d1}";
+    let layout = layout_text(text);
+    assert_eq!(way(&layout, text, START, TextCursorDirection::Left), [1, 3, 4, 5, 6, 7, 8, 10]);
+    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Right), [8, 7, 6, 5, 4, 3, 1, 0]);
+
+    // Text from left to right goes its old way
+    for (text, place) in [("ab", 0), ("ab\n\n12\n\u{5d0}", 3), ("12", 1)] {
+        let next = (place + 1, TextCursorAffinity::NextCharacter);
+        let layout = layout_text(text);
+        for direction in [TextCursorDirection::Right, TextCursorDirection::EndOfLine] {
+            let cursor = (place, TextCursorAffinity::NextCharacter);
+            let after = layout.cursor_after_key(text, cursor, 0..0, &direction, false, next);
+            assert_eq!(after, next);
+        }
+    }
+}
+
+#[test]
+fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
+    let mut texts = vec![String::new()];
+    let mut longest = 0..1;
+    for _ in 0..5 {
+        for index in longest.clone() {
+            let text = texts[index].clone();
+            texts.extend(['a', '1', ' ', '\u{5d0}'].map(|letter| format!("{text}{letter}")));
+        }
+        longest = longest.end..texts.len();
+    }
+    let narrow = PhysicalLength::new(layout_text("aaa").paragraphs[0].layout.width());
+    for text in texts.iter().filter(|text| text.contains('\u{5d0}')) {
+        for layout in [layout_text(text), layout_wrapped_text(text, narrow)] {
+            let goes_left = layout.paragraphs[0].goes_left;
+            let (forward, back) = if goes_left {
+                (TextCursorDirection::Left, TextCursorDirection::Right)
+            } else {
+                (TextCursorDirection::Right, TextCursorDirection::Left)
+            };
+            let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
+            let mut there = vec![start];
+            there.extend(way(&layout, text, start, forward));
+            for [from, to] in there.array_windows() {
+                let [from, to] = [from, to].map(|cursor| drawn_at(&layout, *cursor));
+                let is_beside =
+                    from.y == to.y && if goes_left { to.x < from.x } else { from.x < to.x };
+                assert!(is_beside || from.y < to.y, "{text:?} comes by {there:?}");
+            }
+            let end = *there.last().unwrap();
+            assert_eq!(after_key(&layout, text, end, &TextCursorDirection::EndOfLine), end);
+
+            let there = places(there);
+            let mut back = places(way(&layout, text, end, back));
+            back.reverse();
+            back.push(end.0);
+            assert_eq!(there, back, "{text:?}");
+            let mut in_order = there;
+            in_order.sort_unstable();
+            let all = text.char_indices().map(|(place, _)| place).chain([text.len()]);
+            assert_eq!(in_order, all.collect::<Vec<_>>(), "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_has_its_ends_where_another_direction_begins() {
+    // Only the last word goes below. The first line starts with digits, whose letters begin at
+    // the other side than the line does
+    let text = "12 \u{5d0}\u{5d1} \u{5d2}\u{5d3}";
+    let line = PhysicalLength::new(layout_text("12 \u{5d0}\u{5d1}").paragraphs[0].layout.width());
+    let layout = layout_wrapped_text(text, line * 1.2);
+    let lines: Vec<_> = layout.paragraphs[0].layout.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let word = text.find('\u{5d2}').unwrap();
+    let below = lines[1].metrics().block_min_coord;
+    let cursor = (word, TextCursorAffinity::NextCharacter);
+    assert!(drawn_at(&layout, cursor).y >= below);
+    for (key, place) in [
+        (TextCursorDirection::StartOfLine, word),
+        (TextCursorDirection::EndOfLine, text.len()),
+        (TextCursorDirection::RightEndOfLine, word),
+        (TextCursorDirection::LeftEndOfLine, text.len()),
+    ] {
+        assert_eq!(after_key(&layout, text, cursor, &key).0, place);
+    }
+
+    // The start of the first line is on the right of its digits
+    let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
+    assert_eq!(start, (0, TextCursorAffinity::LineStart));
+    assert!(drawn_at(&layout, START).x < drawn_at(&layout, start).x);
+    // A press beside a line goes to its ends as well
+    let pressed = |x| layout.byte_offset_from_point(PhysicalPoint::new(x, 1.));
+    assert_eq!(pressed(1000.), start);
+    assert_eq!(pressed(-1000.), (word, TextCursorAffinity::PreviousCharacter));
 }
 
 #[test]

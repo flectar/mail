@@ -137,6 +137,7 @@ type PhysicalPoint = euclid::Point2D<f32, PhysicalPx>;
 
 pub use super::DEFAULT_FONT_SIZE;
 
+mod bidi_cursor;
 mod cache;
 mod draw;
 mod layout;
@@ -894,6 +895,29 @@ fn text_input_cursor_rect_for_byte_offset_impl(
         },
     )
     .unwrap_or_default()
+}
+
+/// Where a key takes the cursor in a paragraph with letters that go from right to left. An arrow
+/// leads to the letter on its own side there, which can be the next one or the one before, and a
+/// line can start at its right end. An arrow leaves a selection at the end on its side. If it
+/// `extends` the selection it goes on in the order of the text, one letter at a time.
+///
+/// Anywhere else this is `next`, which is where the key leads in the order of the text.
+pub(crate) fn text_input_cursor_after_key(
+    renderer: &(impl RendererSealed + ?Sized),
+    text_input: Pin<&crate::items::TextInput>,
+    item_rc: &crate::item_tree::ItemRc,
+    direction: &crate::items::TextCursorDirection,
+    extends: bool,
+    next: (usize, crate::items::TextCursorAffinity),
+) -> (usize, crate::items::TextCursorAffinity) {
+    let size = LogicalSize::from_lengths(text_input.width(), text_input.height());
+    let (start, end) = text_input.selection_anchor_and_cursor();
+    with_text_input_layout(renderer, text_input, item_rc, size, |text| {
+        let cursor = (text_input.cursor_position(text.text), text_input.cursor_position_affinity());
+        text.layout.cursor_after_key(text.text, cursor, start..end, direction, extends, next)
+    })
+    .unwrap_or(next)
 }
 
 /// A `TextInput`'s laid-out text, lent to [`with_text_input_layout`]'s callback for one call.

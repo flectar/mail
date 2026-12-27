@@ -1272,10 +1272,10 @@ impl InternalKeyEvent {
         if move_mod {
             match keycode {
                 key_codes::LeftArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::BackwardByWord));
+                    return Some(TextShortcut::Move(TextCursorDirection::LeftByWord));
                 }
                 key_codes::RightArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::ForwardByWord));
+                    return Some(TextShortcut::Move(TextCursorDirection::RightByWord));
                 }
                 key_codes::UpArrow => {
                     return Some(TextShortcut::Move(TextCursorDirection::StartOfParagraph));
@@ -1311,10 +1311,10 @@ impl InternalKeyEvent {
         if is_apple && ke.modifiers.control {
             match keycode {
                 key_codes::LeftArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::StartOfLine));
+                    return Some(TextShortcut::Move(TextCursorDirection::LeftEndOfLine));
                 }
                 key_codes::RightArrow => {
-                    return Some(TextShortcut::Move(TextCursorDirection::EndOfLine));
+                    return Some(TextShortcut::Move(TextCursorDirection::RightEndOfLine));
                 }
                 key_codes::UpArrow => {
                     return Some(TextShortcut::Move(TextCursorDirection::StartOfText));
