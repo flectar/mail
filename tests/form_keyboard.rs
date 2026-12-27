@@ -13,8 +13,8 @@ use flectar_mail::{
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
     MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
-    SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe,
-    WhenUi,
+    SidebarRow, SidebarRowKind, StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm,
+    Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -338,7 +338,9 @@ impl App {
         self.settings("Accounts");
     }
 
+    /// Opens a message as src/composer.rs does.
     fn compose(&self) {
+        self.app.global::<FormFocus>().invoke_composer_opens();
         let composer = self.app.global::<ComposerUi>();
         composer.set_body("Hello there".into());
         composer.set_open(true);
@@ -1694,6 +1696,220 @@ fn a_new_contact_shows_its_top_without_a_keyboard() {
     app.press("New contact").unwrap();
     assert_eq!(top(), first, "the top shows");
     assert!(!app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
+/// The page behind a message has the keyboard again as the message closes
+/// (#1842).
+#[test]
+fn the_page_has_the_keyboard_as_a_message_closes() {
+    let app = App::new();
+    let composed = Rc::new(Cell::new(0));
+    app.app.on_open_compose({
+        let composed = composed.clone();
+        move |_| composed.set(composed.get() + 1)
+    });
+    let close = || {
+        app.app.global::<ComposerUi>().set_open(false);
+        app.settle();
+    };
+    // A button that was pressed leaves it to the list.
+    app.click(&app.button("New email").unwrap());
+    assert_eq!(composed.get(), 1);
+    app.compose();
+    close();
+    let list = app.focused();
+    assert!(list.is_some(), "the list has the focus");
+    assert_ne!(app.focused_label(), "New email");
+    app.app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    app.key("n");
+    app.app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(composed.get(), 2, "its shortcuts work");
+    app.compose();
+    assert_ne!(app.focused(), list);
+    close();
+    assert_eq!(app.focused(), list);
+    // What asks something keeps the focus.
+    app.compose();
+    app.app.global::<WhenUi>().set_open(true);
+    app.settle();
+    let form = app.focused_form();
+    assert!(form.is_some());
+    close();
+    assert_eq!(app.focused_form(), form);
+    app.key(Key::Escape);
+    // A field of another page has the cursor again, but not on a phone.
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    for phone in [false, true] {
+        app.app.global::<FormFocus>().set_on_screen_keyboard(phone);
+        let field = app
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        app.click(&field);
+        assert!(app.keyboard_up());
+        app.compose();
+        close();
+        assert_eq!(app.keyboard_up(), !phone);
+    }
+    app.app.set_active_view("mail".into());
+    app.settle();
+    app.compose();
+    close();
+    assert!(!app.keyboard_up());
+    assert!(app.focused().is_some());
+    app.app.hide().unwrap();
+}
+
+/// What lies over the whole window keeps the keyboard while a message opens
+/// beneath it, as when another app shares something. The message has it once
+/// that closes, and the page after the message.
+#[test]
+fn a_message_opens_beneath_what_has_the_keyboard() {
+    let app = App::new();
+    let composer = app.app.global::<ComposerUi>();
+    let text = "Write your message…";
+    let ask: fn(&App) -> Opened = |app| {
+        app.app
+            .global::<UnsavedChanges>()
+            .invoke_ask(UnsavedForm::Contact);
+        Ok(())
+    };
+    let over = [
+        "Save search",
+        "Move to",
+        "Snooze until",
+        "Unsubscribe from Weekly news?",
+        "Import contacts",
+        "New email template",
+        "Import accounts and mail",
+        "Company directory",
+        "Quarterly plan.pdf",
+        "OpenPGP message",
+    ];
+    let damage: fn(&App) -> Opened = |app| {
+        let damage = app.app.global::<StoreDamage>();
+        damage.set_store("mail".into());
+        damage.set_open(true);
+        Ok(())
+    };
+    let forms = over.map(|name| {
+        let form = FORMS.iter().find(|form| form.0 == name).unwrap();
+        (form.0, form.1)
+    });
+    let others = [("a question", ask), ("the damaged database", damage)];
+    for (name, open) in forms.into_iter().chain(others) {
+        app.app.set_active_view("contacts".into());
+        app.settle();
+        let search = app
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        app.click(&search);
+        let page = app.focused();
+        open(&app).unwrap();
+        app.settle();
+        let field = app.focused();
+        assert!(field.is_some() && field != page, "{name} has the keyboard");
+        composer.set_to("ann@example.com".into());
+        app.compose();
+        assert!(app.focused() == field, "{name} keeps the keyboard");
+        app.key(Key::Escape);
+        app.settle();
+        assert!(composer.get_open(), "{name}");
+        assert_eq!(app.focused_label(), text, "once {name} is closed");
+        composer.set_open(false);
+        app.settle();
+        assert!(app.focused() == page, "the page after {name}");
+        app.reset();
+    }
+
+    // A form of the page itself is beneath the message, and has it again.
+    app.app.set_active_view("files".into());
+    app.app.global::<FilesUi>().set_dialog("folder".into());
+    app.settle();
+    let field = app.focused();
+    assert_eq!(app.focused_form().as_deref(), Some("New folder"));
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    composer.set_open(false);
+    app.settle();
+    assert!(app.focused() == field, "the form of the page has it again");
+    app.reset();
+    // Also a button of it, in the mail, whose list has keys of its own.
+    let label = FORMS.iter().find(|form| form.0 == "Create label").unwrap();
+    label.1(&app).unwrap();
+    app.settle();
+    app.tab_to("Cancel");
+    let button = app.focused();
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    composer.set_open(false);
+    app.settle();
+    assert!(app.focused() == button, "its button has it again");
+    app.key(Key::Escape);
+    app.reset();
+
+    // A minimized message that comes back up waits as well.
+    composer.set_to("".into());
+    app.compose();
+    composer.set_minimized(true);
+    app.settle();
+    app.app.global::<MovePickerUi>().set_open(true);
+    app.settle();
+    let field = app.focused();
+    assert_eq!(app.focused_form().as_deref(), Some("Move to"));
+    composer.set_minimized(false);
+    app.settle();
+    assert!(app.focused() == field, "the picker keeps the keyboard");
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.focused_label(), text);
+    app.reset();
+    // Settings is a page too.
+    app.settings("General");
+    app.compose();
+    assert_eq!(app.focused_label(), text);
+    app.app.hide().unwrap();
+}
+
+/// Tab stays in a message that lies over the page (#1848), and leaves the bar
+/// of one that is minimized.
+#[test]
+fn tab_goes_round_in_a_message() {
+    let app = App::new();
+    app.compose();
+    let in_message = |item: &ItemRc| {
+        // The window's rail and sidebar are left of the message.
+        let area = item.geometry();
+        item.map_to_window(area.center()).x > 250.0
+    };
+    for key in [Key::Tab, Key::Backtab] {
+        let first = app.focused().unwrap();
+        let mut stops = 0;
+        loop {
+            app.step(key);
+            stops += 1;
+            let item = app.focused().unwrap();
+            assert!(in_message(&item), "it went to {:?}", app.focused_label());
+            assert!(stops < 60, "{key:?} doesn't come round");
+            if item == first {
+                break;
+            }
+        }
+        assert!(stops > 8, "{stops}");
+    }
+    app.app.global::<ComposerUi>().set_minimized(true);
+    app.settle();
+    let mut left = false;
+    for _ in 0..60 {
+        app.step(Key::Tab);
+        left |= app.focused().is_some_and(|item| !in_message(&item));
+    }
+    assert!(left, "the app belongs to the person again");
     app.app.hide().unwrap();
 }
 
