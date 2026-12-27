@@ -622,6 +622,12 @@ inside. Let go where it can't go, and the rows it opened close again. Held near
 the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
 view.
 
+Moving a conversation out of a folder, by dragging or with **Move to**, takes
+the messages it has in that folder. Its messages in other folders, such as your
+replies in Sent, stay where they are. From a search, a label or Starred, all of
+the conversation moves, except your sent replies and what is in Trash or Spam.
+**Copy to** another folder of the same account takes the same messages.
+
 ## Sender addresses
 
 An account can send from more addresses than the one it signs in with. Gmail's
@@ -1503,6 +1509,10 @@ elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
 the text. **Horizontal line** under **Insert** in the toolbar puts a line
 across the message on a line of its own.
 
+Tab goes from the subject to the text, and Shift+Tab from the text to the
+toolbar. There the left and right arrow keys move between the buttons, Tab goes
+back to the text, and another Shift+Tab goes to the subject.
+
 **Alignment and direction** lets you set the reading direction and alignment
 of each paragraph separately. **Automatic direction** follows the first
 strong letter. If an Arabic paragraph starts with an English name, choose
@@ -1570,6 +1580,18 @@ there. In plain text, quotes are written with
 is written in the font it's read in. A draft opens again as it was saved,
 once its text and files are on this device. One that wasn't downloaded yet
 doesn't open offline.
+
+A conversation with a reply you haven't sent opens on its newest message that
+isn't a draft, so Archive, Star and Reply act on that one. From **Drafts** it
+opens on the draft, from **Trash** on its last message, and a scheduled reply
+opens like one you sent, as does one that may already have gone out. Deleting
+the conversation moves the draft to Trash with it, and Undo brings both back.
+The card of a draft in a conversation says **Draft**, also while the app tries
+again to send it. **Continue editing** beside Reply in the toolbar, in the
+message's menu and in the Message menu on a Mac goes on with the reply to the
+message you're reading, or else with the newest draft of the conversation, but
+not with one that the app still tries to send. On a phone it has the place of
+the star where both don't fit, and the star is in the menu then.
 
 **Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
 opens. A draft you keep in another folder stays there until you save it. **Move
@@ -1818,8 +1840,9 @@ own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device
-that scheduled it is off, whatever kind of account it is from. A message goes
-out once however many devices you have: a device sends only in its turn, and
+that scheduled it is off, whatever kind of account it is from. Removing an
+account from a device cancels only the messages you scheduled on that device. A
+message goes out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
@@ -1932,10 +1955,11 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail,
-scheduled messages and the mail of [shared mailboxes](#shared-mailboxes) stay.
-Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
-already empty both folders after 30 days on their own.
+message went into the folder, not from when it arrived. If you make another
+folder Trash or Junk, it counts from then for the mail already in it. Starred
+mail, scheduled messages and the mail of [shared mailboxes](#shared-mailboxes)
+stay. Flectar Mail deletes such mail for good while it's open. Gmail and
+Outlook.com already empty both folders after 30 days on their own.
 
 ## Importance
 
@@ -1963,6 +1987,12 @@ A receipt says only that the message was shown on your screen, as the
 standard puts it (RFC 8098). Sending one or ignoring the request answers it for
 good, and IMAP and JMAP servers usually keep that answer, so your other devices
 don't ask again.
+
+On a personal Microsoft account connected through Microsoft Graph, a message
+whose sender asked for a receipt stays unread on the server and your other
+devices, even once you read it here. Microsoft doesn't let Flectar Mail take
+back such a request there, so marking the message read could send the receipt
+without asking you.
 
 To ask for a receipt yourself, choose **Request a read receipt** under **More
 options** next to **Discard** in the composer. The message then asks to send
@@ -2148,7 +2178,8 @@ app's language and your system's languages as the ones you read. The bar's menu
 translates a language always, or never offers it again. **Translate message**
 in a message's menu works on any message. The translation shows in place of
 the message, links and formatting included, and **Show original** brings the
-message back. Translations stay on your device for 15 days, so a message opened
+message back. A reply or a forward takes what the sender wrote along, not the
+translation. Translations stay on your device for 15 days, so a message opened
 again isn't sent again, and search never sees them.
 
 When the service leaves out parts of a message, those stay as they were and
@@ -2226,22 +2257,24 @@ Agents read only the mail that Flectar Mail stored, so each list of accounts,
 list of messages and search also tells them how far sync got for each account
 it covers: up to date, catching up, not synced on this device, needs sign-in,
 offline, or waiting because the server asked Flectar Mail to wait. An account
-is up to date only after a complete sync of its Inbox since Flectar Mail
-started and since you last changed its mail history setting, edited its server
-or turned on sync for one of its folders. That sync must have started in the
-last 15 minutes, or in the last two of the account's intervals between checks
-if that is longer, so an account isn't up to date right after your computer
-slept. An account that checks only when you ask keeps its state, and the answer
-always says when it last synced. Each other folder in the list must also have
-the mail of the mail history setting. New mail in these folders can come a
-little later than in the Inbox. Folders that this device leaves out, or that
-the server refuses to sync, don't hold the account back, and the answer names
-them. Each answer also gives the date from which the account downloads mail,
-as older mail can be only on the server. A list of a folder gives the number
-of its unread messages that are only on the server, when a sync could tell.
-When mail can be missing, the answer says so in a sentence too. An agent's
-request never starts a sync, and the words of a server's error never reach an
-agent.
+is up to date only after a complete sync of its Inbox. That sync must have
+started after Flectar Mail started, after you last changed the account's mail
+history setting, edited its server or turned on sync for one of its folders,
+and after the account was last offline, waiting or in need of a sign-in. It
+must also have started in the last 15 minutes, or in the last two of the
+account's intervals between checks if that is longer. When your computer wakes
+from sleep or its network comes back, each account that checks by itself is
+catching up until its next complete sync. An account that checks only when you
+ask keeps its state, and the answer always says when it last synced. Each
+other folder in the list must also have the mail of the mail history setting.
+New mail in these folders can come a little later than in the Inbox. Folders
+that this device leaves out, or that the server refuses to sync, don't hold
+the account back, and the answer names them. Each answer also gives the date
+from which the account downloads mail, as older mail can be only on the
+server. A list of a folder gives the number of its unread messages that are
+only on the server, when a sync could tell. When mail can be missing, the
+answer says so in a sentence too. An agent's request never starts a sync, and
+the words of a server's error never reach an agent.
 
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
@@ -2368,6 +2401,10 @@ Outlook once. Every Android phone signs in to Gmail itself. App keys entered in
 Sign-in settings go to your devices of the same kind too, so you type them once
 for each kind of device. **Passwords and sign-ins** in Settings → Sync turns
 all of this on or off for every device.
+
+Removing an account from one device leaves it on the others, along with its
+signatures, snoozes and reply reminders. It no longer syncs there until you add
+it again on another device.
 
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,

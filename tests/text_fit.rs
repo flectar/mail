@@ -18,9 +18,9 @@ use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
     CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
-    CalendarWeekDay, ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
-    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
+    CalendarWeekDay, ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow,
+    ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi,
+    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, ListColumn,
     ListColumnsUi, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
     MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings,
     OperationRow, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
@@ -48,6 +48,7 @@ use slint::platform::{
 use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
+use std::iter;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::Duration;
@@ -503,6 +504,34 @@ fn show_profile_menu(app: &AppWindow) {
     menu.set_entries(model(entries));
 }
 
+/// The open conversation: a message, and the user's own after it.
+fn thread_messages() -> [ThreadMessageRow; 2] {
+    [
+        ThreadMessageRow {
+            index: 0,
+            sender: "Jamie Rivera".into(),
+            address: "jamie.rivera@example.com".into(),
+            initials: "JR".into(),
+            preview: "Here are the notes from today.".into(),
+            time: "Oct 18".into(),
+            to: "Alex Morgan".into(),
+            ..Default::default()
+        },
+        ThreadMessageRow {
+            index: 1,
+            sender: "Alex Morgan".into(),
+            address: "alex.morgan@example.com".into(),
+            initials: "AM".into(),
+            preview: "Thanks, I added two questions.".into(),
+            time: "9:41 AM".into(),
+            to: "Jamie Rivera".into(),
+            outgoing: true,
+            selected: true,
+            ..Default::default()
+        },
+    ]
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
@@ -593,30 +622,7 @@ fn apply_fixture(app: &AppWindow) {
         reply_to: model(vec!["Support Team <support@example.org>".into()]),
         ..Default::default()
     });
-    reader.set_thread_messages(model(vec![
-        ThreadMessageRow {
-            index: 0,
-            sender: "Jamie Rivera".into(),
-            address: "jamie.rivera@example.com".into(),
-            initials: "JR".into(),
-            preview: "Here are the notes from today.".into(),
-            time: "Oct 18".into(),
-            to: "Alex Morgan".into(),
-            ..Default::default()
-        },
-        ThreadMessageRow {
-            index: 1,
-            sender: "Alex Morgan".into(),
-            address: "alex.morgan@example.com".into(),
-            initials: "AM".into(),
-            preview: "Thanks, I added two questions.".into(),
-            time: "9:41 AM".into(),
-            to: "Jamie Rivera".into(),
-            outgoing: true,
-            selected: true,
-            ..Default::default()
-        },
-    ]));
+    reader.set_thread_messages(model(thread_messages().into()));
     let labels: Vec<MailLabelRow> = [("Travel", "#22a06b"), ("Receipts", "#8b5cf6")]
         .into_iter()
         .enumerate()
@@ -883,6 +889,9 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
+    app.global::<ReaderUi>().set_draft_beside(false);
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(thread_messages().into()));
     let reply = app.global::<QuickReply>();
     reply.set_offered(false);
     reply.set_continues(false);
@@ -1184,7 +1193,7 @@ fn press_labelled(app: &AppWindow, label: &str) {
 }
 
 /// The window's item tree and those of its open popups.
-fn roots(app: &AppWindow) -> Vec<ItemRc> {
+fn roots(app: &impl ComponentHandle) -> Vec<ItemRc> {
     let inner = WindowInner::from_pub(app.window());
     let mut roots = vec![ItemRc::new_root(inner.component())];
     roots.extend(
@@ -1215,6 +1224,27 @@ fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
         desktop_only: false,
         phone_only: false,
     }
+}
+
+/// Opens the conversation's first message, with the second one a draft.
+fn show_unsent_reply(app: &AppWindow) {
+    // The phone shows the message on a page of its own.
+    app.global::<TabsUi>().set_shown_conversation(true);
+    app.global::<TabsUi>().set_shown(1);
+    let [mut answered, mut draft] = thread_messages();
+    (answered.selected, draft.selected) = (true, false);
+    draft.draft = true;
+    app.global::<ReaderUi>()
+        .set_thread_messages(model(vec![answered, draft]));
+    app.global::<ReaderUi>().set_draft_beside(true);
+    slint::platform::update_timers_and_animations();
+}
+
+/// What a screen reader says of that draft's card.
+fn unsent_reply() -> String {
+    let from = translate("Message from {}").replace("{}", &translate("You"));
+    let draft = translate("Draft");
+    format!("{from}, {draft}, Thanks, I added two questions.")
 }
 
 fn states() -> Vec<State> {
@@ -1302,6 +1332,19 @@ fn states() -> Vec<State> {
                 reply.set_draft("Thanks, see you on Friday.".into());
             })
         },
+        // The mark of a draft, beside its text and on the open one.
+        state("mail with an unsent reply", |app| {
+            show_unsent_reply(app);
+            press_labelled(app, &unsent_reply());
+        }),
+        state("mail with its draft open", |app| {
+            show_unsent_reply(app);
+            let mut rows = thread_messages();
+            rows[1].draft = true;
+            app.global::<ReaderUi>().set_draft_beside(false);
+            app.global::<ReaderUi>()
+                .set_thread_messages(model(rows.into()));
+        }),
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);
@@ -1660,7 +1703,11 @@ fn states() -> Vec<State> {
 }
 
 /// Runs change handlers and timers, and paints the frame when it is wanted.
-fn settle(app: &AppWindow, window: &MinimalSoftwareWindow, paint: bool) -> Option<image::RgbImage> {
+fn settle(
+    app: &impl ComponentHandle,
+    window: &MinimalSoftwareWindow,
+    paint: bool,
+) -> Option<image::RgbImage> {
     let size = app.window().size();
     let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
     for _ in 0..3 {
@@ -2135,7 +2182,7 @@ fn overlaps(inks: &[Ink]) -> Overlaps {
     overlaps
 }
 
-fn window_area(app: &AppWindow) -> LogicalRect {
+fn window_area(app: &impl ComponentHandle) -> LogicalRect {
     let size = app.window().size().to_logical(app.window().scale_factor());
     LogicalRect::new(
         LogicalPoint::default(),
@@ -2322,6 +2369,169 @@ fn dutch_portuguese_russian_turkish_fit() {
         ("ru", FALLBACK, &["desktop", "phone"]),
         ("tr", LARGEST, NARROW),
     ]);
+}
+
+/// A message in a window of its own can be made as small as this.
+#[test]
+fn the_find_bar_fits_a_narrow_message_window() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    install_fallback_fonts();
+    let message = ComposerWindow::new().unwrap();
+    message.global::<ComposerUi>().set_open(true);
+    message.show().unwrap();
+    check_find_bar(
+        &message,
+        &message.global(),
+        &window,
+        &[(420, 480), (520, 480)],
+        &[FALLBACK, 1.5 * FALLBACK],
+    );
+}
+
+/// The main window can be made as narrow as some phones. On the lowest page the bar
+/// has one row.
+#[test]
+fn the_find_bar_fits_a_phone() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    install_fallback_fonts();
+    let app = AppWindow::new().unwrap();
+    apply_fixture(&app);
+    app.global::<ComposerUi>().set_open(true);
+    app.show().unwrap();
+    let sizes = [
+        (320, 700),
+        (340, 700),
+        (360, 700),
+        (400, 700),
+        (568, 320),
+        (568, 200),
+    ];
+    // The usual size and the largest on a computer, Android and an iPhone.
+    let bases = [FALLBACK, 14.0, 17.0, 18.0, 21.0, 25.5];
+    check_find_bar(&app, &app.global(), &window, &sizes, &bases);
+}
+
+const TRANSLATIONS: [&str; 13] = [
+    "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
+];
+
+/// All that the find bar shows has to be inside it, and what it says whole.
+fn check_find_bar(
+    app: &impl ComponentHandle,
+    find: &FindInText<'_>,
+    window: &MinimalSoftwareWindow,
+    sizes: &[(u32, u32)],
+    bases: &[f32],
+) {
+    let context = WindowInner::from_pub(app.window()).context().clone();
+    find.set_open(true);
+    let mut wrong = Vec::new();
+    for language in iter::once("").chain(TRANSLATIONS) {
+        slint::select_bundled_translation(language).unwrap();
+        CATALOG.set(load_catalog(&load_entries(language)));
+        for &base in bases {
+            context.set_platform_default_font_size(Some(LogicalLength::new(base)));
+            for &(width, height) in sizes {
+                app.window()
+                    .set_size(slint::PhysicalSize::new(width, height));
+                for (query, places, replaced) in
+                    [("", 0, 0), ("cat", 12, 0), ("cat", 0, 0), ("cat", 0, 5_000)]
+                {
+                    find.set_query(query.into());
+                    find.set_place(places.min(3));
+                    find.set_places(places);
+                    find.set_replaced(replaced);
+                    settle(app, window, false);
+                    let place = format!("{language} {base}px {width}x{height}");
+                    wrong.extend(
+                        find_bar_problems(app)
+                            .into_iter()
+                            .map(|problem| format!("{place}: {problem}")),
+                    );
+                }
+            }
+        }
+    }
+    slint::select_bundled_translation("").unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} problems:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// What runs past the edge of the find bar, or is cut.
+fn find_bar_problems(app: &impl ComponentHandle) -> Vec<String> {
+    let adapter = WindowInner::from_pub(app.window()).window_adapter();
+    let window = window_area(app);
+    let label = |item: &ItemRc| {
+        item.accessible_string_property(AccessibleStringProperty::Label)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let name = translate("Find and replace");
+    let bar = roots(app)
+        .into_iter()
+        .find_map(|root| {
+            root.visit_descendants(|item| {
+                if label(item) == name {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        })
+        .expect("no find bar");
+    let bounds = window_rect(&bar).inflate(TOLERANCE, TOLERANCE);
+    let mut problems = Vec::new();
+    let mut said = Vec::new();
+    bar.visit_descendants(|item| {
+        if paint_area(item, window).is_none() {
+            return ControlFlow::<()>::Continue(());
+        }
+        let rect = window_rect(item);
+        let text = text_item(item).filter(|text| !text.text.is_empty());
+        if text.is_some() || item.accessible_role() == AccessibleRole::Button {
+            let name = text
+                .as_ref()
+                .map_or_else(|| label(item), |text| text.text.clone());
+            if !bounds.contains_rect(&rect) {
+                problems.push(format!("{name:?} is at {rect:?} in {bounds:?}"));
+            }
+        }
+        // A field scrolls, and its hint may be cut.
+        let Some(text) = text.filter(|text| !text.input && !is_hint(item)) else {
+            return ControlFlow::Continue(());
+        };
+        let needs = |orientation, across| {
+            item.borrow()
+                .as_ref()
+                .layout_info(orientation, across, &adapter, item)
+        };
+        let width = needs(Orientation::Horizontal, -1.0);
+        let height = needs(Orientation::Vertical, rect.width()).preferred;
+        let least = match text.wrap {
+            TextWrap::NoWrap => width.preferred,
+            _ => width.min,
+        };
+        if rect.width() + TOLERANCE < least || rect.height() + TOLERANCE < height {
+            problems.push(format!(
+                "{:?} has {:?} and needs {least}x{height}",
+                text.text, rect.size
+            ));
+        }
+        if button(item).is_none() {
+            said.push(text.text);
+        }
+        ControlFlow::Continue(())
+    });
+    if said.len() > 1 {
+        problems.push(format!("it says {said:?} at once"));
+    }
+    problems
 }
 
 /// A translation, "" for English, the font size it runs at and the windows.
