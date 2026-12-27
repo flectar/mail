@@ -166,6 +166,9 @@ export component CalendarSubscriptionSettings inherits VerticalLayout {
     callback remove(CalendarSubscriptionRow);
 
     private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    // The buttons fill the width one under another on a phone, and where they
+    // don't fit beside each other.
+    private property <bool> stacked: root.compact || root.width < button-words.preferred-width;
     spacing: 10px;
     padding-top: 6px;
 
@@ -183,6 +186,16 @@ export component CalendarSubscriptionSettings inherits VerticalLayout {
         color: AppTheme.secondary;
         font-size: TypeScale.caption;
         wrap: word-wrap;
+
+        button-words := HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            spacing: 8px + 2 * LayoutMetrics.button-padding;
+            padding-right: 2 * LayoutMetrics.button-padding;
+            Text { text: @tr("Subscribe to a calendar…"); font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+            if CalendarSubscriptions.subscriptions.length > 0 : Text { text: @tr("Check now"); font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+        }
     }
 
     for subscription in CalendarSubscriptions.subscriptions : SubscriptionItem {
@@ -190,7 +203,7 @@ export component CalendarSubscriptionSettings inherits VerticalLayout {
         control-height: root.control-height;
         remove => { root.remove(subscription); }
     }
-    HorizontalLayout {
+    if !root.stacked : HorizontalLayout {
         alignment: start;
         spacing: 8px;
         Button {
@@ -202,6 +215,22 @@ export component CalendarSubscriptionSettings inherits VerticalLayout {
         if CalendarSubscriptions.subscriptions.length > 0 : Button {
             width: max(80px, self.content-width);
             height: root.control-height;
+            text: @tr("Check now");
+            enabled: !CalendarSubscriptions.checking;
+            clicked => { CalendarSubscriptions.check(); }
+        }
+    }
+    if root.stacked : VerticalLayout {
+        spacing: 8px;
+        Button {
+            height: max(root.control-height, self.label-height + 8px);
+            wrap-label: true;
+            text: @tr("Subscribe to a calendar…");
+            clicked => { CalendarSubscriptions.ask(); }
+        }
+        if CalendarSubscriptions.subscriptions.length > 0 : Button {
+            height: max(root.control-height, self.label-height + 8px);
+            wrap-label: true;
             text: @tr("Check now");
             enabled: !CalendarSubscriptions.checking;
             clicked => { CalendarSubscriptions.check(); }
