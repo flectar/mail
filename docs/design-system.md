@@ -1299,8 +1299,8 @@ the ground of its window may be that system's own:
 | `mobile`, `looks/material-mobile` | An Android phone |
 | `looks/apple-mobile` | An iPhone |
 
-`looks/apple-light.png` and `looks/apple-dark.png` are still drawn ones, until a
-release's photographs take their place.
+`looks/apple-light.png` and `looks/apple-dark.png` show the app as built after
+0.1.0-beta.2, until the next release's photographs take their place.
 
 A desktop is set up as on a new computer: its own wallpaper, its own window buttons
 and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in
