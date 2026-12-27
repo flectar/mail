@@ -4,7 +4,8 @@
 Usage: python3 scripts/test-pdf-preview.py target/debug/flectar-mail [output.png]
 Creates an original two-page vector/text fixture and checks page selection,
 colors, dimensions, malformed inputs and protocol limits. Requires staged PDFium.
-The worker gets the opened file as its standard input and the page as an argument.
+The worker gets the opened file as its standard input, and the page and
+how it is shown as arguments.
 On Linux it repeats the checks as on a kernel without Landlock, where the
 worker's sandbox blocks all file access instead.
 """
@@ -91,34 +92,38 @@ def check_mode(binary, output, preexec):
             with path.open("rb") as file:
                 return subprocess.run([binary, "--render-pdf-page", *arguments], stdin=file, capture_output=True, timeout=22, preexec_fn=preexec)
 
-    for index in (0, 1):
+    for index, shown, side in [(0, "zoom,1,1", 1440), (1, "zoom,1,0.5", 720), (0, "fit,900,300,16,1.5", 1326), (0, "zoom,3,2", 2880)]:
         start = time.monotonic()
-        result = run(data, str(index))
+        result = run(data, str(index), shown)
         assert result.returncode == 0, (result.returncode, result.stderr.decode(errors="replace"))
-        magic, count, width, height = struct.unpack("<4sIII", result.stdout[:16])
-        pixels = result.stdout[16:]
+        magic, count, width, height, page_width, page_height = struct.unpack("<4sIIIff", result.stdout[:24])
+        pixels = result.stdout[24:]
         assert magic == b"FPD2" and count == 2
-        assert (width, height) == (2880, 2880)
+        assert (width, height) == (side, side) and (page_width, page_height) == (1440, 1440)
         assert len(pixels) == width * height * 3
         center = pixels[(height // 2 * width + width // 2) * 3:][:3]
         expected = (26, 102, 204) if index == 0 else (204, 51, 26)
         assert all(abs(a - b) <= 1 for a, b in zip(center, expected)), center
-        print(f"Page {index + 1}{mode}: {width}x{height}, {time.monotonic() - start:.3f}s")
-        if output and index == 0: png(output, width, height, pixels)
+        print(f"Page {index + 1} at {shown}{mode}: {width}x{height}, {time.monotonic() - start:.3f}s")
+        if output and side == 1440: png(output, width, height, pixels)
     limit = 16 * 1024 * 1024
     for document, *arguments in [
-        (data, "9"),
-        (data, "-1"),
+        (data, "9", "zoom,1,1"),
+        (data, "-1", "zoom,1,1"),
+        (data, "0", "zoom,1,0"),
+        (data, "0", "zoom,inf,1"),
+        (data, "0", "fit,900,300"),
+        (data, "0"),
         (data,),
-        (b"oops", "0"),
-        (b"%PDF-1.4 and nothing else", "0"),
-        (b"\n" + data, "0"),
-        (data + bytes(limit + 1 - len(data)), "0"),
-        (b"", "0"),
+        (b"oops", "0", "zoom,1,1"),
+        (b"%PDF-1.4 and nothing else", "0", "zoom,1,1"),
+        (b"\n" + data, "0", "zoom,1,1"),
+        (data + bytes(limit + 1 - len(data)), "0", "zoom,1,1"),
+        (b"", "0", "zoom,1,1"),
     ]:
         result = run(document, *arguments)
         assert result.returncode != 0 and not result.stdout, arguments
-    print(f"PASS{mode}: pages, bitmap bounds, colors, malformed input and oversized requests")
+    print(f"PASS{mode}: pages, sizes, bitmap bounds, colors, malformed input and oversized requests")
 
 
 if __name__ == "__main__":

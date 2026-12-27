@@ -1,7 +1,8 @@
 //! Desktop uses a short-lived renderer process; mobile uses one bounded native
 //! worker with cooperative cancellation. Both load only the packaged PDFium
 //! library on first preview and return one bounded page. The app hands on the
-//! opened file and holds neither its bytes nor a second copy of the page.
+//! opened file and holds neither its bytes nor a second copy of the page. A
+//! page is drawn with the pixels it is shown with, so nothing scales it.
 //! No PDF scripts, links, forms actions, or document attachments are executed.
 //! The desktop renderer runs in a sandbox, built from Landlock and seccomp on
 //! Linux, Apple's sandbox on macOS and an AppContainer on Windows.
@@ -10,6 +11,12 @@ use slint::SharedPixelBuffer;
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 /// The longest side of a preview bitmap, for PDF pages and pictures alike.
 pub(crate) const MAX_EDGE: u32 = 2880;
+/// The longest side of a page as this device draws it. At 100% it is half as
+/// long, in the window's own points.
+#[cfg(desktop)]
+const PAGE_EDGE: u32 = MAX_EDGE;
+#[cfg(mobile)]
+const PAGE_EDGE: u32 = mobile::MOBILE_EDGE;
 #[cfg(desktop)]
 const MAGIC: &[u8; 4] = b"FPD2";
 /// What every PDF file starts with.
@@ -30,6 +37,7 @@ type Pixel = slint::Rgba8Pixel;
 #[derive(Debug)]
 pub(crate) struct Page<P = Pixel> {
     pub pixels: SharedPixelBuffer<P>,
+    pub size: Size,
     pub count: u32,
     pub index: u32,
 }
@@ -43,17 +51,137 @@ impl Page {
     }
 }
 
-/// The pixels a page of `width` by `height` points is drawn with, as many as
-/// `edge` allows.
-fn pixels(width: f32, height: f32, edge: u32) -> Result<(u32, u32), String> {
-    let (width, height) = (f64::from(width), f64::from(height));
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-        return Err("Invalid PDF page dimensions.".into());
+/// A page at 100%, in the window's own points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Size {
+    pub width: f32,
+    pub height: f32,
+}
+impl Size {
+    /// The size of a page of `width` by `height` PDF points: the longest side is
+    /// half of what `edge` allows, whatever the paper.
+    fn of_page(width: f32, height: f32, edge: u32) -> Result<Self, String> {
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err("Invalid PDF page dimensions.".into());
+        }
+        let (width, height) = (f64::from(width), f64::from(height));
+        let scale = f64::from(edge) / 2.0 / width.max(height);
+        let side = |length: f64| (length * scale) as f32;
+        Ok(Self {
+            width: side(width),
+            height: side(height),
+        })
     }
-    let edge = f64::from(edge);
-    let scale = edge / width.max(height);
-    let side = |length: f64| (length * scale).round().clamp(1.0, edge) as u32;
-    Ok((side(width), side(height)))
+
+    /// The pixels a page of this size takes when it is shown so.
+    pub(crate) fn pixels(self, shown: Shown) -> (u32, u32) {
+        self.pixels_within(shown, PAGE_EDGE)
+    }
+
+    fn pixels_within(self, shown: Shown, edge: u32) -> (u32, u32) {
+        // As the preview's zoom is worked out (ui/components/document-preview.slint).
+        let zoom = |zoom: f64| zoom.clamp(0.1, 3.0);
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        let zoom = match shown.zoom {
+            Zoom::Set(set) => zoom(f64::from(set)),
+            Zoom::Fitting(room) => {
+                let fits = |room: f32| zoom(f64::from(room) / width.max(1.0));
+                let whole = fits(room.width);
+                if room.scroll_bar > 0.0 && height * whole > f64::from(room.height) {
+                    fits(room.width - room.scroll_bar)
+                } else {
+                    whole
+                }
+            }
+        };
+        let edge = f64::from(edge);
+        let scale = (zoom * f64::from(shown.scale)).min(edge / width.max(height).max(1.0));
+        let side = |length: f64| (length * scale).round().clamp(1.0, edge) as u32;
+        (side(width), side(height))
+    }
+}
+
+/// The room a page has, in the window's own points: the UI's `PageRoom`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Room {
+    pub width: f32,
+    pub height: f32,
+    /// What a scroll bar takes from the width once the page is taller.
+    pub scroll_bar: f32,
+}
+impl From<crate::PageRoom> for Room {
+    fn from(room: crate::PageRoom) -> Self {
+        Self {
+            width: room.width,
+            height: room.height,
+            scroll_bar: room.scroll_bar,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Zoom {
+    /// As wide as the room. How much that is depends on the page's own size,
+    /// which only its renderer knows.
+    Fitting(Room),
+    /// So much larger than its own size.
+    Set(f32),
+}
+
+/// How a page is shown, on a screen with `scale` pixels to a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shown {
+    pub zoom: Zoom,
+    pub scale: f32,
+}
+
+/// As the desktop renderer gets it, in its arguments.
+#[cfg(desktop)]
+impl std::fmt::Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.zoom {
+            Zoom::Fitting(room) => write!(
+                f,
+                "fit,{},{},{},{}",
+                room.width, room.height, room.scroll_bar, self.scale
+            ),
+            Zoom::Set(zoom) => write!(f, "zoom,{zoom},{}", self.scale),
+        }
+    }
+}
+#[cfg(desktop)]
+impl std::str::FromStr for Shown {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let invalid = || "Invalid PDF page size.".to_string();
+        let (kind, numbers) = text.split_once(',').ok_or_else(invalid)?;
+        let numbers: Vec<f32> = numbers
+            .split(',')
+            .map(|number| {
+                number
+                    .parse()
+                    .ok()
+                    .filter(|number: &f32| number.is_finite())
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(invalid)?;
+        let (zoom, scale) = match (kind, numbers.as_slice()) {
+            ("fit", &[width, height, scroll_bar, scale]) => (
+                Zoom::Fitting(Room {
+                    width,
+                    height,
+                    scroll_bar,
+                }),
+                scale,
+            ),
+            ("zoom", &[zoom, scale]) => (Zoom::Set(zoom), scale),
+            _ => return Err(invalid()),
+        };
+        if scale <= 0.0 {
+            return Err(invalid());
+        }
+        Ok(Self { zoom, scale })
+    }
 }
 
 /// Whether a renderer may answer with a page of this size.
@@ -106,13 +234,18 @@ fn read_document(file: std::fs::File) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-/// Draws page `index` of an opened PDF, which the renderer reads itself.
+/// Draws page `index` of an opened PDF with the pixels it is shown with. The
+/// renderer reads the file itself.
 #[cfg(desktop)]
-pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page, String> {
+pub(crate) async fn render(
+    mut file: tokio::fs::File,
+    index: u32,
+    shown: Shown,
+) -> Result<Page, String> {
     use tokio::io::AsyncReadExt;
     check(&mut file).await?;
     #[cfg(test)]
-    if let Some(page) = stand_in::draw(index) {
+    if let Some(page) = stand_in::draw(index, shown) {
         return page.await;
     }
     let document = file.into_std().await;
@@ -121,13 +254,13 @@ pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page
     if !library.is_file() {
         return Err("The PDF preview component is missing from this installation. Download the file to view it locally.".into());
     }
-    let page = index.to_string();
+    let (page, size) = (index.to_string(), shown.to_string());
     // Do not pass credentials, profile paths, PATH or dynamic-loader
     // overrides to PDFium. The document is the worker's input, opened for
     // reading only, so the worker gets no file but this one and not its name.
     #[cfg(not(target_os = "windows"))]
     let mut child = tokio::process::Command::new(&executable)
-        .args([WORKER, page.as_str()])
+        .args([WORKER, page.as_str(), size.as_str()])
         .env_clear()
         .stdin(document)
         .stdout(std::process::Stdio::piped())
@@ -140,7 +273,7 @@ pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page
     let mut child = windows_worker::Worker::spawn(
         &executable,
         &[&executable, &library],
-        &[WORKER, page.as_str()],
+        &[WORKER, page.as_str(), size.as_str()],
         document,
     )
     .map_err(|error| {
@@ -149,14 +282,24 @@ pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page
     })?;
     let work = async {
         let mut output = child.stdout.take().ok_or("Missing PDF output pipe")?;
-        let mut header = [0u8; 16];
+        let mut header = [0u8; 24];
         output.read_exact(&mut header).await.map_err(|_| {
             "Unable to preview this PDF safely on this device. Download it to view locally."
                 .to_string()
         })?;
         let number = |start| u32::from_le_bytes(header[start..start + 4].try_into().unwrap());
         let (count, width, height) = (number(4), number(8), number(12));
-        if &header[..4] != MAGIC || count == 0 || index >= count {
+        let size = Size {
+            width: f32::from_bits(number(16)),
+            height: f32::from_bits(number(20)),
+        };
+        let possible = |side: f32| side > 0.0 && side <= PAGE_EDGE as f32;
+        if &header[..4] != MAGIC
+            || count == 0
+            || index >= count
+            || !possible(size.width)
+            || !possible(size.height)
+        {
             return Err("Invalid response from the PDF renderer.".into());
         }
         within_limits(width, height)?;
@@ -170,6 +313,7 @@ pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page
         }
         Ok(Page {
             pixels,
+            size,
             count,
             index,
         })
@@ -193,8 +337,8 @@ pub use mobile::cancel_active;
 pub(crate) use mobile::render;
 
 /// Called by the thin desktop launcher BEFORE PlatformContext or the UI exists.
-/// The reserved argument alone enables the worker, and the page's index follows it.
-/// The document is the file it has as its standard input.
+/// The reserved argument alone enables the worker, and the page's index and how
+/// it is shown follow it. The document is the file it has as its standard input.
 #[cfg(desktop)]
 pub fn run_worker_if_requested() -> Option<i32> {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(WORKER)) {
@@ -239,6 +383,10 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let index: u32 = std::env::args().nth(2).ok_or("Missing PDF page")?.parse()?;
+    let shown: Shown = std::env::args()
+        .nth(3)
+        .ok_or("Missing PDF page size")?
+        .parse()?;
     // Closed once it is read, so nothing in the document can reach the file.
     let data = read_document(standard_input())?;
     let executable = std::env::current_exe()?;
@@ -252,7 +400,8 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
         return Err("PDF page out of range".into());
     }
     let page = document.pages().get(index.try_into()?)?;
-    let (width, height) = pixels(page.width().value, page.height().value, MAX_EDGE)?;
+    let size = Size::of_page(page.width().value, page.height().value, PAGE_EDGE)?;
+    let (width, height) = size.pixels(shown);
     let mut drawn = vec![0; width as usize * height as usize * 4];
     let mut bitmap = PdfBitmap::from_bytes(
         width as i32,
@@ -268,7 +417,8 @@ fn worker() -> Result<(), Box<dyn std::error::Error>> {
     drop(bitmap);
     let mut output = std::io::stdout().lock();
     output.write_all(MAGIC)?;
-    for value in [count, width, height] {
+    let (page_width, page_height) = (size.width.to_bits(), size.height.to_bits());
+    for value in [count, width, height, page_width, page_height] {
         output.write_all(&value.to_le_bytes())?;
     }
     // Row by row, without the byte for transparency.
@@ -470,17 +620,17 @@ fn library_path(executable: &std::path::Path) -> Result<std::path::PathBuf, Stri
 /// it stay in place.
 #[cfg(test)]
 pub(crate) mod stand_in {
-    use super::Page;
+    use super::{Page, Shown};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     type Drawing = std::pin::Pin<Box<dyn Future<Output = Result<Page, String>> + Send>>;
-    type Draw = Arc<dyn Fn(u32) -> Drawing + Send + Sync>;
+    type Draw = Arc<dyn Fn(u32, Shown) -> Drawing + Send + Sync>;
     static DRAW: Mutex<Option<Draw>> = Mutex::new(None);
     static TURN: Mutex<()> = Mutex::new(());
 
     /// Tests with a stand-in take turns, each while it holds this.
     pub(crate) struct StandIn(#[allow(dead_code)] MutexGuard<'static, ()>);
     impl StandIn {
-        pub(crate) fn new(draw: impl Fn(u32) -> Drawing + Send + Sync + 'static) -> Self {
+        pub(crate) fn new(draw: impl Fn(u32, Shown) -> Drawing + Send + Sync + 'static) -> Self {
             let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
             *DRAW.lock().unwrap() = Some(Arc::new(draw));
             Self(turn)
@@ -491,9 +641,9 @@ pub(crate) mod stand_in {
             *DRAW.lock().unwrap() = None;
         }
     }
-    pub(super) fn draw(index: u32) -> Option<Drawing> {
+    pub(super) fn draw(index: u32, shown: Shown) -> Option<Drawing> {
         let draw = DRAW.lock().unwrap().clone()?;
-        Some(draw(index))
+        Some(draw(index, shown))
     }
 }
 
@@ -509,18 +659,110 @@ mod tests {
         assert!(within_limits(MAX_EDGE, 1).is_ok());
     }
 
+    fn a4() -> Size {
+        Size::of_page(595.0, 842.0, MAX_EDGE).unwrap()
+    }
+    fn set(zoom: f32, scale: f32) -> Shown {
+        Shown {
+            zoom: Zoom::Set(zoom),
+            scale,
+        }
+    }
+    fn fitting(width: f32, height: f32, scroll_bar: f32, scale: f32) -> Shown {
+        Shown {
+            zoom: Zoom::Fitting(Room {
+                width,
+                height,
+                scroll_bar,
+            }),
+            scale,
+        }
+    }
+
+    #[test]
+    fn a_page_is_drawn_with_the_pixels_it_is_shown_with() {
+        let page = a4();
+        assert_eq!((page.width.round(), page.height), (1018.0, 1440.0));
+        for (scale, zoomed, fitted) in [
+            (1.0, (509, 720), (800, 1132)),
+            (1.5, (763, 1080), (1200, 1698)),
+            (2.0, (1018, 1440), (1600, 2264)),
+        ] {
+            assert_eq!(page.pixels(set(0.5, scale)), zoomed, "{scale}");
+            assert_eq!(
+                page.pixels(fitting(800.0, 600.0, 0.0, scale)),
+                fitted,
+                "{scale}"
+            );
+        }
+    }
+
+    /// A bar beside the page makes it narrower, but only where it is taller
+    /// than its room.
+    #[test]
+    fn a_fitted_page_leaves_room_for_the_bar_it_needs() {
+        let page = a4();
+        assert_eq!(page.pixels(fitting(816.0, 600.0, 16.0, 1.0)), (800, 1132));
+        assert_eq!(page.pixels(fitting(816.0, 1200.0, 16.0, 1.0)), (816, 1155));
+        // Another page of the same PDF, a landscape one.
+        let slide = Size::of_page(842.0, 595.0, MAX_EDGE).unwrap();
+        assert_eq!(slide.width, 1440.0);
+        assert_eq!(slide.pixels(fitting(816.0, 600.0, 16.0, 1.0)), (816, 577));
+    }
+
     #[test]
     fn a_page_of_any_shape_stays_within_the_pixel_limit() {
-        assert_eq!(pixels(595.0, 842.0, MAX_EDGE), Ok((2035, 2880)));
-        assert_eq!(pixels(842.0, 595.0, MAX_EDGE), Ok((2880, 2035)));
-        assert_eq!(pixels(200.0, 200.0, 2048), Ok((2048, 2048)));
-        for (width, height) in [(f32::MAX, 1.0), (1.0, f32::MAX), (f32::MIN_POSITIVE, 1.0)] {
-            let (width, height) = pixels(width, height, 2048).unwrap();
-            assert!((1..=2048).contains(&width) && (1..=2048).contains(&height));
+        // From here on it is enlarged.
+        assert_eq!(a4().pixels(set(3.0, 2.0)), (2035, 2880));
+        assert_eq!(a4().pixels(set(2.0, 1.0)), (2035, 2880));
+        for (width, height) in [
+            (612.0, 792.0),
+            (100.0, 100_000.0),
+            (f32::MAX, 1.0),
+            (1.0, f32::MAX),
+            (f32::MIN_POSITIVE, 1.0),
+        ] {
+            let page = Size::of_page(width, height, 2048).unwrap();
+            assert_eq!(page.width.max(page.height), 1024.0);
+            for shown in [
+                set(0.0, 0.1),
+                set(3.0, 4.0),
+                set(f32::MAX, f32::MAX),
+                fitting(-50.0, 0.0, 0.0, 1.0),
+                fitting(f32::MAX, f32::MAX, 16.0, 2.0),
+            ] {
+                let (width, height) = page.pixels_within(shown, 2048);
+                assert!((1..=2048).contains(&width) && (1..=2048).contains(&height));
+            }
         }
         for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(pixels(invalid, 1.0, 2048).is_err());
-            assert!(pixels(1.0, invalid, 2048).is_err());
+            assert!(Size::of_page(invalid, 1.0, 2048).is_err());
+            assert!(Size::of_page(1.0, invalid, 2048).is_err());
+        }
+    }
+
+    #[test]
+    fn the_renderer_gets_the_size_it_is_asked_for() {
+        for shown in [
+            fitting(812.3, 640.1, 0.0, 1.15),
+            fitting(-20.0, 0.0, 14.0, 2.0),
+            set(1.2345, 1.5),
+        ] {
+            assert_eq!(shown.to_string().parse(), Ok(shown));
+        }
+        for refused in [
+            "",
+            "zoom",
+            "zoom,1",
+            "zoom,1,0",
+            "zoom,1,NaN",
+            "zoom,inf,1",
+            "zoom,1,1,1",
+            "fit,1,1,1",
+            "fit,1,1,1,-1",
+            "page,1,1",
+        ] {
+            assert!(refused.parse::<Shown>().is_err(), "{refused}");
         }
     }
 

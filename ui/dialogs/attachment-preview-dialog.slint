@@ -2,11 +2,11 @@ import { FormFocus } from "../form-focus.slint";
 import { FormSurface } from "../components/form-surface.slint";
 import { FormReturn } from "../components/form-return.slint";
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
-import { MailAttachments } from "../models.slint";
-import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
+import { MailAttachments, PageRoom } from "../models.slint";
+import { DocumentPreview, PreviewMetrics, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
@@ -18,6 +18,18 @@ export component AttachmentPreviewDialog inherits FormReturn {
     z: 2000;
     // The desktop panel stays below integrated window controls.
     private property <length> controls-inset: WindowChrome.controls-visible && !root.compact ? WindowChrome.band-height : 0px;
+    private property <length> panel-width: root.compact ? root.width : min(1000px, root.width - 48px);
+    private property <length> panel-height: root.compact ? root.height : root.height - root.controls-inset - 48px;
+    private property <length> panel-padding: root.compact ? 12px : 20px;
+    private property <length> panel-spacing: 12px;
+    private property <length> header-height: (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size) + 2 * StyleMetrics.layout-padding;
+    status-line := Text { visible: false; accessible-role: none; }
+    // The room a document's page has in the panel. The first page is drawn for
+    // it, before there is a preview to measure.
+    out property <PageRoom> room: PreviewMetrics.room(
+        root.panel-width - 2 * root.panel-padding,
+        root.panel-height - 2 * root.panel-padding - root.header-height - status-line.preferred-height - 2 * root.panel-spacing,
+        root.compact);
     if root.open : Rectangle {
         background: AppTheme.scrim;
         InputShield {}
@@ -30,14 +42,14 @@ export component AttachmentPreviewDialog inherits FormReturn {
             leave => { MailAttachments.command("close", ""); }
             x: (parent.width - self.width) / 2;
             y: root.controls-inset + (parent.height - root.controls-inset - self.height) / 2;
-            width: root.compact ? parent.width : min(1000px, parent.width - 48px);
-            height: root.compact ? parent.height : parent.height - root.controls-inset - 48px;
+            width: root.panel-width;
+            height: root.panel-height;
             fills-window: root.compact;
             // Its ground alone tells it from the window.
             edge: AppTheme.dialog-bg;
             flat: true;
             VerticalBox {
-                padding: root.compact ? 12px : 20px; spacing: 12px;
+                padding: root.panel-padding; spacing: root.panel-spacing;
                 Rectangle {
                     height: header-row.preferred-height;
                     // The full-window compact preview can sit under the window controls.
@@ -53,8 +65,11 @@ export component AttachmentPreviewDialog inherits FormReturn {
                 if MailAttachments.is-image : DocumentPreview {
                     compact: root.compact; source: MailAttachments.image; busy: MailAttachments.busy;
                     page: MailAttachments.page; pages: MailAttachments.pages;
-                    raster-zoom: MailAttachments.pages > 0 ? 2 : 1; document-revision: MailAttachments.revision;
-                    render-page(page, zoom) => { MailAttachments.command("page", "" + page); }
+                    page-width: MailAttachments.pages > 0 ? MailAttachments.page-width : MailAttachments.image.width * 1px;
+                    page-height: MailAttachments.pages > 0 ? MailAttachments.page-height : MailAttachments.image.height * 1px;
+                    document-revision: MailAttachments.revision;
+                    render-page(page) => { MailAttachments.command("page", "" + page); }
+                    viewed(view) => { MailAttachments.page-viewed(view); }
                 }
                 if !MailAttachments.is-image : TextPreview { compact: root.compact; text: MailAttachments.text; }
                 Text { text: MailAttachments.busy ? @tr("Loading preview…") : MailAttachments.status; wrap: word-wrap; color: AppTheme.secondary; }

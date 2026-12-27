@@ -89,21 +89,30 @@ fn says_nothing(media: &str) -> bool {
 
 /// Previews an opened file. A PDF is only handed on to its renderer, so the
 /// app never holds one.
-pub(crate) async fn preview(file: tokio::fs::File, media: &str, name: &str) -> Result<Preview> {
+/// `shown` is how the first page of one will be shown.
+pub(crate) async fn preview(
+    file: tokio::fs::File,
+    media: &str,
+    name: &str,
+    shown: crate::pdf_preview::Shown,
+) -> Result<Preview> {
     let kind = preview_kind(media, name);
     if kind == Some(PreviewKind::Pdf) {
         // PDFium only parses files that are declared as PDFs and start like one.
-        return crate::pdf_preview::render(file, 0).await.map(Preview::Pdf);
+        return crate::pdf_preview::render(file, 0, shown)
+            .await
+            .map(Preview::Pdf);
     }
     let limit = crate::pdf_preview::MAX_DOCUMENT_BYTES;
     let data = read_at_most(file, limit + 1).await?;
     let picture = kind == Some(PreviewKind::Image);
     if data.len() > limit {
-        return Ok(Preview::Notice(UiMessage::plain(if picture {
-            "This image is too large to preview. Download it to view locally."
+        let words = if picture {
+            UiMessage::plain("This image is too large to preview. Download it to view locally.")
         } else {
-            "This file is too large to preview. Download it to view locally."
-        })));
+            UiMessage::plain("This file is too large to preview. Download it to view locally.")
+        };
+        return Ok(Preview::Notice(words));
     }
     if picture {
         return decode_image(move || {
@@ -260,6 +269,11 @@ mod tests {
     // Tests that decode images share IMAGE_SLOT, so they take turns.
     static IMAGE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    const SHOWN: crate::pdf_preview::Shown = crate::pdf_preview::Shown {
+        zoom: crate::pdf_preview::Zoom::Set(1.0),
+        scale: 1.0,
+    };
+
     /// An opened file with this content.
     fn opened(content: &[u8]) -> tokio::fs::File {
         use std::io::{Seek, Write};
@@ -389,20 +403,20 @@ mod tests {
         let photo = photo.into_inner();
         runtime.block_on(async {
             for media in ["application/octet-stream", "", "application/x-jpg"] {
-                let shown = preview(opened(&photo), media, "photo.jpg").await;
+                let shown = preview(opened(&photo), media, "photo.jpg", SHOWN).await;
                 assert!(matches!(shown, Ok(Preview::Image(_, 4, 2))), "{media}");
             }
-            let notes = preview(opened(b"Bring cake"), "application/octet-stream", "n.txt").await;
+            let notes = preview(opened(b"Bring cake"), "application/octet-stream", "n.txt", SHOWN).await;
             assert!(matches!(notes, Ok(Preview::Text(text)) if text == "Bring cake"));
 
             // The name says one thing and the content another.
             let zip = b"PK\x03\x04\x14\0\0\0";
-            let refused = preview(opened(zip), "application/octet-stream", "photo.jpg").await;
+            let refused = preview(opened(zip), "application/octet-stream", "photo.jpg", SHOWN).await;
             assert_eq!(
                 refused.err().as_deref(),
                 Some("Could not decode this image safely. Download it to view locally.")
             );
-            let refused = preview(opened(zip), "application/octet-stream", "notes.txt").await;
+            let refused = preview(opened(zip), "application/octet-stream", "notes.txt", SHOWN).await;
             assert!(matches!(
                 refused,
                 Ok(Preview::Notice(message)) if message.key().starts_with("Preview is available for PDF")
@@ -430,13 +444,13 @@ mod tests {
         };
         runtime.block_on(async {
             // An image decoder, not PDFium, rejects it.
-            let image = preview(opened(&pdf), "image/png", "photo.png").await;
+            let image = preview(opened(&pdf), "image/png", "photo.png", SHOWN).await;
             assert_eq!(
                 image.err().as_deref(),
                 Some("Could not decode this image safely. Download it to view locally.")
             );
             // Text is shown as text.
-            let shown = text(preview(opened(&pdf), "text/plain", "notes.txt").await);
+            let shown = text(preview(opened(&pdf), "text/plain", "notes.txt", SHOWN).await);
             assert!(shown.starts_with("%PDF-1.7"));
             // Other types, and generic types without a PDF name, are not previewed.
             for (media, name) in [
@@ -444,7 +458,7 @@ mod tests {
                 ("application/octet-stream", "report.bin"),
                 ("application/octet-stream", ""),
             ] {
-                let shown = notice(preview(opened(&pdf), media, name).await);
+                let shown = notice(preview(opened(&pdf), media, name, SHOWN).await);
                 assert!(
                     shown.starts_with("Preview is available for PDF"),
                     "{media} {name}"
@@ -452,7 +466,7 @@ mod tests {
             }
             // A declared PDF must also start like one before PDFium sees it.
             let html = b"<html>not a PDF</html>";
-            let disguised = preview(opened(html), "application/pdf", "report.pdf").await;
+            let disguised = preview(opened(html), "application/pdf", "report.pdf", SHOWN).await;
             assert_eq!(
                 disguised.err().as_deref(),
                 Some("This file does not look like a PDF. Download it to view locally.")
@@ -475,7 +489,7 @@ mod tests {
         ] {
             let file = tempfile::tempfile().unwrap();
             file.set_len(limit + 1).unwrap();
-            let shown = preview(tokio::fs::File::from_std(file), media, "file").await;
+            let shown = preview(tokio::fs::File::from_std(file), media, "file", SHOWN).await;
             let Ok(Preview::Notice(message)) = shown else {
                 panic!("{media} was previewed");
             };
@@ -508,7 +522,7 @@ mod tests {
                 .unwrap();
             let result = runtime
                 .block_on(async {
-                    preview(opened(encoded.get_ref()), "image/png", "fixture.png").await
+                    preview(opened(encoded.get_ref()), "image/png", "fixture.png", SHOWN).await
                 })
                 .unwrap();
             let Preview::Image(pixels, w, h) = result else {
@@ -588,7 +602,9 @@ mod tests {
                 .unwrap();
             let stored = image::load_from_memory(&encoded).unwrap().into_rgba8();
             let result = runtime
-                .block_on(async { preview(opened(&encoded), "image/jpeg", "fixture.jpg").await })
+                .block_on(async {
+                    preview(opened(&encoded), "image/jpeg", "fixture.jpg", SHOWN).await
+                })
                 .unwrap();
             let Preview::Image(pixels, width, height) = result else {
                 panic!("expected an image preview");

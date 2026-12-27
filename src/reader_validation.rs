@@ -609,6 +609,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     }
     attachments.set_image(slint::Image::from_rgba8(page_pixels));
     attachments.set_pages(2);
+    attachments.set_page_width(1200.0);
+    attachments.set_page_height(800.0);
     attachments.set_is_image(true);
     attachments.set_open(true);
     draw("mail-preview-dialog", 1280, 900);

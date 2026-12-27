@@ -163,6 +163,7 @@ mod open_messages;
 mod packed_pixels;
 #[cfg(desktop)]
 mod packed_tiles;
+mod pdf_pages;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;

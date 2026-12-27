@@ -1,10 +1,11 @@
-//! Mobile cannot spawn the desktop helper. Admit one job at a time, without a
-//! queue, and keep its permit until native code actually exits (not just until
-//! its caller times out). Cancellation is cooperative: PDFium's document/page
-//! parsing and individual render operations are not forcibly interruptible.
+//! Mobile cannot spawn the desktop helper. Admit one job at a time, and keep
+//! its permit until native code actually exits (not just until its caller times
+//! out). Cancellation is cooperative: PDFium's document/page parsing and
+//! individual render operations are not forcibly interruptible.
 //! The engine stays loaded after first use; documents, bitmaps and input bytes
 //! are dropped after each job, and only the job reads the document. No form
 //! environment, JavaScript or XFA is started.
+use super::{Shown, Size};
 use pdfium_render::prelude::*;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::{
@@ -18,8 +19,12 @@ use std::{
 
 type Page = super::Page<Rgba8Pixel>;
 
-const MOBILE_EDGE: u32 = 2048;
+pub(super) const MOBILE_EDGE: u32 = 2048;
 const DEADLINE: Duration = Duration::from_secs(15);
+/// How long a page waits for the job before it to stop. A page that is drawn
+/// again for another size starts one job after another. What waits holds an open
+/// file and no document, and leaves when its caller does.
+const PATIENCE: Duration = Duration::from_secs(5);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static SLOT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 // Bindings own the dynamic library. They are initialized once, exclusively by
@@ -74,24 +79,31 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Draws page `index` of an opened PDF, which the worker reads itself.
-pub(crate) async fn render(mut file: tokio::fs::File, index: u32) -> Result<Page, String> {
+/// Draws page `index` of an opened PDF with the pixels it is shown with. The
+/// worker reads the file itself.
+pub(crate) async fn render(
+    mut file: tokio::fs::File,
+    index: u32,
+    shown: Shown,
+) -> Result<Page, String> {
     super::check(&mut file).await?;
     let document = file.into_std().await;
-    run_job(move |cancellation| render_page(&super::read_document(document)?, index, cancellation))
-        .await
+    run_job(PATIENCE, move |cancellation| {
+        render_page(&super::read_document(document)?, index, shown, cancellation)
+    })
+    .await
 }
 
 async fn run_job(
+    patience: Duration,
     work: impl FnOnce(&Cancellation) -> Result<Page, String> + Send + 'static,
 ) -> Result<Page, String> {
-    let permit = SLOT
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1)))
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            "The previous PDF preview is still stopping. Try again shortly.".to_string()
-        })?;
+    let slot = SLOT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1)));
+    let permit = tokio::time::timeout(patience, slot.clone().acquire_owned())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("The previous PDF preview is still stopping. Try again shortly.")?;
     let cancellation = Arc::new(Cancellation::new());
     let guard = CancelOnDrop(cancellation.clone());
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -157,7 +169,12 @@ impl Drop for Progress<'_> {
     }
 }
 
-fn render_page(data: &[u8], index: u32, cancellation: &Cancellation) -> Result<Page, String> {
+fn render_page(
+    data: &[u8],
+    index: u32,
+    shown: Shown,
+    cancellation: &Cancellation,
+) -> Result<Page, String> {
     cancellation.check()?;
     let bindings = ENGINE
         .get_or_init(|| {
@@ -196,11 +213,12 @@ fn render_page(data: &[u8], index: u32, cancellation: &Cancellation) -> Result<P
         }
         let page = NativePage(raw, bindings);
         cancellation.check()?;
-        let (width, height) = super::pixels(
+        let size = Size::of_page(
             bindings.FPDF_GetPageWidthF(page.0),
             bindings.FPDF_GetPageHeightF(page.0),
             MOBILE_EDGE,
         )?;
+        let (width, height) = size.pixels_within(shown, MOBILE_EDGE);
         let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
         pixels.make_mut_bytes().fill(255);
         // FPDFBitmap_BGRA = 4; stride is explicit and storage is at most 16 MiB.
@@ -251,6 +269,7 @@ fn render_page(data: &[u8], index: u32, cancellation: &Cancellation) -> Result<P
         }
         Ok(Page {
             pixels,
+            size,
             count: count as u32,
             index,
         })
@@ -283,7 +302,7 @@ mod tests {
             let (started, ready) = tokio::sync::oneshot::channel();
             let (release, blocked) = std::sync::mpsc::channel();
             let (finished, stopped) = tokio::sync::oneshot::channel();
-            let task = tokio::spawn(run_job(move |cancellation| {
+            let task = tokio::spawn(run_job(PATIENCE, move |cancellation| {
                 started.send(()).unwrap();
                 // Model a non-interruptible native parse without hanging a test.
                 blocked.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -293,21 +312,18 @@ mod tests {
             ready.await.unwrap();
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
-            let refused = run_job(|_| panic!("a second worker must not be started")).await;
+            let refused = run_job(Duration::from_millis(20), |_| {
+                panic!("a second worker must not be started")
+            })
+            .await;
             assert!(refused.unwrap_err().contains("still stopping"));
+            // One that waits gets in once the parser has finished.
+            let next = tokio::spawn(run_job(PATIENCE, |_| Err("recovered".into())));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!next.is_finished());
             release.send(()).unwrap();
             assert!(stopped.await.unwrap());
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while SLOT.get().unwrap().available_permits() == 0 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                run_job(|_| Err("recovered".into())).await.unwrap_err(),
-                "recovered"
-            );
+            assert_eq!(next.await.unwrap().unwrap_err(), "recovered");
         });
     }
     #[test]
@@ -321,12 +337,21 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let open = || tokio::fs::File::open(&path);
-            for index in [0, 1] {
-                let page = render(open().await.unwrap(), index).await.unwrap();
+            let shown = |zoom, scale| Shown {
+                zoom: super::super::Zoom::Set(zoom),
+                scale,
+            };
+            for (index, shown, side) in [
+                (0, shown(1.0, 1.0), 1024),
+                (1, shown(1.0, 1.5), 1536),
+                (0, shown(1.5, 2.0), MOBILE_EDGE),
+            ] {
+                let page = render(open().await.unwrap(), index, shown).await.unwrap();
                 assert_eq!(page.count, 2);
                 assert_eq!(page.index, index);
                 let (width, height) = (page.pixels.width(), page.pixels.height());
-                assert_eq!((width, height), (MOBILE_EDGE, MOBILE_EDGE));
+                assert_eq!((width, height), (side, side));
+                assert_eq!(page.size.width, 1024.0);
                 let pixels = page.pixels.as_bytes();
                 let center = (height as usize / 2 * width as usize + width as usize / 2) * 4;
                 let expected = if index == 0 {
@@ -348,20 +373,26 @@ mod tests {
                     "standard PDF font should render visible text"
                 );
                 if index == 0
+                    && side == 1024
                     && let Some(path) = std::env::var_os("FLECTAR_TEST_PDF_RGBA")
                 {
                     std::fs::write(path, pixels).unwrap();
                 }
             }
-            assert!(render(open().await.unwrap(), 9).await.is_err());
+            assert!(
+                render(open().await.unwrap(), 9, shown(1.0, 1.0))
+                    .await
+                    .is_err()
+            );
             let damaged = std::path::Path::new(&path).with_extension("damaged");
             std::fs::write(&damaged, b"%PDF-1.7 and nothing else").unwrap();
-            let refused = render(tokio::fs::File::open(&damaged).await.unwrap(), 0).await;
+            let file = tokio::fs::File::open(&damaged).await.unwrap();
+            let refused = render(file, 0, shown(1.0, 1.0)).await;
             std::fs::remove_file(&damaged).unwrap();
             assert!(refused.is_err());
             let cancelled = Cancellation::new();
             cancelled.cancelled.store(true, Ordering::Release);
-            assert!(render_page(b"bad PDF", 0, &cancelled).is_err());
+            assert!(render_page(b"bad PDF", 0, shown(1.0, 1.0), &cancelled).is_err());
         });
     }
 }

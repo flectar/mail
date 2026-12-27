@@ -5,6 +5,7 @@ use crate::document_preview::{
 };
 use crate::documents::{DocumentFuture, run_request};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
+use crate::pdf_pages::{OpenPage, Redraw, Source};
 use crate::reader_host::{ReaderHost, ReaderKey, ReaderRef};
 use crate::ui_message::{UiMessage, translated};
 use crate::{
@@ -193,6 +194,8 @@ fn kind_of_preview(attachment: &flectar_mail_core::models::AttachmentMeta) -> Op
 #[derive(Default)]
 struct Session {
     task: Option<tokio::task::AbortHandle>,
+    /// The page of a PDF that is shown.
+    page: OpenPage,
     selected: Option<flectar_mail_core::models::AttachmentMeta>,
 }
 impl Session {
@@ -200,6 +203,7 @@ impl Session {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        self.page.close();
         self.selected = None;
     }
 }
@@ -503,6 +507,20 @@ pub(crate) fn register(
     let session = Rc::new(RefCell::new(Session::default()));
     let generation = Arc::new(AtomicU64::new(0));
     let host = reader.host();
+    let (sized, shows) = (host.clone(), host.clone());
+    let redraw = Redraw::new(
+        session.borrow().page.clone(),
+        runtime.clone(),
+        move || Some(sized.upgrade()?.window().scale_factor()),
+        move |image| {
+            if let Some(reader) = shows.upgrade() {
+                reader.global::<MailAttachments>().set_image(image);
+            }
+        },
+    );
+    reader
+        .global::<MailAttachments>()
+        .on_page_viewed(move |view| redraw.viewed(view));
     let key = reader.key();
     #[cfg(mobile)]
     {
@@ -523,7 +541,7 @@ pub(crate) fn register(
         u64,
         i32,
         Arc<flectar_mail_core::Core>,
-        Result<Option<Preview>, String>,
+        Result<Option<(Preview, Source)>, String>,
     )>(2);
     let (thumbnail_sender, mut thumbnail_receiver) = tokio::sync::mpsc::channel::<(
         i32,
@@ -594,24 +612,30 @@ pub(crate) fn register(
 
             ui.set_busy(false);
             match result {
-                Ok(Some(Preview::Pdf(page))) => {
+                Ok(Some((Preview::Pdf(page), source))) => {
+                    ui.set_page_width(page.size.width);
+                    ui.set_page_height(page.size.height);
                     ui.set_page(page.index as i32);
                     ui.set_pages(page.count as i32);
                     ui.set_image(page.image());
+                    session.borrow().page.show(source, &page);
                     ui.set_is_image(true);
                 }
-                Ok(Some(Preview::Image(data, w, h))) => {
+                Ok(Some((Preview::Image(data, w, h), _))) => {
                     ui.set_image(slint::Image::from_rgba8(
                         SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h),
                     ));
                     ui.set_is_image(true);
                 }
-                Ok(Some(Preview::Text(text))) => ui.set_text(text.into()),
-                Ok(Some(Preview::Notice(message))) => {
+                Ok(Some((Preview::Text(text), _))) => ui.set_text(text.into()),
+                Ok(Some((Preview::Notice(message), _))) => {
                     ui.set_text(translated(reader.app(), &message))
                 }
                 Ok(None) => close(&ui, &current, session),
-                Err(error) => ui.set_status(error.into()),
+                Err(error) => {
+                    session.borrow().page.stay();
+                    ui.set_status(error.into());
+                }
             }
         }
         while let Ok((message, attachment_id, core, result)) = thumbnail_receiver.try_recv() {
@@ -815,26 +839,25 @@ pub(crate) fn register(
             if action != "page" {
                 core.ask_for_credentials_again();
                 name_file(&ui, &name);
+                session.borrow().page.close();
             }
+            let source = session.borrow().page.source();
+            let shown = session.borrow().page.next_shown(
+                reader.attachment_page_room().into(),
+                reader.window().scale_factor(),
+            );
+            session.borrow().page.turn();
             ui.set_open(true);
             ui.set_busy(true);
             ui.set_status("".into());
             let window = host.clone();
             let sender = sender.clone();
             let task = handle.spawn_task(async move {
-                let result: Result<Option<Preview>, String> = async {
+                let result: Result<Option<(Preview, Source)>, String> = async {
                     if action == "page" {
-                        // It is fetched again if its file has gone since.
-                        let path = core
-                            .get_attachment(selected.id)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let file = tokio::fs::File::open(path)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        return crate::pdf_preview::render(file, page)
-                            .await
-                            .map(|page| Some(Preview::Pdf(page)));
+                        let source = source.ok_or("PDF preview has been closed")?;
+                        let page = source.draw(page, shown).await?;
+                        return Ok(Some((Preview::Pdf(page), source)));
                     }
                     // A winmail.dat opens as the files inside it, and an
                     // Outlook message file as the message it holds, which
@@ -856,20 +879,27 @@ pub(crate) fn register(
                                 .into(),
                         );
                     }
-                    let path = core
-                        .get_attachment(selected.id)
+                    let id = selected.id;
+                    let path = core.get_attachment(id).await.map_err(|e| e.to_string())?;
+                    let file = tokio::fs::File::open(&path)
                         .await
                         .map_err(|e| e.to_string())?;
-                    let file = tokio::fs::File::open(path)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let fetching = core.clone();
+                    let source = Source::new(path.into(), move || {
+                        let core = fetching.clone();
+                        Box::pin(async move {
+                            let path = core.get_attachment(id).await;
+                            path.map(Into::into).map_err(|error| error.to_string())
+                        })
+                    });
                     preview(
                         file,
                         selected.mime_type.as_deref().unwrap_or(""),
                         selected.filename.as_deref().unwrap_or(""),
+                        shown,
                     )
                     .await
-                    .map(Some)
+                    .map(|preview| Some((preview, source)))
                 }
                 .await;
                 if sender.send((revision, message, core, result)).await.is_ok() {
