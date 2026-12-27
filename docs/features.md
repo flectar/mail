@@ -1906,10 +1906,11 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail,
-scheduled messages and the mail of [shared mailboxes](#shared-mailboxes) stay.
-Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
-already empty both folders after 30 days on their own.
+message went into the folder, not from when it arrived. If you make another
+folder Trash or Junk, it counts from then for the mail already in it. Starred
+mail, scheduled messages and the mail of [shared mailboxes](#shared-mailboxes)
+stay. Flectar Mail deletes such mail for good while it's open. Gmail and
+Outlook.com already empty both folders after 30 days on their own.
 
 ## Importance
 
