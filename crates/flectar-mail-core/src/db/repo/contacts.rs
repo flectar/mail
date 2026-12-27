@@ -154,6 +154,7 @@ pub fn rename_learned(conn: &Connection, message_id: i64, name: &str) -> Result<
 
 /// Learn all recipients of a successfully submitted local message exactly
 /// once. Provider send reconciliation may safely call this more than once.
+/// Those that the server refused may be mistyped, and are left out.
 pub fn record_sent_recipients(
     conn: &Connection,
     account_id: i64,
@@ -188,11 +189,15 @@ pub fn record_sent_recipients(
     let mut learned = 0;
     if settings.collect_outgoing_contacts {
         let own_addresses = super::sender_identities::own_addresses(conn, account_id)?;
+        let refused = super::refused_recipients::of(conn, message_id)?;
         let mut recipients = Vec::new();
         for json in [&to_json, &cc_json, &bcc_json] {
             recipients.extend(serde_json::from_str::<Vec<Address>>(json).unwrap_or_default());
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = refused
+            .iter()
+            .map(|recipient| recipient.email.to_ascii_lowercase())
+            .collect::<std::collections::HashSet<_>>();
         for recipient in recipients {
             let email = recipient.email.trim().to_ascii_lowercase();
             if !email.is_empty() && !own_addresses.contains(&email) && seen.insert(email) {

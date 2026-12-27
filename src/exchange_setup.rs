@@ -424,7 +424,7 @@ fn show_device_sign_in(app: &AppWindow, principal: &str, held: bool) {
 
 /// Whether the app runs in a Flatpak, whose sandbox keeps the computer's
 /// Kerberos tickets out of reach.
-fn in_flatpak() -> bool {
+pub(crate) fn in_flatpak() -> bool {
     cfg!(feature = "flatpak") || std::path::Path::new("/.flatpak-info").exists()
 }
 

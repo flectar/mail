@@ -21,7 +21,7 @@ use crate::input::InputEventFilterResult::ForwardEvent;
 use crate::input::{
     FocusEvent, FocusEventResult, InputEventFilterResult, InputEventResult, MouseEvent, TouchPhase,
 };
-use crate::input::{InternalKeyEvent, TouchHistory};
+use crate::input::{InternalKeyEvent, SwipeGlide, TouchHistory};
 use crate::item_rendering::CachedRenderingData;
 use crate::item_tree::ItemWeak;
 use crate::items::ScrollBehavior;
@@ -61,6 +61,7 @@ use i_slint_core_macros::*;
 use num_traits::Float;
 mod animation;
 mod drag_scroll;
+mod swipe;
 mod velocity_tracker;
 use animation::{FlickAnimation, FlickAnimationParameter};
 
@@ -589,6 +590,8 @@ struct FlickableDataInner {
     /// Ringbuffer to store the last move deltas. From those data the velocity can be
     /// calculated required for the animation after the release event
     velocity_rb: VelocityTracker,
+    /// The same for a swipe on a touchpad under Linux.
+    swipe: swipe::Swipe,
 
     /// The animation details of the currently running animation for smooth mouse wheel, touchpad and touch screen scrolling.
     /// This allows us to add the missing delta of the animation to the next scroll event if the user scrolls again
@@ -734,6 +737,7 @@ impl FlickableDataInner {
         mut delta: LogicalVector,
         position: LogicalPoint,
         phase: TouchPhase,
+        event_time: Instant,
         flick_rc: &ItemRc,
     ) -> InputEventResult {
         let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
@@ -755,6 +759,7 @@ impl FlickableDataInner {
         if self.capture_events.is_none() && matches!(phase, TouchPhase::Moved) {
             // A step of a mouse wheel. It goes no further than what is in view, or the content
             // between would never be seen.
+            self.swipe = Default::default();
             let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
             let (width, height) = (geo.width().max(0 as Coord), geo.height().max(0 as Coord));
             delta.x = delta.x.clamp(-width, width);
@@ -794,12 +799,14 @@ impl FlickableDataInner {
         let mut flicked = false;
         match phase {
             TouchPhase::Cancelled => {
-                self.track_delta(crate::animations::current_tick(), delta);
+                self.track_delta(event_time, delta);
                 flicked =
                     self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
             }
             TouchPhase::Started => {
                 self.velocity_rb = VelocityTracker::default();
+                self.swipe.start(event_time);
+                self.swipe.push(event_time, delta);
                 self.capture_events = Some(CaptureEvents::WheelStart);
                 self.last_scroll_event = Some((crate::animations::current_tick(), position));
             }
@@ -807,13 +814,14 @@ impl FlickableDataInner {
                 if let Some(capture) = self.capture_events
                     && matches!(capture, CaptureEvents::WheelStart | CaptureEvents::WheelMove)
                 {
+                    self.swipe.push(event_time, delta);
                     if matches!(capture, CaptureEvents::WheelStart) {
                         // Otherwise we'd jump instead of starting the drag smoothly.
                         delta.x = Self::subtract_distance_threshold(delta.x);
                         delta.y = Self::subtract_distance_threshold(delta.y);
                     }
 
-                    self.track_delta(crate::animations::current_tick(), delta);
+                    self.track_delta(event_time, delta);
                     // Touchpad case with different phases
                     flicked =
                         self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
@@ -861,7 +869,7 @@ impl FlickableDataInner {
                 let moved =
                     self.capture_events.is_some_and(|capture| capture == CaptureEvents::WheelMove);
                 if moved {
-                    self.animate(flick, flick_rc, crate::animations::current_tick());
+                    self.animate(flick, flick_rc, event_time);
                 }
                 self.capture_events = None;
                 if !moved {
@@ -1183,8 +1191,18 @@ impl FlickableDataInner {
                 }
                 self.pending_flicked = true;
             }
-            let estimated_velocity =
-                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity);
+            let touchpad = cfg!(all(target_os = "linux", not(target_env = "ohos")))
+                && self.capture_events == Some(CaptureEvents::WheelMove);
+            let swipe_glide = flick_rc.window_adapter().map_or_else(Default::default, |adapter| {
+                WindowInner::from_pub(adapter.window()).swipe_glide.get()
+            });
+            let estimated_velocity = if touchpad {
+                let add_up =
+                    swipe_glide == SwipeGlide::Gtk && flick.carry_momentum() == AutoBool::Auto;
+                Some(self.swipe.lift(release_time, add_up))
+            } else {
+                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity)
+            };
 
             // The release simulation generic over the Dimension
             let release_simulation = |dimension: Dimension,
@@ -1221,10 +1239,15 @@ impl FlickableDataInner {
                     flick.carry_momentum(),
                 );
                 let limit = Self::flick_limits(flick_rc, velocity, dimension);
+                let velocity = velocity + carried_velocity;
                 let simulation = Self::set_simulation(
                     &content,
                     FlickAnimation::create_animation(
-                        FlickAnimationParameter::Velocity { velocity: velocity + carried_velocity },
+                        if touchpad {
+                            swipe::glide(swipe_glide, velocity)
+                        } else {
+                            FlickAnimationParameter::Velocity { velocity }
+                        },
                         if reduced_motion {
                             AutoBool::Off
                         } else {
@@ -1404,6 +1427,7 @@ impl FlickableData {
                 inner.pressed_mouse_state = Some((landed, *position));
                 inner.track_press(landed);
                 inner.capture_momentum();
+                inner.swipe = Default::default();
                 inner.running_animation = None;
                 let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
                 content_x.remove_binding(); // Stop animation by removing the binding
@@ -1677,7 +1701,11 @@ impl FlickableData {
             }
             MouseEvent::Wheel { delta_x, delta_y, position, phase } => {
                 let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
-                inner.process_wheel_event(flick, delta, *position, *phase, flick_rc)
+                let event_time = WindowInner::from_pub(window_adapter.window())
+                    .scroll_time
+                    .get()
+                    .unwrap_or_else(crate::animations::current_tick);
+                inner.process_wheel_event(flick, delta, *position, *phase, event_time, flick_rc)
             }
             MouseEvent::PinchGesture { .. } | MouseEvent::RotationGesture { .. } => {
                 InputEventResult::EventIgnored

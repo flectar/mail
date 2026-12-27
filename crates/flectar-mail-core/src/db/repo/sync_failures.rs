@@ -195,6 +195,17 @@ pub fn due_headers(
     due(conn, account_id, "header", now, limit)
 }
 
+/// When the next header that failed gets another try. A time that is over says
+/// that one is due.
+pub fn next_header_retry(conn: &Connection, account_id: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(next_retry_at) FROM sync_failures
+         WHERE account_id = ?1 AND stage = 'header' AND attempts > 0",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn due_content(
     conn: &Connection,
     account_id: i64,

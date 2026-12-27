@@ -21,6 +21,7 @@ pub(crate) const MAIL: &[&str] = &[
     "html_bodies_to_read_again",
     "labels",
     "link_services",
+    "list_columns",
     "mail_rules",
     "messages_to_index_again",
     "oldest_first_lists",

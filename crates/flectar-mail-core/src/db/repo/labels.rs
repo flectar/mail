@@ -220,6 +220,7 @@ pub fn save(
         // Rename/recolor: keep the existing keyword so the server mapping is
         // stable even when the display name changes.
         Some(id) => {
+            super::favorite_folders::rename_label(conn, id, Some(name))?;
             conn.execute(
                 "UPDATE labels SET name=?2, color=?3, position=?4 WHERE id=?1",
                 params![id, name, color, position],
@@ -365,6 +366,7 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
         "UPDATE threads SET pinned_tab = NULL WHERE pinned_tab = ?1",
         params![key],
     )?;
+    super::favorite_folders::rename_label(conn, id, None)?;
     conn.execute("DELETE FROM labels WHERE id = ?1", params![id])?;
     Ok(())
 }

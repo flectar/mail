@@ -6,6 +6,7 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TemplateForm } from "../template-form.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
@@ -188,7 +189,10 @@ export component ComposerFromRow inherits Rectangle {
                 root.changed(root.selected-account-id);
             }
         } else if (root.sender-names.length > root.most-senders) {
+            // This control has the focus again before the picker takes it.
+            from-popup.close();
             root.more-senders();
+            return;
         } else if (index - root.accounts.length < root.sender-names.length) {
             root.sender-chosen(index - root.accounts.length);
         }
@@ -894,10 +898,23 @@ export component ComposerRecipients inherits Rectangle {
         }
     }
 
+    private property <bool> focus-waits;
+    private property <bool> covered: TemplateForm.from-message;
+    changed covered => {
+        if !root.covered && root.focus-waits && root.open { root.take-opening-focus(); }
+    }
+
     // A message that already has recipients, such as a reply, a draft or
     // one moved into its own window, goes on in its body.
     function take-opening-focus() {
         root.active-recipient = 0;
+        // The editor of a template made from a message lies over this one, and
+        // keeps the keyboard until it closes.
+        if TemplateForm.from-message {
+            root.focus-waits = true;
+            return;
+        }
+        root.focus-waits = false;
         if root.to == "" {
             to-row.focus();
         }
@@ -1035,7 +1052,7 @@ export component ComposerSubject inherits Rectangle {
     in property <color> muted-color;
     in property <color> title-color;
     out property <bool> has-cursor: subject-input.has-focus;
-    // Return, which goes on to the text.
+    // Return or Tab, which go on to the text.
     callback finished();
 
     public function focus-subject() {
@@ -1085,6 +1102,13 @@ export component ComposerSubject inherits Rectangle {
                 key-pressed(event) => {
                     if self.preedit-text == "" && FindInText.is-asked-by(event) {
                         FindInText.show();
+                        return accept;
+                    }
+                    // Tab goes on to the text too, past the toolbar, which
+                    // Shift+Tab reaches from there.
+                    if self.preedit-text == "" && event.text == Key.Tab && !event.modifiers.shift
+                        && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                        root.finished();
                         return accept;
                     }
                     reject

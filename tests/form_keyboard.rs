@@ -10,10 +10,11 @@ use flectar_mail::{
     AccountDiscovery, AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
     CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
-    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow,
-    FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow, MenuCommands,
-    MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi, SidebarRow,
-    SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
+    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
+    EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
+    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
+    SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe,
+    WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -337,7 +338,9 @@ impl App {
         self.settings("Accounts");
     }
 
+    /// Opens a message as src/composer.rs does.
     fn compose(&self) {
+        self.app.global::<FormFocus>().invoke_composer_opens();
         let composer = self.app.global::<ComposerUi>();
         composer.set_body("Hello there".into());
         composer.set_open(true);
@@ -446,7 +449,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 54] = [
+const FORMS: [Form; 55] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -487,6 +490,14 @@ const FORMS: [Form; 54] = [
         "Import contacts",
         |app| {
             app.app.global::<ContactImport>().set_stage("review".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "New email template",
+        |app| {
+            template_from_message(app);
             Ok(())
         },
         false,
@@ -1152,6 +1163,40 @@ fn a_template_being_edited_holds_the_keyboard() {
     app.app.hide().unwrap();
 }
 
+/// The editor of a template made from a message, as its menu opens it.
+fn template_from_message(app: &App) {
+    let template = app.app.global::<TemplateForm>();
+    let text = |text: &str| text.into();
+    template.invoke_start(-1, text("Prices"), text(""), text("Prices"), text("100"));
+    template.set_from_message(true);
+}
+
+/// It gives the focus back to the control that opened it, also after the
+/// question about its changes.
+#[test]
+fn a_template_from_a_message_gives_the_focus_back() {
+    let app = App::new();
+    let template = app.app.global::<TemplateForm>();
+    for changed in [false, true] {
+        app.tab_to("Calendar");
+        let opener = app.focused();
+        template_from_message(&app);
+        app.settle();
+        assert_eq!(app.focused_label(), "Template name");
+        if changed {
+            template.set_body("120".into());
+        }
+        app.key(Key::Escape);
+        if changed {
+            assert!(template.get_from_message(), "its changes stay for now");
+            app.press("Discard changes").unwrap();
+        }
+        assert!(!template.get_from_message() && !template.get_editing());
+        assert!(app.focused() == opener, "with changes: {changed}");
+    }
+    app.app.hide().unwrap();
+}
+
 /// A form that is left in the middle of a word asks about it, whichever way it
 /// is left.
 #[test]
@@ -1584,6 +1629,176 @@ fn return_connects_gmail() {
         app.app.set_account_form_open(false);
         app.settle();
     }
+    app.app.hide().unwrap();
+}
+
+/// A new contact has the cursor in its first name, also after the question
+/// about the one before it (#1809). A phone's keyboard waits for a tap.
+#[test]
+fn a_new_contact_starts_with_its_name() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app
+        .on_new_contact(move || weak.unwrap().set_contact_has_selection(true));
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    app.press("New contact").unwrap();
+    assert_eq!(app.focused_label(), "FIRST NAME");
+    let unsaved = Rc::new(Cell::new(true));
+    let editor = app.app.global::<ContactEditor>();
+    editor.on_unsaved({
+        let unsaved = unsaved.clone();
+        move || unsaved.get()
+    });
+    editor.on_discard(move || unsaved.set(false));
+    app.click(&app.button("New contact").unwrap());
+    app.press("Discard changes").unwrap();
+    assert_eq!(app.focused_label(), "FIRST NAME");
+    app.app.global::<FormFocus>().set_on_screen_keyboard(true);
+    app.click(&app.button("New contact").unwrap());
+    assert!(!app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
+/// On a phone too a new contact shows the top of its form, where the one
+/// before it was scrolled down.
+#[test]
+fn a_new_contact_shows_its_top_without_a_keyboard() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app
+        .on_new_contact(move || weak.unwrap().set_contact_has_selection(true));
+    app.app.global::<FormFocus>().set_on_screen_keyboard(true);
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(1320, 500));
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    app.press("New contact").unwrap();
+    let top = || {
+        let name = app.find(|item| label(item).as_deref() == Some("FIRST NAME"));
+        let name = name.unwrap();
+        name.map_to_window(name.geometry().origin).y
+    };
+    let first = top();
+    app.app
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1000.0, 300.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    app.settle();
+    // The wheel's glide ends first.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.settle();
+    assert_ne!(top(), first, "it is scrolled");
+    app.press("New contact").unwrap();
+    assert_eq!(top(), first, "the top shows");
+    assert!(!app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
+/// The page behind a message has the keyboard again as the message closes
+/// (#1842).
+#[test]
+fn the_page_has_the_keyboard_as_a_message_closes() {
+    let app = App::new();
+    let composed = Rc::new(Cell::new(0));
+    app.app.on_open_compose({
+        let composed = composed.clone();
+        move |_| composed.set(composed.get() + 1)
+    });
+    let close = || {
+        app.app.global::<ComposerUi>().set_open(false);
+        app.settle();
+    };
+    // A button that was pressed leaves it to the list.
+    app.click(&app.button("New email").unwrap());
+    assert_eq!(composed.get(), 1);
+    app.compose();
+    close();
+    let list = app.focused();
+    assert!(list.is_some(), "the list has the focus");
+    assert_ne!(app.focused_label(), "New email");
+    app.app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    app.key("n");
+    app.app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(composed.get(), 2, "its shortcuts work");
+    app.compose();
+    assert_ne!(app.focused(), list);
+    close();
+    assert_eq!(app.focused(), list);
+    // What asks something keeps the focus.
+    app.compose();
+    app.app.global::<WhenUi>().set_open(true);
+    app.settle();
+    let form = app.focused_form();
+    assert!(form.is_some());
+    close();
+    assert_eq!(app.focused_form(), form);
+    app.key(Key::Escape);
+    // A field of another page has the cursor again, but not on a phone.
+    app.app.set_active_view("contacts".into());
+    app.settle();
+    for phone in [false, true] {
+        app.app.global::<FormFocus>().set_on_screen_keyboard(phone);
+        let field = app
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        app.click(&field);
+        assert!(app.keyboard_up());
+        app.compose();
+        close();
+        assert_eq!(app.keyboard_up(), !phone);
+    }
+    app.app.set_active_view("mail".into());
+    app.settle();
+    app.compose();
+    close();
+    assert!(!app.keyboard_up());
+    assert!(app.focused().is_some());
+    app.app.hide().unwrap();
+}
+
+/// Tab stays in a message that lies over the page (#1848), and leaves the bar
+/// of one that is minimized.
+#[test]
+fn tab_goes_round_in_a_message() {
+    let app = App::new();
+    app.compose();
+    let in_message = |item: &ItemRc| {
+        // The window's rail and sidebar are left of the message.
+        let area = item.geometry();
+        item.map_to_window(area.center()).x > 250.0
+    };
+    for key in [Key::Tab, Key::Backtab] {
+        let first = app.focused().unwrap();
+        let mut stops = 0;
+        loop {
+            app.step(key);
+            stops += 1;
+            let item = app.focused().unwrap();
+            assert!(in_message(&item), "it went to {:?}", app.focused_label());
+            assert!(stops < 60, "{key:?} doesn't come round");
+            if item == first {
+                break;
+            }
+        }
+        assert!(stops > 8, "{stops}");
+    }
+    app.app.global::<ComposerUi>().set_minimized(true);
+    app.settle();
+    let mut left = false;
+    for _ in 0..60 {
+        app.step(Key::Tab);
+        left |= app.focused().is_some_and(|item| !in_message(&item));
+    }
+    assert!(left, "the app belongs to the person again");
     app.app.hide().unwrap();
 }
 

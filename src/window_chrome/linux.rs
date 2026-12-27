@@ -4,7 +4,8 @@
 //! other desktops served by xdg-desktop-portal-gtk, publish them through the
 //! portal's `org.gnome.desktop.wm.preferences` namespace with live updates.
 //! KDE's portal does not serve them, so Plasma sessions read KWin's own
-//! configuration, which kde-gtk-config also mirrors into GTK's settings.ini.
+//! configuration. The Flatpak can't see it and goes by the copies that
+//! kde-gtk-config makes of it for GTK.
 
 use super::TitleBarAction;
 use crate::{AppWindow, WindowChrome};
@@ -166,12 +167,11 @@ pub(super) fn refresh(app: &AppWindow) {
     let effective = STATE.with_borrow_mut(|state| {
         let portal = state.portal.clone();
         state.effective = match desktop {
-            // KWin is the source of truth on Plasma; the GTK copies of its
-            // button order are derived from it.
-            Desktop::Kde => kwin_preferences(&read(config.join("kwinrc")))
-                .or(portal)
-                .or(gtk)
-                .or(desktop.default_preferences()),
+            Desktop::Kde => plasma_preferences(
+                &read_kwinrc(&config, &system_config_dirs()),
+                crate::exchange_setup::in_flatpak(),
+                portal.or(gtk),
+            ),
             Desktop::Gnome | Desktop::Other => {
                 portal.or(gtk).or(desktop.default_preferences())
             }
@@ -199,6 +199,39 @@ fn controls_model(controls: &[Control]) -> slint::ModelRc<slint::SharedString> {
         .map(|control| slint::SharedString::from(control.key()))
         .collect::<Vec<_>>();
     slint::ModelRc::new(slint::VecModel::from(controls))
+}
+
+/// KWin's settings, which hold on Plasma. What they don't name has KWin's own
+/// default, as `copies`, the values for GTK, may be another desktop's
+/// defaults. Only in a sandbox, where KWin's settings are out of sight, do the
+/// copies say more.
+fn plasma_preferences(kwinrc: &str, sandboxed: bool, copies: Preferences) -> Preferences {
+    let kwin = kwin_preferences(kwinrc);
+    let known = if sandboxed { kwin.or(copies) } else { kwin };
+    known.or(Desktop::Kde.default_preferences())
+}
+
+/// KWin's settings as KConfig puts them together: the user's file over those
+/// of the system's folders, the first of which counts most. Plasma keeps what
+/// a global theme sets in such a folder. Of a key that stands twice, the last
+/// one holds.
+fn read_kwinrc(user: &Path, system: &[PathBuf]) -> String {
+    system
+        .iter()
+        .rev()
+        .map(PathBuf::as_path)
+        .chain([user])
+        .filter_map(|folder| std::fs::read_to_string(folder.join("kwinrc")).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The system's folders for settings, the most important first.
+fn system_config_dirs() -> Vec<PathBuf> {
+    let dirs = std::env::var_os("XDG_CONFIG_DIRS").filter(|dirs| !dirs.is_empty());
+    std::env::split_paths(&dirs.unwrap_or_else(|| "/etc/xdg".into()))
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 fn config_home() -> PathBuf {
@@ -563,6 +596,94 @@ mod tests {
         assert_eq!(
             kwin_preferences("[org.kde.kdecoration2]\nButtonsOnLeft=M\n").button_layout,
             Some("icon:minimize,maximize,close".into())
+        );
+    }
+
+    /// What GTK's portal says where nothing copies KWin's settings to it, but
+    /// with clicks that somebody changed for another desktop.
+    fn another_desktops() -> Preferences {
+        Preferences {
+            button_layout: Some("appmenu:close".into()),
+            double_click: Some("minimize".into()),
+            middle_click: Some("lower".into()),
+            right_click: Some("none".into()),
+        }
+    }
+
+    #[test]
+    fn plasma_has_kwins_defaults_where_kwinrc_names_nothing() {
+        let kwinrc = "[org.kde.kdecoration2]\ntheme=Breeze\n[Windows]\nFocusPolicy=ClickToFocus\n";
+        let preferences = plasma_preferences(kwinrc, false, another_desktops());
+        assert_eq!(
+            preferences,
+            Preferences {
+                button_layout: Some("icon:minimize,maximize,close".into()),
+                double_click: Some("toggle-maximize".into()),
+                middle_click: Some("none".into()),
+                right_click: Some("menu".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn plasma_has_kwins_defaults_without_a_kwinrc() {
+        let home = tempfile::tempdir().unwrap();
+        let kwinrc = read_kwinrc(home.path(), &[home.path().join("missing")]);
+        assert_eq!(kwinrc, "");
+        assert_eq!(
+            plasma_preferences(&kwinrc, false, another_desktops()),
+            Desktop::Kde.default_preferences()
+        );
+    }
+
+    #[test]
+    fn plasma_goes_by_the_copies_in_a_sandbox() {
+        assert_eq!(
+            plasma_preferences("", true, another_desktops()),
+            another_desktops()
+        );
+        assert_eq!(
+            plasma_preferences("", true, Preferences::default()),
+            Desktop::Kde.default_preferences()
+        );
+    }
+
+    #[test]
+    fn plasma_keeps_the_button_order_somebody_chose() {
+        let kwinrc = "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n";
+        for sandboxed in [false, true] {
+            let preferences = plasma_preferences(kwinrc, sandboxed, another_desktops());
+            assert_eq!(
+                preferences.button_layout.as_deref(),
+                Some("close,minimize,maximize:")
+            );
+        }
+    }
+
+    #[test]
+    fn the_users_kwinrc_counts_more_than_a_themes_and_the_systems() {
+        let folders = tempfile::tempdir().unwrap();
+        let folder = |name: &str, kwinrc: &str| {
+            let folder = folders.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("kwinrc"), kwinrc).unwrap();
+            folder
+        };
+        let system = folder(
+            "system",
+            "[org.kde.kdecoration2]\nButtonsOnLeft=X\nButtonsOnRight=I\n\
+             [Windows]\nTitlebarDoubleClickCommand=Lower",
+        );
+        let theme = folder("theme", "[org.kde.kdecoration2]\nButtonsOnRight=IA");
+        let user = folder("user", "[Windows]\nTitlebarDoubleClickCommand=Minimize\n");
+        let preferences = kwin_preferences(&read_kwinrc(&user, &[theme, system]));
+        assert_eq!(
+            preferences,
+            Preferences {
+                button_layout: Some("close:minimize,maximize".into()),
+                double_click: Some("minimize".into()),
+                ..Default::default()
+            }
         );
     }
 

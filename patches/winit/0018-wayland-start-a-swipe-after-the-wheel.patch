@@ -1,0 +1,78 @@
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+index e9640805a..3c3d0aa2a 100644
+--- a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -33,8 +33,11 @@ use crate::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, Wind
+ use crate::platform_impl::wayland::state::WinitState;
+ use crate::platform_impl::wayland::{self, DeviceId, WindowId};
+ 
++mod phase;
+ pub mod relative_pointer;
+ 
++use phase::scroll_phase;
++
+ impl PointerHandler for WinitState {
+     fn pointer_frame(
+         &mut self,
+@@ -175,23 +178,11 @@ impl PointerHandler for WinitState {
+ 
+                     let has_discrete_scroll = horizontal.discrete != 0 || vertical.discrete != 0;
+ 
+-                    // Figure out what to do about start/ended phases here.
+-                    //
+-                    // Figure out how to deal with `Started`. Also the `Ended` is not guaranteed
+-                    // to be sent for mouse wheels.
+-                    let phase = if horizontal.stop || vertical.stop {
+-                        TouchPhase::Ended
+-                    } else {
+-                        match pointer_data.phase {
+-                            // Discrete scroll only results in moved events.
+-                            _ if has_discrete_scroll => TouchPhase::Moved,
+-                            TouchPhase::Started | TouchPhase::Moved => TouchPhase::Moved,
+-                            _ => TouchPhase::Started,
+-                        }
+-                    };
+-
+-                    // Update the phase.
+-                    pointer_data.phase = phase;
++                    let stop = horizontal.stop || vertical.stop;
++                    // Some compositors send the parts of a step on their own, in pixels.
++                    let wheel = has_discrete_scroll
++                        || matches!(source, Some(AxisSource::Wheel | AxisSource::WheelTilt));
++                    let phase = scroll_phase(&mut pointer_data.phase, stop, wheel);
+ 
+                     // Mice events have both pixel and discrete delta's at the same time. So prefer
+                     // the discrete values if they are present.
+@@ -209,8 +200,6 @@ impl PointerHandler for WinitState {
+                         )
+                     };
+ 
+-                    let wheel = has_discrete_scroll
+-                        || matches!(source, Some(AxisSource::Wheel | AxisSource::WheelTilt));
+                     // SCTK has 0 where the compositor didn't say.
+                     let time = (time != 0 && !wheel).then(|| Duration::from_millis(time.into()));
+ 
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/phase.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/phase.rs
+new file mode 100644
+index 000000000..4eca51afe
+--- /dev/null
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/phase.rs
+@@ -0,0 +1,18 @@
++use super::TouchPhase;
++
++/// The phase of a scroll event, and in `kept` that of the swipe on a touchpad.
++///
++/// A wheel only moves, and never ends. The next swipe still starts, so `kept` leaves it out.
++pub(super) fn scroll_phase(kept: &mut TouchPhase, stop: bool, wheel: bool) -> TouchPhase {
++    let phase = if stop {
++        TouchPhase::Ended
++    } else {
++        match kept {
++            _ if wheel => return TouchPhase::Moved,
++            TouchPhase::Started | TouchPhase::Moved => TouchPhase::Moved,
++            _ => TouchPhase::Started,
++        }
++    };
++    *kept = phase;
++    phase
++}
