@@ -529,6 +529,13 @@ accessibility bus for good
 any such program, the loop no longer asks in every turn whether a window with a
 running animation is minimized when its next frame is already on its way.
 
+`0059-windows-make-the-device-beside-the-window.patch` makes the Direct3D device
+that patch 0004 presents with on a thread of its own while Windows creates the
+window, so a start waits for the longer of the two instead of for both. Nothing
+is made before a window is, and with a device that another window already has no
+thread starts. If the thread fails, the device is made after the window, as
+before, with the same errors and the same way back to GDI.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -711,5 +718,5 @@ test, `tests/portal_settings.rs`, uses the patched module directly.
 Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
 Patch 0058 goes with 0031, except the removed nodes, which stay until AccessKit
 #877 is fixed, and the question whether a window is minimized, which stays until a
-Slint release asks it last.
+Slint release asks it last. Patch 0059 goes with 0004.
 Remove the vendored crate when none is left.
