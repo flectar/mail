@@ -2693,6 +2693,78 @@ mod tests {
         .expect("the rest goes by itself");
     }
 
+    /// A check that someone asked for reads the lists of Google's and
+    /// Outlook's calendars again, and so does the next check after one failed.
+    #[tokio::test]
+    async fn calendars_are_listed_when_asked_and_after_a_failure() {
+        use crate::caldav::listing::tests::connected;
+        use crate::graph::test_server::{MockGraph, Response, grant};
+        for kind in ["google", "microsoft"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            connected(&db, "http://127.0.0.1:9").await;
+            db.write(move |conn| {
+                conn.execute("UPDATE calendar_connections SET kind = ?1", [kind])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            let none = || Response::json(serde_json::json!({"items": [], "value": []}));
+            let failed = Response {
+                status: 500,
+                body: serde_json::json!({}),
+            };
+            let mut lists_there = MockGraph::start(vec![failed, none(), none()]).await;
+            let sign_in = format!("listed-calendars-{kind}");
+            grant(
+                &sign_in,
+                crate::oauth::providers::MS_CALENDARS_SCOPE,
+                Some(&lists_there.token),
+            );
+            tokens
+                .store_initial(
+                    1,
+                    lists_there.token.clone(),
+                    Some(3600),
+                    Some(sign_in),
+                    "11111111-2222-4333-8444-555555555555".into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            let bus = EventBus::new();
+            let cycle = Cycle {
+                db: &db,
+                mail_db: &mail_db,
+                bus: &bus,
+                tokens: &tokens,
+                credentials: &credentials,
+                account_id: 1,
+                metered: false,
+                in_front: true,
+            };
+            let mut lists = HashMap::new();
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            assert_eq!(lists[&1].refreshed_at, None, "{kind}");
+            cycle.run(&mut lists, Check::Due).await.unwrap();
+            let read = lists[&1].refreshed_at.expect(kind);
+            // A minute later only someone who asks has them read again.
+            let earlier = Some(read - 60_000);
+            lists.get_mut(&1).unwrap().refreshed_at = earlier;
+            cycle.run(&mut lists, Check::Due).await.unwrap();
+            assert_eq!(lists[&1].refreshed_at, earlier, "{kind}");
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            assert!(lists[&1].refreshed_at > earlier, "{kind}");
+            assert_eq!(lists_there.finish().await.len(), 3, "{kind}");
+        }
+    }
+
     /// An event goes up although Google fails to list the calendars.
     #[tokio::test]
     async fn a_failed_list_of_google_calendars_holds_no_event_back() {
