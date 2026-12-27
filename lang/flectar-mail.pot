@@ -11350,7 +11350,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "Replies to {} weren't set up"
+msgid "Replies will come to this address, not to {}."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint

@@ -220,7 +220,7 @@ global ImportText {
         if code == "server-mail-rule-approximated" { return @tr("No choice here matches how long the account kept mail on the server, so the closest one is used."); }
         if code == "aliases-managed-by-provider" { return @tr("One other address is managed by Gmail and appears after you sign in." | "{n} other addresses are managed by Gmail and appear after you sign in." % count); }
         if code == "aliases-skipped" { return @tr("One sending address was not imported because it is invalid or uses another outgoing server." | "{n} sending addresses were not imported because they are invalid or use another outgoing server." % count); }
-        if code == "reply-to-not-imported" { return @tr("Replies to {} weren't set up", detail); }
+        if code == "reply-to-not-imported" { return @tr("Replies will come to this address, not to {}.", detail); }
         if code == "signature-file-not-imported" { return @tr("A signature stored in a file outside the profile was not imported."); }
         if code == "signature-too-large" { return @tr("A signature larger than {} KiB was not imported.", detail); }
         return code;
