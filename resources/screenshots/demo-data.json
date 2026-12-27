@@ -641,7 +641,8 @@
       {
         "identity": "folder:brand",
         "name": "Brand assets",
-        "detail": "",
+        "stem": "Brand assets",
+        "extension": "",
         "size": "—",
         "kind": "folder",
         "format": "",
@@ -666,7 +667,8 @@
       {
         "identity": "folder:research",
         "name": "Research",
-        "detail": "",
+        "stem": "Research",
+        "extension": "",
         "size": "—",
         "kind": "folder",
         "format": "",
@@ -691,7 +693,8 @@
       {
         "identity": "file:project-brief",
         "name": "Project brief.txt",
-        "detail": "",
+        "stem": "Project brief",
+        "extension": ".txt",
         "size": "4 KB",
         "kind": "text",
         "format": "",
@@ -716,7 +719,8 @@
       {
         "identity": "file:launch-plan",
         "name": "Launch plan.pdf",
-        "detail": "",
+        "stem": "Launch plan",
+        "extension": ".pdf",
         "size": "1.8 MB",
         "kind": "pdf",
         "format": "",
@@ -741,7 +745,8 @@
       {
         "identity": "file:inbox-concepts",
         "name": "Inbox concepts.png",
-        "detail": "",
+        "stem": "Inbox concepts",
+        "extension": ".png",
         "size": "842 KB",
         "kind": "image",
         "format": "PNG",
@@ -766,7 +771,8 @@
       {
         "identity": "file:release-notes",
         "name": "Release notes.md",
-        "detail": "",
+        "stem": "Release notes",
+        "extension": ".md",
         "size": "12 KB",
         "kind": "document",
         "format": "Markdown",

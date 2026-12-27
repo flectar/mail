@@ -25,6 +25,7 @@ slint::slint! {
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component DesktopListHarness inherits Window {
         preferred-width: 397px;
@@ -615,6 +616,9 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
             && role.is_none_or(|role| item.accessible_role() == role)
             && item
                 .accessible_string_property(AccessibleStringProperty::Label)
+                // From right to left marks keep a value apart from the words
+                // around it.
+                .map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""))
                 .as_deref()
                 == Some(label)
         {
@@ -1047,6 +1051,34 @@ fn file_chip_previews_instead_of_opening_the_message() {
     // The rest of the row still opens the message.
     click(ui.window(), x + width / 2.0, y - 24.0);
     assert_eq!(opened.get(), 9);
+}
+
+/// The file is on the row's other side then, and the buttons over the row are
+/// in the opposite order. Each still acts on its message.
+#[test]
+fn a_row_works_from_right_to_left() {
+    let list = receipt_list(receipt(true), 2, Vec::new());
+    let window = list.ui.window();
+    i_slint_core::mirroring::set_right_to_left(true);
+    list.ui.global::<UiDirection>().set_right_to_left(true);
+    settle(&list.window, Duration::ZERO);
+
+    let (left, top, width, height) = bounds(&with_id(window, "mail-row-9").unwrap());
+    let (x, y) = button_center(window, "Preview Receipt-0818.pdf, 1 more file");
+    assert!(x > left + width / 2.0);
+    click(window, x, y);
+    assert_eq!(
+        list.file_commands.take(),
+        [("preview-listed".to_owned(), "101".to_owned())]
+    );
+    hover(window, left + width / 2.0, top + height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    let star = button_center(window, "Star message");
+    let trash = button_center(window, "Move to trash");
+    assert!(star.0 > trash.0 && trash.0 < left + width / 2.0);
+    click(window, star.0, star.1);
+    assert_eq!(list.row_actions.take(), [(9, "star".to_owned())]);
+    assert_eq!(list.opened.get(), -1);
 }
 
 #[test]

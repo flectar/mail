@@ -8,12 +8,13 @@ import { MailDragSource } from "../components/mail-drag-source.slint";
 import { Button } from "../components/button.slint";
 import { FloatingActionButton, IconButton, SelectionCheckBox, ToolbarIconButton } from "../components/controls.slint";
 import { FileTypeIcon } from "../components/file-type-icon.slint";
+import { SilentFileName } from "../components/file-name.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
 import { Numbers } from "../numbers.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
@@ -161,15 +162,15 @@ component MailListAttachmentChip inherits MailListChip {
     in property <color> secondary-color;
     private property <string> name: root.file.stem + root.file.extension;
     // The whole name, and the least that still shows its start and type.
-    out property <length> natural-width: name-row.x + stem.preferred-width + extension.preferred-width
+    out property <length> natural-width: name-row.x + file-name.preferred-width
         + (root.more > 0 ? count.preferred-width : 0px) + 6px;
-    out property <length> least-width: name-row.x + min(stem.preferred-width, 2.5rem) + extension.preferred-width
+    out property <length> least-width: name-row.x + file-name.least-width
         + (root.more > 0 ? count.preferred-width : 0px) + 6px;
 
     min-width: root.least-width;
     preferred-width: root.natural-width;
     max-width: root.natural-width;
-    height: max(20px, stem.preferred-height + 2px);
+    height: max(20px, file-name.preferred-height + 2px);
     accessible-label: (root.file.previewable ? @tr("Preview {}", root.name) : @tr("Download {}", root.name))
         + (root.more > 0 ? ", " + @tr("{n} more file" | "{n} more files" % root.more) : "");
 
@@ -187,26 +188,13 @@ component MailListAttachmentChip inherits MailListChip {
         height: parent.height;
         spacing: 0px;
 
-        // The start of the name gives way; its type stays readable.
-        stem := Text {
-            min-width: 0px;
+        file-name := SilentFileName {
             horizontal-stretch: 1;
-            text: root.file.stem;
+            stem: root.file.stem;
+            extension: root.file.extension;
             color: root.text-color;
             font-size: TypeScale.caption;
             font-weight: MailListMetrics.chip-weight;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        extension := Text {
-            horizontal-stretch: 0;
-            text: root.file.extension;
-            color: root.text-color;
-            font-size: TypeScale.caption;
-            font-weight: MailListMetrics.chip-weight;
-            vertical-alignment: center;
-            accessible-role: none;
         }
         count := Text {
             visible: root.more > 0;
@@ -214,7 +202,9 @@ component MailListAttachmentChip inherits MailListChip {
             min-width: root.more > 0 ? self.preferred-width : 0px;
             max-width: self.min-width;
             horizontal-stretch: 0;
-            text: " +" + root.more;
+            // A number goes from left to right in every language, so its gap
+            // to the name is at the other end of it from right to left.
+            text: UiDirection.right-to-left ? "+" + root.more + "\u{a0}" : " +" + root.more;
             color: root.secondary-color;
             font-size: TypeScale.caption;
             vertical-alignment: center;
@@ -303,7 +293,7 @@ component MailGroupHeader inherits PressSurface {
         y: 0px;
         width: 36px;
         height: parent.height;
-        text: root.message-count;
+        text: Numbers.count(root.message-count);
         color: root.secondary-color;
         font-size: TypeScale.caption;
         horizontal-alignment: right;
@@ -388,7 +378,7 @@ component ServerSearchRow inherits Rectangle {
     private property <string> stage: ServerSearchUi.stage;
     private property <string> caption: root.stage == "failed"
         ? (ServerSearchUi.failed-count == 1
-            ? @tr("Couldn't search {}: {}", ServerSearchUi.failed-account, ServerSearchUi.error)
+            ? @tr("Couldn't search {}: {}", UiDirection.person-label(ServerSearchUi.failed-account), ServerSearchUi.error)
             : @tr("Couldn't search {n} account." | "Couldn't search {n} accounts." % ServerSearchUi.failed-count))
         : (root.stage == "more" || root.stage == "done") && ServerSearchUi.found > 0
             ? @tr("Found {n} more on the server." | "Found {n} more on the server." % ServerSearchUi.found)
@@ -1685,8 +1675,10 @@ export component MailListPane inherits FocusScope {
                                 swipeable: root.compact && !entry.is_header
                                     && (SwipeSettings.left != "none" || SwipeSettings.right != "none");
                                 message-id: entry.email.id;
-                                left-action: root.swipe-action(SwipeSettings.left, entry.email);
-                                right-action: root.swipe-action(SwipeSettings.right, entry.email);
+                                // Settings names the sides of the screen. Slint counts from
+                                // where the interface starts.
+                                left-action: root.swipe-action(UiDirection.right-to-left ? SwipeSettings.right : SwipeSettings.left, entry.email);
+                                right-action: root.swipe-action(UiDirection.right-to-left ? SwipeSettings.left : SwipeSettings.right, entry.email);
                                 act(action) => {
                                     root.act-on-row(entry.email.id, action);
                                     return root.leaves-with(action, entry.email);
@@ -1784,9 +1776,9 @@ export component MailListPane inherits FocusScope {
                                     // Read out first for an unread message, as its dot comes first in the row.
                                     accessible-label: (mail-data.unread ? @tr("state of one message" => "Unread") + ", " : "")
                                         + @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
-                                        + (root.spans-accounts ? ", " + mail-row.account-name : "")
+                                        + (root.spans-accounts ? ", " + UiDirection.person-label(mail-row.account-name) : "")
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
-                                        + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
+                                        + (mail-data.message_count > 1 ? ", " + @tr("{} messages", Numbers.count(mail-data.message_count)) : "")
                                         + MailboxWords.label-note(mail-data.label_categories, mail-data.label_summary)
                                         + (mail-data.verification_code == "" ? ""
                                             : ", " + @tr("Verification code {}", mail-data.verification_code_spelled))
@@ -2085,8 +2077,8 @@ export component MailListPane inherits FocusScope {
                                                         ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                     accessible-role: text;
                                                     accessible-label: mail-data.counts_unsent
-                                                        ? @tr("{} messages", mail-data.message_count)
-                                                        : @tr("{} messages in this conversation", mail-data.message_count);
+                                                        ? @tr("{} messages", Numbers.count(mail-data.message_count))
+                                                        : @tr("{} messages in this conversation", Numbers.count(mail-data.message_count));
 
                                                     HorizontalBox {
                                                         padding-left: 7px;
@@ -2160,7 +2152,7 @@ export component MailListPane inherits FocusScope {
                                                     y: root.inline-detail ? 0px : root.sender-line + root.subject-line + 2 * root.line-gap;
                                                     width: root.inline-detail ? min(88px, self.preferred-width) : 88px;
                                                     height: root.inline-detail ? root.sender-line : root.detail-line;
-                                                    text: mail-row.account-name;
+                                                    text: UiDirection.person-label(mail-row.account-name);
                                                     color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                     font-size: TypeScale.caption;
@@ -2176,7 +2168,7 @@ export component MailListPane inherits FocusScope {
                                                     height: 22px;
                                                     background: transparent;
                                                     accessible-role: text;
-                                                    accessible-label: @tr("Account: {}", mail-row.account-name);
+                                                    accessible-label: @tr("Account: {}", UiDirection.person-label(mail-row.account-name));
 
                                                     Rectangle {
                                                         visible: mail-data.show_account_marker;
@@ -2191,7 +2183,7 @@ export component MailListPane inherits FocusScope {
                                                         x: mail-data.show_account_marker ? 10px : 0px;
                                                         width: mail-data.show_account_marker ? 38px : 48px;
                                                         height: parent.height;
-                                                        text: mail-row.account-name;
+                                                        text: UiDirection.person-label(mail-row.account-name);
                                                         color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                             ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                         font-size: TypeScale.caption;

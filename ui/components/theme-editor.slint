@@ -5,6 +5,7 @@ import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { Numbers } from "../numbers.slint";
 
 component ThemePresetCard inherits FocusVisibleScope {
     in property <string> name;
@@ -252,7 +253,7 @@ export component RuntimeColorPicker inherits Rectangle {
             focus-on-click: true;
             accessible-role: slider;
             accessible-label: @tr("Color saturation and brightness");
-            accessible-value: @tr("Saturation {}%, brightness {}%", (root.saturation * 100).round(), (root.brightness * 100).round());
+            accessible-value: @tr("Saturation {}%, brightness {}%", Numbers.count((root.saturation * 100).round()), Numbers.count((root.brightness * 100).round()));
             key-pressed(event) => {
                 if event.text == Key.LeftArrow {
                     root.edited(hsv(root.hue, (root.saturation - 0.02).clamp(0, 1), root.brightness));
@@ -310,7 +311,7 @@ export component RuntimeColorPicker inherits Rectangle {
             focus-on-click: true;
             accessible-role: slider;
             accessible-label: @tr("Hue");
-            accessible-value: @tr("{} degrees", root.hue.round());
+            accessible-value: @tr("{} degrees", Numbers.count(root.hue.round()));
             key-pressed(event) => {
                 if event.text == Key.LeftArrow {
                     root.edited(hsv(root.hue - 3, root.saturation, root.brightness));

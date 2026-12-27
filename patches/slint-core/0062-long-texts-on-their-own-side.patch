@@ -1,0 +1,243 @@
+diff --git a/crates/i-slint-core/item_rendering.rs b/crates/i-slint-core/item_rendering.rs
+index 18924c27..5034f0e2 100644
+--- a/crates/i-slint-core/item_rendering.rs
++++ b/crates/i-slint-core/item_rendering.rs
+@@ -568,6 +568,11 @@ pub trait RenderString: HasFont {
+     fn line_limit(self: Pin<&Self>) -> Option<usize> {
+         usize::try_from(self.max_lines()).ok().filter(|max_lines| *max_lines > 0)
+     }
++    /// Whether each paragraph goes to the side its letters start from. Only a text without any
++    /// letters goes to the side of the `horizontal-alignment` property then.
++    fn follows_letters(self: Pin<&Self>) -> bool {
++        false
++    }
+     /// Stroke brush, width and style. The style is baked into the shaped glyphs, so it lives
+     /// here (rather than in `RenderText`) to keep measuring and drawing shaping-identical.
+     fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle) {
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 6775e524..a9b5e6cf 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1728,6 +1728,10 @@ impl RenderString for TextInput {
+         let text = self.text_with_preedit().0;
+         PlainOrStyledText::Plain(if self.is_password() { mask_password(&text) } else { text })
+     }
++    fn follows_letters(self: Pin<&Self>) -> bool {
++        // A field of one line is part of a form, and a longer text is read on its own
++        self.horizontal_alignment() == TextHorizontalAlignment::Start && !self.single_line()
++    }
+     fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
+         resolve_line_height_factor(Self::FIELD_OFFSETS.line_height_factor().apply_pin(self).get())
+     }
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 160df318..fd31b625 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -181,9 +181,14 @@ fn with_text_layout<R>(
+ ) -> Option<R> {
+     if let Some(item) = item_rc
+         && crate::mirroring::is_right_to_left()
+-        && item.is_mirrored()
+     {
+-        options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
++        let mirrored = item.is_mirrored();
++        // A part that keeps its sides shows a text that isn't the interface's own
++        options.follows_letters |=
++            !mirrored && options.horizontal_align == TextHorizontalAlignment::Start;
++        if mirrored || options.follows_letters {
++            options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
++        }
+     }
+     let ctx = crate::window::WindowInner::from_pub(window).try_context()?;
+     let font_context = ctx.font_context();
+@@ -342,6 +347,7 @@ fn with_render_text_layout<R>(
+         &layout_builder,
+         LayoutOptions {
+             horizontal_align,
++            follows_letters: false,
+             vertical_align,
+             max_height: Some(size.height_length()),
+             max_width: Some(size.width_length()),
+@@ -606,7 +612,9 @@ fn text_size_impl(
+             max_width,
+             max_height: None,
+             max_lines: text_item.line_limit(),
+-            horizontal_align: TextHorizontalAlignment::Left,
++            // As most texts are drawn, which finds their lines broken then
++            horizontal_align: TextHorizontalAlignment::Start,
++            follows_letters: text_item.follows_letters(),
+             vertical_align: TextVerticalAlignment::Top,
+             text_overflow: TextOverflow::Clip,
+         },
+diff --git a/crates/i-slint-core/textlayout/sharedparley/layout.rs b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+index df23f40a..345f5226 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/layout.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+@@ -6,6 +6,7 @@
+ 
+ use super::shaping::{Brush, TextParagraph};
+ use super::*;
++use crate::item_rendering::RenderString;
+ use crate::items::TextCursorAffinity;
+ 
+ impl From<TextCursorAffinity> for parley::layout::Affinity {
+@@ -33,6 +34,8 @@ pub(super) struct LayoutOptions {
+     /// Maximum number of visible lines across all paragraphs.
+     pub(super) max_lines: Option<usize>,
+     pub(super) horizontal_align: TextHorizontalAlignment,
++    /// See [`RenderString::follows_letters`].
++    pub(super) follows_letters: bool,
+     pub(super) vertical_align: TextVerticalAlignment,
+     pub(super) text_overflow: TextOverflow,
+ }
+@@ -48,6 +51,7 @@ impl LayoutOptions {
+             max_height,
+             max_lines: None,
+             horizontal_align: text_input.horizontal_alignment(),
++            follows_letters: text_input.follows_letters(),
+             vertical_align: text_input.vertical_alignment(),
+             text_overflow: TextOverflow::Clip,
+         }
+@@ -64,6 +68,7 @@ struct LineBreakingInputs {
+     max_physical_width: Option<PhysicalLength>,
+     /// The alignment as parley receives it, so `Start` and `Left` don't spuriously differ.
+     alignment: parley::Alignment,
++    follows_letters: bool,
+     max_lines: Option<usize>,
+     text_overflow: TextOverflow,
+ }
+@@ -81,6 +86,7 @@ impl LineBreakingInputs {
+                     parley::Alignment::Right
+                 }
+             },
++            follows_letters: options.follows_letters,
+             max_lines: options.max_lines,
+             text_overflow: options.text_overflow,
+         }
+@@ -169,10 +175,27 @@ pub(super) fn layout(
+         None
+     };
+ 
++    // One without letters goes with the paragraph above that has some, or else with the first one
++    // below, as GTK lays it out
++    let own_way = |para: &TextParagraph| {
++        (para.has_letters || para.layout.is_rtl()).then(|| para.layout.is_rtl())
++    };
++    let mut goes_left = paragraphs.iter().find_map(own_way);
+     let mut para_y = 0.0;
+     for para in paragraphs.iter_mut() {
++        goes_left = own_way(para).or(goes_left);
+         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
+-        para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
++        if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
++            // parley lays an empty text out as a space. It takes no room beside the cursor.
++            let space = para.layout.full_width();
++            para.layout.break_all_lines(Some(width.get() + space));
++        }
++        let alignment = match goes_left {
++            Some(true) if inputs.follows_letters => parley::Alignment::Right,
++            Some(false) if inputs.follows_letters => parley::Alignment::Left,
++            _ => inputs.alignment,
++        };
++        para.layout.align(alignment, parley::AlignmentOptions::default());
+ 
+         para.y = PhysicalLength::new(para_y);
+         para_y += para.layout.height();
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index e4ea43cb..14903095 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -334,6 +334,8 @@ pub(super) fn create_text_paragraphs(
+                 .filter_map(|(index, c)| c.is_control().then_some(index))
+                 .collect();
+ 
++            let has_letters = text.contains(char::is_alphabetic);
++
+             let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
+ 
+             TextParagraph {
+@@ -343,6 +345,7 @@ pub(super) fn create_text_paragraphs(
+                 links,
+                 code_ranges,
+                 control_characters,
++                has_letters,
+             }
+         };
+ 
+@@ -467,4 +470,6 @@ pub(super) struct TextParagraph {
+     pub(super) code_ranges: std::vec::Vec<Range<usize>>,
+     /// Ascending byte offsets of the control characters in the paragraph's text.
+     pub(super) control_characters: std::vec::Vec<usize>,
++    /// Whether the layout takes its direction from the text. It's from left to right otherwise.
++    pub(super) has_letters: bool,
+ }
+diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+index 142e71a3..8e4774a8 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+@@ -3,7 +3,7 @@
+ 
+ // cSpell: ignore bidi
+ 
+-use super::shaping::paragraph_ranges;
++use super::shaping::{TextParagraph, paragraph_ranges};
+ use super::*;
+ 
+ fn paragraphs(text: &str) -> Vec<&str> {
+@@ -204,6 +204,56 @@ fn test_cursor_affinity_at_soft_line_break() {
+     assert!(upstream.origin.x > downstream.origin.x);
+ }
+ 
++#[test]
++fn a_paragraph_is_on_the_side_its_letters_start_from() {
++    let sides = |text: &str, horizontal_align, follows_letters| {
++        let layout = layout_text_with_options(
++            text,
++            LayoutOptions {
++                max_width: Some(LogicalLength::new(200.)),
++                horizontal_align,
++                follows_letters,
++                ..Default::default()
++            },
++        );
++        let on_the_right = |p: &TextParagraph| p.layout.get(0).unwrap().metrics().offset > 100.;
++        layout.paragraphs.iter().map(on_the_right).collect::<Vec<_>>()
++    };
++    let text = "\nAda\n\u{5d0}\u{5d1}\u{5d2}\n12\n";
++    assert_eq!(sides(text, TextHorizontalAlignment::Start, false), [false; 5]);
++    assert_eq!(sides(text, TextHorizontalAlignment::Right, false), [true; 5]);
++    for side in [TextHorizontalAlignment::Start, TextHorizontalAlignment::Right] {
++        // One without letters goes with the one above, or else with the first below that has some
++        assert_eq!(sides(text, side, true), [false, false, true, true, true]);
++        let is_right = side == TextHorizontalAlignment::Right;
++        assert_eq!(sides("12\n", side, true), [is_right; 2]);
++    }
++}
++
++#[test]
++fn the_cursor_of_an_empty_text_is_at_its_side() {
++    for (horizontal_align, x) in [
++        (TextHorizontalAlignment::Left, 0.),
++        (TextHorizontalAlignment::Center, 100.),
++        (TextHorizontalAlignment::Right, 200.),
++    ] {
++        let layout = layout_text_with_options(
++            "",
++            LayoutOptions {
++                max_width: Some(LogicalLength::new(200.)),
++                horizontal_align,
++                ..Default::default()
++            },
++        );
++        let cursor = layout.cursor_rect_for_byte_offset(
++            0,
++            crate::items::TextCursorAffinity::NextCharacter,
++            PhysicalLength::new(1.),
++        );
++        assert_eq!(cursor.origin.x, x);
++    }
++}
++
+ #[test]
+ fn test_paragraph_ranges() {
+     assert_eq!(paragraphs(""), [""]);

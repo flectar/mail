@@ -3,7 +3,7 @@
 //! nothing is open (#1055).
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use slint::ComponentHandle;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -19,6 +19,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { PopupMenu } from "../ui/components/popup-menu.slint";
     import { Select } from "../ui/components/select.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     // A screen that counts the Escapes it gets, under a menu with a page, a
     // select, and two popups without keys of their own, one of which only
@@ -27,6 +28,9 @@ slint::slint! {
         width: 400px;
         height: 400px;
         forward-focus: screen;
+        // Where the select starts, and the button of a menu that opens below.
+        in property <length> anchor: 200px;
+        in property <bool> align-end;
         out property <int> escapes;
         out property <string> chosen;
         out property <bool> menu-open: menu.is-open;
@@ -45,16 +49,19 @@ slint::slint! {
         }
 
         menu := PopupMenu {
+            align-end: root.align-end;
+            min-menu-width: 200px;
             entries: [
                 { id: "reply", title: "Reply" },
                 { title: "Move to", submenu: "move" },
                 { id: "archive", title: "Archive", parent: "move" },
+                { id: "project", title: "A project with quite a long name", parent: "move" },
             ];
             activated(id) => { root.chosen = id; }
         }
 
         select := Select {
-            x: 200px;
+            x: root.anchor;
             y: 100px;
             width: 160px;
             height: 32px;
@@ -78,6 +85,10 @@ slint::slint! {
 
         public function open-menu() {
             menu.open-at(20px, 20px, true);
+        }
+
+        public function open-below() {
+            menu.open-below(root.anchor, 100px, 160px, 32px, true);
         }
 
         public function open-note() {
@@ -133,6 +144,26 @@ fn popup_shows(window: &slint::Window, label: &str) -> bool {
     })
 }
 
+/// How far the open popup is from the left and from the right of the window.
+fn popup_sides(window: &slint::Window) -> (f32, f32) {
+    let popups = WindowInner::from_pub(window).active_popups();
+    let [popup] = &popups[..] else {
+        panic!("one popup is open, not {}", popups.len());
+    };
+    let PopupWindowLocation::ChildWindow(place) = &popup.location else {
+        panic!("a software window draws its popups itself");
+    };
+    let width = ItemRc::new_root(popup.component.clone()).geometry().width();
+    let window = window.size().to_logical(window.scale_factor());
+    (place.x, window.width - place.x - width)
+}
+
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(ui: &BackHarness, right_to_left: bool) {
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+    ui.global::<UiDirection>().set_right_to_left(right_to_left);
+}
+
 fn open_popups(window: &slint::Window) -> usize {
     WindowInner::from_pub(window).active_popups().len()
 }
@@ -161,6 +192,103 @@ fn back(ui: &BackHarness) -> bool {
     let closed = popup_back::close_top_popup(ui.window());
     slint::platform::update_timers_and_animations();
     closed
+}
+
+/// A menu and a select's list line up with their button at the side the
+/// interface starts at, and open the other way at the window's edge.
+#[test]
+fn menus_open_from_either_side() {
+    let ui = harness();
+    ui.window().set_size(slint::LogicalSize::new(400.0, 400.0));
+    for right_to_left in [false, true] {
+        turn(&ui, right_to_left);
+        // From the side the interface starts at.
+        let start = || {
+            let (left, right) = popup_sides(ui.window());
+            if right_to_left { right } else { left }
+        };
+        for (anchor, menu, end_menu) in
+            [(0.0, 0.0, 0.0), (120.0, 120.0, 80.0), (240.0, 200.0, 200.0)]
+        {
+            ui.set_anchor(anchor);
+            for (align_end, place) in [(false, menu), (true, end_menu)] {
+                ui.set_align_end(align_end);
+                ui.invoke_open_below();
+                assert_eq!(start(), place, "a menu at {anchor}, {right_to_left}");
+                assert!(back(&ui));
+            }
+            let middle = anchor + 80.0;
+            let x = if right_to_left {
+                400.0 - middle
+            } else {
+                middle
+            };
+            tap(ui.window(), x, 116.0);
+            assert_eq!(start(), anchor, "a list at {anchor}, {right_to_left}");
+            assert!(back(&ui));
+        }
+    }
+}
+
+/// A menu whose page is wider and a list in a window that gets wider stay at
+/// their button's side.
+#[test]
+fn open_popups_keep_to_their_side() {
+    let ui = harness();
+    ui.set_anchor(40.0);
+    for right_to_left in [false, true] {
+        turn(&ui, right_to_left);
+        ui.window().set_size(slint::LogicalSize::new(400.0, 400.0));
+        // From the side the interface starts at, and how wide it is.
+        let place = || {
+            slint::platform::update_timers_and_animations();
+            let (left, right) = popup_sides(ui.window());
+            let window = ui.window().size().to_logical(ui.window().scale_factor());
+            let start = if right_to_left { right } else { left };
+            (start, window.width - left - right)
+        };
+        ui.invoke_open_below();
+        let (start, narrow) = place();
+        assert_eq!(start, 40.0, "the menu, {right_to_left}");
+        press(ui.window(), Key::DownArrow);
+        press(ui.window(), Key::Return);
+        let (start, wide) = place();
+        assert!(wide > narrow, "the page is {wide} wide, the menu {narrow}");
+        assert_eq!(start, 40.0, "its page, {right_to_left}");
+        assert!(back(&ui));
+
+        tap(
+            ui.window(),
+            if right_to_left { 280.0 } else { 120.0 },
+            116.0,
+        );
+        assert_eq!(place(), (40.0, 160.0), "the list, {right_to_left}");
+        ui.window().set_size(slint::LogicalSize::new(500.0, 400.0));
+        assert_eq!(place(), (40.0, 160.0), "in a wider window, {right_to_left}");
+        assert!(back(&ui));
+    }
+}
+
+/// The arrow key that points at an entry's own page opens it, and the other
+/// one goes back.
+#[test]
+fn arrow_keys_open_and_leave_a_page_from_either_side() {
+    let ui = harness();
+    for (right_to_left, enter, leave) in [
+        (false, Key::RightArrow, Key::LeftArrow),
+        (true, Key::LeftArrow, Key::RightArrow),
+    ] {
+        turn(&ui, right_to_left);
+        ui.invoke_open_menu();
+        press(ui.window(), Key::DownArrow);
+        press(ui.window(), leave);
+        assert!(popup_shows(ui.window(), "Reply"));
+        press(ui.window(), enter);
+        assert!(popup_shows(ui.window(), "Archive"));
+        press(ui.window(), leave);
+        assert!(popup_shows(ui.window(), "Reply"));
+        assert!(back(&ui));
+    }
 }
 
 /// Back closes an open menu and leaves the screen under it alone. The next

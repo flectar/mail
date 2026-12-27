@@ -87,6 +87,9 @@ pub struct MailMessage {
     pub account: String,
     pub folder: String,
     pub sender: String,
+    /// `sender` for display, when it names several people and needs marks
+    /// between them.
+    pub sender_label: Option<Box<str>>,
     pub address: String,
     pub domain: String,
     pub initials: String,
@@ -215,6 +218,7 @@ impl MailMessage {
             account: email.account.to_owned(),
             folder: email.folder.to_owned(),
             sender: email.sender.to_owned(),
+            sender_label: None,
             address: email.address.to_owned(),
             domain: domain_from_address(&email.address).unwrap_or_default(),
             initials: email.initials.to_owned(),
@@ -6215,6 +6219,7 @@ fn summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: sender_label(&display_participants),
         address,
         domain,
         initials,
@@ -6290,6 +6295,21 @@ pub(crate) fn display_name(person: &Address) -> &str {
         .unwrap_or(&person.email)
 }
 
+/// The people of a row as `display_people` names them, for display, when one
+/// of them is written from right to left.
+fn sender_label(people: &[&Address]) -> Option<Box<str>> {
+    if people.len() < 2 {
+        return None;
+    }
+    let named = people.iter().take(2).map(|person| display_name(person));
+    let mut label = flectar_mail_core::display::people(named)?;
+    if people.len() > 2 {
+        // The plus stays before the number in both directions.
+        label.push_str(&format!(" \u{2066}+{}\u{2069}", people.len() - 2));
+    }
+    Some(label.into())
+}
+
 /// Everyone a message went to, on one line, its To recipients before its Cc
 /// ones, as in "Ada, Grace, alan@example.com".
 fn recipients_line(to: &[Address], cc: &[Address]) -> String {
@@ -6353,6 +6373,7 @@ fn message_summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: sender_label(&people),
         address,
         domain,
         initials,
@@ -6519,6 +6540,7 @@ fn detail_to_message(
         account: row.account.clone(),
         folder: row.folder.clone(),
         sender,
+        sender_label: None,
         address: message.from.email.clone(),
         domain: domain_from_address(&message.from.email).unwrap_or_default(),
         initials,
@@ -7407,6 +7429,24 @@ mod tests {
         assert_eq!(row.sender, "person@example.com");
     }
 
+    #[test]
+    fn a_mixed_conversation_keeps_search_text_separate_from_the_displayed_names() {
+        let mut sent = message_summary(
+            "person@example.com",
+            &["ada@team.example", "dana@team.example", "alex@team.example"],
+            true,
+        );
+        sent.to[0].name = Some("ليلى, Ada".into());
+        sent.to[1].name = Some("דנה".into());
+        let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "ليلى, Ada, דנה +1");
+        assert_eq!(row.address, "ada@team.example");
+        assert_eq!(
+            row.sender_label.as_deref(),
+            Some("\u{2068}ليلى, Ada\u{2069}, \u{2068}דנה\u{2069} \u{2066}+1\u{2069}")
+        );
+    }
+
     /// A scheduled draft says when it goes out, why it hasn't yet while its
     /// send is tried again, or why it didn't.
     #[test]
@@ -7533,6 +7573,7 @@ mod tests {
             "Shop"
         );
         assert_eq!(row.sender, "Maya, Alex +1");
+        assert!(row.sender_label.is_none());
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
         assert_eq!(row.subject, "Launch review");

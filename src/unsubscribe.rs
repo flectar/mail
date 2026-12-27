@@ -6,6 +6,7 @@
 use super::*;
 use crate::mail::Acted;
 use crate::mail_work::UndoableBatch;
+use flectar_mail_core::display;
 use flectar_mail_core::models::{Address, SaveDraftArgs, UnsubscribeOffer, UnsubscribeOutcome};
 use std::future::Future;
 
@@ -200,8 +201,8 @@ impl Controller {
                     }
                     Ok((UnsubscribeOutcome::NeedsBrowser { .. }, _)) => {}
                     Ok((outcome, inbox)) => {
-                        let sender = ui.get_sender().to_string();
-                        let to = ui.get_to().to_string();
+                        let sender = ui.get_sender();
+                        let to = ui.get_to();
                         if open && !inbox.is_empty() {
                             ui.set_inbox_count(i32::try_from(inbox.len()).unwrap_or(i32::MAX));
                             ui.set_stage("done".into());
@@ -218,10 +219,14 @@ impl Controller {
                         crate::undo::tell(
                             reader.app(),
                             match outcome {
-                                UnsubscribeOutcome::MailtoSent => {
-                                    UiMessage::detail("Unsubscribe request sent to {}.", to)
-                                }
-                                _ => UiMessage::detail("Unsubscribed from {}.", sender),
+                                UnsubscribeOutcome::MailtoSent => UiMessage::detail(
+                                    "Unsubscribe request sent to {}.",
+                                    display::address(&to),
+                                ),
+                                _ => UiMessage::detail(
+                                    "Unsubscribed from {}.",
+                                    display::person(&sender),
+                                ),
                             },
                         );
                     }

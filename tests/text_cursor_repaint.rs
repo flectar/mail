@@ -16,7 +16,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
 
     export component Composer inherits Window {
         in-out property <int> letters;
@@ -85,6 +85,7 @@ struct Screen {
 /// The part of the window a frame painted, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Painted {
+    left: i32,
     top: i32,
     width: u32,
     height: u32,
@@ -115,9 +116,11 @@ impl Screen {
         let mut painted = None;
         self.window.draw_if_needed(|renderer| {
             let region = renderer.render(&mut self.pixels.borrow_mut(), WIDTH as usize);
+            let origin = region.bounding_box_origin();
             let size = region.bounding_box_size();
             painted = Some(Painted {
-                top: region.bounding_box_origin().y,
+                left: origin.x,
+                top: origin.y,
                 width: size.width,
                 height: size.height,
             });
@@ -192,6 +195,28 @@ fn a_letter_in_the_composer_repaints_its_line_and_a_blink_the_caret() {
     screen.wait(1);
     assert_eq!(screen.wait(STEP), None);
     assert!(screen.wait(STEP).is_some(), "the caret didn't blink again");
+}
+
+/// The application lays the text out from the left in every language, so the
+/// caret goes to the right with each letter from right to left too.
+#[test]
+fn the_caret_keeps_its_place_on_the_text_from_right_to_left() {
+    let screen = Screen::new();
+    let ui = Composer::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    ui.invoke_write();
+    screen.key("a");
+    let places = [false, true].map(|right_to_left| {
+        i_slint_core::mirroring::set_right_to_left(right_to_left);
+        ui.global::<UiDirection>().set_right_to_left(right_to_left);
+        screen.settle();
+        screen.key("b");
+        screen.settle();
+        let blink = (0..4).find_map(|_| screen.wait(250));
+        blink.expect("the caret blinks").left - ui.get_letters() * 8
+    });
+    assert_eq!(places[0], places[1]);
 }
 
 /// People can turn the blinking off in their system, also while they write.

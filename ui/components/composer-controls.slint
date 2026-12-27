@@ -2,7 +2,7 @@ import { RecipientChip, RecipientChips } from "../models.slint";
 import { FindInText } from "composer-find.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // One address in a recipient row. Clicking it asks the row for its menu, and
@@ -61,7 +61,7 @@ component RecipientChipView inherits Rectangle {
         x: 10px;
         width: max(0px, parent.width - self.x - root.remove-width);
         height: parent.height;
-        text: root.label;
+        text: UiDirection.person-label(root.label);
         color: root.lit ? root.lit-ink
             : root.invalid ? AppTheme.destructive-text
             : root.text-color;
@@ -260,7 +260,7 @@ export component RecipientRow inherits Rectangle {
 
     chip-menu := PopupMenu {
         label: root.menu-shown;
-        header: root.menu-shown;
+        header: UiDirection.person-label(root.menu-shown);
         entries: [
             { id: "edit", title: @tr("Edit address") },
             { id: "remove", title: @tr("Remove"), destructive: true },
@@ -361,6 +361,7 @@ export component RecipientRow inherits Rectangle {
                     width: max(parent.width, self.preferred-width + 2px);
                     height: parent.height;
                     text <=> root.draft;
+                    horizontal-alignment: left;
                     accessible-label: root.label;
                     color: root.text-color;
                     selection-background-color: AppTheme.text-selection;
@@ -420,15 +421,18 @@ export component RecipientRow inherits Rectangle {
                             return accept;
                         }
                         // With nothing typed, Left and Right move through the
-                        // chips. Backspace chooses the last chip, and removes a
+                        // chips, which go the way the interface does.
+                        // Backspace chooses the last chip, and removes a
                         // chosen one as Delete does, and Return edits it.
                         if (root.draft == "" && root.chips.length > 0) {
-                            if (event.text == Key.LeftArrow) {
+                            let back = UiDirection.right-to-left ? Key.RightArrow : Key.LeftArrow;
+                            let ahead = UiDirection.right-to-left ? Key.LeftArrow : Key.RightArrow;
+                            if (event.text == back) {
                                 root.selected-chip = root.selected-chip < 0 ? root.chips.length - 1
                                     : root.selected-chip > 0 ? root.selected-chip - 1 : 0;
                                 return accept;
                             }
-                            if (event.text == Key.RightArrow && root.selected-chip >= 0) {
+                            if (event.text == ahead && root.selected-chip >= 0) {
                                 root.selected-chip = root.selected-chip + 1 < root.chips.length ? root.selected-chip + 1 : -1;
                                 return accept;
                             }
