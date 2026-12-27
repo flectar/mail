@@ -153,6 +153,12 @@ pub async fn execute_due(
     imap_changes::execute(ctx, config, session).await
 }
 
+/// Whether [`execute_due`] has anything to do for the account by now.
+pub(crate) fn any_due(conn: &rusqlite::Connection, account_id: i64) -> Result<bool> {
+    Ok(archive_by_date::any_waits(conn, account_id)?
+        || repo::actions::has_due_except_send(conn, account_id, now_ms())?)
+}
+
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
 ///
