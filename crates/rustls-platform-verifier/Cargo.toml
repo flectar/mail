@@ -42,6 +42,13 @@ features = [
     "docsrs",
 ]
 
+# Declared upstream for Android and for features, or used under another name.
+[package.metadata.cargo-machete]
+ignored = [
+    "rustls-platform-verifier-android",
+    "webpki",
+]
+
 [features]
 cert-logging = ["base64"]
 dbg = []
