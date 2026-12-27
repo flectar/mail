@@ -118,6 +118,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::sync::fetched_attachment::FetchedAttachment;
 use crate::tasks::SpawnTask as _;
 use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
@@ -12747,8 +12748,8 @@ impl Core {
             }
             _ => None,
         };
-        let (bytes, parsed_name) = if let Some(value) = legacy {
-            value
+        let (fetched, parsed_name) = if let Some((bytes, name)) = legacy {
+            (bytes.into(), name)
         } else {
             let handle = self
                 .handles
@@ -12768,7 +12769,7 @@ impl Core {
             row.account_id,
             filename.or(parsed_name),
             mime_type.as_deref(),
-            &bytes,
+            fetched,
         )
         .await
     }
@@ -12821,12 +12822,12 @@ impl Core {
             account_id,
             filename,
             mime_type.as_deref(),
-            &bytes,
+            bytes.into(),
         )
         .await
     }
 
-    /// Writes `bytes`, attachment `attachment_id` of message `message_id` in
+    /// Writes `fetched`, attachment `attachment_id` of message `message_id` in
     /// account `account_id`, named `name`, to its stable place in the cache,
     /// and records it there.
     async fn store_attachment_file(
@@ -12836,7 +12837,7 @@ impl Core {
         account_id: i64,
         name: Option<String>,
         mime_type: Option<&str>,
-        bytes: &[u8],
+        fetched: FetchedAttachment,
     ) -> Result<String> {
         let safe_name = attachment_file_name(
             &name
@@ -12857,7 +12858,7 @@ impl Core {
                 "attachment name did not reduce to a safe file name".into(),
             ));
         }
-        crate::file_io::write_atomic(&path, bytes, "attachment cache").await?;
+        fetched.store(&path).await?;
 
         let path_str = path.to_string_lossy().to_string();
         let p = path_str.clone();

@@ -2,6 +2,7 @@ pub mod body_failures;
 pub mod engine;
 pub(crate) mod exchange;
 pub(crate) mod exchange_actions;
+pub(crate) mod fetched_attachment;
 pub mod folder_map;
 pub mod gmail;
 pub(crate) mod ingest;

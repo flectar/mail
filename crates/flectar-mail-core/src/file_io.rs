@@ -237,6 +237,38 @@ pub(crate) fn write_durable_via_blocking(
     written
 }
 
+/// A new temporary file in `dir`, named as those of [`write_atomic`] are, for
+/// content that comes in pieces. It goes when dropped, unless [`publish`]
+/// makes it a file of its own.
+pub(crate) fn partial_file(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(".attachment.")
+        .suffix(".partial")
+        .make_in(dir, |path| {
+            // With the permissions of every other file here. tempfile's own
+            // are for the user alone.
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+        })
+}
+
+/// Makes the finished `file` the one at `path`, on the same file system, with
+/// one rename.
+pub(crate) async fn publish(
+    file: tempfile::TempPath,
+    path: &Path,
+    context: &'static str,
+) -> Result<()> {
+    let path = path.to_owned();
+    in_one_go(context, move || {
+        file.persist(path)
+            .map_err(|error| failed(context)(error.error))
+    })
+    .await
+}
+
 /// Temporary files of interrupted [`write_atomic`] and [`write_durable`]
 /// calls, which nothing references.
 fn is_partial_write(name: &str) -> bool {
