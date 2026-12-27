@@ -199,6 +199,52 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     assert!(drop(other_sent, 2, 31).is_err());
 }
 
+/// A folder such as Projects/Archive is no Archive, though its list has that
+/// name. Its mail goes to the Inbox and to the Archive as out of any folder.
+#[test]
+fn mail_of_a_folder_named_like_a_mailbox_goes_where_other_mail_does() {
+    let (_alive, mut state) = inbox();
+    for (standard, id) in [(StandardMailbox::Archive, 15), (StandardMailbox::Spam, 16)] {
+        let entry = mailbox(account(standard), id, standard.label());
+        state.mailboxes.push(entry);
+    }
+    let item = MailDragItem {
+        message_id: state.messages[0].id,
+        account_id: 1,
+    };
+    let unified = |mailbox| (Scope::Unified(mailbox), -1, -1);
+    let own_inbox = (account(StandardMailbox::Inbox), 1, 10);
+    let inboxes = [own_inbox, unified(StandardMailbox::Inbox)];
+    let mut dropped = |listed, name: &str, (scope, account_id, folder_id)| {
+        state.scope = listed;
+        state.messages[0].folder = name.into();
+        resolve_single_mail_drop(&state, &item, scope, account_id, folder_id)
+            .map(|(_, _, destination)| destination)
+    };
+    let moves = |id| {
+        let from = Some(20);
+        Ok(MailDropDestination::Folder { id, from })
+    };
+    for name in ["Archive", "Spam", "Inbox"] {
+        for to in inboxes {
+            assert_eq!(dropped(Scope::Folder(20), name, to), moves(10), "{name}");
+        }
+    }
+    let archive = unified(StandardMailbox::Archive);
+    assert_eq!(dropped(Scope::Folder(20), "Archive", archive), moves(15));
+    for (listed, action) in [
+        (StandardMailbox::Archive, "unarchive"),
+        (StandardMailbox::Spam, "not_spam"),
+    ] {
+        for to in inboxes {
+            assert_eq!(
+                dropped(account(listed), listed.label(), to),
+                Ok(MailDropDestination::Action(action))
+            );
+        }
+    }
+}
+
 /// Drafts can't go to another account, so nothing of their conversation does.
 #[test]
 fn drafts_are_dropped_only_in_their_account() {
