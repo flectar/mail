@@ -2665,7 +2665,7 @@ impl ComposeSession {
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
             if !matches!(event, WindowEvent::RedrawRequested) {
-                crate::memory::release_free_heap_when_idle();
+                crate::memory::window_used();
             }
             if let WindowEvent::KeyboardInput { event, .. } = event
                 && event.state.is_pressed()
