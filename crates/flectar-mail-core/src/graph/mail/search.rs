@@ -6,7 +6,7 @@
 //! https://learn.microsoft.com/graph/api/user-list-messages
 
 use super::delta::{MESSAGE_FIELDS, MessageList, id_of, message};
-use super::{Mail, invalid, validated_graph_url};
+use super::{Mail, invalid, only_this_failed, validated_graph_url};
 use crate::error::{CoreError, Result};
 use crate::exchange::mail::Item;
 use url::Url;
@@ -98,7 +98,14 @@ impl Mail {
                 Err(_) => match self.item(id_of(row)?).await {
                     Ok(item) => item,
                     Err(CoreError::NotFound(_)) => continue,
-                    Err(error) => return Err(error),
+                    // The others are found without it.
+                    Err(error) => match only_this_failed(&error) {
+                        Some(problem) => {
+                            tracing::warn!(problem, "a message that a search found can't be read");
+                            continue;
+                        }
+                        None => return Err(error),
+                    },
                 },
             };
             items.push(item);

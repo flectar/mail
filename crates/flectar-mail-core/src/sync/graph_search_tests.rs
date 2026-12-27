@@ -598,6 +598,26 @@ async fn a_folder_made_since_the_last_sync_is_placed_for_what_is_found_in_it() {
 }
 
 #[tokio::test]
+async fn a_message_the_server_cant_give_does_not_end_the_search() {
+    let mut broken = listed("broken", "inbox", 90);
+    broken["isRead"] = Value::Null;
+    let mut f = searched(vec![
+        page(None, vec![broken, listed("a", "inbox", 91)]),
+        Response {
+            status: 500,
+            body: json!({}),
+        },
+        page(None, vec![]),
+    ])
+    .await;
+    let hits = search_from(&f, "plan", &ServerSearchCursor::default(), 10)
+        .await
+        .unwrap();
+    assert_eq!(found(&f, &hits).await, ["a"]);
+    f._server.finish().await;
+}
+
+#[tokio::test]
 async fn a_run_of_results_that_cant_go_on_says_so() {
     let kept = || page(None, vec![listed("stable", "inbox", 1)]);
     let mut f = searched(vec![kept(), kept()]).await;
