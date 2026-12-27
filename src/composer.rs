@@ -1123,8 +1123,13 @@ pub(super) fn services_changed() {
 /// Opens the message `ui` holds, which focuses where it is written and lays
 /// the editor out. Putting a minimized message away and opening another in
 /// one go leaves `open` true throughout, so the count of openings is what
-/// the composer goes by.
-fn open_composer(ui: &ComposerUi<'_>) {
+/// the composer goes by. The page behind it in the main window has the focus
+/// again once it closes.
+fn open_composer(host: &HostRef) {
+    if matches!(host, HostRef::Main(_)) {
+        host.global::<crate::FormFocus>().invoke_composer_opens();
+    }
+    let ui = host.ui();
     ui.set_openings(ui.get_openings().wrapping_add(1));
     ui.set_open(true);
 }
@@ -2957,7 +2962,7 @@ impl ComposeSession {
         ui.set_minimized(false);
         ui.set_maximized(false);
         // Opening last focuses the first field and lays the editor out.
-        open_composer(&ui);
+        open_composer(&host);
         self.apply_document(&host);
         crate::quick_reply::replies_changed();
     }
@@ -3000,7 +3005,7 @@ impl ComposeSession {
         // The surfaces draw again at the new window's scale factor.
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        open_composer(&window.ui());
+        open_composer(&window);
         self.apply_document(&window);
     }
 
@@ -3085,7 +3090,7 @@ impl ComposeSession {
         self.connect();
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        open_composer(&main.ui());
+        open_composer(&main);
         self.apply_document(&main);
     }
 
