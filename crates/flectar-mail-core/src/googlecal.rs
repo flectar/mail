@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::{Owner, SharedClient};
-use crate::{caldav, db::repo, models::Calendar};
+use crate::{caldav, calendar_colors, carddav, db::repo, models::Calendar};
 
 const CALENDAR_LIST_URL: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 const MAX_CALENDAR_LIST_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -52,6 +52,13 @@ pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<Goog
             "invalid built-in Google Calendar list URL: {error}"
         ))
     })?;
+    #[cfg(test)]
+    let base_url = match crate::graph::test_server::endpoint(access_token) {
+        Some(origin) => url::Url::parse(&origin)
+            .and_then(|origin| origin.join(base_url.path()))
+            .expect("mock origin"),
+        None => base_url,
+    };
 
     for _ in 0..MAX_CALENDAR_LIST_PAGES {
         let mut url = base_url.clone();
@@ -489,6 +496,70 @@ pub async fn set_reminders(
     Ok(())
 }
 
+/// Give a calendar of the user's list the color `color` (`calendarList.patch`
+/// with `colorId`). Colors are the user's own, also for a calendar they may
+/// only read. Whether Google has it then.
+pub async fn set_color(
+    owner: Owner,
+    access_token: &str,
+    calendar_id: &str,
+    color: &str,
+) -> Result<bool> {
+    let Some(color_id) = calendar_colors::google_id(color) else {
+        return Ok(false);
+    };
+    let mut url = url::Url::parse(CALENDAR_LIST_URL).map_err(|error| {
+        CoreError::Other(format!("invalid built-in Google Calendar URL: {error}"))
+    })?;
+    url.path_segments_mut()
+        .map_err(|_| {
+            CoreError::Other("built-in Google Calendar URL cannot hold path segments".into())
+        })?
+        .push(calendar_id);
+    let response = calendar_http_client(owner)?
+        .patch(url)
+        .bearer_auth(access_token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "colorId": color_id.to_string() }).to_string())
+        .send()
+        .await
+        .map_err(network_error)?;
+    let status = response.status().as_u16();
+    let text = http_body::text(
+        response,
+        MAX_EVENT_BODY_BYTES,
+        "Google Calendar color response",
+    )
+    .await?;
+    has_color(status, &text, color)
+}
+
+/// Whether Google's answer to a change of a calendar's color, which is the
+/// calendar as it is then, has `color`. It doesn't when Google refused the
+/// change. A limit or a fault, which may pass, is an error.
+fn has_color(status: u16, body: &str, color: &str) -> Result<bool> {
+    let limited = status == 429 || carddav::google::over_calendar_limit(body);
+    if status == 401 {
+        return Err(CoreError::NeedsReauth);
+    }
+    if limited || status >= 500 {
+        return Err(CoreError::CalDav(format!(
+            "Google Calendar couldn't change the color (HTTP {status}).{}",
+            response_excerpt(body)
+        )));
+    }
+    // A 404 too, unlike a CalDAV server's: the next list drops a calendar that
+    // is gone at Google, and its color with it.
+    if !(200..300).contains(&status) {
+        tracing::warn!(status, "Google Calendar refused the color of a calendar");
+        return Ok(false);
+    }
+    let answer: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| CoreError::CalDav(format!("Google Calendar color parse: {error}")))?;
+    let calendar = parse_calendar(&answer);
+    Ok(calendar.and_then(|calendar| calendar.color).as_deref() == Some(color))
+}
+
 fn answer_error(status: u16, body: &str) -> CoreError {
     CoreError::CalDav(format!(
         "Google Calendar couldn't answer the meeting (HTTP {status}).{}",
@@ -517,14 +588,24 @@ fn network_error(error: reqwest::Error) -> CoreError {
     }
 }
 
+const LIST_REFUSED: &str = "Google Calendar API rejected calendar discovery (HTTP 403).";
+
+/// Whether `error` of [`list_calendars`] says that Google refuses the list,
+/// which someone has to change in the Google project or the sign-in.
+pub(crate) fn refuses_list(error: &CoreError) -> bool {
+    matches!(error, CoreError::CalDav(said) if said.starts_with(LIST_REFUSED))
+}
+
 fn calendar_api_error(status: u16, body: &str) -> CoreError {
     let detail = response_excerpt(body);
+    // Google says with either that these were too many requests.
+    let limited = status == 429 || (status == 403 && carddav::google::over_calendar_limit(body));
     match status {
-        403 => CoreError::CalDav(format!(
-            "Google Calendar API rejected calendar discovery (HTTP 403). Enable calendar-json.googleapis.com and confirm the Calendar OAuth scope.{detail}"
+        _ if limited => CoreError::CalDav(format!(
+            "Google Calendar is temporarily rate-limiting calendar discovery (HTTP {status}). Retry shortly.{detail}"
         )),
-        429 => CoreError::CalDav(format!(
-            "Google Calendar is temporarily rate-limiting calendar discovery (HTTP 429). Retry shortly.{detail}"
+        403 => CoreError::CalDav(format!(
+            "{LIST_REFUSED} Enable calendar-json.googleapis.com and confirm the Calendar OAuth scope.{detail}"
         )),
         500..=599 => CoreError::CalDav(format!(
             "Google Calendar is temporarily unavailable (HTTP {status}).{detail}"
@@ -596,7 +677,7 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
             .get("backgroundColor")
             .and_then(|v| v.as_str())
             .filter(|color| color.starts_with('#'))
-            .map(str::to_owned),
+            .map(|color| calendar_colors::google_drawn(color).to_owned()),
         primary,
         read_only: !matches!(access_role, "owner" | "writer"),
         selected,
@@ -840,5 +921,80 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(kept.connection_id, shared.id);
+    }
+
+    /// Google's pages draw other colors than its API says, and a calendar
+    /// here looks as it does there. A change there comes here, unless this
+    /// device alone has the calendar's color.
+    #[test]
+    fn a_calendar_has_the_color_google_draws() {
+        let conn = crate::db::testutil::calendar_conn();
+        let connection = repo::caldav::tests::add_connection(
+            &conn,
+            1,
+            crate::models::CalendarConnectionKind::Google,
+        );
+        let listed = |color: &str| {
+            let calendar = parse_calendar(&serde_json::json!({
+                "id": "me@example.com", "primary": true, "backgroundColor": color,
+            }));
+            let stored = reconcile_calendars(&conn, &connection, &[calendar.unwrap()]).unwrap();
+            (stored[0].id, stored[0].color.clone().unwrap())
+        };
+        let (id, color) = listed("#9fc6e7");
+        assert_eq!(color, "#4285f4");
+        assert_eq!(listed("#F83A22").1, "#d50000");
+        // One the user mixed at Google.
+        assert_eq!(listed("#123456").1, "#123456");
+        repo::caldav::set_calendar_color(&conn, id, "#0b8043", true).unwrap();
+        assert_eq!(listed("#f83a22").1, "#0b8043");
+    }
+
+    #[test]
+    fn a_limit_is_no_refusal_of_the_list() {
+        let because =
+            |reason: &str| format!(r#"{{"error": {{"errors": [{{"reason": "{reason}"}}]}}}}"#);
+        for (status, body, refused) in [
+            (403, because("accessNotConfigured"), true),
+            (403, String::new(), true),
+            (403, because("rateLimitExceeded"), false),
+            (403, because("userRateLimitExceeded"), false),
+            (429, String::new(), false),
+            (500, String::new(), false),
+        ] {
+            let error = calendar_api_error(status, &body);
+            assert_eq!(refuses_list(&error), refused, "{error}");
+            let said = error.to_string();
+            assert!(said.contains(&format!("(HTTP {status})")), "{said}");
+            let limited = !refused && status != 500;
+            assert_eq!(said.contains("Retry shortly."), limited, "{said}");
+        }
+    }
+
+    #[test]
+    fn google_says_whether_it_keeps_a_color() {
+        let saved = r##"{"id": "me@example.com", "colorId": "3", "backgroundColor": "#f83a22"}"##;
+        assert!(has_color(200, saved, "#d50000").unwrap());
+        assert!(!has_color(200, saved, "#4285f4").unwrap());
+        let refused = |reason: &str| {
+            format!(r#"{{"error": {{"code": 403, "errors": [{{"reason": "{reason}"}}]}}}}"#)
+        };
+        assert!(!has_color(403, &refused("forbidden"), "#d50000").unwrap());
+        assert!(!has_color(404, "", "#d50000").unwrap());
+        // These may pass, so the user is told to try again.
+        for reason in [
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+            "quotaExceeded",
+            "RATE_LIMIT_EXCEEDED",
+        ] {
+            assert!(has_color(403, &refused(reason), "#d50000").is_err());
+        }
+        assert!(has_color(429, "", "#d50000").is_err());
+        assert!(has_color(503, "", "#d50000").is_err());
+        assert!(matches!(
+            has_color(401, "", "#d50000"),
+            Err(CoreError::NeedsReauth)
+        ));
     }
 }

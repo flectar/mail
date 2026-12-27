@@ -11,6 +11,7 @@ pub mod autolabel;
 mod body_requests;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_colors;
 pub mod calendar_files;
 mod calendar_mail;
 pub mod carddav;
@@ -15640,9 +15641,25 @@ impl Core {
         self.check_opened_mailboxes(account_id).await
     }
 
+    /// The calendars of an account, or of all. One that has no color yet gets
+    /// one here that no other shows in, as far as this device knows before
+    /// the servers are asked.
     pub async fn list_calendars(&self, account_id: Option<i64>) -> Result<Vec<Calendar>> {
-        self.calendar_db
+        let calendars = self
+            .calendar_db
             .read(move |conn| repo::caldav::list_calendars(conn, account_id))
+            .await?;
+        if calendars.iter().all(|calendar| calendar.color.is_some()) {
+            return Ok(calendars);
+        }
+        self.calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::color_the_rest(&tx)?;
+                let calendars = repo::caldav::list_calendars(&tx, account_id)?;
+                tx.commit()?;
+                Ok(calendars)
+            })
             .await
     }
 
@@ -15772,31 +15789,82 @@ impl Core {
             .await
     }
 
-    /// User override of the calendar's display color (`#RRGGBB`). None
-    /// clears the override so the next discovery restores the server color.
-    pub async fn set_calendar_color(&self, calendar_id: i64, color: Option<String>) -> Result<()> {
-        if let Some(c) = &color {
-            let valid = c.len() == 7
-                && c.starts_with('#')
-                && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
-            if !valid {
-                return Err(CoreError::Other("invalid color".into()));
-            }
-        }
-        let cal = self
+    /// Gives a calendar the color `#rrggbb` the user chose, on its server
+    /// too. One that can't keep it, or refuses it, leaves it on this device
+    /// alone. When the server can't be reached, nothing changes. The calendar
+    /// as it is then.
+    pub async fn set_calendar_color(&self, calendar_id: i64, color: &str) -> Result<Calendar> {
+        self.credentials.ask_again();
+        let color = calendar_color(color)?;
+        let (calendar, connection) = self
             .calendar_db
-            .read(move |conn| repo::caldav::get_calendar(conn, calendar_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
-        self.calendar_db
-            .write(move |conn| {
-                repo::caldav::set_calendar_color(conn, calendar_id, color.as_deref())
+            .read(move |conn| {
+                let calendar = repo::caldav::get_calendar(conn, calendar_id)?
+                    .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
+                let connection = repo::caldav::get_connection(conn, calendar.connection_id)?
+                    .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
+                Ok((calendar, connection))
             })
             .await?;
-        self.bus.emit(CoreEvent::CalendarUpdated {
-            account_id: cal.account_id,
-        });
-        Ok(())
+        let account_id = calendar.account_id;
+        let kept = match calendar.kind {
+            CalendarConnectionKind::Jmap => {
+                let id = calendar.url;
+                self.change_jmap_calendars(account_id, CalendarChange::Recolor { id, color })
+                    .await?;
+                return self
+                    .calendar_db
+                    .read(move |conn| repo::caldav::get_calendar(conn, calendar_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("calendar".into()));
+            }
+            CalendarConnectionKind::Google | CalendarConnectionKind::Generic => {
+                caldav::task::recolor(
+                    &self.calendar_db,
+                    &self.db,
+                    &self.tokens,
+                    &self.credentials,
+                    &connection,
+                    &calendar.url,
+                    &color,
+                )
+                .await?
+            }
+            // Graph takes only the names of nine colors and doesn't say how
+            // they look, and Exchange Web Services has no calendar colors.
+            CalendarConnectionKind::Microsoft | CalendarConnectionKind::Exchange => false,
+        };
+        let calendar = self
+            .calendar_db
+            .write(move |conn| {
+                repo::caldav::set_calendar_color(conn, calendar_id, &color, !kept)?;
+                repo::caldav::get_calendar(conn, calendar_id)?
+                    .ok_or_else(|| CoreError::NotFound("calendar".into()))
+            })
+            .await?;
+        self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        Ok(calendar)
+    }
+
+    /// Shows a calendar in its server's color again instead of the one that
+    /// this device alone has, which needs no server. The calendar as it is
+    /// then.
+    pub async fn drop_own_calendar_color(&self, calendar_id: i64) -> Result<Calendar> {
+        let calendar = self
+            .calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::drop_own_color(&tx, calendar_id)?;
+                repo::caldav::color_the_rest(&tx)?;
+                let calendar = repo::caldav::get_calendar(&tx, calendar_id)?
+                    .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
+                tx.commit()?;
+                Ok(calendar)
+            })
+            .await?;
+        let account_id = calendar.account_id;
+        self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        Ok(calendar)
     }
 
     /// Make this calendar the account's target for newly created events.
@@ -32441,6 +32509,7 @@ mod answer_route_tests {
             url: "https://dav.example.com/cal/me/work/".into(),
             display_name: None,
             color: None,
+            color_here: false,
             read_only: false,
             shared_in: false,
             plain_events_only: false,
