@@ -151,7 +151,16 @@ pub(super) fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops
         return Some(start..start + block.len());
     }
     let start = own.rfind("\n-- \n")? + 1;
-    Some(start..start + insertion_point(&own[start..]))
+    let signature = &own[start..start + insertion_point(&own[start..])];
+    // Quoted lines end it too where no empty line or no name is left above them.
+    let quoted = signature
+        .match_indices('\n')
+        .map(|(at, _)| at)
+        .find(|at| signature[at + 1..].starts_with(['>', '│']));
+    let end = quoted.map_or(signature.len(), |at| {
+        signature[..at].trim_end_matches('\n').len()
+    });
+    Some(start..start + end)
 }
 
 #[cfg(all(test, desktop))]
@@ -390,7 +399,7 @@ mod tests {
                 .invoke_replace_all("ana".into(), "Eve".into());
             assert_eq!(
                 writing.body(),
-                format!("Eve writes{own}{forwarded}\n\n-- \nEve")
+                format!("Eve writes{own}{forwarded}\n\n-- \nAna")
             );
         }
     }

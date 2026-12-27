@@ -1748,15 +1748,16 @@ message edited as new and a draft take that text too, with the `.eml` file
 carrying its files inside it.
 
 **Email templates** keep a subject and message to start from, which the
-composer's template list inserts at the cursor. **Insert placeholder** in a
-template's editor adds placeholders, such as `{{recipient.first_name}}`,
-`{{sender.name}}` or `{{date}}`, that the template fills in as it's inserted,
-from the first person in To, by the name the message shows or their
-contact's, from the address the message is sent from, and with today's date.
-`{{recipient.first_name | 'there'}}` names what to put when the name isn't
-known. A placeholder the message can't fill, or one of your own such as
-`{{company}}`, stays for you to fill in, and sending a message that still has
-one asks once to send it as it is.
+composer's template list inserts at the cursor. **New template** starts with
+the text of the message you're writing, without its signature. **Insert
+placeholder** in a template's editor adds placeholders, such as
+`{{recipient.first_name}}`, `{{sender.name}}` or `{{date}}`, that the template
+fills in as it's inserted, from the first person in To, by the name the
+message shows or their contact's, from the address the message is sent from,
+and with today's date. `{{recipient.first_name | 'there'}}` names what to put
+when the name isn't known. A placeholder the message can't fill, or one of
+your own such as `{{company}}`, stays for you to fill in, and sending a
+message that still has one asks once to send it as it is.
 
 **Save as template…** in a message's **More** menu opens the template editor
 with the message's subject and what its sender wrote, without the messages it
