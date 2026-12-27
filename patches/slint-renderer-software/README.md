@@ -128,6 +128,22 @@ missed the changes of a frame drawn over the last one.
 `05200d20c`, which comes with 1.20. A line cut by a rounded corner no longer
 copies 832 bytes of its clips.
 
+`0043-letters-by-the-row.patch` is ours. Letters, and icons in one color, are
+drawn at their own size through a new method of the pixel type,
+`blend_coverage_slice`, a row at a time. It has the shape of the methods that
+Slint 1.20 has for pictures, where letters still go pixel by pixel. Without one
+of its own a pixel type blends each pixel as before. Flectar Mail's window has
+one in patch 0051 of `patches/slint-winit`, and `tests/letter_rows.rs` compares
+it with pixels blended one by one.
+A letter that is kept is looked up by a number for its font, size and style,
+which a run of letters looks up once, and its own number. The key was 48 bytes
+of fonts and styles for each letter, hashed again for each letter drawn.
+Where a run of letters is cut and what of it is repainted is worked out once for
+the run, and each letter goes straight into the window's buffer. Letters at a
+rounded corner, rotated screens and buffers with their own way to draw pictures
+take the way from before. The font of a run works out its height and the like only
+when it's asked for them, which drawing doesn't do.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

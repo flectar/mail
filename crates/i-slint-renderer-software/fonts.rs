@@ -122,20 +122,21 @@ pub enum VectorGlyphPixels {
     /// One coverage value per pixel, drawn in the text's color.
     AlphaMap(Rc<[u8]>),
     /// Premultiplied RGBA pixels of a color glyph, such as an emoji, drawn as they are.
-    Color(SharedPixelBuffer<Rgba8Pixel>),
+    /// In a box, so that the glyphs that are kept don't all take the room of this one.
+    Color(Rc<SharedPixelBuffer<Rgba8Pixel>>),
 }
 
-// Subset of `RenderableGlyph`, specifically for VectorFonts.
+/// A glyph of a vector font, whose rows are `width` pixels apart. Hundreds of them are kept.
 #[cfg(feature = "systemfonts")]
 #[derive(Clone)]
 pub struct RenderableVectorGlyph {
-    pub x: Fixed<i32, 8>,
-    pub y: Fixed<i32, 8>,
+    /// From the pen to the glyph's left edge.
+    pub left: i32,
+    /// From the baseline up to the glyph's lower edge.
+    pub bottom: i32,
     pub width: PhysicalLength,
     pub height: PhysicalLength,
     pub pixels: VectorGlyphPixels,
-    pub pixel_stride: u16,
-    pub glyph_origin_x: f32,
 }
 
 #[cfg(feature = "systemfonts")]

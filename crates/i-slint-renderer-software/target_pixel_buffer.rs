@@ -255,4 +255,11 @@ pub trait TargetPixelBuffer {
     fn draw_texture(&mut self, _: &DrawTextureArgs, _clip: &PhysicalRegion) -> bool {
         false
     }
+
+    /// Whether `draw_texture` is asked for letters too. A buffer that doesn't implement it draws
+    /// them faster without.
+    #[doc(hidden)]
+    fn may_draw_textures(&self) -> bool {
+        true
+    }
 }

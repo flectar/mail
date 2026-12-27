@@ -1,0 +1,1216 @@
+diff --git a/crates/i-slint-renderer-software/draw_functions.rs b/crates/i-slint-renderer-software/draw_functions.rs
+index 740fa874b..07d165639 100644
+--- a/crates/i-slint-renderer-software/draw_functions.rs
++++ b/crates/i-slint-renderer-software/draw_functions.rs
+@@ -96,6 +96,7 @@ pub(super) fn draw_texture_line(
+                     &mut line_buffer[begin..end],
+                     format,
+                     alpha,
++                    colorize,
+                     &data[(row_offset + pos.truncate() as usize) * bpp..][..(end - begin) * bpp],
+                 );
+             } else {
+@@ -204,16 +205,19 @@ pub(super) fn draw_texture_line(
+ 
+     fn has_contiguous_path(format: TexturePixelFormat, alpha: u8, colorize: Color) -> bool {
+         match format {
+-            TexturePixelFormat::Rgb => true,
++            TexturePixelFormat::Rgb | TexturePixelFormat::AlphaMap => true,
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
++                if colorize.alpha() > 0 =>
++            {
++                true
++            }
+             _ if alpha != 0xff => false,
+             #[cfg(feature = "image-pixel-format-rgb565")]
+             TexturePixelFormat::Rgb565 => true,
+             #[cfg(feature = "image-pixel-format-gray8")]
+             TexturePixelFormat::Gray8 => true,
+-            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => {
+-                colorize.alpha() == 0
+-            }
+-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => false,
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => true,
++            TexturePixelFormat::SignedDistanceField => false,
+         }
+     }
+ 
+@@ -221,9 +225,32 @@ pub(super) fn draw_texture_line(
+         line_buffer: &mut [impl TargetPixel],
+         format: TexturePixelFormat,
+         alpha: u8,
++        colorize: Color,
+         src: &[u8],
+     ) {
+         match format {
++            TexturePixelFormat::AlphaMap => {
++                TargetPixel::blend_coverage_slice(line_buffer, src, colorize, alpha, InternalToken);
++            }
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
++                if colorize.alpha() > 0 =>
++            {
++                let mut coverage = [0; 64];
++                let chunks = src.as_chunks::<4>().0.chunks(coverage.len());
++                for (pixels, src) in line_buffer.chunks_mut(coverage.len()).zip(chunks) {
++                    let coverage = &mut coverage[..src.len()];
++                    for (coverage, p) in coverage.iter_mut().zip(src) {
++                        *coverage = p[3];
++                    }
++                    TargetPixel::blend_coverage_slice(
++                        pixels,
++                        coverage,
++                        colorize,
++                        alpha,
++                        InternalToken,
++                    );
++                }
++            }
+             TexturePixelFormat::Rgb if alpha == 0xff => {
+                 TargetPixel::copy_rgb(line_buffer, src.as_chunks::<3>().0);
+             }
+@@ -257,7 +284,7 @@ pub(super) fn draw_texture_line(
+                     blend_premultiplied(pix, p);
+                 }
+             }
+-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => {
++            TexturePixelFormat::SignedDistanceField => {
+                 unreachable!("rejected by has_contiguous_path")
+             }
+         }
+@@ -1564,6 +1591,24 @@ pub trait TargetPixel: Sized + Copy {
+         }
+     }
+ 
++    /// Blend a color to the pixels in the slice, each with its `coverage` in 0..=255, which
++    /// `alpha` scales. The alpha of the color is ignored.
++    #[doc(hidden)]
++    #[inline]
++    fn blend_coverage_slice(
++        slice: &mut [Self],
++        coverage: &[u8],
++        color: Color,
++        alpha: u8,
++        _: InternalToken,
++    ) {
++        let opaque = Self::from_rgb(color.red(), color.green(), color.blue());
++        for (pix, coverage) in slice.iter_mut().zip(coverage) {
++            let coverage = ((*coverage as u16 * alpha as u16) / 255) as u8;
++            blend_coverage(pix, opaque, color, coverage);
++        }
++    }
++
+     /// Pixel which will be filled as the background in case the slint view has transparency
+     fn background() -> Self {
+         Self::from_rgb(0, 0, 0)
+@@ -2117,6 +2162,71 @@ fn blend_stops_interpolates_like_float() {
+     }
+ }
+ 
++#[test]
++fn unscaled_coverage_matches_pixel_by_pixel() {
++    use super::{SceneTexture, SceneTextureExtra};
++
++    // Every coverage, and the same as the alpha of pictures whose own colors don't count.
++    let map: alloc::vec::Vec<u8> = (0..=255).collect();
++    let rgba: alloc::vec::Vec<u8> = map.iter().flat_map(|a| [a / 2, 7, a / 3, *a]).collect();
++    let color = Color::from_rgb_u8(27, 110, 243);
++    let under = |i: usize| PremultipliedRgbaColor {
++        red: (i * 7) as u8,
++        green: (i * 3) as u8,
++        blue: i as u8,
++        alpha: 255 - (i / 2) as u8,
++    };
++    for (format, data) in [
++        (TexturePixelFormat::AlphaMap, &map),
++        (TexturePixelFormat::Rgba, &rgba),
++        (TexturePixelFormat::RgbaPremultiplied, &rgba),
++    ] {
++        for alpha in [255, 254, 128, 3, 0] {
++            // The second is drawn from the middle of the picture and wraps around its end.
++            for (start, len) in [(0, 256), (200, 100)] {
++                let texture = SceneTexture {
++                    data,
++                    format,
++                    pixel_stride: 256,
++                    extra: SceneTextureExtra {
++                        dx: Fixed::from_integer(1),
++                        dy: Fixed::from_integer(1),
++                        off_x: super::scene::TextureStep::from_integer(start),
++                        off_y: super::scene::TextureStep::default(),
++                        colorize: color,
++                        alpha,
++                        rotation: Default::default(),
++                    },
++                };
++                let mut line: alloc::vec::Vec<_> = (0..len).map(under).collect();
++                draw_texture_line(
++                    &PhysicalRect::from_size(euclid::size2(len as i16, 1)),
++                    PhysicalLength::new(0),
++                    &texture,
++                    &mut line,
++                    0,
++                    0,
++                );
++                for (i, found) in line.iter().enumerate() {
++                    let coverage = (start as usize + i) % 256 * alpha as usize / 255;
++                    let mut expected = under(i);
++                    expected.blend(PremultipliedRgbaColor::premultiply(Color::from_argb_u8(
++                        coverage as u8,
++                        27,
++                        110,
++                        243,
++                    )));
++                    assert_eq!(
++                        bytemuck::bytes_of(found),
++                        bytemuck::bytes_of(&expected),
++                        "pixel {i} from {start} with {alpha}"
++                    );
++                }
++            }
++        }
++    }
++}
++
+ #[test]
+ fn unscaled_texture_line_wraps_into_next_tile() {
+     use super::{SceneTexture, SceneTextureExtra};
+diff --git a/crates/i-slint-renderer-software/fonts.rs b/crates/i-slint-renderer-software/fonts.rs
+index fffbb78fc..53787f1c7 100644
+--- a/crates/i-slint-renderer-software/fonts.rs
++++ b/crates/i-slint-renderer-software/fonts.rs
+@@ -122,20 +122,21 @@ pub enum VectorGlyphPixels {
+     /// One coverage value per pixel, drawn in the text's color.
+     AlphaMap(Rc<[u8]>),
+     /// Premultiplied RGBA pixels of a color glyph, such as an emoji, drawn as they are.
+-    Color(SharedPixelBuffer<Rgba8Pixel>),
++    /// In a box, so that the glyphs that are kept don't all take the room of this one.
++    Color(Rc<SharedPixelBuffer<Rgba8Pixel>>),
+ }
+ 
+-// Subset of `RenderableGlyph`, specifically for VectorFonts.
++/// A glyph of a vector font, whose rows are `width` pixels apart. Hundreds of them are kept.
+ #[cfg(feature = "systemfonts")]
+ #[derive(Clone)]
+ pub struct RenderableVectorGlyph {
+-    pub x: Fixed<i32, 8>,
+-    pub y: Fixed<i32, 8>,
++    /// From the pen to the glyph's left edge.
++    pub left: i32,
++    /// From the baseline up to the glyph's lower edge.
++    pub bottom: i32,
+     pub width: PhysicalLength,
+     pub height: PhysicalLength,
+     pub pixels: VectorGlyphPixels,
+-    pub pixel_stride: u16,
+-    pub glyph_origin_x: f32,
+ }
+ 
+ #[cfg(feature = "systemfonts")]
+diff --git a/crates/i-slint-renderer-software/fonts/vectorfont.rs b/crates/i-slint-renderer-software/fonts/vectorfont.rs
+index 3a41512b5..b5cbc7eff 100644
+--- a/crates/i-slint-renderer-software/fonts/vectorfont.rs
++++ b/crates/i-slint-renderer-software/fonts/vectorfont.rs
+@@ -3,8 +3,10 @@
+ 
+ // cspell:ignore COLR CBDT sbix
+ 
++use core::hash::{BuildHasherDefault, Hasher};
+ use core::num::NonZeroU16;
+ 
++use alloc::rc::Rc;
+ use alloc::vec::Vec;
+ use skrifa::MetadataProvider;
+ 
+@@ -51,30 +53,61 @@ impl StrokeWidth {
+     }
+ }
+ 
+-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+-struct GlyphCacheKey {
++/// What all glyphs of a run have in common.
++#[derive(Clone, Copy, PartialEq)]
++struct GlyphKind {
+     /// Font blob id.
+     font_blob_id: u64,
++    /// Hash of the normalized variation coordinates.
++    coords_hash: u64,
+     /// Font index within the blob.
+     font_index: u32,
+     /// Rendered pixel size.
+     pixel_size: PhysicalLength,
+-    /// Glyph id.
+-    glyph_id: core::num::NonZeroU16,
+-    /// Hash of the normalized variation coordinates.
+-    coords_hash: u64,
+-    /// Horizontal sub-pixel bin.
+-    subpixel_bin: u8,
+-    /// Faux-italic skew angle in degrees, bit-cast for `Eq`/`Hash`; `None` when the font has
+-    /// (or doesn't need) a real italic/oblique face.
+-    skew_bits: Option<u32>,
+     /// Outline stroke width; `None` for a filled glyph.
+     stroke_width: Option<StrokeWidth>,
++    /// Faux-italic skew angle in degrees, bit-cast for `PartialEq`; `None` when the font has
++    /// (or doesn't need) a real italic/oblique face.
++    skew_bits: Option<u32>,
+     /// Whether a color glyph was asked for, where the font has one, and for a font with color
+     /// layers the text's color, which layers drawn in the text's color use (`[0; 3]` otherwise).
+     color: Option<[u8; 3]>,
+ }
+ 
++/// A glyph of a kind at a place within a pixel, in one number: from the lowest bit up the
++/// horizontal sub-pixel bin (8 bits), the glyph id (16) and the number of the kind (32).
++#[derive(Clone, Copy, PartialEq, Eq, Hash)]
++struct GlyphCacheKey(u64);
++
++impl GlyphCacheKey {
++    fn new(kind: u32, glyph_id: NonZeroU16, subpixel_bin: u8) -> Self {
++        Self((kind as u64) << 24 | (glyph_id.get() as u64) << 8 | subpixel_bin as u64)
++    }
++}
++
++/// Hashes a [`GlyphCacheKey`] with one multiplication. A text chooses nothing of the key but
++/// 16-bit glyph ids, and the odd factor gives each its own hash, so none can make the table slow.
++#[derive(Default)]
++struct GlyphHasher(u64);
++
++impl Hasher for GlyphHasher {
++    fn write_u64(&mut self, key: u64) {
++        let product = (self.0 ^ key).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++        // The table takes its place from the low bits, and the high ones are mixed best.
++        self.0 = product.rotate_left(32);
++    }
++
++    fn write(&mut self, bytes: &[u8]) {
++        for byte in bytes {
++            self.write_u64(*byte as u64);
++        }
++    }
++
++    fn finish(&self) -> u64 {
++        self.0
++    }
++}
++
+ struct RenderableGlyphWeightScale;
+ 
+ impl clru::WeightScale<GlyphCacheKey, RenderableVectorGlyph> for RenderableGlyphWeightScale {
+@@ -83,27 +116,70 @@ impl clru::WeightScale<GlyphCacheKey, RenderableVectorGlyph> for RenderableGlyph
+     }
+ }
+ 
+-type GlyphCache = clru::CLruCache<
+-    GlyphCacheKey,
+-    RenderableVectorGlyph,
+-    std::collections::hash_map::RandomState,
+-    RenderableGlyphWeightScale,
+->;
+-
+-fn empty_glyph_cache() -> GlyphCache {
+-    clru::CLruCache::with_config(
+-        clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
+-            .with_scale(RenderableGlyphWeightScale),
+-    )
++/// The kinds of glyphs that have a number. Glyphs of a kind that has lost its number aren't found
++/// again, and leave the cache as the least recently used.
++const MAX_KINDS: usize = 64;
++
++struct GlyphCache {
++    glyphs: clru::CLruCache<
++        GlyphCacheKey,
++        RenderableVectorGlyph,
++        BuildHasherDefault<GlyphHasher>,
++        RenderableGlyphWeightScale,
++    >,
++    /// The kinds with their numbers, the most recently used last.
++    kinds: Vec<(GlyphKind, u32)>,
++    next_kind: u32,
++}
++
++impl GlyphCache {
++    fn new() -> Self {
++        Self {
++            glyphs: clru::CLruCache::with_config(
++                clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
++                    .with_hasher(Default::default())
++                    .with_scale(RenderableGlyphWeightScale),
++            ),
++            kinds: Vec::new(),
++            next_kind: 0,
++        }
++    }
++
++    /// The number of a kind, which is the same for as long as the kind is in use.
++    fn kind_number(&mut self, kind: GlyphKind) -> u32 {
++        if let Some(at) = self.kinds.iter().rposition(|(known, _)| *known == kind) {
++            self.kinds[at..].rotate_left(1);
++        } else {
++            if self.kinds.len() == MAX_KINDS {
++                self.kinds.remove(0);
++            }
++            self.kinds.push((kind, self.next_kind));
++            self.next_kind = self.next_kind.wrapping_add(1);
++        }
++        self.kinds.last().unwrap().1
++    }
+ }
+ 
+ i_slint_core::thread_local!(static GLYPH_CACHE: core::cell::RefCell<GlyphCache>  =
+-    core::cell::RefCell::new(empty_glyph_cache())
++    core::cell::RefCell::new(GlyphCache::new())
+ );
+ 
+ /// Drops the rendered glyphs of this thread, and the cache's own storage with them.
+ pub(crate) fn clear_glyph_cache() {
+-    GLYPH_CACHE.with(|cache| *cache.borrow_mut() = empty_glyph_cache());
++    // A run that is being drawn keeps the number of its kind, so numbers go on from here.
++    GLYPH_CACHE.with(|cache| {
++        let mut cache = cache.borrow_mut();
++        let next_kind = cache.next_kind;
++        *cache = GlyphCache { next_kind, ..GlyphCache::new() };
++    });
++}
++
++struct VectorFontMetrics {
++    ascender: TextLength,
++    descender: TextLength,
++    height: TextLength,
++    x_height: TextLength,
++    cap_height: TextLength,
+ }
+ 
+ pub struct VectorFont {
+@@ -111,12 +187,9 @@ pub struct VectorFont {
+     font_blob: fontique::Blob<u8>,
+     swash_key: swash::CacheKey,
+     swash_offset: u32,
+-    ascender: TextLength,
+-    descender: TextLength,
+-    height: TextLength,
+     pixel_size: PhysicalLength,
+-    x_height: TextLength,
+-    cap_height: TextLength,
++    /// Worked out when it's first asked for. Drawing text doesn't need it.
++    metrics: core::cell::OnceCell<VectorFontMetrics>,
+     /// Normalized variation coordinates (F2Dot14, fvar axis order) for variable font rendering.
+     normalized_coords: Vec<i16>,
+     /// Hash of normalized_coords for use in the glyph cache key.
+@@ -177,43 +250,51 @@ impl VectorFont {
+         pixel_size: PhysicalLength,
+         normalized_coords: &[i16],
+     ) -> Self {
+-        let face = skrifa::FontRef::from_index(font_blob.data(), font_index).unwrap();
+-
+-        let skrifa_coords: Vec<skrifa::instance::NormalizedCoord> = normalized_coords
+-            .iter()
+-            .map(|&c| skrifa::instance::NormalizedCoord::from_bits(c))
+-            .collect();
+-        let location = skrifa::instance::LocationRef::new(&skrifa_coords);
+-
+-        let metrics = face.metrics(skrifa::instance::Size::unscaled(), location);
+-
+-        let ascender = FontLength::new(metrics.ascent as _);
+-        let descender = FontLength::new(metrics.descent as _);
+-        let height = FontLength::new((metrics.ascent - metrics.descent) as _);
+-        let x_height = FontLength::new(metrics.x_height.unwrap_or_default() as _);
+-        let cap_height = FontLength::new(metrics.cap_height.unwrap_or_default() as _);
+-        let units_per_em = metrics.units_per_em;
+-        let scale = FontScaleFactor::new(pixel_size.get() as f32 / units_per_em as f32);
+-        let coords_hash = hash_coords(normalized_coords);
+         Self {
+             font_index,
+             font_blob,
+             swash_key,
+             swash_offset,
+-            ascender: (ascender.cast() * scale).cast(),
+-            descender: (descender.cast() * scale).cast(),
+-            height: (height.cast() * scale).cast(),
+             pixel_size,
+-            x_height: (x_height.cast() * scale).cast(),
+-            cap_height: (cap_height.cast() * scale).cast(),
++            metrics: Default::default(),
+             normalized_coords: normalized_coords.to_vec(),
+-            coords_hash,
++            coords_hash: hash_coords(normalized_coords),
+             synthesis: fontique::Synthesis::default(),
+         }
+     }
+ 
++    fn metrics(&self) -> &VectorFontMetrics {
++        self.metrics.get_or_init(|| {
++            let face = skrifa::FontRef::from_index(self.font_blob.data(), self.font_index).unwrap();
++
++            let skrifa_coords: Vec<skrifa::instance::NormalizedCoord> = self
++                .normalized_coords
++                .iter()
++                .map(|&c| skrifa::instance::NormalizedCoord::from_bits(c))
++                .collect();
++            let location = skrifa::instance::LocationRef::new(&skrifa_coords);
++
++            let metrics = face.metrics(skrifa::instance::Size::unscaled(), location);
++
++            let ascender = FontLength::new(metrics.ascent as _);
++            let descender = FontLength::new(metrics.descent as _);
++            let height = FontLength::new((metrics.ascent - metrics.descent) as _);
++            let x_height = FontLength::new(metrics.x_height.unwrap_or_default() as _);
++            let cap_height = FontLength::new(metrics.cap_height.unwrap_or_default() as _);
++            let units_per_em = metrics.units_per_em;
++            let scale = FontScaleFactor::new(self.pixel_size.get() as f32 / units_per_em as f32);
++            VectorFontMetrics {
++                ascender: (ascender.cast() * scale).cast(),
++                descender: (descender.cast() * scale).cast(),
++                height: (height.cast() * scale).cast(),
++                x_height: (x_height.cast() * scale).cast(),
++                cap_height: (cap_height.cast() * scale).cast(),
++            }
++        })
++    }
++
+     /// Attaches fontique's synthesis suggestions (currently only faux-italic skew is applied,
+-    /// see [`render_vector_glyph`](Self::render_vector_glyph)) to use when rasterizing glyphs.
++    /// see [`glyph_run`](Self::glyph_run)) to use when rasterizing glyphs.
+     /// Only meaningful for a font instance used to render (as opposed to shape) text, since
+     /// synthesis changes the glyph outline, not its advance width.
+     pub fn with_synthesis(mut self, synthesis: fontique::Synthesis) -> Self {
+@@ -221,141 +302,150 @@ impl VectorFont {
+         self
+     }
+ 
+-    /// Renders a glyph. With `color` (the text's red, green and blue), a glyph the font draws in
+-    /// color (an emoji's layers or bitmap) comes back as [`VectorGlyphPixels::Color`], its layers
+-    /// that use the text's color drawn in `color`; otherwise, and for a stroke, it's the
+-    /// outline's coverage.
+-    pub fn render_vector_glyph(
++    /// Starts a run of glyphs. With `color` (the text's red, green and blue), a glyph the font
++    /// draws in color (an emoji's layers or bitmap) comes back as [`VectorGlyphPixels::Color`],
++    /// its layers that use the text's color drawn in `color`; otherwise, and for a stroke, it's
++    /// the outline's coverage.
++    pub fn glyph_run(
+         &self,
+-        glyph_id: core::num::NonZeroU16,
+-        subpixel_bin: u8,
+         stroke_width: Option<StrokeWidth>,
+         color: Option<[u8; 3]>,
++    ) -> VectorGlyphRun<'_> {
++        // A stroke is drawn from the outline, so color makes no difference to it. Only color
++        // layers (a `COLR` table) can use the text's color: other glyphs keep one cache entry
++        // whatever the text's color is.
++        let color = color.filter(|_| stroke_width.is_none()).map(|rgb| {
++            let has_layers = self.swash_font_ref().table(swash::tag_from_bytes(b"COLR")).is_some();
++            if has_layers { rgb } else { [0; 3] }
++        });
++        let kind = GlyphKind {
++            font_blob_id: self.font_blob.id(),
++            coords_hash: self.coords_hash,
++            font_index: self.font_index,
++            pixel_size: self.pixel_size,
++            stroke_width,
++            skew_bits: self.synthesis.skew().map(f32::to_bits),
++            color,
++        };
++        let number = GLYPH_CACHE.with(|cache| cache.borrow_mut().kind_number(kind));
++        VectorGlyphRun { font: self, number, stroke_width, color }
++    }
++}
++
++/// Glyphs of one font, size and style, as [`VectorFont::glyph_run`] starts them.
++pub struct VectorGlyphRun<'a> {
++    font: &'a VectorFont,
++    /// The number of the run's [`GlyphKind`].
++    number: u32,
++    stroke_width: Option<StrokeWidth>,
++    color: Option<[u8; 3]>,
++}
++
++impl VectorGlyphRun<'_> {
++    /// The rendered glyph, from the cache if it's there.
++    pub fn glyph(
++        &self,
++        glyph_id: NonZeroU16,
++        subpixel_bin: u8,
+         slint_context: &i_slint_core::SlintContext,
+     ) -> Option<RenderableVectorGlyph> {
++        let key = GlyphCacheKey::new(self.number, glyph_id, subpixel_bin);
+         GLYPH_CACHE.with(|cache| {
+             let mut cache = cache.borrow_mut();
+-
+-            let skew_degrees = self.synthesis.skew();
+-            // A stroke is drawn from the outline, so color makes no difference to it. Only color
+-            // layers (a `COLR` table) can use the text's color: other glyphs keep one cache entry
+-            // whatever the text's color is.
+-            let color = color.filter(|_| stroke_width.is_none()).map(|rgb| {
+-                let has_layers =
+-                    self.swash_font_ref().table(swash::tag_from_bytes(b"COLR")).is_some();
+-                if has_layers { rgb } else { [0; 3] }
+-            });
+-
+-            let cache_key = GlyphCacheKey {
+-                font_blob_id: self.font_blob.id(),
+-                font_index: self.font_index,
+-                pixel_size: self.pixel_size,
+-                glyph_id,
+-                coords_hash: self.coords_hash,
+-                subpixel_bin,
+-                skew_bits: skew_degrees.map(f32::to_bits),
+-                stroke_width,
+-                color,
+-            };
+-
+-            if let Some(entry) = cache.get(&cache_key) {
+-                return Some(entry.clone());
++            if let Some(glyph) = cache.glyphs.get(&key) {
++                return Some(glyph.clone());
+             }
++            let glyph = self.render(glyph_id, subpixel_bin, slint_context)?;
++            cache.glyphs.put_with_weight(key, glyph.clone()).ok();
++            Some(glyph)
++        })
++    }
+ 
+-            let subpixel_offset_x = subpixel_bin as f32 / SUBPIXEL_BIN_COUNT as f32;
+-
+-            let glyph = {
+-                let font_ref = self.swash_font_ref();
+-                let mut ctx = slint_context.swash_scale_context().borrow_mut();
+-                let mut scaler = ctx
+-                    .builder(font_ref)
+-                    .size(self.pixel_size.get() as f32)
+-                    .normalized_coords(&self.normalized_coords)
+-                    .build();
+-                // Faux italic, for fonts fontique picked as the closest match to an `italic`
+-                // request but that carry neither a true italic face nor an `ital`/`slnt`
+-                // variation axis (common for CJK fonts, see issue #10178). This transform runs
+-                // in the outline's own font-design space (Y-up: ascenders have larger Y), not
+-                // device pixels, so the sign that leans glyphs forward here is the opposite of
+-                // the device-space renderers -- verified by rendering both ways and comparing
+-                // which one actually leans right, not derived from a convention doc alone.
+-                let transform = skew_degrees.map(|degrees| {
+-                    swash::zeno::Transform::skew(
+-                        swash::zeno::Angle::from_degrees(degrees),
+-                        swash::zeno::Angle::ZERO,
+-                    )
+-                });
+-                // Color first: the layers of a `COLR` font (version 0), then the bitmaps of a
+-                // `CBDT` or `sbix` font, scaled to the pixel size. A font without either, and a
+-                // stroke, gives the outline.
+-                use swash::scale::{Source, StrikeWith};
+-                let sources: &[Source] = if color.is_some() {
+-                    &[
+-                        Source::ColorOutline(0),
+-                        Source::ColorBitmap(StrikeWith::BestFit),
+-                        Source::Outline,
+-                    ]
+-                } else {
+-                    &[Source::Outline]
+-                };
+-                let mut render = swash::scale::Render::new(sources);
+-                render
+-                    .format(swash::zeno::Format::Alpha)
+-                    .offset(swash::zeno::Vector::new(subpixel_offset_x, 0.0))
+-                    .transform(transform);
+-                if let Some([r, g, b]) = color {
+-                    // Opaque: the text's alpha applies when the glyph is drawn.
+-                    render.default_color([r, g, b, 255]);
+-                }
+-                if let Some(stroke_width) = stroke_width {
+-                    let mut stroke = swash::zeno::Stroke::new(stroke_width.to_physical());
+-                    // Matches the Skia and FemtoVG text stroke.
+-                    stroke
+-                        .join(swash::zeno::Join::Miter)
+-                        .miter_limit(10.)
+-                        .cap(swash::zeno::Cap::Butt);
+-                    render.style(stroke);
+-                }
+-                let image = render.render(&mut scaler, glyph_id.get())?;
+-
+-                let placement = image.placement;
+-                let pixels = match image.content {
+-                    swash::scale::image::Content::Color => {
+-                        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+-                            &image.data,
+-                            placement.width,
+-                            placement.height,
+-                        );
+-                        // Layers come composited over transparent, so premultiplied; bitmaps
+-                        // are decoded from PNG with straight alpha.
+-                        if matches!(image.source, Source::ColorBitmap(_)) {
+-                            for pixel in buffer.make_mut_slice() {
+-                                let alpha = pixel.a as u16;
+-                                pixel.r = ((pixel.r as u16 * alpha + 127) / 255) as u8;
+-                                pixel.g = ((pixel.g as u16 * alpha + 127) / 255) as u8;
+-                                pixel.b = ((pixel.b as u16 * alpha + 127) / 255) as u8;
+-                            }
+-                        }
+-                        VectorGlyphPixels::Color(buffer)
++    #[cold]
++    fn render(
++        &self,
++        glyph_id: NonZeroU16,
++        subpixel_bin: u8,
++        slint_context: &i_slint_core::SlintContext,
++    ) -> Option<RenderableVectorGlyph> {
++        let Self { font, stroke_width, color, .. } = *self;
++        let subpixel_offset_x = subpixel_bin as f32 / SUBPIXEL_BIN_COUNT as f32;
++
++        let font_ref = font.swash_font_ref();
++        let mut ctx = slint_context.swash_scale_context().borrow_mut();
++        let mut scaler = ctx
++            .builder(font_ref)
++            .size(font.pixel_size.get() as f32)
++            .normalized_coords(&font.normalized_coords)
++            .build();
++        // Faux italic, for fonts fontique picked as the closest match to an `italic`
++        // request but that carry neither a true italic face nor an `ital`/`slnt`
++        // variation axis (common for CJK fonts, see issue #10178). This transform runs
++        // in the outline's own font-design space (Y-up: ascenders have larger Y), not
++        // device pixels, so the sign that leans glyphs forward here is the opposite of
++        // the device-space renderers -- verified by rendering both ways and comparing
++        // which one actually leans right, not derived from a convention doc alone.
++        let transform = font.synthesis.skew().map(|degrees| {
++            swash::zeno::Transform::skew(
++                swash::zeno::Angle::from_degrees(degrees),
++                swash::zeno::Angle::ZERO,
++            )
++        });
++        // Color first: the layers of a `COLR` font (version 0), then the bitmaps of a
++        // `CBDT` or `sbix` font, scaled to the pixel size. A font without either, and a
++        // stroke, gives the outline.
++        use swash::scale::{Source, StrikeWith};
++        let sources: &[Source] = if color.is_some() {
++            &[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]
++        } else {
++            &[Source::Outline]
++        };
++        let mut render = swash::scale::Render::new(sources);
++        render
++            .format(swash::zeno::Format::Alpha)
++            .offset(swash::zeno::Vector::new(subpixel_offset_x, 0.0))
++            .transform(transform);
++        if let Some([r, g, b]) = color {
++            // Opaque: the text's alpha applies when the glyph is drawn.
++            render.default_color([r, g, b, 255]);
++        }
++        if let Some(stroke_width) = stroke_width {
++            let mut stroke = swash::zeno::Stroke::new(stroke_width.to_physical());
++            // Matches the Skia and FemtoVG text stroke.
++            stroke.join(swash::zeno::Join::Miter).miter_limit(10.).cap(swash::zeno::Cap::Butt);
++            render.style(stroke);
++        }
++        let image = render.render(&mut scaler, glyph_id.get())?;
++
++        let placement = image.placement;
++        let pixels = match image.content {
++            swash::scale::image::Content::Color => {
++                let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
++                    &image.data,
++                    placement.width,
++                    placement.height,
++                );
++                // Layers come composited over transparent, so premultiplied; bitmaps
++                // are decoded from PNG with straight alpha.
++                if matches!(image.source, Source::ColorBitmap(_)) {
++                    for pixel in buffer.make_mut_slice() {
++                        let alpha = pixel.a as u16;
++                        pixel.r = ((pixel.r as u16 * alpha + 127) / 255) as u8;
++                        pixel.g = ((pixel.g as u16 * alpha + 127) / 255) as u8;
++                        pixel.b = ((pixel.b as u16 * alpha + 127) / 255) as u8;
+                     }
+-                    _ => VectorGlyphPixels::AlphaMap(image.data.into()),
+-                };
+-
+-                Some(RenderableVectorGlyph {
+-                    x: Fixed::from_integer(placement.left),
+-                    y: Fixed::from_integer(placement.top - placement.height as i32),
+-                    width: PhysicalLength::new(placement.width.try_into().unwrap()),
+-                    height: PhysicalLength::new(placement.height.try_into().unwrap()),
+-                    pixels,
+-                    pixel_stride: placement.width.try_into().unwrap(),
+-                    glyph_origin_x: placement.left as f32,
+-                })
+-            };
+-
+-            if let Some(ref glyph) = glyph {
+-                cache.put_with_weight(cache_key, glyph.clone()).ok();
++                }
++                VectorGlyphPixels::Color(Rc::new(buffer))
+             }
+-            glyph
++            _ => VectorGlyphPixels::AlphaMap(image.data.into()),
++        };
++
++        Some(RenderableVectorGlyph {
++            left: placement.left,
++            bottom: placement.top - placement.height as i32,
++            width: PhysicalLength::new(placement.width.try_into().unwrap()),
++            height: PhysicalLength::new(placement.height.try_into().unwrap()),
++            pixels,
+         })
+     }
+ }
+@@ -407,23 +497,23 @@ impl TextShaper for VectorFont {
+ 
+ impl i_slint_core::textlayout::FontMetrics<TextLength> for VectorFont {
+     fn ascent(&self) -> TextLength {
+-        self.ascender
++        self.metrics().ascender
+     }
+ 
+     fn height(&self) -> TextLength {
+-        self.height
++        self.metrics().height
+     }
+ 
+     fn descent(&self) -> TextLength {
+-        self.descender
++        self.metrics().descender
+     }
+ 
+     fn x_height(&self) -> TextLength {
+-        self.x_height
++        self.metrics().x_height
+     }
+ 
+     fn cap_height(&self) -> TextLength {
+-        self.cap_height
++        self.metrics().cap_height
+     }
+ }
+ 
+@@ -434,15 +524,15 @@ impl super::GlyphRenderer for VectorFont {
+         slint_context: &i_slint_core::SlintContext,
+     ) -> Option<super::RenderableGlyph> {
+         // A coverage map, like the bitmap fonts' glyphs this path also draws.
+-        self.render_vector_glyph(glyph_id, 0, None, None, slint_context).and_then(|glyph| {
++        self.glyph_run(None, None).glyph(glyph_id, 0, slint_context).and_then(|glyph| {
+             let VectorGlyphPixels::AlphaMap(alpha_map) = glyph.pixels else { return None };
+             Some(super::RenderableGlyph {
+-                x: glyph.x,
+-                y: glyph.y,
++                x: Fixed::from_integer(glyph.left),
++                y: Fixed::from_integer(glyph.bottom),
+                 width: glyph.width,
+                 height: glyph.height,
+                 alpha_map: alpha_map.into(),
+-                pixel_stride: glyph.pixel_stride,
++                pixel_stride: glyph.width.get() as u16,
+                 sdf: false,
+             })
+         })
+@@ -452,3 +542,54 @@ impl super::GlyphRenderer for VectorFont {
+         super::Fixed::from_integer(1)
+     }
+ }
++
++#[cfg(test)]
++fn test_kind(size: i16) -> GlyphKind {
++    GlyphKind {
++        font_blob_id: 1,
++        coords_hash: 0,
++        font_index: 0,
++        pixel_size: PhysicalLength::new(size),
++        stroke_width: None,
++        skew_bits: None,
++        color: Some([0; 3]),
++    }
++}
++
++#[test]
++fn kinds_in_use_keep_their_numbers() {
++    let mut cache = GlyphCache::new();
++    let used = cache.kind_number(test_kind(12));
++    // As many more as a text with a different color for each word could make.
++    let numbers: std::collections::HashSet<_> = (0..500)
++        .map(|n| {
++            let number =
++                cache.kind_number(GlyphKind { color: Some([1, 0, n as u8]), ..test_kind(n) });
++            assert_eq!(cache.kind_number(test_kind(12)), used);
++            number
++        })
++        .collect();
++    assert_eq!(numbers.len(), 500);
++    assert!(!numbers.contains(&used));
++    assert_eq!(cache.kinds.len(), MAX_KINDS);
++}
++
++#[test]
++fn glyphs_have_their_own_hashes() {
++    use core::hash::BuildHasher;
++    let hasher = BuildHasherDefault::<GlyphHasher>::default();
++    let mut hashes = std::collections::HashSet::new();
++    // How many glyphs share a place in a table of 65536, all glyphs of a font at once.
++    let mut places = std::vec![0u8; 1 << 16];
++    for glyph in 1..=u16::MAX {
++        let hash = hasher.hash_one(GlyphCacheKey::new(7, NonZeroU16::new(glyph).unwrap(), 1));
++        assert!(hashes.insert(hash));
++        places[hash as u16 as usize] += 1;
++    }
++    assert!(places.iter().all(|glyphs| *glyphs < 8));
++}
++
++#[test]
++fn a_kept_glyph_is_small() {
++    assert!(size_of::<(GlyphCacheKey, RenderableVectorGlyph)>() <= 40);
++}
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 11781cc80..9abbbc000 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -61,7 +61,7 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderer};
+ use i_slint_core::renderer::RendererSealed;
+ use i_slint_core::textlayout::{AbstractFont, FontMetrics, TextParagraphLayout};
+ use i_slint_core::window::{WindowAdapter, WindowInner};
+-use i_slint_core::{Brush, Color, Coord, ImageInner, StaticTextures};
++use i_slint_core::{Brush, Color, Coord, ImageInner, InternalToken, StaticTextures};
+ #[allow(unused)]
+ use num_traits::Float;
+ use num_traits::NumCast;
+@@ -533,6 +533,10 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
+     fn num_lines(&self) -> usize {
+         self.data.len() / self.pixel_stride
+     }
++
++    fn may_draw_textures(&self) -> bool {
++        false
++    }
+ }
+ 
+ impl SoftwareRenderer {
+@@ -589,6 +593,8 @@ impl SoftwareRenderer {
+                 dirty_region: Default::default(),
+                 scale_factor: factor,
+                 clips: Vec::new(),
++                #[cfg(feature = "systemfonts")]
++                letters: Default::default(),
+             },
+             rotation,
+             #[cfg(feature = "systemfonts")]
+@@ -1566,6 +1572,20 @@ trait ProcessScene {
+         clip: PhysicalRect,
+         rounded_clips: &[RoundedClip],
+     );
++    /// Prepares for the letters of a run, all in this clip. Returns whether
++    /// [`Self::process_letter`] can draw them, without a [`target_pixel_buffer::DrawTextureArgs`]
++    /// for each.
++    #[cfg(feature = "systemfonts")]
++    fn begin_letters(&mut self, _clip: PhysicalRect, _rounded_clips: &[RoundedClip]) -> bool {
++        false
++    }
++    /// Draws a letter of the run in `color`. `coverage` has a byte for each pixel of `rect`.
++    /// Returns false if it's cut by a rounded corner and has to go through
++    /// [`Self::process_target_texture`].
++    #[cfg(feature = "systemfonts")]
++    fn process_letter(&mut self, _rect: TextRect, _coverage: &[u8], _color: Color) -> bool {
++        false
++    }
+     fn process_rectangle(
+         &mut self,
+         _: &target_pixel_buffer::DrawRectangleArgs,
+@@ -1672,6 +1692,26 @@ fn shape_clips<'a>(
+         .filter(|clip| clip.touches_corner(geometry.size))
+ }
+ 
++/// The squares of the clip's rounded corners. A command outside of them isn't cut, as with
++/// [`ShapeClip::touches_corner`].
++#[cfg(feature = "systemfonts")]
++fn corner_boxes(clip: &RoundedClip) -> impl Iterator<Item = euclid::Box2D<i32, PhysicalPx>> {
++    let rect = clip.rect.to_box2d().cast::<i32>();
++    let radius = clip.radius;
++    [
++        (radius.top_left, rect.min, 1, 1),
++        (radius.top_right, euclid::point2(rect.max.x, rect.min.y), -1, 1),
++        (radius.bottom_right, rect.max, -1, -1),
++        (radius.bottom_left, euclid::point2(rect.min.x, rect.max.y), 1, -1),
++    ]
++    .into_iter()
++    .filter(|(radius, ..)| *radius > 0)
++    .map(|(radius, corner, right, down)| {
++        let radius = radius as i32;
++        euclid::Box2D::from_points([corner, corner + euclid::vec2(radius * right, radius * down)])
++    })
++}
++
+ /// Whether the `TargetPixelBuffer` hooks may draw a command in `geometry`.
+ /// They can't clip to a rounded shape.
+ fn hook_can_draw(rounded_clips: &[RoundedClip], geometry: impl FnOnce() -> PhysicalRect) -> bool {
+@@ -1923,6 +1963,18 @@ struct RenderToBuffer<'a, TargetPixelBuffer> {
+     scale_factor: ScaleFactor,
+     /// Reused by every command, so drawing doesn't allocate.
+     clips: Vec<ShapeClip>,
++    #[cfg(feature = "systemfonts")]
++    letters: LetterAreas,
++}
++
++/// Where the letters of a run may be drawn, worked out once for all of them.
++#[cfg(feature = "systemfonts")]
++#[derive(Default)]
++struct LetterAreas {
++    /// The parts of the run's clip that are repainted. They don't overlap.
++    areas: Vec<euclid::Box2D<i32, PhysicalPx>>,
++    /// The squares of the rounded corners that cut into the run's clip.
++    corners: Vec<euclid::Box2D<i32, PhysicalPx>>,
+ }
+ 
+ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+@@ -2052,6 +2104,59 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
+         self.draw_clipped(geometry, rounded_clips, None, &texture);
+     }
+ 
++    #[cfg(feature = "systemfonts")]
++    fn begin_letters(&mut self, clip: PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
++        if self.buffer.may_draw_textures() {
++            return false;
++        }
++        let LetterAreas { areas, corners } = &mut self.letters;
++        areas.clear();
++        let mut line = clip.min_y();
++        while line < clip.max_y()
++            && let Some(next) =
++                region_line_ranges(&self.dirty_region, line, &mut self.dirty_range_cache)
++        {
++            let next = next.min(clip.max_y());
++            areas.extend(self.dirty_range_cache.iter().filter_map(|range| {
++                let area = euclid::Box2D::new(
++                    euclid::point2(range.start.max(clip.min_x()), line),
++                    euclid::point2(range.end.min(clip.max_x()), next),
++                );
++                (!area.is_empty()).then(|| area.cast())
++            }));
++            line = next;
++        }
++        corners.clear();
++        let clip = clip.to_box2d().cast::<i32>();
++        corners.extend(rounded_clips.iter().flat_map(corner_boxes).filter(|c| c.intersects(&clip)));
++        true
++    }
++
++    #[cfg(feature = "systemfonts")]
++    fn process_letter(&mut self, rect: TextRect, coverage: &[u8], color: Color) -> bool {
++        let letter = rect.to_box2d();
++        if self.letters.corners.iter().any(|corner| corner.intersects(&letter)) {
++            return false;
++        }
++        let width = rect.width() as usize;
++        for area in &self.letters.areas {
++            let Some(part) = area.intersection(&letter) else { continue };
++            let left = (part.min.x - letter.min.x) as usize;
++            let rows = coverage.chunks_exact(width).skip((part.min.y - letter.min.y) as usize);
++            for (line, row) in (part.min.y..part.max.y).zip(rows) {
++                TargetPixel::blend_coverage_slice(
++                    &mut self.buffer.line_slice(line as usize)
++                        [part.min.x as usize..part.max.x as usize],
++                    &row[left..left + part.width() as usize],
++                    color,
++                    color.alpha(),
++                    InternalToken,
++                );
++            }
++        }
++        true
++    }
++
+     fn process_rectangle(
+         &mut self,
+         args: &target_pixel_buffer::DrawRectangleArgs,
+@@ -3862,6 +3967,10 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
+         let color = self.alpha_color(brush.color);
+         let text_rgb = [brush.color.red(), brush.color.green(), brush.color.blue()];
+         let Some(physical_clip) = self.physical_clip() else { return };
++        let run = font.glyph_run(brush.stroke, Some(text_rgb));
++        // The rows of a rotated letter don't lie along the lines of the buffer.
++        let directly = self.rotation.orientation == RenderingRotation::NoRotation
++            && self.processor.begin_letters(physical_clip, &self.rounded_clips);
+         let physical_clip = physical_clip.cast::<i32>();
+ 
+         for positioned_glyph in glyphs_it {
+@@ -3875,7 +3984,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
+ 
+             // Quantize the horizontal position to SUBPIXEL_BINS positions per pixel.
+             // The integer part is the blit origin; the fractional part is rendered
+-            // into the glyph coverage (see `render_vector_glyph`) instead of being
++            // into the glyph coverage (see `VectorGlyphRun::glyph`) instead of being
+             // discarded. This keeps inter-glyph spacing even: snapping the pen to a
+             // whole pixel (truncate or round) redistributes the sub-pixel advances
+             // unevenly between neighboring glyph pairs.
+@@ -3883,27 +3992,27 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
+             let dst_int_x = quantized_x.div_euclid(SUBPIXEL_BINS);
+             let subpixel_bin = quantized_x.rem_euclid(SUBPIXEL_BINS) as u8;
+ 
+-            let Some(glyph) = font.render_vector_glyph(
+-                id,
+-                subpixel_bin,
+-                brush.stroke,
+-                Some(text_rgb),
+-                slint_context,
+-            ) else {
++            let Some(glyph) = run.glyph(id, subpixel_bin, slint_context) else {
+                 continue;
+             };
+ 
+-            let gl_y = PhysicalLength::new(glyph.y.truncate() as i16);
+-            let target_rect: TextRect = euclid::Rect::<f32, PhysicalPx>::new(
+-                euclid::Point2D::new(
+-                    dst_int_x as f32 + glyph.glyph_origin_x,
+-                    abs_y.round() + (-gl_y - glyph.height).get() as f32,
++            let size = glyph.size().cast();
++            let target_rect = TextRect::new(
++                TextPoint::new(
++                    dst_int_x.saturating_add(glyph.left),
++                    (abs_y.round() as i32).saturating_sub(glyph.bottom + size.height),
+                 ),
+-                glyph.size().cast(),
++                size,
+             )
+-            .cast()
+             .transformed(self.rotation);
+ 
++            if directly
++                && let fonts::VectorGlyphPixels::AlphaMap(coverage) = &glyph.pixels
++                && self.processor.process_letter(target_rect, coverage, color)
++            {
++                continue;
++            }
++
+             let Some(clipped_target) = physical_clip.intersection(&target_rect) else {
+                 continue;
+             };
+@@ -3915,13 +4024,15 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
+                 fonts::VectorGlyphPixels::AlphaMap(alpha_map) => (
+                     SharedBufferData::AlphaMap {
+                         data: alpha_map.into(),
+-                        width: glyph.pixel_stride,
++                        width: glyph.width.get() as u16,
+                         sdf: false,
+                     },
+                     Some(color),
+                 ),
+                 fonts::VectorGlyphPixels::Color(pixels) => (
+-                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(pixels)),
++                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(
++                        SharedPixelBuffer::clone(&pixels),
++                    )),
+                     None,
+                 ),
+             };
+@@ -3966,6 +4077,8 @@ fn render_region(
+         dirty_region: PhysicalRegion { rectangles, count: region.len() },
+         scale_factor,
+         clips: Vec::new(),
++        #[cfg(feature = "systemfonts")]
++        letters: Default::default(),
+     };
+     draw(&mut processor);
+     data
+@@ -4028,6 +4141,98 @@ fn rounded_rectangle_partial_render_is_identical() {
+     }
+ }
+ 
++/// Numbers that look random, the same in every run.
++#[cfg(test)]
++struct TestNumbers(u32);
++
++#[cfg(test)]
++impl TestNumbers {
++    /// The next number in `range`.
++    fn within(&mut self, range: core::ops::Range<i16>) -> i16 {
++        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
++        range.start + ((self.0 >> 8) % (range.end - range.start) as u32) as i16
++    }
++
++    /// A rectangle that isn't empty within `size`.
++    fn rect(&mut self, size: PhysicalSize) -> PhysicalRect {
++        let (x, y) = (self.within(0..size.width), self.within(0..size.height));
++        let width = self.within(1..size.width - x + 1);
++        euclid::rect(x, y, width, self.within(1..size.height - y + 1))
++    }
++}
++
++#[cfg(feature = "systemfonts")]
++#[test]
++fn letters_of_a_run_match_textures() {
++    let screen = PhysicalSize::new(70, 50);
++    let mut numbers = TestNumbers(1);
++    let (mut direct, mut cut) = (0, 0);
++    for _ in 0..1000 {
++        let region: Vec<_> = (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
++        let rounded_clips: Vec<_> = (0..numbers.within(0..3))
++            .map(|_| {
++                let origin = euclid::point2(numbers.within(0..15), numbers.within(0..10));
++                let size = euclid::size2(numbers.within(30..55), numbers.within(30..40));
++                let rect = PhysicalRect::new(origin, size);
++                let radius = numbers.within(0..size.height / 2);
++                RoundedClip { rect, radius: PhysicalBorderRadius::new_uniform(radius) }
++            })
++            .collect();
++        let Some(clip) = clip_to_rounded_clips(&rounded_clips, numbers.rect(screen)) else {
++            continue;
++        };
++        let color = Color::from_argb_u8(numbers.within(1..256) as u8, 200, 100, 50);
++        let letters: Vec<(TextRect, alloc::rc::Rc<[u8]>)> = (0..6)
++            .map(|_| {
++                let (width, height) = (numbers.within(1..13), numbers.within(1..15));
++                let origin = euclid::point2(numbers.within(-9..70), numbers.within(-9..50));
++                let coverage = (0..width * height).map(|_| numbers.within(0..256) as u8).collect();
++                (PhysicalRect::new(origin, euclid::size2(width, height)).cast(), coverage)
++            })
++            .collect();
++
++        let mut draw = |directly: bool| {
++            render_region(screen, &region, ScaleFactor::new(1.), |processor| {
++                let directly = directly && processor.begin_letters(clip, &rounded_clips);
++                for (rect, coverage) in &letters {
++                    if directly && processor.process_letter(*rect, coverage, color) {
++                        direct += 1;
++                        continue;
++                    }
++                    cut += directly as u32;
++                    let Some(clip) = rect.intersection(&clip.cast()) else { continue };
++                    let size = rect.size.cast::<i16>();
++                    let texture = target_pixel_buffer::DrawTextureArgs {
++                        data: target_pixel_buffer::TextureDataContainer::Shared {
++                            buffer: SharedBufferData::AlphaMap {
++                                data: coverage.clone().into(),
++                                width: size.width as u16,
++                                sdf: false,
++                            },
++                            source_rect: PhysicalRect::from_size(size),
++                        },
++                        colorize: Some(color),
++                        alpha: color.alpha(),
++                        dst_x: rect.origin.x as _,
++                        dst_y: rect.origin.y as _,
++                        dst_width: size.width as _,
++                        dst_height: size.height as _,
++                        rotation: RenderingRotation::NoRotation,
++                        tiling: None,
++                    };
++                    processor.process_target_texture(&texture, clip.cast(), &rounded_clips);
++                }
++            })
++        };
++        let (found, expected) = (draw(true), draw(false));
++        assert!(
++            bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
++            "{letters:?} in {clip:?}, {rounded_clips:?} and {region:?}"
++        );
++    }
++    assert!(direct > 1000 && cut > 100, "{direct} letters directly, {cut} not");
++}
++
+ #[cfg(feature = "path")]
+ #[test]
+ fn path_partial_render_stays_in_dirty_region() {
+diff --git a/crates/i-slint-renderer-software/target_pixel_buffer.rs b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+index 034867999..bdf5b2a09 100644
+--- a/crates/i-slint-renderer-software/target_pixel_buffer.rs
++++ b/crates/i-slint-renderer-software/target_pixel_buffer.rs
+@@ -255,4 +255,11 @@ pub trait TargetPixelBuffer {
+     fn draw_texture(&mut self, _: &DrawTextureArgs, _clip: &PhysicalRegion) -> bool {
+         false
+     }
++
++    /// Whether `draw_texture` is asked for letters too. A buffer that doesn't implement it draws
++    /// them faster without.
++    #[doc(hidden)]
++    fn may_draw_textures(&self) -> bool {
++        true
++    }
+ }
