@@ -1431,6 +1431,20 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         r
     }
 
+    /// Same as [`Self::evaluate_as_dependency_root`], and also returns whether something that the
+    /// function had already read changed before it returned, for example because the function
+    /// changed it itself. The tracker isn't dirty afterwards in that case either.
+    pub fn evaluate_and_notice_changes<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> (R, bool) {
+        self.holder.dirty.set(false);
+        // What was tracked before is gone if `f` panics.
+        let unwinding = scopeguard::guard((), |_| self.holder.dirty.set(true));
+        let holder_ptr = &raw const self.holder as *const BindingHolder;
+        // Safety: self is pinned, and borrowed until this returns
+        let r = unsafe { BindingHolder::track(holder_ptr, f) };
+        scopeguard::ScopeGuard::into_inner(unwinding);
+        (r, self.holder.dirty.replace(false))
+    }
+
     /// Call [`Self::evaluate`] if and only if it is dirty.
     /// But register a dependency in any case.
     pub fn evaluate_if_dirty<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> Option<R> {
