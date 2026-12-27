@@ -1276,8 +1276,7 @@ fn without_mail_that_stays<T>(
 }
 
 /// Where moving the mail of `message`, which `from` shows, to the target
-/// takes it. A search of every folder is no `from`, nor does the name of its
-/// list say where the mail is.
+/// takes it. A search of every folder is no `from`.
 fn resolve_mail_move(
     state: &InboxState,
     message: &MailMessage,
@@ -1288,7 +1287,12 @@ fn resolve_mail_move(
 ) -> Result<(MailTarget, MailDropDestination), String> {
     let target =
         MailTarget::of(message).ok_or_else(|| "message thread is unavailable".to_owned())?;
-    let listed_as = from.map_or("", |_| message.folder.as_str());
+    // A folder of the user's own can have the name of a standard mailbox, so
+    // the name of the list doesn't say which one it is.
+    let listed_as = match from {
+        Some(Scope::Unified(mailbox) | Scope::Account { mailbox, .. }) => Some(mailbox),
+        _ => None,
+    };
     if from == Some(target_scope) {
         return Err("message is already in this destination".to_owned());
     }
@@ -1329,13 +1333,13 @@ fn resolve_mail_move(
         Scope::Unified(StandardMailbox::Starred) if !message.starred => {
             MailDropDestination::Action("star")
         }
-        Scope::Unified(StandardMailbox::Inbox) if listed_as == "Spam" => {
+        Scope::Unified(StandardMailbox::Inbox) if listed_as == Some(StandardMailbox::Spam) => {
             MailDropDestination::Action("not_spam")
         }
-        Scope::Unified(StandardMailbox::Inbox) if listed_as == "Archive" => {
+        Scope::Unified(StandardMailbox::Inbox) if listed_as == Some(StandardMailbox::Archive) => {
             MailDropDestination::Action("unarchive")
         }
-        Scope::Unified(StandardMailbox::Inbox) if listed_as != "Inbox" => {
+        Scope::Unified(StandardMailbox::Inbox) if listed_as != Some(StandardMailbox::Inbox) => {
             match standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox) {
                 Some(id) => folder(id),
                 // Mail of a shared mailbox that shows no Inbox stays as the
@@ -1354,7 +1358,7 @@ fn resolve_mail_move(
         }
         Scope::Unified(
             mailbox @ (StandardMailbox::Archive | StandardMailbox::Spam | StandardMailbox::Trash),
-        ) if listed_as != mailbox.label() => {
+        ) if listed_as != Some(mailbox) => {
             let action = match mailbox {
                 StandardMailbox::Archive => "archive",
                 StandardMailbox::Spam => "spam",
@@ -1437,10 +1441,10 @@ fn resolve_mail_move(
                 Some(StandardMailbox::Starred) if !message.starred => {
                     MailDropDestination::Action("star")
                 }
-                Some(StandardMailbox::Inbox) if listed_as == "Spam" => {
+                Some(StandardMailbox::Inbox) if listed_as == Some(StandardMailbox::Spam) => {
                     MailDropDestination::Action("not_spam")
                 }
-                Some(StandardMailbox::Inbox) if listed_as == "Archive" => {
+                Some(StandardMailbox::Inbox) if listed_as == Some(StandardMailbox::Archive) => {
                     MailDropDestination::Action("unarchive")
                 }
                 Some(StandardMailbox::Archive) => folder(target.folder_id),

@@ -337,6 +337,12 @@ impl MailMessage {
         self.is_unsent_draft() && self.in_drafts && self.opens_as_draft()
     }
 
+    /// Whether nobody sent it yet. The name of its list doesn't say so, as a
+    /// folder of the user's own can be named "Drafts" too.
+    pub(crate) fn is_unsent(&self) -> bool {
+        self.send_at.is_some() || self.is_draft()
+    }
+
     /// Makes it a row of Drafts, which lists a conversation for its drafts.
     /// Those can be deleted, but there is no archive or spam for what nobody
     /// sent yet, and in Gmail no label for it either.
