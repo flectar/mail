@@ -693,6 +693,55 @@ fn a_low_page_keeps_send_and_the_place_with_the_cursor() {
     }
 }
 
+/// The find bar leaves the lowest pages to the text while the cursor is there, and is as
+/// it was once it is asked for again. Its buttons leave it there.
+#[test]
+fn the_lowest_pages_have_the_find_bar_or_the_text() {
+    let phone = Harness::phone(844, 600);
+    phone.write();
+    let find = phone.ui.global::<FindInText>();
+    for page in [111, 101, 88] {
+        phone.raise_keyboard(0);
+        find.invoke_show();
+        find.set_query("cat".into());
+        find.set_place(3);
+        find.set_places(12);
+        phone.frame();
+        phone.raise_keyboard(600 - page);
+        phone.assert_cursor_in("Find in message");
+
+        phone.tap(TEXT);
+        phone.settle();
+        phone.frame();
+        phone.assert_cursor_in(TEXT);
+        phone.assert_send_above(page);
+        assert!(!phone.item("Find and replace").is_visible(), "on {page}");
+        let (line, view) = (phone.line(), phone.view());
+        assert!(
+            line.start >= view.start && line.end <= view.end,
+            "on {page}: the line is at {line:?} and {view:?} shows"
+        );
+
+        find.invoke_show();
+        phone.settle();
+        phone.frame();
+        phone.assert_cursor_in("Find in message");
+        assert!(phone.item("Find in message").is_visible(), "on {page}");
+        assert_eq!(find.get_query(), "cat");
+
+        let next = phone.item("Next match");
+        let geometry = next.geometry();
+        let at = next.map_to_window(geometry.origin) + geometry.size / 2.0;
+        phone.press(at.x, at.y);
+        phone.release(at.x, at.y);
+        phone.frame();
+        assert!(
+            phone.item("Next match").is_visible(),
+            "on {page}: Next went"
+        );
+    }
+}
+
 /// On a low page the text moves up as it gets the cursor, away from the finger. So a
 /// tap there is not one on the place in the text under it, which would select what the
 /// finger seems to pass, and a finger that is still down moves nothing.

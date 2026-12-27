@@ -978,6 +978,7 @@ export component EmailComposer inherits Rectangle {
                 compact: root.compact;
                 room: root.page-room;
                 line-height: root.line-height;
+                cursor-outside: TextInputInterface.text-input-focused && !FindInText.has-cursor;
                 sending: root.sending;
                 text-revision: root.text-revision;
                 closed => { root.close-find(); }

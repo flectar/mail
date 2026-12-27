@@ -87,6 +87,8 @@ export component ComposerFind inherits FocusScope {
     // and how high a line of the text is.
     in property <length> room;
     in property <length> line-height;
+    // The cursor is in the text or a row above.
+    in property <bool> cursor-outside;
     // The message is on its way and can't change.
     in property <bool> sending;
     // Changes with the text. What the bar says of it goes then.
@@ -134,8 +136,9 @@ export component ComposerFind inherits FocusScope {
     private property <bool> buttons-away: root.short && root.buttons-below && root.replacement-row-height > root.bar-room;
     // Buttons that aren't there would narrow the columns of the others.
     private property <bool> whole-rows: root.buttons-stacked || root.buttons-away;
-    // The text has the page to itself while the cursor is there, if a line wouldn't show.
-    private property <bool> away: root.compact && !FindInText.has-cursor
+    // The text has the page to itself while the cursor is there or in a row above, if a
+    // line wouldn't show. The bar's own buttons take the focus and leave the bar there.
+    private property <bool> away: root.compact && root.cursor-outside
         && root.room - rows.preferred-height < root.line-height;
 
     focus-on-tab-navigation: false;
