@@ -9443,7 +9443,7 @@ msgid "Clear folder filter"
 msgstr ""
 
 #: ui/components/sidebar.slint
-#: ui/views/contacts-view.slint
+msgctxt "favorite folders"
 msgid "Favorites"
 msgstr ""
 
@@ -16720,6 +16720,10 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "All contacts"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "Favorites"
 msgstr ""
 
 #: ui/views/contacts-view.slint
