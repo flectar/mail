@@ -147,12 +147,14 @@ def bundle(version, packages, output):
     print(f"Built {output}")
 
 
-def release_archives(version, directory):
-    """Bind both architectures and their names to the same attested release."""
+def download_verified(version, directory, files):
+    """Bind the Windows files and their names to the same attested release."""
+    files = tuple(files)
+    if not shutil.which("gh"):
+        raise FileNotFoundError("Install the GitHub CLI (gh) and sign in with gh auth login")
     tag = f"v{version}"
-    archives = {arch: directory / f"flectar-mail-{version}-windows-{arch}.zip" for arch in ARCHITECTURES}
     checksums = directory / "SHA256SUMS"
-    patterns = [arg for path in archives.values() for arg in ("--pattern", path.name)]
+    patterns = [arg for path in files for arg in ("--pattern", path.name)]
     run("gh", "release", "download", tag, "--repo", "github.com/flectar/mail", "--dir", directory,
         "--pattern", checksums.name, *patterns)
     # prepare-release.py writes SHA256SUMS alongside the downloads. The
@@ -161,11 +163,16 @@ def release_archives(version, directory):
         "--signer-workflow", "flectar/mail/.github/workflows/native-platforms.yml",
         "--source-ref", f"refs/tags/{tag}", "--deny-self-hosted-runners")
     lines = checksums.read_text(encoding="utf-8").splitlines()
-    for path in archives.values():
+    for path in files:
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if f"{digest}  {path.name}" not in lines:
             raise ValueError(f"{path.name} does not match the verified SHA256SUMS for {tag}")
+
+
+def release_archives(version, directory):
+    archives = {arch: directory / f"flectar-mail-{version}-windows-{arch}.zip" for arch in ARCHITECTURES}
+    download_verified(version, directory, archives.values())
     return archives
 
 
@@ -177,6 +184,9 @@ def managed(version, publisher, display_name, output):
     # Use the same version ordering as the Store, including previews.
     metadata = runpy.run_path(str(Path(__file__).with_name("release-metadata.py")))["metadata"]
     package_version = metadata(version)["msix_version"]
+    # Check the SDK before downloading either architecture.
+    sdk_tool("makeappx.exe")
+    sdk_tool("makepri.exe")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="flectar-managed-", dir=output.parent) as directory:
         work = Path(directory)

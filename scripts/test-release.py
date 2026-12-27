@@ -1292,13 +1292,24 @@ else:
                 self.assertEqual(sorted(path.read_text() for path in packages), ["arm64", "x64"])
                 staged.write_text("bundle")
 
-            with (patch.object(msix, "release_archives", return_value=archives) as download,
+            with (patch.object(msix, "sdk_tool") as sdk,
+                  patch.object(msix, "release_archives", return_value=archives) as download,
                   patch.object(msix, "pack", pack), patch.object(msix, "bundle", bundle)):
                 for subject, label in (("", display_name), (msix.PLACEHOLDER_PUBLISHER, display_name), (publisher, " ")):
                     with self.subTest(subject=subject, label=label), self.assertRaises(ValueError):
                         msix.managed("0.1.0-beta.2", subject, label, output)
                 with self.assertRaises(ValueError):
                     msix.managed("../version", publisher, display_name, output)
+                for missing in ("makeappx.exe", "makepri.exe"):
+                    def find_tool(name):
+                        if name == missing:
+                            raise FileNotFoundError(name)
+                        return name
+
+                    sdk.side_effect = find_tool
+                    with self.assertRaisesRegex(FileNotFoundError, missing):
+                        msix.managed("0.1.0-beta.2", publisher, display_name, output)
+                sdk.side_effect = None
                 download.assert_not_called()
                 version = msix.managed("0.1.0-beta.2", publisher, display_name, output)
                 self.assertEqual(version, "1.100.1002.0")
@@ -1317,8 +1328,13 @@ else:
 
     def test_managed_windows_downloads_must_match_the_attested_release(self):
         msix = load_script("build-msix")
-        with tempfile.TemporaryDirectory() as directory, patch.object(msix, "run") as run:
+        with (tempfile.TemporaryDirectory() as directory, patch.object(msix, "run") as run,
+              patch.object(msix.shutil, "which", return_value=None) as which):
             root = Path(directory)
+            with self.assertRaisesRegex(FileNotFoundError, "GitHub CLI"):
+                msix.release_archives("0.1.0-beta.2", root)
+            run.assert_not_called()
+            which.return_value = "gh"
             archives = {arch: root / f"flectar-mail-0.1.0-beta.2-windows-{arch}.zip" for arch in ("x64", "arm64")}
             checksums = root / "SHA256SUMS"
             lines = []
