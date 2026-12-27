@@ -506,6 +506,7 @@ pub fn prune_finished(conn: &Connection, before: i64) -> Result<usize> {
         .query_map(params![before], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for sync_id in &finished {
+        crate::device_sync::leave_unreadable(conn, "?1", params![sync_id])?;
         delete(conn, sync_id)?;
     }
     Ok(finished.len())
