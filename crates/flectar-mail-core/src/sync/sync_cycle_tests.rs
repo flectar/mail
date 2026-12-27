@@ -6760,50 +6760,71 @@ async fn a_check_in_full_that_was_cut_short_leaves_nothing_out() {
     }
 }
 
-/// The user reads a message and files another while the server is asked about
-/// their folder. Its answers are from before that.
+/// The user reads a message while the server is asked about their folder, and
+/// files another, or an upload has the newest mail read again. The answers are
+/// from before that, so where the newest mail or the folder itself changed,
+/// the server is asked again.
 #[tokio::test]
 async fn what_changed_here_during_a_check_in_full_stays() {
-    let mut account = ShelvedAccount::new(&[LISTS]).await;
-    for name in ["first", "second", "third"] {
-        account.server().put("INBOX", name, "");
-    }
-    account.check().await.unwrap();
-    account.check().await.unwrap();
-    let (db, account_id) = (account.ctx.db.clone(), account.config.id);
-    let (read, filed) = (account.row("first").await, account.row("second").await);
-    account.server().meanwhile = Some((
-        "SEARCH UNDELETED",
-        Box::new(move || {
-            meanwhile(&db, move |conn| {
-                let folders = repo::folders::list(conn, Some(account_id))?;
-                let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
-                let (from, to) = (folder("INBOX").id, folder("Lists").id);
-                repo::messages::set_flags(conn, read.id, true, false)?;
-                repo::threads::recompute(conn, read.thread_id.unwrap())?;
-                repo::messages::set_uid_and_folder(conn, filed.id, to, None)?;
-                let payload = serde_json::json!({
-                    "srcFolderId": from,
-                    "srcUid": filed.uid,
-                    "targetFolderId": to,
+    for (filed, asked) in [(Some("second"), 1), (Some("third"), 2), (None, 2)] {
+        let mut account = ShelvedAccount::new(&[LISTS]).await;
+        for name in ["first", "second", "third"] {
+            account.server().put("INBOX", name, "");
+        }
+        account.check().await.unwrap();
+        account.check().await.unwrap();
+        let (db, account_id) = (account.ctx.db.clone(), account.config.id);
+        let read = account.row("first").await;
+        let moved = match filed {
+            Some(name) => Some(account.row(name).await),
+            None => None,
+        };
+        account.server().commands.clear();
+        account.server().meanwhile = Some((
+            "SEARCH UNDELETED",
+            Box::new(move || {
+                meanwhile(&db, move |conn| {
+                    let folders = repo::folders::list(conn, Some(account_id))?;
+                    let folder = |path| folders.iter().find(|folder| folder.path == path).unwrap();
+                    let (from, to) = (folder("INBOX").id, folder("Lists").id);
+                    repo::messages::set_flags(conn, read.id, true, false)?;
+                    repo::threads::recompute(conn, read.thread_id.unwrap())?;
+                    let mut changes = vec![("mark_read", &read, serde_json::json!({}))];
+                    if let Some(moved) = &moved {
+                        repo::messages::set_uid_and_folder(conn, moved.id, to, None)?;
+                        let payload = serde_json::json!({
+                            "srcFolderId": from,
+                            "srcUid": moved.uid,
+                            "targetFolderId": to,
+                        });
+                        changes.push(("move", moved, payload));
+                    } else {
+                        repo::folders::lower_last_seen_uid(conn, from, 2)?;
+                    }
+                    for (kind, row, payload) in changes {
+                        let (id, thread) = (Some(row.id), row.thread_id);
+                        repo::actions::enqueue(conn, account_id, kind, id, thread, &payload, None)?;
+                    }
+                    Ok(())
                 });
-                for (kind, row, payload) in [
-                    ("mark_read", &read, serde_json::json!({})),
-                    ("move", &filed, payload),
-                ] {
-                    let (id, thread) = (Some(row.id), row.thread_id);
-                    repo::actions::enqueue(conn, account_id, kind, id, thread, &payload, None)?;
-                }
-                Ok(())
-            });
-        }),
-    ));
-    check_all(&mut account).await;
-    assert!(account.row("first").await.is_read);
-    assert_eq!(account.server().folder("INBOX").3[0].flags, "\\Seen");
-    assert_eq!(account.server().folder("Lists").3.len(), 1);
-    account.check().await.unwrap();
-    account.assert_in_step().await;
+            }),
+        ));
+        check_all(&mut account).await;
+        let commands = std::mem::take(&mut account.server().commands);
+        let searches = commands
+            .iter()
+            .skip_while(|command| !command.contains("SEARCH UNDELETED"))
+            .take_while(|command| !command.contains(" SELECT "))
+            .filter(|command| command.contains("SEARCH UNDELETED"))
+            .count();
+        assert_eq!(searches, asked, "{filed:?}: {commands:?}");
+        assert!(account.row("first").await.is_read);
+        assert_eq!(account.server().folder("INBOX").3[0].flags, "\\Seen");
+        let in_lists = account.server().folder("Lists").3.len();
+        assert_eq!(in_lists, usize::from(filed.is_some()));
+        account.check().await.unwrap();
+        account.assert_in_step().await;
+    }
 }
 
 /// What another program does with `$muted` counts here, but not what merely
