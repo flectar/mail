@@ -1359,7 +1359,7 @@ fn states() -> Vec<State> {
         state("calendar subscription with a password", |app| {
             app.set_active_view("calendar".into());
             let form = app.global::<CalendarSubscriptions>();
-            form.set_address("webcal://calendar.example.com/games.ics".into());
+            form.set_address("webcal://example.com/a.ics".into());
             form.set_asks_login(true);
             form.set_form_error("needs_reauth".into());
             form.set_open(true);
