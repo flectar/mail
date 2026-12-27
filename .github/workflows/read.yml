@@ -1,0 +1,26 @@
+name: What a read of a thread-local value costs on Android
+on:
+  push:
+    branches: [tmp/thread-keys-read]
+permissions:
+  contents: read
+jobs:
+  read:
+    name: API ${{ matrix.api }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { api: [34, 36] } }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - run: |
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang" -O2 -std=gnu11 -pie -Wl,--wrap=pthread_key_create,--wrap=pthread_key_delete,--wrap=pthread_getspecific,--wrap=pthread_setspecific -o read test.c thread_keys.c
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            sleep 90; adb push read /data/local/tmp/read && adb shell "chmod 755 /data/local/tmp/read; uptime; for i in \$(seq 60); do /data/local/tmp/read x; done; uptime"
