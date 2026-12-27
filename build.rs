@@ -130,6 +130,12 @@ fn main() {
         resources.set_icon_with_id("platform/windows/new-email.ico", "7");
         println!("cargo:rerun-if-changed=platform/windows/new-email.ico");
         resources
+            // What Task Manager and the startup apps in Settings call the app,
+            // and the taskbar right after an installation. The package's name
+            // would stand there otherwise.
+            .set("FileDescription", "Flectar Mail")
+            .set("ProductName", "Flectar Mail")
+            .set("CompanyName", "Flectar")
             // Opts into the segment heap (Windows 10 2004 and later), which
             // Microsoft says generally reduces memory use. Nothing else is set:
             // declaring DPI awareness or an OS version would change behaviour.
