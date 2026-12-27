@@ -1206,6 +1206,19 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
+        self.write_telling(move |conn| f(conn).map(|value| (value, true)))
+            .await
+    }
+
+    /// As [`Db::write`], for a job that says besides its result whether those
+    /// who follow the [writes](Db::writes) have anything new to look at. A
+    /// check that found nothing new wakes none of them that way. A job that
+    /// failed may have written, so they look after it.
+    pub(crate) async fn write_telling<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<(T, bool)> + Send + 'static,
+    {
         let db = self.ready().await?;
         let written = self.written.clone();
         let write = move |conn: &mut Connection| {
@@ -1214,14 +1227,17 @@ impl Db {
                 // Deleting mail takes room too, which the log can give back.
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             }
-            written.send_modify(|writes| *writes += 1);
-            result
+            if !matches!(result, Ok((_, false))) {
+                written.send_modify(|writes| *writes += 1);
+            }
+            result.map(|(value, _)| value)
         };
         db.call(db.write_tx.as_ref().unwrap(), write).await
     }
 
     /// Follows the writes to the store from now on: their number, which
-    /// changes once each is done.
+    /// changes once each is done, but not for those that say through
+    /// [`Db::write_telling`] that they changed nothing to look at.
     pub(crate) fn writes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.written.subscribe()
     }
