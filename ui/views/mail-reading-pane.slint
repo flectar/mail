@@ -1341,7 +1341,9 @@ export component MailReadingPane inherits FocusScope {
     // Continue editing comes beside Reply next, and has Star's place where
     // there is no room for both. Below the room for Archive and Delete there
     // can be some for Star again.
-    private property <bool> continue-button: root.draft_beside && root.toolbar-room >= 4 * root.toolbar-slot;
+    // The labels' place stays in the row at no width, which takes one more gap.
+    private property <bool> continue-button: root.draft_beside
+        && root.toolbar-room >= 4 * root.toolbar-slot + root.toolbar-gap;
     private property <bool> show-label-action: root.toolbar-room >= (root.continue-button ? 5 : 4) * root.toolbar-slot;
     private property <bool> show-star-action: root.toolbar-room >= (!root.continue-button ? 5
         : (root.show-primary-actions ? 6 : 4) + root.compose-button-count) * root.toolbar-slot;

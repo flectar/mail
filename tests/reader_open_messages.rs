@@ -480,3 +480,19 @@ fn the_toolbar_has_room_for_continue_editing() {
         assert!(end <= width as f32, "{end} at {width}");
     }
 }
+
+/// Window buttons can leave the toolbar as little room as a window this narrow
+/// does. The buttons stay clear of its edge there too.
+#[test]
+fn the_narrowest_toolbar_keeps_its_buttons_inside() {
+    let h = Harness::new((216, 600), 1.0, 0);
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    for width in 216..=232 {
+        h.resize((width, 600));
+        let buttons = h.buttons(&TOOLBAR);
+        assert_eq!(buttons.last().unwrap().0, MORE, "at {width}");
+        let end = buttons.last().unwrap().2;
+        assert!(end <= width as f32 - 7.5, "{end} at {width}");
+    }
+    assert!(!h.buttons(&[CONTINUE]).is_empty());
+}
