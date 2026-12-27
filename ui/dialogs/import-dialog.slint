@@ -1,7 +1,7 @@
 import { FormCard } from "../components/form-card.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -638,7 +638,7 @@ export component ImportDialog inherits Rectangle {
                                     horizontal-stretch: 1;
                                     alignment: start;
                                     Text {
-                                        text: account.email != "" ? account.email : account.label;
+                                        text: account.email != "" ? UiDirection.address-label(account.email) : account.label;
                                         color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
                                         font-size: TypeScale.body;
                                         font-weight: 600;
@@ -649,7 +649,7 @@ export component ImportDialog inherits Rectangle {
                                             : account.status == "unsupported" ? @tr("Cannot be imported")
                                             : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                             : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
-                                            : @tr("{} · enter your password after import", account.server);
+                                            : @tr("{} · enter your password after import", UiDirection.address-label(account.server));
                                         color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
                                         font-size: TypeScale.caption;
                                         wrap: word-wrap;
@@ -767,13 +767,13 @@ export component ImportDialog inherits Rectangle {
                         alignment: start;
                         spacing: 6px;
                         for failure in AccountImport.failures : Text {
-                            text: @tr("{} could not be imported: {}", failure.email, failure.error);
+                            text: @tr("{} could not be imported: {}", UiDirection.address-label(failure.email), failure.error);
                             color: AppTheme.destructive-text;
                             font-size: TypeScale.secondary;
                             wrap: word-wrap;
                         }
                         for failure in AccountImport.mail-failures : Text {
-                            text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
+                            text: @tr("Some mail in {} could not be read: {}", UiDirection.address-label(failure.email), failure.error);
                             color: AppTheme.destructive-text;
                             font-size: TypeScale.secondary;
                             wrap: word-wrap;

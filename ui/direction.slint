@@ -1,0 +1,23 @@
+// Which way the interface reads (src/direction.rs). Every file here is written
+// from left to right, and Slint turns all of it around for a language that
+// reads from right to left (docs/design-system.md, Right to left).
+export global UiDirection {
+    in property <bool> right-to-left: false;
+
+    // The parts of a line, of which one can be written the other way around
+    // than the rest. Values of `@tr` need none of this, but for an address.
+    //
+    // An email address, a web address or a host.
+    pure callback address-label(string) -> string;
+    // Someone by a name, an address, or a name with an address after it.
+    pure callback person-label(string) -> string;
+    // Two texts with a separator between them, unless one is empty.
+    pure callback join(first: string, separator: string, second: string) -> string;
+
+    // As they are in a preview, which has no Rust code.
+    address-label(address) => { return address; }
+    person-label(person) => { return person; }
+    join(first, separator, second) => {
+        return first == "" || second == "" ? first + second : first + separator + second;
+    }
+}

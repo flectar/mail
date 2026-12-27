@@ -1,6 +1,6 @@
 import { FormSurface } from "form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionButtons } from "action-buttons.slint";
 import { Button } from "button.slint";
@@ -247,11 +247,10 @@ export component AccountMailSection inherits VerticalLayout {
     alignment: start;
     // The copies mail from an address starts with besides the account's.
     pure function identity-copies(identity: SenderIdentityRow) -> string {
-        let cc = identity.cc != "" ? @tr("Cc {}", identity.cc) : "";
-        let bcc = identity.bcc != "" ? @tr("Bcc {}", identity.bcc) : "";
-        let provider = identity.provider-bcc != "" ? @tr("Bcc {} from your provider", identity.provider-bcc) : "";
-        let first = cc != "" && bcc != "" ? cc + " · " + bcc : cc + bcc;
-        return first != "" && provider != "" ? first + " · " + provider : first + provider;
+        let cc = identity.cc != "" ? @tr("Cc {}", UiDirection.address-label(identity.cc)) : "";
+        let bcc = identity.bcc != "" ? @tr("Bcc {}", UiDirection.address-label(identity.bcc)) : "";
+        let provider = identity.provider-bcc != "" ? @tr("Bcc {} from your provider", UiDirection.address-label(identity.provider-bcc)) : "";
+        return UiDirection.join(UiDirection.join(cc, " · ", bcc), " · ", provider);
     }
     pure function identity-detail(identity: SenderIdentityRow) -> string {
         if identity.wildcard {
@@ -264,15 +263,15 @@ export component AccountMailSection inherits VerticalLayout {
             return identity.error != "" ? @tr("The server refused the last message from this address: {}", identity.error) : @tr("The server refused the last message from this address");
         }
         if identity.primary {
-            return identity.reply-to != "" ? @tr("Sign-in address · replies go to {}", identity.reply-to) : @tr("Sign-in address");
+            return identity.reply-to != "" ? @tr("Sign-in address · replies go to {}", UiDirection.address-label(identity.reply-to)) : @tr("Sign-in address");
         }
         if identity.manual {
             if identity.delivery == "confirmed" {
-                return identity.reply-to != "" ? @tr("Added by you · accepted by the server · replies go to {}", identity.reply-to) : @tr("Added by you · accepted by the server");
+                return identity.reply-to != "" ? @tr("Added by you · accepted by the server · replies go to {}", UiDirection.address-label(identity.reply-to)) : @tr("Added by you · accepted by the server");
             }
-            return identity.reply-to != "" ? @tr("Added by you · not used yet · replies go to {}", identity.reply-to) : @tr("Added by you · not used yet");
+            return identity.reply-to != "" ? @tr("Added by you · not used yet · replies go to {}", UiDirection.address-label(identity.reply-to)) : @tr("Added by you · not used yet");
         }
-        return identity.reply-to != "" ? @tr("Provided by the server · replies go to {}", identity.reply-to) : @tr("Provided by the server");
+        return identity.reply-to != "" ? @tr("Provided by the server · replies go to {}", UiDirection.address-label(identity.reply-to)) : @tr("Provided by the server");
     }
 
     if root.section != "" && !root.loaded : Inset {
@@ -334,7 +333,7 @@ export component AccountMailSection inherits VerticalLayout {
                 }
                 for identity in AccountMailPreferences.sender-identity-rows : VerticalLayout {
                     spacing: 4px;
-                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: identity.name != "" ? identity.name + "  <" + identity.email + ">" : identity.email; color: root.title-color; font-weight: 600; overflow: elide; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: UiDirection.person-label(identity.name != "" ? identity.name + "  <" + identity.email + ">" : identity.email); color: root.title-color; font-weight: 600; overflow: elide; }
                     Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive-text : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if root.identity-copies(identity) != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-copies(identity); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if !identity.wildcard : HorizontalLayout {
@@ -357,7 +356,7 @@ export component AccountMailSection inherits VerticalLayout {
                     spacing: 8px;
                     Text {
                         min-height: self.preferred-height; vertical-stretch: 0; color: root.title-color; font-weight: 600; wrap: word-wrap;
-                        text: AccountMailPreferences.sender-form-provider ? @tr("Copies of mail from {}", AccountMailPreferences.sender-form-email)
+                        text: AccountMailPreferences.sender-form-provider ? @tr("Copies of mail from {}", UiDirection.address-label(AccountMailPreferences.sender-form-email))
                             : AccountMailPreferences.sender-form-editing ? @tr("Edit sender address") : @tr("Add a sender address");
                     }
                     Text {
@@ -646,7 +645,7 @@ export component AccountMailSection inherits VerticalLayout {
                 spacing: 10px;
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Compare fingerprints with recipients through a separate trusted channel, then enter one email=fingerprint per line. Importing a key alone does not verify it."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
+                TextEdit { height: 130px; code: true; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
                 ActionButton { compact: root.compact; text: @tr("Save OpenPGP settings"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-security(); } }
                 ActionButtons {
                     compact: root.compact;
@@ -666,7 +665,7 @@ export component AccountMailSection inherits VerticalLayout {
                     }
                 }
                 ActionButton { compact: root.compact; text: @tr("Open message file (.eml)"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("open"); } }
-                if AccountMailPreferences.key-inventory != "" : TextEdit { height: 150px; read-only: true; text: AccountMailPreferences.key-inventory; }
+                if AccountMailPreferences.key-inventory != "" : TextEdit { height: 150px; read-only: true; code: true; text: AccountMailPreferences.key-inventory; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Manage expiry, revocation and private-key backups in GnuPG. Only public keys are exported here."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Subjects and addresses remain visible. Protected drafts stay on this device. Existing server drafts are not retroactively protected. S/MIME certificates are not supported."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
             }

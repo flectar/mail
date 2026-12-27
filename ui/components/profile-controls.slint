@@ -1,7 +1,7 @@
 import { FormSurface } from "form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -206,9 +206,9 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
     callback toggled();
 
     // An account in another profile moves to this one when checked.
-    private property <string> detail: root.member.other_profile == "" ? root.member.email
-        : root.member.checked ? @tr("{} · moves from {}", root.member.email, root.member.other_profile)
-        : @tr("{} · in {}", root.member.email, root.member.other_profile);
+    private property <string> detail: root.member.other_profile == "" ? UiDirection.address-label(root.member.email)
+        : root.member.checked ? @tr("{} · moves from {}", UiDirection.address-label(root.member.email), root.member.other_profile)
+        : @tr("{} · in {}", UiDirection.address-label(root.member.email), root.member.other_profile);
 
     height: max(48px, member-name.preferred-height + member-detail.preferred-height + 16px);
     focus-on-click: true;
@@ -369,8 +369,8 @@ export component AccountProfilePicker inherits FormSurface {
                         wrap: word-wrap;
                     }
                     Text {
-                        text: root.account.name == root.account.email ? root.account.email
-                            : root.account.name + " · " + root.account.email;
+                        text: root.account.name == root.account.email ? UiDirection.address-label(root.account.email)
+                            : UiDirection.join(root.account.name, " · ", UiDirection.address-label(root.account.email));
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         overflow: elide;

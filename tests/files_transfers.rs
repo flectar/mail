@@ -168,11 +168,14 @@ impl Stage {
 }
 
 fn change(id: i32, action: &str, name: &str, state: &str, error: &str) -> OperationRow {
+    let (stem, extension) = name.split_at(name.rfind('.').unwrap());
     OperationRow {
         id: id.to_string().into(),
         action: action.into(),
         folder: "/Garden".into(),
         name: name.into(),
+        stem: stem.into(),
+        extension: extension.into(),
         state: state.into(),
         error: error.into(),
         ..Default::default()

@@ -515,7 +515,8 @@ const FORMS: [Form; 54] = [
         "Quarterly plan.pdf",
         |app| {
             let attachments = app.app.global::<MailAttachments>();
-            attachments.set_name("Quarterly plan.pdf".into());
+            attachments.set_stem("Quarterly plan".into());
+            attachments.set_extension(".pdf".into());
             attachments.set_open(true);
             Ok(())
         },

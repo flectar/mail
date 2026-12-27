@@ -63,6 +63,7 @@ pub(crate) fn view(window: &slint::Window) -> Option<objc2::rc::Retained<objc2_a
 
 /// Give the system's own parts the light or dark appearance the app has:
 /// AppKit's on a Mac, the main window's frame on Windows, and a phone's own.
+/// The last two also go the way the app reads.
 #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
 pub(crate) fn appearance_changed(app: &AppWindow) {
     #[cfg(mobile)]
@@ -76,8 +77,8 @@ pub(crate) fn appearance_changed(app: &AppWindow) {
 /// The same for the frame of another window, once `appearance_changed` has
 /// read the app's.
 #[cfg(target_os = "windows")]
-pub(crate) fn follow_theme(window: &slint::Window) {
-    windows::follow_theme(window);
+pub(crate) fn follow_app(window: &slint::Window) {
+    windows::follow_app(window);
 }
 
 /// How long the main window still counts as the one the user is looking at
@@ -504,6 +505,7 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
         return;
     }
     let scale = window.scale_factor();
+    let x = crate::direction::from_the_left(window, x, 0.0);
     window.with_winit_window(|window| {
         window.show_window_menu(winit::dpi::PhysicalPosition::new(
             f64::from(x * scale),

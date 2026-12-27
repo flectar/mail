@@ -122,19 +122,42 @@ impl CustomPalette {
     }
 }
 
-/// Give a window of its own the main window's look: its theme, colors and
-/// icon, and how much it moves, as composer and conversation windows follow
-/// them.
+/// Composer and conversation windows have their own globals, and follow the
+/// main window's look and direction through here, as the system's own parts do.
+pub(crate) fn follow_appearance(app: &crate::AppWindow) {
+    use slint::ComponentHandle;
+    let weak = app.as_weak();
+    app.on_appearance_changed(move || {
+        if let Some(app) = weak.upgrade() {
+            #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+            crate::window_chrome::appearance_changed(&app);
+            #[cfg(desktop)]
+            {
+                crate::composer::appearance_changed(&app);
+                crate::reader_window::appearance_changed(&app);
+            }
+        }
+    });
+}
+
+/// Give a window of its own the main window's look: its direction, theme,
+/// colors and icon, and how much it moves, as composer and conversation
+/// windows follow them.
 #[cfg(desktop)]
 pub(crate) fn copy_look<'a, C>(app: &crate::AppWindow, window: &'a C)
 where
+    crate::UiDirection<'a>: slint::Global<'a, C>,
     crate::AppTheme<'a>: slint::Global<'a, C>,
     crate::AppIcon<'a>: slint::Global<'a, C>,
     crate::MotionSettings<'a>: slint::Global<'a, C>,
     crate::LayoutMetrics<'a>: slint::Global<'a, C>,
 {
-    use crate::{AppIcon, LayoutMetrics, MotionSettings};
+    use crate::{AppIcon, LayoutMetrics, MotionSettings, UiDirection};
     use slint::{ComponentHandle, Global};
+    crate::direction::apply(
+        &UiDirection::get(window),
+        app.global::<UiDirection>().get_right_to_left(),
+    );
     let from = app.global::<AppTheme>();
     let to = AppTheme::get(window);
     to.set_preset(from.get_preset());

@@ -467,8 +467,9 @@ fn destination_name(destinations: &[Option<MailAccount>], index: usize, device: 
     let shared = destinations.iter().flatten().any(|other| {
         other.protocol != account.protocol && other.email.eq_ignore_ascii_case(&account.email)
     });
+    let email = flectar_mail_core::display::address(&account.email);
     if !shared {
-        return account.email.clone();
+        return email.into_owned();
     }
     let protocol = match account.protocol {
         MailProtocol::Imap => "IMAP",
@@ -479,7 +480,7 @@ fn destination_name(destinations: &[Option<MailAccount>], index: usize, device: 
         MailProtocol::Graph => "Microsoft Graph",
         MailProtocol::Local => "",
     };
-    format!("{} ({protocol})", account.email)
+    format!("{email} ({protocol})")
 }
 
 /// Present the mail step for the accounts chosen before it.
@@ -1163,8 +1164,8 @@ pub(super) fn register_import_callbacks(
                             .collect::<Vec<_>>();
                         let mut label = source_label(&files);
                         if label.is_empty() {
-                            label = translated(&app, &UiMessage::plain("Imported messages"))
-                                .to_string();
+                            label =
+                                translated_unmarked(&app, &UiMessage::plain("Imported messages"));
                         }
                         let read: SourceReader = if files.len() == 1 {
                             let file = files[0].clone();
@@ -1419,8 +1420,7 @@ pub(super) fn register_import_callbacks(
             }
         });
 
-        let loose_folder_name =
-            translated(&app, &UiMessage::plain("Imported messages")).to_string();
+        let loose_folder_name = translated_unmarked(&app, &UiMessage::plain("Imported messages"));
         let import_core = core.clone();
         let request: documents::DocumentFuture<ImportOutcome> = Box::pin(async move {
             // Imported signatures keep the pictures they link from the web, as pasted ones do
@@ -1828,7 +1828,7 @@ mod tests {
             ..ImportSession::default()
         };
 
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         show_mail_rows(&app, &mut session);
         let ui = app.global::<AccountImport>();
         // The store, then its Inbox.
@@ -1851,6 +1851,6 @@ mod tests {
         );
         assert_eq!(ui.get_mail_progress_done(), "1,5\u{a0}ko");
         assert_eq!(ui.get_mail_progress_total(), "2,4\u{a0}Go");
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 }

@@ -1,5 +1,5 @@
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AccountListCard } from "components/account-list-card.slint";
 import { Badge } from "components/badge.slint";
@@ -104,7 +104,7 @@ export component CalendarsDialog inherits Rectangle {
         visible: !root.step-open || CalendarsUi.step == "delete";
         compact: root.compact;
         title: @tr("Calendars");
-        email: root.account.email;
+        email: UiDirection.address-label(root.account.email);
         // New events go to the user's own calendars, not to those of a
         // shared mailbox.
         about: root.account.opened-with != ""

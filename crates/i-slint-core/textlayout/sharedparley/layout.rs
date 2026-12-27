@@ -4,16 +4,15 @@
 //! From shaped paragraphs to a [`Layout`]: line breaking, alignment, and the elision and
 //! `max-lines` cuts, plus the queries the entry points ask of the result.
 
+use super::bidi_cursor::BidiLine;
 use super::shaping::{Brush, TextParagraph};
 use super::*;
+use crate::item_rendering::RenderString;
 use crate::items::TextCursorAffinity;
 
 impl From<TextCursorAffinity> for parley::layout::Affinity {
     fn from(affinity: TextCursorAffinity) -> Self {
-        match affinity {
-            TextCursorAffinity::NextCharacter => Self::Downstream,
-            TextCursorAffinity::PreviousCharacter => Self::Upstream,
-        }
+        if affinity.is_before() { Self::Upstream } else { Self::Downstream }
     }
 }
 
@@ -33,6 +32,8 @@ pub(super) struct LayoutOptions {
     /// Maximum number of visible lines across all paragraphs.
     pub(super) max_lines: Option<usize>,
     pub(super) horizontal_align: TextHorizontalAlignment,
+    /// See [`RenderString::follows_letters`].
+    pub(super) follows_letters: bool,
     pub(super) vertical_align: TextVerticalAlignment,
     pub(super) text_overflow: TextOverflow,
 }
@@ -48,6 +49,7 @@ impl LayoutOptions {
             max_height,
             max_lines: None,
             horizontal_align: text_input.horizontal_alignment(),
+            follows_letters: text_input.follows_letters(),
             vertical_align: text_input.vertical_alignment(),
             text_overflow: TextOverflow::Clip,
         }
@@ -64,6 +66,7 @@ struct LineBreakingInputs {
     max_physical_width: Option<PhysicalLength>,
     /// The alignment as parley receives it, so `Start` and `Left` don't spuriously differ.
     alignment: parley::Alignment,
+    follows_letters: bool,
     max_lines: Option<usize>,
     text_overflow: TextOverflow,
 }
@@ -81,6 +84,7 @@ impl LineBreakingInputs {
                     parley::Alignment::Right
                 }
             },
+            follows_letters: options.follows_letters,
             max_lines: options.max_lines,
             text_overflow: options.text_overflow,
         }
@@ -169,10 +173,28 @@ pub(super) fn layout(
         None
     };
 
+    // One without letters goes with the paragraph above that has some, or else with the first one
+    // below, as GTK lays it out
+    let own_way = |para: &TextParagraph| {
+        (para.has_letters || para.layout.is_rtl()).then(|| para.layout.is_rtl())
+    };
+    let mut goes_left = paragraphs.iter().find_map(own_way);
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
+        goes_left = own_way(para).or(goes_left);
+        para.goes_left = goes_left == Some(true);
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
-        para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
+        if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
+            // parley lays an empty text out as a space. It takes no room beside the cursor.
+            let space = para.layout.full_width();
+            para.layout.break_all_lines(Some(width.get() + space));
+        }
+        let alignment = match goes_left {
+            Some(true) if inputs.follows_letters => parley::Alignment::Right,
+            Some(false) if inputs.follows_letters => parley::Alignment::Left,
+            _ => inputs.alignment,
+        };
+        para.layout.align(alignment, parley::AlignmentOptions::default());
 
         para.y = PhysicalLength::new(para_y);
         para_y += para.layout.height();
@@ -493,11 +515,17 @@ impl Layout {
             });
             return (end.unwrap_or(0), crate::items::TextCursorAffinity::PreviousCharacter);
         };
-        let cursor = parley::editing::Cursor::from_point(
-            &paragraph.layout,
-            pos.x,
-            (pos.y_length() - self.y_offset - paragraph.y).get(),
-        );
+        let y = (pos.y_length() - self.y_offset - paragraph.y).get();
+        // Beside the line is its start or its end, and not a side of the letter there
+        if paragraph.is_bidi()
+            && let Some((letter, _)) = parley::Cluster::from_point(&paragraph.layout, pos.x, y)
+        {
+            let line = BidiLine::new(letter.line(), paragraph);
+            if let Some(gap) = line.gap_beyond(pos.x) {
+                return line.cursor(gap);
+            }
+        }
+        let cursor = parley::editing::Cursor::from_point(&paragraph.layout, pos.x, y);
         (paragraph.range.start + cursor.index(), cursor.affinity().into())
     }
 
@@ -511,6 +539,14 @@ impl Layout {
             return PhysicalRect::new(PhysicalPoint::default(), PhysicalSize::new(1.0, 1.0));
         };
 
+        let cursor = (byte_offset.min(paragraph.range.end), affinity);
+        if let Some((_, line)) = paragraph.bidi_line(cursor) {
+            let (x, y) = (line.x(line.gap(cursor)), line.y());
+            return PhysicalRect::new(
+                PhysicalPoint::new(x, y.start + (self.y_offset + paragraph.y).get()),
+                PhysicalSize::new(cursor_width.get(), y.end - y.start),
+            );
+        }
         let local_offset = (byte_offset - paragraph.range.start).min(paragraph.range.len());
         let cursor = parley::editing::Cursor::from_byte_index(
             &paragraph.layout,

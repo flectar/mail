@@ -2,8 +2,9 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
+import { LeftToRightInput } from "left-to-right.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -161,7 +162,7 @@ export component AgentAccessPage inherits VerticalLayout {
                             overflow: elide;
                         }
                         Text {
-                            text: (account.address == "" ? "" : account.address + " · ") + (account.shown ? account.folders-summary : @tr("Agents can't read this account."));
+                            text: UiDirection.join(UiDirection.address-label(account.address), " · ", account.shown ? account.folders-summary : @tr("Agents can't read this account."));
                             color: root.faint-text;
                             font-size: TypeScale.caption;
                             wrap: word-wrap;
@@ -348,7 +349,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     background: root.code-background;
                     border-radius: LayoutMetrics.small-radius;
                     height: setup-text.preferred-height + 20px;
-                    setup-text := TextInput {
+                    setup-text := LeftToRightInput {
                         x: 12px;
                         y: 10px;
                         width: parent.width - 24px;
@@ -428,7 +429,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     min-width: 0px;
                     spacing: 1px;
                     Text {
-                        text: entry.agent + " · " + entry.action;
+                        text: UiDirection.join(entry.agent, " · ", entry.action);
                         color: entry.refused || entry.failed ? root.warning-text : root.body-text;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;

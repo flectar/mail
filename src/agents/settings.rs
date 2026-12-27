@@ -5,7 +5,7 @@
 #[cfg(desktop)]
 use super::shell_word;
 use crate::date_format::{self, DateStyle};
-use crate::ui_message::{AppWindowMessages, UiMessage, translated};
+use crate::ui_message::{AppWindowMessages, UiMessage, translated, translated_unmarked};
 use crate::{
     AgentAccess as AccessUi, AgentAccount, AgentActivityEntry, AgentFolder, AppWindow, InboxState,
 };
@@ -559,7 +559,10 @@ fn activity_row(
         time: activity_time(entry.occurred_at).into(),
         agent: entry.agent.as_str().into(),
         action: translated(app, &action),
-        detail: detail.join(" · ").into(),
+        detail: crate::direction::join(
+            &detail.iter().map(String::as_str).collect::<Vec<_>>(),
+            " · ",
+        ),
         refused: entry.outcome == AgentOutcome::Refused,
         failed: entry.outcome == AgentOutcome::Failed,
     }
@@ -811,21 +814,17 @@ impl Client {
             }
             Self::Other => {
                 let mut lines = vec![
-                    translated(app, &UiMessage::detail("Command: {}", &launch.command)).to_string(),
-                    translated(
+                    translated_unmarked(app, &UiMessage::detail("Command: {}", &launch.command)),
+                    translated_unmarked(
                         app,
                         &UiMessage::detail("Arguments: {}", launch.args.join(" ")),
-                    )
-                    .to_string(),
+                    ),
                 ];
                 for (name, value) in &launch.env {
-                    lines.push(
-                        translated(
-                            app,
-                            &UiMessage::detail("Environment: {}", format!("{name}={value}")),
-                        )
-                        .to_string(),
-                    );
+                    lines.push(translated_unmarked(
+                        app,
+                        &UiMessage::detail("Environment: {}", format!("{name}={value}")),
+                    ));
                 }
                 lines.join("\n")
             }

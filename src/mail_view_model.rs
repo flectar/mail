@@ -1544,7 +1544,7 @@ pub(super) fn make_thread_rows(
                 has_favicon: favicon.is_some(),
                 preview: display_preview(&message.preview).into(),
                 time: message_time(message.date_ms, &now).into(),
-                to: message.to.clone().into(),
+                to: mail_render_projection::recipients(message),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
                 // A body that couldn't be downloaded shows its preview.
@@ -1980,7 +1980,12 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .into(),
                 show_account_marker: account_presentation.show_markers,
                 folder: email.folder.clone().into(),
-                sender: email.sender.clone().into(),
+                sender: match &email.sender_label {
+                    Some(people) => {
+                        i_slint_core::translations::follow_interface(people.as_ref().into())
+                    }
+                    None => crate::direction::person_label(&email.sender),
+                },
                 address: email.address.clone().into(),
                 initials: email.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&email.address),
@@ -3148,6 +3153,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            sender_label: None,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),
@@ -3244,6 +3250,26 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn people_written_from_right_to_left_stay_in_order_in_the_header() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.to = "דנה, Ada, ada@example.com".into();
+        assert_eq!(mail_render_projection::recipients(&email), email.to);
+        email.to_people = vec![Address {
+            name: Some("דנה, Ada".into()),
+            email: "dana@example.com".into(),
+        }];
+        email.cc_people = vec![Address {
+            name: None,
+            email: "ada@example.com".into(),
+        }];
+        assert_eq!(
+            mail_render_projection::recipients(&email),
+            "\u{2068}דנה, Ada\u{2069}, \u{2068}ada@example.com\u{2069}"
+        );
     }
 
     #[test]

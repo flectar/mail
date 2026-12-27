@@ -92,12 +92,12 @@ import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities, UiDirection } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics, UiDirection } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
@@ -381,6 +381,7 @@ export global I18n {
     notification-new-message() => { return @tr("New message"); }
     notification-no-subject() => { return @tr("(No subject)"); }
     notification-new-messages(count) => {
+        // {n} counts the new messages of one notification.
         return @tr("{n} new message" | "{n} new messages" % count);
     }
     notification-more-senders(senders, count) => {
@@ -1348,6 +1349,7 @@ export global I18n {
 // Everything composer and conversation windows copy from the main window's
 // look.
 struct Appearance {
+    right-to-left: bool,
     mode: string,
     preset: string,
     icon: AppIconVariant,
@@ -1683,7 +1685,7 @@ export component AppWindow inherits Window {
     // something changed.
     callback navigate-back() -> bool;
     callback navigate-forward() -> bool;
-    // A swipe in from the left edge of an iPhone's screen.
+    // A swipe in from the edge of an iPhone's screen the interface starts at.
     callback swiped-from-edge();
     callback retry-startup();
 
@@ -2791,6 +2793,7 @@ export component AppWindow inherits Window {
     // this window's appearance through Rust.
     callback appearance-changed();
     private property <Appearance> appearance: {
+        right-to-left: UiDirection.right-to-left,
         mode: root.theme-mode, preset: AppTheme.preset, icon: AppIcon.variant,
         text-size: root.interface-text-size, corners: LayoutMetrics.corners, motion: MotionSettings.enabled,
         motion-preference: MotionSettings.preference, motion-reduced: MotionSettings.system-reduced,
@@ -3287,7 +3290,7 @@ export component AppWindow inherits Window {
             photo: root.contact-photo;
             has-photo: root.contact-has-photo;
             resolve-conflict(keep-local) => { root.resolve-contact-conflict(keep-local); }
-            interaction-label: root.contact_interactions + (root.contact_last_interacted != "" ? " · " + root.contact_last_interacted : "");
+            interaction-label: UiDirection.join(root.contact_interactions, " · ", root.contact_last_interacted);
             accent: root.accent;
             accent-soft: root.accent-soft;
             avatar-bg: root.avatar-bg;
@@ -4166,8 +4169,8 @@ export component AppWindow inherits Window {
         z: 16000;
         open <=> ExchangeSetup.question-open;
         title: @tr("Send your password to another site?");
-        subject: ExchangeSetup.question-site;
-        description: @tr("Looking for the Exchange server of {} led to this site, which isn't part of that domain.", ExchangeSetup.question-domain);
+        subject: UiDirection.address-label(ExchangeSetup.question-site);
+        description: @tr("Looking for the Exchange server of {} led to this site, which isn't part of that domain.", UiDirection.address-label(ExchangeSetup.question-domain));
         detail: @tr("Send it only if your organization runs its Exchange Server there.");
         confirm-label: @tr("Send password");
         cancel-label: @tr("Don't send");
