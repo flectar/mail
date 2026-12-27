@@ -6321,8 +6321,9 @@ pub(crate) fn without_parsed_text(html: Option<String>, text: Option<&str>) -> O
 }
 
 /// Whether `html` is what the parser made of the plain text that reads as
-/// `text`, to the letter: the text itself, or the format=flowed lines it was
-/// read from. The parser leaves out each CR.
+/// `text`: the text itself, or the format=flowed lines it was read from. The
+/// parser leaves out each CR. HTML that may be the sender's own and shows
+/// more than the text does isn't.
 fn is_parsed_text(html: &str, text: &str) -> bool {
     let Some(inner) = html
         .strip_prefix(PARSED_TEXT_START)
@@ -6341,12 +6342,22 @@ fn is_parsed_text(html: &str, text: &str) -> bool {
     if !text.contains('\r') && html_to_text(html) == text {
         return false;
     }
-    // The parser leaves `&` as it is, so what follows one can have been read
-    // as a character reference.
+    let as_it_stands = lines_as_html(&text.replace('\r', ""));
+    if as_it_stands == html {
+        return true;
+    }
+    // From here the HTML shows other lines or letters than the text. A
+    // sender whose text is their HTML without its tags has it on one line,
+    // or with the character references left in.
+    if !text.contains('\n') || has_character_reference(text) {
+        return false;
+    }
+    // The parser leaves `&` as it is, and some names after one are read as a
+    // character without a semicolon, as `&section=2` in a link is.
     let made = if text.contains(['&', '\0', '\u{feff}']) {
         embedded::text_html(text)
     } else {
-        lines_as_html(&text.replace('\r', ""))
+        as_it_stands
     };
     if made == html {
         return true;
@@ -6360,6 +6371,19 @@ fn is_parsed_text(html: &str, text: &str) -> bool {
     [false, true]
         .into_iter()
         .any(|delete_space| lines_as_html(&flowed::decode(&lines, delete_space)) == made)
+}
+
+/// Whether `text` has what reads as a character reference in HTML, such as
+/// `&nbsp;` or `&#8364;`, with its semicolon.
+fn has_character_reference(text: &str) -> bool {
+    text.split('&').skip(1).any(|rest| {
+        rest.split_once(';').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte == b'#' || byte.is_ascii_alphanumeric())
+        })
+    })
 }
 
 const PARSED_TEXT_START: &str = "<html><head></head><body>";
@@ -6664,7 +6688,8 @@ mod tests {
 
     #[test]
     fn html_the_parser_made_of_plain_text_is_left_out() {
-        let text = "Hi <Ana> & Bo,\r\n\r\n  two  spaces\u{a0}and AT&T, &copy; and &amp;lt;\r\n\
+        let text = "Hi <Ana> & Bo,\r\n\r\n  two  spaces\u{a0}and AT&T\r\n\
+                    https://example.com/?a=1&section=2&b=3\r\n\
                     > quoted \r\n> > earlier \r\n> back\r\n\r\nA long line that \r\ngoes \r\n\
                     on\r\n-- \r\nPat\r\n";
         for kind in [
@@ -6697,6 +6722,23 @@ mod tests {
             "Hello Ana,<br>see you",
         ] {
             let html = sanitize_html(html);
+            let kept = without_parsed_text(Some(html.clone()), Some(text));
+            assert_eq!(kept.as_deref(), Some(html.as_str()));
+        }
+        // HTML that shows line breaks or letters which the text beside it
+        // has not.
+        for (text, body) in [
+            (
+                "Dear Bo, your order 12 is ready. Thanks",
+                "Dear Bo, <br>your order 12 is ready. <br>Thanks",
+            ),
+            ("10&nbsp;&euro; &copy; Shop", "10&nbsp;&euro; &copy; Shop"),
+            (
+                "It is 10&nbsp;&#8364;\r\nThanks",
+                "It is 10&nbsp;&#8364;<br>Thanks",
+            ),
+        ] {
+            let html = sanitize_html(&format!("<html><body>{body}</body></html>"));
             let kept = without_parsed_text(Some(html.clone()), Some(text));
             assert_eq!(kept.as_deref(), Some(html.as_str()));
         }
