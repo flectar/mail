@@ -48,6 +48,7 @@ fn a_frame_in_any_surface_shows_everything() {
     let mut on_screen = vec![0_u32; WIDTH * HEIGHT];
     let held = RefCell::new(HashSet::new());
     let (mut made, mut waited, mut unchanged, mut emptied, mut most) = (0, 0, 0, 0, 0);
+    let mut hidden = 0;
     let mut waiting: Vec<Rect> = Vec::new();
     let mut last = None;
 
@@ -56,6 +57,12 @@ fn a_frame_in_any_surface_shows_everything() {
         held.borrow_mut().retain(|_| numbers.below(3) != 0);
         if numbers.below(500) == 0 {
             surfaces.clear();
+            if numbers.below(2) == 0 {
+                // The window was hidden, and its layer shows nothing any more.
+                hidden += 1;
+                on_screen.fill(0);
+                assert!(surfaces.is_empty() && surfaces.shown().is_none());
+            }
         }
         if numbers.below(20) == 0 {
             // A rest, in which the system may take what isn't on screen.
@@ -143,6 +150,7 @@ fn a_frame_in_any_surface_shows_everything() {
         most = most.max(surfaces.spare().len() + 1);
     }
     assert_eq!(most, 3);
+    assert!(hidden > 2, "{hidden}");
     assert!(
         waited > 100 && unchanged > 100 && emptied > 100,
         "all of it came: {waited} {unchanged} {emptied}"
