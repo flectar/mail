@@ -1777,7 +1777,9 @@ export component EmailComposer inherits Rectangle {
     send-check-dialog := ConfirmationDialog {
         // While a file may still come, asking for it again is the main answer.
         private property <bool> files-may-come: (root.send-check == "files" || root.send-check == "original") && root.send-check-files.retry;
-        private property <string> without: @tr("Send without it" | "Send without them" % root.send-check-files.count);
+        private property <string> without: root.send-check == "original"
+            ? @tr("the original message" => "Send without it")
+            : @tr("Send without it" | "Send without them" % root.send-check-files.count);
         z: 1000;
         x: 0px;
         y: 0px;
