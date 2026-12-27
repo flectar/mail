@@ -557,9 +557,12 @@ jobs:
         env:
           # The repository's Cargo config builds into the top-level target/.
           CARGO_TARGET_DIR: target
+          # The program only stores and loads credentials, so it needs neither
+          # optimization, which takes ten minutes for the core, nor debug info.
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           cp ../../../Cargo.lock .
-          cargo build --release
+          cargo build
       - name: Install it under the app's id
         working-directory: packaging/flatpak/secret-portal-test
         run: flatpak-builder --user --install --force-clean --disable-rofiles-fuse build com.flectar.mail.yml
