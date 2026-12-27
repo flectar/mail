@@ -1482,7 +1482,7 @@ impl GpuEmailRenderer {
                 .values()
                 .map(|tile| {
                     let size = tile.image.size();
-                    u64::from(size.width) * u64::from(size.height) * 3
+                    u64::from(size.width) * u64::from(size.height) * TILE_PIXEL_BYTES
                 })
                 .sum();
             eprintln!(
@@ -2061,7 +2061,7 @@ fn render_cpu_pass(
         painted.push((
             index,
             RenderedEmailTile {
-                image: tile_image(opaque_pixels(rgba, width, rows)),
+                image: tile_image(rgba, width, rows),
                 y: (index * CPU_TILE_ROWS) as f32 / to_width,
                 height: rows as f32 / to_width,
             },
@@ -2569,6 +2569,40 @@ fn paint_canvas(
     );
 }
 
+/// What a pixel of [`tile_image`] takes.
+const TILE_PIXEL_BYTES: u64 = if cfg!(skia_window) { 4 } else { 3 };
+
+/// Painted pixels as Slint draws them. Skia would copy an RGB image to RGBA and
+/// keep both, while it shares this one, and finds it opaque. Where the window
+/// is drawn on the CPU its pixels are packed while it rests.
+fn tile_image(rgba: &[u8], width: u32, height: u32) -> slint::Image {
+    if cfg!(skia_window) {
+        return slint::Image::from_rgba8_premultiplied(opaque_rgba(rgba, width, height));
+    }
+    let pixels = opaque_pixels(rgba, width, height);
+    #[cfg(desktop)]
+    let image = crate::packed_tiles::image(pixels);
+    #[cfg(not(desktop))]
+    let image = slint::Image::from_rgb8(pixels);
+    image
+}
+
+/// Painted pixels with an opaque alpha. Under text and pictures the painter
+/// can leave a little less, and one such pixel makes Skia blend the whole
+/// tile. Their colors are those of [`opaque_pixels`].
+fn opaque_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let mut opaque = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    let pixels = opaque.make_mut_slice().iter_mut();
+    for (out, &[r, g, b, _]) in pixels.zip(rgba.as_chunks::<4>().0) {
+        *out = slint::Rgba8Pixel { r, g, b, a: 255 };
+    }
+    opaque
+}
+
 /// Painted pixels without their alpha, which is opaque over `paint_canvas`: a
 /// quarter of a tile's memory. Slint draws RGB images as they are, and keeps
 /// its own opaque decoded images in this format.
@@ -2583,16 +2617,6 @@ fn opaque_pixels(
         rgba.as_chunks::<4>().0,
     );
     rgb
-}
-
-/// A painted tile as Slint draws it. Where the window is drawn on the CPU its
-/// pixels are packed while it rests.
-fn tile_image(pixels: slint::SharedPixelBuffer<slint::Rgb8Pixel>) -> slint::Image {
-    #[cfg(desktop)]
-    let image = crate::packed_tiles::image(pixels);
-    #[cfg(not(desktop))]
-    let image = slint::Image::from_rgb8(pixels);
-    image
 }
 
 /// Parse sanitized email HTML into a retained Blitz DOM. The DOM is painted
