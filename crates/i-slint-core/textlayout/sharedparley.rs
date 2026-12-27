@@ -175,10 +175,16 @@ fn with_text_layout<R>(
     item_rc: Option<&crate::item_tree::ItemRc>,
     text: Pin<&dyn crate::item_rendering::RenderString>,
     layout_builder: &LayoutWithoutLineBreaksBuilder,
-    options: LayoutOptions,
+    mut options: LayoutOptions,
     window: &crate::api::Window,
     f: impl FnOnce(&Layout) -> R,
 ) -> Option<R> {
+    if let Some(item) = item_rc
+        && crate::mirroring::is_right_to_left()
+        && item.is_mirrored()
+    {
+        options.horizontal_align = crate::mirroring::opposite_side(options.horizontal_align);
+    }
     let ctx = crate::window::WindowInner::from_pub(window).try_context()?;
     let font_context = ctx.font_context();
 
@@ -538,11 +544,14 @@ pub fn draw_text_input(
                 );
 
                 if let Some((cursor_pos, cursor_width)) = cursor {
-                    let cursor_rect = layout.cursor_rect_for_byte_offset(
+                    let mut cursor_rect = layout.cursor_rect_for_byte_offset(
                         cursor_pos,
                         visual_representation.cursor_affinity,
                         cursor_width,
                     );
+                    // A text from right to left starts at the edge it is clipped at
+                    let last = (width * scale_factor - cursor_width).get();
+                    cursor_rect.origin.x = cursor_rect.origin.x.min(last).max(0.);
                     item_renderer
                         .fill_rectangle_with_color(cursor_rect, visual_representation.cursor_color);
                 }

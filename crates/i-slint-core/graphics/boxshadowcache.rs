@@ -51,9 +51,10 @@ impl<ImageType> BoxShadowCache<ImageType> {
     /// cached textures are rendered in physical pixels.
     pub fn clear_cache_if_scale_factor_changed(&self, window: &crate::api::Window) {
         if self.window_scale_factor_tracker.is_dirty() {
-            self.window_scale_factor_tracker
-                .as_ref()
-                .evaluate_as_dependency_root(|| window.scale_factor());
+            self.window_scale_factor_tracker.as_ref().evaluate_as_dependency_root(|| {
+                crate::mirroring::track_direction();
+                window.scale_factor()
+            });
             self.clear();
         }
     }
