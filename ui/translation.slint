@@ -2,7 +2,7 @@ import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
@@ -384,7 +384,7 @@ export component TranslationPage inherits VerticalLayout {
             if Translation.service-index == 4 : HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, Ai.url)
+                    text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, UiDirection.address-label(Ai.url))
                         : @tr("Set up an AI server to translate with a model.");
                     color: root.body-text;
                     vertical-alignment: center;

@@ -128,6 +128,19 @@ fn show(app: &AppWindow) {
     });
 }
 
+/// The interface turns around, and AppKit's sidebar goes to its other side.
+pub(super) fn turn() {
+    PLACED.with(|placed| {
+        if let Some(Placed {
+            sidebar: Some(sidebar),
+            ..
+        }) = &*placed.borrow()
+        {
+            sidebar.turn();
+        }
+    });
+}
+
 /// AppKit's sidebar is as wide as the look's is when it's open, also while
 /// that one folds away.
 fn widen(app: &AppWindow) {

@@ -12,6 +12,7 @@ import { IconButton, LineEdit, Switch } from "controls.slint";
 import { FormField } from "settings-components.slint";
 import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
+import { Numbers } from "../numbers.slint";
 
 // The parts of a message a condition tests, in MailRules' order.
 export global RuleChoices {
@@ -106,7 +107,7 @@ component RuleValue inherits HorizontalLayout {
         text <=> root.value;
         input-type: root.size ? InputType.number : InputType.text;
         placeholder-text: root.size ? @tr("Size in KB") : root.pattern ? @tr("Regular expression") : "";
-        input-label: @tr("Value of condition {}", root.index + 1);
+        input-label: @tr("Value of condition {}", Numbers.count(root.index + 1));
     }
     if root.size : Text {
         text: @tr("KB");
@@ -180,7 +181,7 @@ component RuleCondition inherits Rectangle {
 
     height: layout.preferred-height;
     accessible-role: groupbox;
-    accessible-label: @tr("Condition {}", root.index + 1);
+    accessible-label: @tr("Condition {}", Numbers.count(root.index + 1));
 
     layout := VerticalLayout {
         spacing: 8px;
@@ -190,7 +191,7 @@ component RuleCondition inherits Rectangle {
                 width: root.compact ? (parent.width - 52px) / 2 : 140px;
                 model: RuleChoices.fields;
                 current-index <=> root.field;
-                accessible-label: @tr("Field of condition {}", root.index + 1);
+                accessible-label: @tr("Field of condition {}", Numbers.count(root.index + 1));
                 // Another field compares in other ways, and a size isn't text.
                 selected => {
                     root.op = 0;
@@ -204,13 +205,13 @@ component RuleCondition inherits Rectangle {
                 horizontal-stretch: 1;
                 text <=> root.header;
                 placeholder-text: @tr("Header, such as X-Spam-Flag");
-                input-label: @tr("Header of condition {}", root.index + 1);
+                input-label: @tr("Header of condition {}", Numbers.count(root.index + 1));
             }
             if !root.named-header : RuleSelect {
                 width: root.compact ? (parent.width - 52px) / 2 : 170px;
                 model: root.ops;
                 current-index <=> root.op;
-                accessible-label: @tr("Comparison of condition {}", root.index + 1);
+                accessible-label: @tr("Comparison of condition {}", Numbers.count(root.index + 1));
             }
             if !root.compact && !root.named-header && root.needs-value : RuleValue {
                 index: root.index;
@@ -223,7 +224,7 @@ component RuleCondition inherits Rectangle {
             }
             RemoveButton {
                 interactive: root.removable;
-                tooltip-text: @tr("Remove condition {}", root.index + 1);
+                tooltip-text: @tr("Remove condition {}", Numbers.count(root.index + 1));
                 clicked => { MailRules.remove-condition(root.index); }
             }
         }
@@ -240,7 +241,7 @@ component RuleCondition inherits Rectangle {
                 width: root.compact ? (parent.width - 8px) / 2 : 170px;
                 model: root.ops;
                 current-index <=> root.op;
-                accessible-label: @tr("Comparison of condition {}", root.index + 1);
+                accessible-label: @tr("Comparison of condition {}", Numbers.count(root.index + 1));
             }
             if root.needs-value : RuleValue {
                 index: root.index;
@@ -284,7 +285,7 @@ component RuleAction inherits Rectangle {
 
     height: layout.preferred-height;
     accessible-role: groupbox;
-    accessible-label: @tr("Action {}", root.index + 1);
+    accessible-label: @tr("Action {}", Numbers.count(root.index + 1));
 
     layout := VerticalLayout {
         spacing: 8px;
@@ -294,14 +295,14 @@ component RuleAction inherits Rectangle {
                 width: root.compact ? parent.width - 44px : 200px;
                 model: MailRules.can-copy ? RuleChoices.actions-with-copy : RuleChoices.actions;
                 current-index <=> root.kind;
-                accessible-label: @tr("Action {}", root.index + 1);
+                accessible-label: @tr("Action {}", Numbers.count(root.index + 1));
                 selected => { root.target = 0; }
             }
             if !root.compact && root.has-target && root.targets.length > 0 : RuleSelect {
                 horizontal-stretch: 1;
                 model: root.targets;
                 current-index <=> root.target;
-                accessible-label: root.to-folder ? @tr("Folder of action {}", root.index + 1) : @tr("Label of action {}", root.index + 1);
+                accessible-label: root.to-folder ? @tr("Folder of action {}", Numbers.count(root.index + 1)) : @tr("Label of action {}", Numbers.count(root.index + 1));
             }
             if !root.compact && root.has-target && root.targets.length == 0 : Text {
                 horizontal-stretch: 1;
@@ -314,14 +315,14 @@ component RuleAction inherits Rectangle {
             if !root.compact && !root.to-folder && !root.to-label : Rectangle { horizontal-stretch: 1; }
             RemoveButton {
                 interactive: root.removable;
-                tooltip-text: @tr("Remove action {}", root.index + 1);
+                tooltip-text: @tr("Remove action {}", Numbers.count(root.index + 1));
                 clicked => { MailRules.remove-action(root.index); }
             }
         }
         if root.compact && root.has-target && root.targets.length > 0 : RuleSelect {
             model: root.targets;
             current-index <=> root.target;
-            accessible-label: root.to-folder ? @tr("Folder of action {}", root.index + 1) : @tr("Label of action {}", root.index + 1);
+            accessible-label: root.to-folder ? @tr("Folder of action {}", Numbers.count(root.index + 1)) : @tr("Label of action {}", Numbers.count(root.index + 1));
         }
         if root.compact && root.has-target && root.targets.length == 0 : Text {
             text: root.no-target;

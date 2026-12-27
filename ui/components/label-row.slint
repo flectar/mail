@@ -8,6 +8,7 @@ import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
 import { PickerRowArea } from "picker-card.slint";
 import { PullRefresh } from "pull-to-refresh.slint";
+import { UiDirection } from "../direction.slint";
 
 // A label the open mail can have, in the reader's popover and on a phone's
 // page. A click puts it on the mail or takes it off, and the pencil edits the
@@ -77,7 +78,7 @@ export component LabelRow inherits PressSurface {
         y: name.y + name.height - 1px;
         width: root.text-width;
         height: max(16px, self.preferred-height);
-        text: root.label.is_auto ? @tr("Smart category") : root.label.account_name;
+        text: root.label.is_auto ? @tr("Smart category") : UiDirection.person-label(root.label.account_name);
         color: root.inverse ? ControlMetrics.contrast-ink : root.lit ? root.lit-muted : AppTheme.muted;
         font-size: TypeScale.caption;
         overflow: elide;
@@ -96,7 +97,7 @@ export component LabelRow inherits PressSurface {
     hit := PickerRowArea {
         accessible-role: checkbox;
         accessible-checkable: true;
-        accessible-label: MailboxWords.label-name(root.label) + (root.label.account_name == "" ? "" : ", " + root.label.account_name);
+        accessible-label: MailboxWords.label-name(root.label) + (root.label.account_name == "" ? "" : ", " + UiDirection.person-label(root.label.account_name));
         accessible-description: root.key < 0
             ? ""
             : @tr("{}, {}", @tr("Keyboard shortcut"), KeyboardKeys.text(root.keys[root.key].keys));

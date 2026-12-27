@@ -149,6 +149,7 @@
     "outline/upload.svg": "upload_24px.svg",
     "outline/x.svg": "close_24px.svg",
     "outline/zoom-in.svg": "zoom_in_24px.svg",
-    "outline/zoom-out.svg": "zoom_out_24px.svg"
+    "outline/zoom-out.svg": "zoom_out_24px.svg",
+    "rtl/list-ordered.svg": "format_list_numbered_rtl_24px.svg"
   }
 }

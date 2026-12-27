@@ -861,6 +861,7 @@ impl NodeCollection {
             node.set_clips_children();
         }
 
+        i_slint_core::mirroring::track_direction();
         let geometry = item.geometry();
         let absolute_origin = item.map_to_window(geometry.origin) + window_position.to_vector();
         let physical_origin = (absolute_origin * scale_factor).cast::<f64>();
