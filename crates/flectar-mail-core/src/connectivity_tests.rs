@@ -363,6 +363,68 @@ async fn a_return_wakes_many_accounts_in_turns() {
     waking.await.unwrap();
 }
 
+/// A device that slept can have missed mail without being offline for the
+/// app. Agents hear so at once of each account that then checks, and not of
+/// the others, which would stay at catching up.
+#[tokio::test]
+async fn once_the_network_is_back_no_sync_from_before_counts() {
+    let (_directory, core, ids, mut heard) = core(&[
+        "idle",
+        "idle",
+        "idle",
+        "idle",
+        "idle",
+        "syncing",
+        "offline",
+        "needs_reauth",
+        "idle",
+    ])
+    .await;
+    let (last, refused, manual) = (ids[5], ids[7], ids[8]);
+    core.db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, manual)?.unwrap().settings;
+            settings.check_interval = CheckInterval::Manual;
+            repo::accounts::set_settings(conn, manual, &settings)
+        })
+        .await
+        .unwrap();
+    let moments = || {
+        ids.iter()
+            .map(|id| core.sync_baseline.of(*id))
+            .collect::<Vec<_>>()
+    };
+    let before = moments();
+    std::thread::sleep(Duration::from_millis(5));
+    // Another network wakes only the account that is offline.
+    core.wake_accounts(false, false).await;
+    until(|| !heard.is_empty()).await;
+    assert_eq!(moments(), before);
+
+    let mut its_turn = core.pace.returned(last);
+    tokio::time::pause();
+    let waking = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_accounts(true, false).await }
+    });
+    until(|| core.sync_baseline.of(last) > before[5]).await;
+    assert!(!its_turn.take());
+    for (at, id) in ids.iter().enumerate() {
+        let noted = core.sync_baseline.of(*id) > before[at];
+        assert_eq!(noted, ![refused, manual].contains(id), "account {at}");
+    }
+    let noted = moments();
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        settle_with(&core.db).await;
+    }
+    waking.await.unwrap();
+    assert!(its_turn.take());
+    drained(&mut heard);
+    // Its turn doesn't move the moment, as its check may be through by then.
+    assert_eq!(moments(), noted);
+}
+
 /// From mobile data every pass must know already that it costs.
 #[tokio::test]
 async fn whether_it_is_metered_holds_before_an_account_wakes() {
