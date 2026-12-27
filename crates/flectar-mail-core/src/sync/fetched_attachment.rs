@@ -1,6 +1,7 @@
 //! An attachment as it comes from its server, on its way into the cache.
 
 use crate::error::Result;
+use std::fs::File;
 use std::path::Path;
 use tempfile::TempPath;
 
@@ -24,27 +25,31 @@ impl FetchedAttachment {
     /// holds it once already: straight into a file in `dir` where the section
     /// allows it, and otherwise in memory.
     pub(super) fn decode(dir: &Path, mime_header: &[u8], encoded_body: &[u8]) -> Result<Self> {
-        match Self::to_file(dir, mime_header, encoded_body) {
-            Ok(Some(file)) => return Ok(Self::File(file)),
-            Ok(None) => {}
-            Err(error) => tracing::debug!(%error, "attachment not decoded into a file"),
+        let section = crate::mime::PlainSection::of(mime_header, encoded_body);
+        match section.and_then(|section| Self::in_file(dir, |out| section.write_to(out))) {
+            Some(fetched) => Ok(fetched),
+            None => {
+                crate::mime::decode_attachment_section(mime_header, encoded_body).map(Self::Bytes)
+            }
         }
-        crate::mime::decode_attachment_section(mime_header, encoded_body).map(Self::Bytes)
     }
 
-    fn to_file(
+    /// What `write` writes to a file in `dir`. None when it can't be written,
+    /// or `write` says that it isn't the attachment's content after all.
+    pub(super) fn in_file(
         dir: &Path,
-        mime_header: &[u8],
-        encoded_body: &[u8],
-    ) -> std::io::Result<Option<TempPath>> {
-        let Some(section) = crate::mime::PlainSection::of(mime_header, encoded_body) else {
-            return Ok(None);
+        write: impl FnOnce(&mut File) -> std::io::Result<bool>,
+    ) -> Option<Self> {
+        let written = || -> std::io::Result<Option<Self>> {
+            std::fs::create_dir_all(dir)?;
+            let mut file = crate::file_io::partial_file(dir)?;
+            let whole = write(file.as_file_mut())?;
+            Ok(whole.then(|| Self::File(file.into_temp_path())))
         };
-        std::fs::create_dir_all(dir)?;
-        let mut file = crate::file_io::partial_file(dir)?;
-        Ok(section
-            .write_to(file.as_file_mut())?
-            .then(|| file.into_temp_path()))
+        written().unwrap_or_else(|error| {
+            tracing::debug!(%error, "attachment not decoded into a file");
+            None
+        })
     }
 
     /// Makes this the file at `path`, in one step.
