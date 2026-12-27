@@ -445,6 +445,39 @@ windows rest. The software renderer passes it on to the patched softbuffer, whic
 gives back the second buffer of a window on Wayland. See
 `patches/softbuffer/README.md`.
 
+`0042-macos-one-surface-at-rest.patch` has the presenter of patch 0011 draw
+straight into an IOSurface and keep no picture of its own beside them. A window
+that had been drawing held four pictures of its size, 68 MB at 1320 by 800
+points on a Retina screen, and at rest it needs the one on screen. Before Slint
+draws the damage, the surface gets what changed since it was last drawn into,
+copied from the one on screen. The surface on screen is never drawn into, even
+while the window server doesn't hold it. While the other two are held, nothing
+is drawn, so Slint keeps the damage for the next redraw.
+`release_spare_frames` lets the system take the memory of the surfaces that
+aren't on screen (`IOSurfaceSetPurgeable`). One the system emptied gets the
+whole picture before it is drawn into again. Changing whether the frames keep
+their alpha draws the window whole, as the surfaces only hold opaque pixels
+until then. What a surface lacks is kept track of in
+`renderer/sw/kept_surfaces.rs`, which has no macOS in it, so that its tests run
+everywhere.
+
+`0043-windows-no-staging-texture-at-rest.patch` has `release_spare_frames` free
+the staging texture of patch 0004, one picture of the window's size, as the swap
+chain holds what is shown. WARP keeps the memory of a freed texture for the next
+one unless `IDXGIDevice3::Trim` is called too. The next frame makes a new one,
+draws its damage into it and copies that into the back buffer. Slint covers what
+it draws over, so it needs nothing of the frame before. Only a present of the
+whole frame, as after a hidden window's, draws all of it again if the texture
+doesn't hold it.
+
+`0044-macos-no-picture-of-a-hidden-window.patch` frees the last surface of patch
+0042 a second after the application hid the window, 17 MB at 1320 by 800 points
+on a Retina screen, and takes it off the layer. A closed window whose app stays
+in the menu bar kept it for as long as it was closed. Done at once, it left one
+in 18 closing windows empty for a frame. A covered or minimized window keeps its
+picture, which Mission Control and the Dock show. The frame before the window is
+shown again is drawn whole, as the first one is.
+
 ## Verification and removal
 
 ```sh
@@ -456,6 +489,7 @@ cargo test --locked --test control_click
 cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
+cargo test --locked --test window_surfaces
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -508,5 +542,7 @@ KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0040 goes with
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
-Patch 0041 goes with the patched softbuffer.
+Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
+patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
+patch 0004, and patch 0044 with patch 0042.
 Remove the vendored crate when none is left.

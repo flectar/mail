@@ -1,0 +1,97 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 9f4c24c2b..b392929df 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -97,6 +97,12 @@ mod renderer {
+         // Got WindowEvent::Occluded
+         fn occluded(&self, _: bool) {}
+ 
++        // The application took the window off the screen a while ago. Unlike a covered or minimized
++        // one, no window list shows its picture, and the next frame is drawn before the window is
++        // shown.
++        #[cfg(target_os = "macos")]
++        fn hidden(&self) {}
++
+         #[cfg(any(
+             target_os = "windows",
+             all(target_os = "macos", feature = "renderer-software-transparency")
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index a262de759..e938a7a52 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -363,6 +363,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         let _ = occluded;
+     }
+ 
++    #[cfg(target_os = "macos")]
++    fn hidden(&self) {
++        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
++            presenter.release_picture();
++        }
++    }
++
+     fn resume(
+         &self,
+         active_event_loop: &ActiveEventLoop,
+@@ -577,6 +584,16 @@ mod iosurface {
+             self.surfaces.clear();
+         }
+ 
++        /// Frees the one the layer shows as well. The next frame is drawn whole.
++        pub fn release_picture(&mut self) {
++            self.surfaces.clear();
++            CATransaction::begin();
++            CATransaction::setDisableActions(true);
++            // SAFETY: a layer may have no contents.
++            unsafe { self.layer.setContents(None) };
++            CATransaction::commit();
++        }
++
+         /// Lets the system take the memory of the surfaces that aren't on screen, which the next
+         /// frames only save time with. One that the window server still holds stays. Returns
+         /// whether the next frame takes such a surface again, which it does once there is any.
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index d5e70dc26..a5dd7d798 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -727,6 +727,10 @@ pub struct WinitWindowAdapter {
+     #[cfg(target_os = "macos")]
+     reveal_on_first_frame: RefCell<Option<crate::macos::RevealOnFirstFrame>>,
+ 
++    /// Runs once after the window was hidden, to free its picture.
++    #[cfg(target_os = "macos")]
++    after_hiding: corelib::timers::Timer,
++
+     #[cfg(any(enable_accesskit, muda))]
+     event_loop_proxy: EventLoopProxy<SlintEvent>,
+ 
+@@ -814,6 +818,8 @@ impl WinitWindowAdapter {
+             virtual_keyboard_helper: Default::default(),
+             #[cfg(target_os = "macos")]
+             reveal_on_first_frame: Default::default(),
++            #[cfg(target_os = "macos")]
++            after_hiding: Default::default(),
+             #[cfg(any(enable_accesskit, muda))]
+             event_loop_proxy: proxy,
+             window_event_filter: Cell::new(None),
+@@ -2395,6 +2401,20 @@ impl WinitWindowAdapter {
+             {
+                 self.reveal_on_first_frame.take();
+                 self.has_presentable_frame.set(false);
++                // The window server may show a layer without its picture before it takes the window
++                // off the screen, so the picture stays a little longer than the window.
++                let adapter = self.self_weak.clone();
++                self.after_hiding.start(
++                    corelib::timers::TimerMode::SingleShot,
++                    core::time::Duration::from_secs(1),
++                    move || {
++                        if let Some(adapter) = adapter.upgrade()
++                            && adapter.shown.get() == WindowVisibility::Hidden
++                        {
++                            adapter.renderer.hidden();
++                        }
++                    },
++                );
+             }
+ 
+             Ok(())

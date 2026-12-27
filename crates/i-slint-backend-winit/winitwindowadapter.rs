@@ -727,6 +727,10 @@ pub struct WinitWindowAdapter {
     #[cfg(target_os = "macos")]
     reveal_on_first_frame: RefCell<Option<crate::macos::RevealOnFirstFrame>>,
 
+    /// Runs once after the window was hidden, to free its picture.
+    #[cfg(target_os = "macos")]
+    after_hiding: corelib::timers::Timer,
+
     #[cfg(any(enable_accesskit, muda))]
     event_loop_proxy: EventLoopProxy<SlintEvent>,
 
@@ -814,6 +818,8 @@ impl WinitWindowAdapter {
             virtual_keyboard_helper: Default::default(),
             #[cfg(target_os = "macos")]
             reveal_on_first_frame: Default::default(),
+            #[cfg(target_os = "macos")]
+            after_hiding: Default::default(),
             #[cfg(any(enable_accesskit, muda))]
             event_loop_proxy: proxy,
             window_event_filter: Cell::new(None),
@@ -2395,6 +2401,20 @@ impl WinitWindowAdapter {
             {
                 self.reveal_on_first_frame.take();
                 self.has_presentable_frame.set(false);
+                // The window server may show a layer without its picture before it takes the window
+                // off the screen, so the picture stays a little longer than the window.
+                let adapter = self.self_weak.clone();
+                self.after_hiding.start(
+                    corelib::timers::TimerMode::SingleShot,
+                    core::time::Duration::from_secs(1),
+                    move || {
+                        if let Some(adapter) = adapter.upgrade()
+                            && adapter.shown.get() == WindowVisibility::Hidden
+                        {
+                            adapter.renderer.hidden();
+                        }
+                    },
+                );
             }
 
             Ok(())

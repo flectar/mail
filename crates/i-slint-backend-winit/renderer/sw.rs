@@ -17,6 +17,8 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+#[cfg(target_os = "macos")]
+mod kept_surfaces;
 mod opaque_blend;
 mod opaque_copy;
 
@@ -361,6 +363,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         let _ = occluded;
     }
 
+    #[cfg(target_os = "macos")]
+    fn hidden(&self) {
+        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.release_picture();
+        }
+    }
+
     fn resume(
         &self,
         active_event_loop: &ActiveEventLoop,
@@ -452,6 +461,19 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     }
 
     fn release_spare_frames(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Ok(mut layer) = self.layer.try_borrow_mut()
+            && let Some(presenter) = layer.as_mut()
+        {
+            return presenter.release_spare_surfaces();
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(mut swap_chain) = self.swap_chain.try_borrow_mut()
+            && let Some(presenter) = swap_chain.as_mut()
+        {
+            presenter.release_staging();
+            return true;
+        }
         self.surface
             .try_borrow_mut()
             .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
@@ -476,12 +498,11 @@ mod iosurface {
     //!
     //! Softbuffer copies each frame into a new CGImage, which the window server uploads whole,
     //! and reports no buffer age, so Slint draws the whole window for every frame. Here Slint
-    //! draws into a buffer kept between frames, so only the damage is drawn, and the damage is
-    //! copied into an IOSurface that the window server reads without a copy, as Chromium's
-    //! software output on macOS does.
+    //! draws straight into an IOSurface that the window server reads without a copy, as
+    //! Chromium's software output on macOS does. Only the damage is drawn: what else the
+    //! surface lacks is copied from the one on screen first.
 
     use core::num::NonZeroU32;
-    use i_slint_core::api::{PhysicalPosition, PhysicalSize};
     use i_slint_renderer_software::{RepaintBufferType, SoftwareRenderer};
     use objc2::msg_send;
     use objc2::rc::Retained;
@@ -489,42 +510,30 @@ mod iosurface {
     use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
     use objc2_core_graphics::kCGColorSpaceSRGB;
     use objc2_io_surface::{
-        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace,
-        kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+        IOSurfaceLockOptions, IOSurfacePurgeabilityState, IOSurfaceRef, kIOSurfaceBytesPerElement,
+        kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
     };
     use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::sync::Arc;
 
     use super::SoftBufferPixel;
-
-    /// Surfaces the window server may still hold, beyond which a frame waits for one.
-    const MAX_SURFACES: usize = 3;
-    /// Stale rectangles a surface keeps before they are merged into one.
-    const MAX_STALE: usize = 8;
-
-    /// A rectangle in pixels: x, y, width, height.
-    type Rect = [usize; 4];
+    use super::kept_surfaces::{KeptSurfaces, Rect, copy, damage, set_bits};
 
     pub struct LayerPresenter {
         window: Arc<winit::window::Window>,
         root_layer: Retained<CALayer>,
         layer: Retained<CALayer>,
         size: (usize, usize),
-        /// Holds the last frame, so that only the damage is drawn and copied.
-        frame: Vec<SoftBufferPixel>,
-        /// The least recently presented first.
-        surfaces: Vec<Surface>,
-        /// A frame drawn while the window server held every surface, still to be presented.
-        pending: bool,
-        /// Set in every pixel copied: the alpha of a frame whose own is ignored, or nothing.
+        surfaces: KeptSurfaces<Surface>,
+        /// Set in every pixel drawn: the alpha of a frame whose own is ignored, or nothing.
         opaque: u32,
     }
 
     struct Surface {
         surface: CFRetained<IOSurfaceRef>,
-        /// What changed in the frame since this surface was last copied to.
-        stale: Vec<Rect>,
+        /// The system may take its memory while the window rests.
+        volatile: bool,
     }
 
     impl LayerPresenter {
@@ -550,9 +559,7 @@ mod iosurface {
                 root_layer,
                 layer,
                 size: (0, 0),
-                frame: Vec::new(),
-                surfaces: Vec::new(),
-                pending: false,
+                surfaces: KeptSurfaces::new(),
                 opaque: 0xff00_0000,
             })
         }
@@ -563,9 +570,8 @@ mod iosurface {
         pub fn set_alpha(&mut self, alpha: bool) {
             let opaque = if alpha { 0 } else { 0xff00_0000 };
             if core::mem::replace(&mut self.opaque, opaque) != opaque {
-                for surface in &mut self.surfaces {
-                    surface.stale = vec![[0, 0, self.size.0, self.size.1]];
-                }
+                // The surfaces no longer hold the alpha that was drawn.
+                self.surfaces.clear();
             }
         }
 
@@ -573,12 +579,31 @@ mod iosurface {
             &self.window
         }
 
-        /// Frees the kept frame and the surfaces, except the one the layer shows.
+        /// Frees the surfaces, except the one the layer shows.
         pub fn release_buffers(&mut self) {
-            self.size = (0, 0);
-            self.frame = Vec::new();
-            self.surfaces = Vec::new();
-            self.pending = false;
+            self.surfaces.clear();
+        }
+
+        /// Frees the one the layer shows as well. The next frame is drawn whole.
+        pub fn release_picture(&mut self) {
+            self.surfaces.clear();
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            // SAFETY: a layer may have no contents.
+            unsafe { self.layer.setContents(None) };
+            CATransaction::commit();
+        }
+
+        /// Lets the system take the memory of the surfaces that aren't on screen, which the next
+        /// frames only save time with. One that the window server still holds stays. Returns
+        /// whether the next frame takes such a surface again, which it does once there is any.
+        pub fn release_spare_surfaces(&mut self) -> bool {
+            for spare in self.surfaces.spare() {
+                if !spare.surface.surface.is_in_use() {
+                    spare.surface.make_volatile();
+                }
+            }
+            !self.surfaces.is_empty()
         }
 
         /// Returns false when the frame waits for the next redraw, because the window server
@@ -592,37 +617,57 @@ mod iosurface {
             let size = (width.get() as usize, height.get() as usize);
             if size != self.size {
                 self.size = size;
-                self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
                 self.surfaces.clear();
-                self.pending = false;
-                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
-            } else {
-                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
-            let region = renderer.render(&mut self.frame, size.0);
-            let damage = damage(region.iter(), size);
-            if damage.is_empty() && !self.pending {
-                return Ok(true);
-            }
-            for surface in &mut self.surfaces {
-                add_stale(&mut surface.stale, &damage);
+            let whole = self.surfaces.is_empty();
+            // Nothing is drawn without a surface, so Slint keeps what changed.
+            let Some(mut next) =
+                self.surfaces.take(size, |s| s.surface.is_in_use(), || Surface::new(size))?
+            else {
+                return Ok(false);
+            };
+            if next.surface.take_back(size)? {
+                next.stale = vec![[0, 0, size.0, size.1]];
             }
 
-            let index = match self.surfaces.iter().position(|s| !s.surface.is_in_use()) {
-                Some(index) => index,
-                None if self.surfaces.len() < MAX_SURFACES => {
-                    self.surfaces.push(Surface::new(size)?);
-                    self.surfaces.len() - 1
+            let mut target =
+                Locked::new(&next.surface.surface, IOSurfaceLockOptions::empty(), size)?;
+            if whole {
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            } else {
+                if !next.stale.is_empty() {
+                    let shown = self.surfaces.shown().ok_or("no surface is on screen")?;
+                    // The window server reads it at the same time.
+                    let shown = Locked::new(&shown.surface, IOSurfaceLockOptions::ReadOnly, size)?;
+                    let stride = target.stride;
+                    copy(
+                        (target.pixels_mut(), stride),
+                        (shown.pixels(), shown.stride),
+                        &next.stale,
+                    );
                 }
-                // Drawing into a surface on screen could show part of the new frame.
-                None => {
-                    self.pending = true;
-                    return Ok(false);
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            }
+            let stride = target.stride;
+            let region = renderer.render(
+                bytemuck::cast_slice_mut::<u32, SoftBufferPixel>(target.pixels_mut()),
+                stride,
+            );
+            let mut damage: Vec<Rect> =
+                damage(region.iter().map(|(at, size)| (at.x, at.y, size.width, size.height)), size);
+            if damage.is_empty() {
+                drop(target);
+                // A new surface with nothing in it isn't kept.
+                if !whole {
+                    self.surfaces.put_back(next);
                 }
-            };
-            self.pending = false;
-            let mut surface = self.surfaces.remove(index);
-            surface.copy_from(&self.frame, size, self.opaque)?;
+                return Ok(true);
+            }
+            if whole {
+                damage = vec![[0, 0, size.0, size.1]];
+            }
+            set_bits(target.pixels_mut(), stride, &damage, self.opaque);
+            drop(target);
 
             self.window.pre_present_notify();
             // A change of the layer's contents or geometry fades in a quarter second by default.
@@ -630,11 +675,11 @@ mod iosurface {
             CATransaction::setDisableActions(true);
             self.layer.setFrame(self.root_layer.bounds());
             self.layer.setContentsScale(self.root_layer.contentsScale());
-            let contents: &AnyObject = AsRef::<CFType>::as_ref(&*surface.surface).as_ref();
+            let contents: &AnyObject = AsRef::<CFType>::as_ref(&*next.surface.surface).as_ref();
             // SAFETY: an IOSurface is valid layer contents.
             unsafe { self.layer.setContents(Some(contents)) };
             CATransaction::commit();
-            self.surfaces.push(surface);
+            self.surfaces.presented(next, &damage);
             Ok(true)
         }
     }
@@ -670,101 +715,93 @@ mod iosurface {
             // SAFETY: the key and the colour space name are constants of IOSurface and
             // Core Graphics.
             unsafe { surface.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
-            Ok(Self { surface, stale: vec![[0, 0, width, height]] })
+            Ok(Self { surface, volatile: false })
         }
 
-        /// Copies what is stale from the frame, with `opaque` set in every pixel: the alpha that
-        /// softbuffer also ignores, unless the frame's own is kept.
-        fn copy_from(
-            &mut self,
-            frame: &[SoftBufferPixel],
+        fn make_volatile(&mut self) {
+            if !self.volatile {
+                let volatile = IOSurfacePurgeabilityState::PurgeableVolatile.0;
+                // SAFETY: no old state is asked for.
+                self.volatile =
+                    unsafe { self.surface.set_purgeable(volatile, core::ptr::null_mut()) } == 0;
+            }
+        }
+
+        /// Makes sure the system leaves its memory alone, before it is drawn into. Returns whether
+        /// the picture in it is gone.
+        fn take_back(&mut self, size: (usize, usize)) -> Result<bool, String> {
+            if !self.volatile {
+                return Ok(false);
+            }
+            let mut before = 0;
+            let kept = IOSurfacePurgeabilityState::PurgeableNonVolatile.0;
+            // SAFETY: `before` is valid for the call.
+            if unsafe { self.surface.set_purgeable(kept, &mut before) } != 0 {
+                *self = Self::new(size)?;
+                return Ok(true);
+            }
+            self.volatile = false;
+            Ok(before == IOSurfacePurgeabilityState::PurgeableEmpty.0)
+        }
+    }
+
+    /// A surface's pixels, for as long as it is locked.
+    struct Locked<'a> {
+        surface: &'a IOSurfaceRef,
+        options: IOSurfaceLockOptions,
+        /// Pixels in a row.
+        stride: usize,
+        length: usize,
+    }
+
+    impl<'a> Locked<'a> {
+        fn new(
+            surface: &'a IOSurfaceRef,
+            options: IOSurfaceLockOptions,
             (width, height): (usize, usize),
-            opaque: u32,
-        ) -> Result<(), String> {
-            let surface = &self.surface;
+        ) -> Result<Self, String> {
             let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
+            let length = stride * height;
             if surface.width() != width
                 || surface.height() != height
                 || stride < width
-                || surface.alloc_size() < stride * height * core::mem::size_of::<SoftBufferPixel>()
+                || surface.alloc_size() < length * core::mem::size_of::<SoftBufferPixel>()
             {
                 return Err("The IOSurface doesn't fit the frame".into());
             }
-            if unsafe { surface.lock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) } != 0 {
+            // SAFETY: no seed is asked for.
+            if unsafe { surface.lock(options, core::ptr::null_mut()) } != 0 {
                 return Err("Error locking an IOSurface".into());
             }
-            // SAFETY: the locked surface holds `stride * height` pixels at its base address.
-            let pixels = unsafe {
-                core::slice::from_raw_parts_mut(
-                    surface.base_address().as_ptr().cast::<u32>(),
-                    stride * height,
+            Ok(Self { surface, options, stride, length })
+        }
+
+        fn pixels(&self) -> &[u32] {
+            // SAFETY: the locked surface holds `length` pixels at its base address.
+            unsafe {
+                core::slice::from_raw_parts(
+                    self.surface.base_address().as_ptr().cast::<u32>(),
+                    self.length,
                 )
-            };
-            for &[x, y, w, h] in &self.stale {
-                for row in y..y + h {
-                    let source = &frame[row * width + x..][..w];
-                    for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
-                        *target = pixel.0 | opaque;
-                    }
-                }
             }
-            unsafe { surface.unlock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) };
-            self.stale.clear();
-            Ok(())
-        }
-    }
-
-    /// Adds the damage to what a surface lacks, merged into one rectangle when it grows long.
-    fn add_stale(stale: &mut Vec<Rect>, damage: &[Rect]) {
-        stale.extend_from_slice(damage);
-        if stale.len() > MAX_STALE {
-            let left = stale.iter().map(|r| r[0]).min().unwrap_or(0);
-            let top = stale.iter().map(|r| r[1]).min().unwrap_or(0);
-            let right = stale.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
-            let bottom = stale.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
-            *stale = vec![[left, top, right - left, bottom - top]];
-        }
-    }
-
-    /// The rendered region as rectangles cut to the frame, which the copy must not pass.
-    fn damage(
-        region: impl Iterator<Item = (PhysicalPosition, PhysicalSize)>,
-        (width, height): (usize, usize),
-    ) -> Vec<Rect> {
-        region
-            .filter_map(|(origin, size)| {
-                let left = (origin.x.max(0) as usize).min(width);
-                let top = (origin.y.max(0) as usize).min(height);
-                let right = ((origin.x + size.width as i32).max(0) as usize).min(width);
-                let bottom = ((origin.y + size.height as i32).max(0) as usize).min(height);
-                (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn damage_is_cut_to_the_frame() {
-            let region = [
-                (PhysicalPosition::new(-5, 2), PhysicalSize::new(10, 3)),
-                (PhysicalPosition::new(95, 48), PhysicalSize::new(10, 10)),
-                (PhysicalPosition::new(200, 0), PhysicalSize::new(5, 5)),
-            ];
-            assert_eq!(damage(region.into_iter(), (100, 50)), vec![[0, 2, 5, 3], [95, 48, 5, 2]]);
         }
 
-        #[test]
-        fn long_stale_lists_merge_into_their_bounds() {
-            let mut stale = vec![[10, 10, 5, 5]];
-            add_stale(&mut stale, &[[0, 40, 2, 2]]);
-            assert_eq!(stale.len(), 2);
-            for i in 0..MAX_STALE - 1 {
-                add_stale(&mut stale, &[[20 + i, 0, 1, 1]]);
+        fn pixels_mut(&mut self) -> &mut [u32] {
+            debug_assert!(!self.options.contains(IOSurfaceLockOptions::ReadOnly));
+            // SAFETY: as above, and only this one draws into a surface that nobody reads.
+            unsafe {
+                core::slice::from_raw_parts_mut(
+                    self.surface.base_address().as_ptr().cast::<u32>(),
+                    self.length,
+                )
             }
-            assert_eq!(stale, vec![[0, 0, 27, 42]]);
+        }
+    }
+
+    impl Drop for Locked<'_> {
+        fn drop(&mut self) {
+            // SAFETY: locked in `new` with the same options.
+            unsafe { self.surface.unlock(self.options, core::ptr::null_mut()) };
         }
     }
 }
@@ -809,9 +846,9 @@ mod dxgi {
         CreateDXGIFactory1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
         DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
-        IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
+        IDXGIDevice3, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
     };
-    use windows::core::{Error, Result};
+    use windows::core::{Error, Interface, Result};
 
     use super::SoftBufferPixel;
 
@@ -867,8 +904,11 @@ mod dxgi {
         device: Rc<Device>,
         swap_chain: IDXGISwapChain1,
         size: (u32, u32),
-        /// Holds the last frame, so that only the damage is drawn and copied.
+        /// Frames are drawn into it, and the damage is copied from it. None while the window
+        /// rests.
         staging: Option<ID3D11Texture2D>,
+        /// It holds the whole last frame, not only what was drawn since it was made.
+        staging_is_whole: bool,
         /// The swap chain's buffers are new, so the next present covers the whole frame.
         present_whole_frame: bool,
         presented: bool,
@@ -931,6 +971,7 @@ mod dxgi {
                 swap_chain,
                 size: (desc.Width, desc.Height),
                 staging: None,
+                staging_is_whole: false,
                 present_whole_frame: true,
                 presented: false,
                 #[cfg(feature = "renderer-software-transparency")]
@@ -993,6 +1034,7 @@ mod dxgi {
                 swap_chain,
                 size: (desc.Width, desc.Height),
                 staging: None,
+                staging_is_whole: false,
                 present_whole_frame: true,
                 presented: false,
                 composition: Some(Composition {
@@ -1043,6 +1085,20 @@ mod dxgi {
             &self.window
         }
 
+        /// Frees the staging texture, which only frames that are drawn need: the swap chain holds
+        /// what is shown.
+        pub fn release_staging(&mut self) {
+            if self.staging.take().is_some() {
+                self.staging_is_whole = false;
+                // Direct3D lets go of it with the context's next work, which is far away now, and
+                // WARP then keeps its memory for another texture until it is told not to.
+                unsafe { self.device.context.Flush() };
+                if let Ok(device) = self.device.device.cast::<IDXGIDevice3>() {
+                    unsafe { device.Trim() };
+                }
+            }
+        }
+
         /// Whether a frame was presented, after which GDI no longer draws into the window.
         pub fn presented(&self) -> bool {
             self.presented
@@ -1057,6 +1113,7 @@ mod dxgi {
             let size = (width.get(), height.get());
             if size != self.size {
                 self.staging = None;
+                self.staging_is_whole = false;
                 unsafe {
                     self.swap_chain.ResizeBuffers(
                         0,
@@ -1070,17 +1127,21 @@ mod dxgi {
                 self.present_whole_frame = true;
             }
             let staging = match &self.staging {
-                Some(staging) => {
-                    renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
-                    staging.clone()
-                }
+                Some(staging) => staging.clone(),
                 None => {
                     let staging = self.create_staging()?;
-                    renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
                     self.staging = Some(staging.clone());
                     staging
                 }
             };
+            // Slint covers what it draws over, so the damage of a frame can be drawn into a
+            // staging texture that holds nothing else. Presenting the whole frame takes all of it.
+            let draw_whole_frame = self.present_whole_frame && !self.staging_is_whole;
+            renderer.set_repaint_buffer_type(if draw_whole_frame {
+                RepaintBufferType::NewBuffer
+            } else {
+                RepaintBufferType::ReusedBuffer
+            });
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
@@ -1102,6 +1163,7 @@ mod dxgi {
             };
             let region = renderer.render(pixels, stride);
             unsafe { self.device.context.Unmap(&staging, 0) };
+            self.staging_is_whole |= draw_whole_frame;
 
             let mut dirty = damage(region.iter(), size);
             if dirty.is_empty() && !self.present_whole_frame {
