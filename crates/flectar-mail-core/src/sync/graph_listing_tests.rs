@@ -115,6 +115,9 @@ impl State {
         };
         let (round, from, empty) = if let Some(token) = query.get("$skiptoken") {
             let numbers = numbers(token);
+            if numbers[0] < self.expired {
+                return (410, json!({}));
+            }
             (numbers[0], numbers[1], numbers[2])
         } else {
             let since = match query.get("$deltatoken") {
@@ -1089,6 +1092,52 @@ async fn after_a_start_new_mail_comes_with_the_first_older_mail() {
     f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 31);
     assert!(f.announced().is_empty());
+}
+
+/// The same with pages that take longer than a pass has time for.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_with_the_first_slow_page() {
+    let (server, mut f) = Server::start(70).await;
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    server.with(|state| {
+        state.sizes.clear();
+        state.page_takes = Duration::from_secs(12);
+    });
+    tokio::time::pause();
+    let pass = at_this_moment(f.pass()).await;
+    assert!(at_this_moment(f.has("new")).await, "it isn't here yet");
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    assert_eq!(server.with(|state| state.sizes.clone()), [50]);
+}
+
+/// The server dropped the state of a listing, which begins with the newest
+/// mail again. So there is nothing to read ahead of it.
+#[tokio::test]
+async fn after_a_start_a_listing_that_begins_again_has_large_pages() {
+    let (server, mut f) = Server::start(70).await;
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    let before = server.with(|state| {
+        state.sizes.clear();
+        state.expired = state.rounds.len();
+        state.requests.len()
+    });
+    let pass = f.pass().await;
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    assert!(f.has("new").await);
+    let sizes = server.with(|state| state.sizes.clone());
+    assert_eq!(sizes, [50, 200, 200, 200], "the sizes of the pages");
+    let newest = server.with(|state| {
+        let asked = state.requests[before..].iter();
+        asked.filter(|path| path.contains("/messages?")).count()
+    });
+    assert_eq!(newest, 1);
+    f.until_the_end().await;
+    f.until_the_end().await;
+    assert_eq!(f.messages().await.len(), 71);
 }
 
 /// The clock moves only with the pages.

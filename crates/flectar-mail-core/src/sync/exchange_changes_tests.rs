@@ -472,6 +472,23 @@ impl Fixture {
     }
 }
 
+/// Nothing brings new mail ahead of a listing there, so it goes by pages alone.
+#[tokio::test]
+async fn a_listing_goes_on_for_all_its_pages_whatever_time_they_take() {
+    let mailbox = Mailbox::new();
+    mailbox.set_page(1);
+    for n in 0..3 * PAGES_PER_PASS {
+        mailbox.add_item(in_sent(&format!("s-{n}"), &format!("Sent {n}"), 1));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(fixture.messages().await.len(), PAGES_PER_PASS);
+    let sent = fixture.sent_items().await;
+    assert!(fixture.goes_on_with(sent).await.more);
+    let here = fixture.messages().await.len();
+    assert_eq!(here, 2 * PAGES_PER_PASS, "the listing was cut short");
+}
+
 /// The listing of a folder starts over while a sync is at that folder. What
 /// the sync has then counts for nothing, and no mail goes.
 #[tokio::test]
