@@ -4958,6 +4958,16 @@ pub(crate) fn first_body_text(message: &mail_parser::Message<'_>) -> Option<Stri
     }
 }
 
+/// The sanitized HTML of `message`'s first body, None when that is plain text.
+/// The parser would turn the text into HTML, and the message would then no
+/// longer show as the plain text it is.
+fn first_body_html(message: &mail_parser::Message<'_>) -> Option<String> {
+    match &message.html_part(0)?.body {
+        mail_parser::PartType::Html(html) => Some(sanitize_html(html)),
+        _ => None,
+    }
+}
+
 pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     let read = text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Whole, parsed_body)
         .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
@@ -4977,7 +4987,7 @@ fn parsed_body(msg: &mail_parser::Message<'_>) -> ParsedBody {
     let headers = parse_headers(msg);
 
     let text = first_body_text(msg);
-    let html = msg.body_html(0).map(|h| sanitize_html(&h));
+    let html = first_body_html(msg);
     // The messages it carries show below its own text (#455, #257).
     let shown = embedded::shown_in(msg, 0);
     let written = (!shown.is_empty()).then(|| WrittenBody {
@@ -6303,6 +6313,69 @@ fn is_text_in_pre(html: &str, text: &str) -> bool {
         })
 }
 
+/// The HTML of a kept body that was read from a whole message, without the one
+/// the parser made of a message's plain text, which was kept with it up to
+/// 0.1.0-beta.2.
+pub(crate) fn without_parsed_text(html: Option<String>, text: Option<&str>) -> Option<String> {
+    html.filter(|html| !text.is_some_and(|text| is_parsed_text(html, text)))
+}
+
+/// Whether `html` is what the parser made of the plain text that reads as
+/// `text`, to the letter: the text itself, or the format=flowed lines it was
+/// read from. The parser leaves out each CR.
+fn is_parsed_text(html: &str, text: &str) -> bool {
+    let Some(inner) = html
+        .strip_prefix(PARSED_TEXT_START)
+        .and_then(|html| html.strip_suffix(PARSED_TEXT_END))
+    else {
+        return false;
+    };
+    if inner.contains('\n')
+        || inner
+            .match_indices('<')
+            .any(|(at, _)| !inner[at..].starts_with("<br>"))
+    {
+        return false;
+    }
+    // A message with HTML alone has the text read from it, which has no CR.
+    if !text.contains('\r') && html_to_text(html) == text {
+        return false;
+    }
+    // The parser leaves `&` as it is, so what follows one can have been read
+    // as a character reference.
+    let made = if text.contains(['&', '\0', '\u{feff}']) {
+        embedded::text_html(text)
+    } else {
+        lines_as_html(&text.replace('\r', ""))
+    };
+    if made == html {
+        return true;
+    }
+    let lines = inner
+        .replace("<br>", "\n")
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    [false, true]
+        .into_iter()
+        .any(|delete_space| lines_as_html(&flowed::decode(&lines, delete_space)) == made)
+}
+
+const PARSED_TEXT_START: &str = "<html><head></head><body>";
+const PARSED_TEXT_END: &str = "</body></html>";
+
+/// `text` as the parser and the sanitizer write it.
+fn lines_as_html(text: &str) -> String {
+    let inner = text
+        .replace('&', "&amp;")
+        .replace('\u{a0}', "&nbsp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\n', "<br>");
+    format!("{PARSED_TEXT_START}{inner}{PARSED_TEXT_END}")
+}
+
 /// The words reply and forward prefixes are made of, in lower case. Re, Fwd
 /// and Fw come first, then the ones mail apps write in other languages.
 const PREFIX_WORDS: [&str; 29] = [
@@ -6566,11 +6639,74 @@ mod tests {
     #[test]
     fn parsed_body_retains_decoded_unicode_and_generated_html_text() {
         let raw = b"From: alice@example.com\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nH=C3=A9llo";
-        assert_eq!(parse_message(raw).unwrap().text.as_deref(), Some("Héllo"));
+        let parsed = parse_message(raw).unwrap();
+        assert_eq!(parsed.text.as_deref(), Some("Héllo"));
+        assert_eq!(parsed.html, None);
         let raw = b"From: alice@example.com\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello <b>mail</b></p>";
         let parsed = parse_message(raw).unwrap();
         assert!(parsed.text.unwrap().contains("Hello mail"));
         assert!(parsed.html.unwrap().contains("<b>mail</b>"));
+    }
+
+    /// The body of `raw` as it was kept up to 0.1.0-beta.2: its text, and the
+    /// HTML the parser gives for it.
+    fn kept_before(raw: &str) -> (String, String) {
+        let html = text_encoding::parsed(
+            raw.as_bytes(),
+            Reading::AsNamed,
+            ReadPart::Whole,
+            |message| sanitize_html(&message.body_html(0).unwrap()),
+        )
+        .unwrap()
+        .value;
+        (parse_message(raw.as_bytes()).unwrap().text.unwrap(), html)
+    }
+
+    #[test]
+    fn html_the_parser_made_of_plain_text_is_left_out() {
+        let text = "Hi <Ana> & Bo,\r\n\r\n  two  spaces\u{a0}and AT&T, &copy; and &amp;lt;\r\n\
+                    > quoted \r\n> > earlier \r\n> back\r\n\r\nA long line that \r\ngoes \r\n\
+                    on\r\n-- \r\nPat\r\n";
+        for kind in [
+            "",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "Content-Type: text/plain; charset=utf-8; format=flowed\r\n",
+            "Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n",
+        ] {
+            for text in [text.to_owned(), text.replace("\r\n", "\n"), "Hi\r\n".into()] {
+                let (text, html) = kept_before(&format!("From: a@example.com\r\n{kind}\r\n{text}"));
+                assert_eq!(
+                    without_parsed_text(Some(html.clone()), Some(&text)),
+                    None,
+                    "{kind}{text}\n{html}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn html_a_sender_wrote_stays_however_plain() {
+        let text = "Hello Ana,\r\nsee you";
+        for html in [
+            "<html><body>Hello Ana,<br>\r\nsee you</body></html>",
+            "<html><body>Hello Ana,\r\nsee you</body></html>",
+            "<html><body>Hello <b>Ana</b>,<br>see you</body></html>",
+            "<html><body style=\"color:#123456\">Hello Ana,<br>see you</body></html>",
+            "<html><head><style>p{}</style></head><body>Hello Ana,<br>see you</body></html>",
+            "<html><body>Hello Ana,<br>see you soon</body></html>",
+            "Hello Ana,<br>see you",
+        ] {
+            let html = sanitize_html(html);
+            let kept = without_parsed_text(Some(html.clone()), Some(text));
+            assert_eq!(kept.as_deref(), Some(html.as_str()));
+        }
+        // Mail with HTML alone, whose text is read from it.
+        let raw = "From: a@example.com\r\nContent-Type: text/html\r\n\r\n\
+                   <html><body>Hello Ana,<br>see you</body></html>";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        let kept = without_parsed_text(parsed.html.clone(), parsed.text.as_deref());
+        assert!(kept.is_some());
+        assert_eq!(kept, parsed.html);
     }
 
     #[test]
