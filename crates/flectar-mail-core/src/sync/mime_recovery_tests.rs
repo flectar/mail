@@ -542,13 +542,14 @@ async fn background_sets_aside_a_refused_uid_and_caches_both_siblings() {
             body_worker(
                 f.ctx.clone(),
                 f.config.clone(),
+                None,
                 queue.clone(),
                 persisted.clone(),
                 rx.clone(),
             ),
         )
     };
-    let first = drain().await.unwrap();
+    let first = drain().await.unwrap().map(drop);
     assert!(matches!(first, Err(CoreError::ImapRefused(_))), "{first:?}");
     drain().await.unwrap().unwrap();
     assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 2);
@@ -604,6 +605,7 @@ async fn background_isolates_bad_uid_and_caches_both_siblings() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
@@ -1209,6 +1211,7 @@ async fn the_background_reads_a_small_read_receipt_whole() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
@@ -1309,6 +1312,7 @@ async fn a_message_of_one_part_reads_through_the_message() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
             queue,
             persisted.clone(),
             rx,
