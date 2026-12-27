@@ -676,6 +676,11 @@ fn failed(error: impl Into<String>) -> UiMessage {
     UiMessage::detail("Message action failed: {}", error.into())
 }
 
+/// Why nothing happened to mail that left the list meanwhile.
+pub(super) fn gone() -> UiMessage {
+    failed("message is no longer available")
+}
+
 /// What to say when one of `drafts` is no draft any more. One whose send was
 /// cancelled elsewhere is.
 async fn still_drafts(core: &CoreMailSource, drafts: &[i64]) -> Result<(), UiMessage> {
@@ -683,7 +688,7 @@ async fn still_drafts(core: &CoreMailSource, drafts: &[i64]) -> Result<(), UiMes
         match core.went_out(*draft).await.map_err(failed)? {
             Some(false) => {}
             Some(true) => return Err(UiMessage::plain("This message has already been sent.")),
-            None => return Err(failed("message is no longer available")),
+            None => return Err(gone()),
         }
     }
     Ok(())
@@ -723,7 +728,7 @@ async fn name_scheduled(
                 return Err(UiMessage::plain("This message has already been sent."));
             }
         }
-        return Err(failed("message is no longer available"));
+        return Err(gone());
     }
     Ok(named)
 }
@@ -1497,6 +1502,8 @@ where
         may_still_go_out: false,
     };
     let mut labels = Vec::new();
+    // Rows whose mail had left the list, which are no longer to be shown.
+    let mut left_before = 0;
     for alike in operations.chunk_by(|(_, _, one), (_, _, next)| one == next) {
         let operation = &alike[0].2;
         result.reported &= operation.reports_itself();
@@ -1532,6 +1539,11 @@ where
                         result.moved.push(*id);
                     }
                 }
+                Ok(Acted::Gone) => {
+                    left_before += 1;
+                    result.completed.push(*id);
+                    result.moved.push(*id);
+                }
                 // The row stays where it is, and checked.
                 Ok(Acted::NotAllowed) => result.refused = true,
                 Ok(Acted::NoArchive(address)) => {
@@ -1547,6 +1559,10 @@ where
             }
         }
     }
+    let done = result.completed.len() - left_before;
+    if left_before > 0 && done == 0 && !result.refused {
+        result.error.get_or_insert_with(gone);
+    }
     if result.error.is_none() && !result.action_ids.is_empty() {
         result.undoable = undo_kind.map(|kind| UndoableBatch {
             kind,
@@ -1554,7 +1570,7 @@ where
             count: if takes_drafts {
                 result.action_ids.len()
             } else {
-                result.completed.len()
+                done
             },
             partly: result.refused,
             labels,
@@ -1907,6 +1923,39 @@ mod tests {
             result.error.unwrap().english(),
             "ana@example.org has no archive folder. To archive mail, create a folder named \
              “Archive” there."
+        );
+    }
+
+    /// Mail that left the list meanwhile takes its row along, but the notice
+    /// doesn't count it. When there was no other, it says why nothing moved.
+    #[tokio::test]
+    async fn mail_that_left_the_list_is_not_counted_as_moved() {
+        let row = |id: i32| {
+            let to = MailDropDestination::Folder {
+                id: 9,
+                from: Some(7),
+            };
+            (id, MailTarget::Thread(id.into()), Operation::Drop(to))
+        };
+        let gone_but_two = |targets: Vec<MailTarget>, _: Operation| async move {
+            let acted = targets.iter().map(|target| match target.thread_id() {
+                2 => Ok(queued_actions(vec![2])),
+                _ => Ok(Acted::Gone),
+            });
+            acted.collect::<Vec<Result<Acted, String>>>()
+        };
+        let result = collect_results(1, vec![row(1), row(2), row(3)], gone_but_two).await;
+        assert_eq!(result.completed, [1, 2, 3]);
+        assert_eq!(result.moved, [1, 2, 3]);
+        assert_eq!(result.error, None);
+        assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
+
+        let result = collect_results(1, vec![row(1)], gone_but_two).await;
+        assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
+        assert_eq!(result.undoable, None);
+        assert_eq!(
+            result.error.unwrap().english(),
+            "Message action failed: message is no longer available"
         );
     }
 

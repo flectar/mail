@@ -454,6 +454,8 @@ pub enum Acted {
     /// So does mail to archive, as the account with this address has no
     /// archive folder.
     NoArchive(String),
+    /// A move found none of it in the folder whose list showed it.
+    Gone,
 }
 
 impl Acted {
@@ -467,6 +469,7 @@ impl Acted {
 
     fn from_core(result: Result<ActionResult, CoreError>) -> Result<Self, String> {
         match result {
+            Ok(result) if result.gone && result.action_ids.is_empty() => Ok(Self::Gone),
             Ok(result) => Ok(Self::Done {
                 action_ids: result.action_ids,
                 partly: !result.refused.is_empty(),
