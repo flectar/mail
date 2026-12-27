@@ -10,9 +10,10 @@
 //! or starts with it (src/mailto_links.rs).
 //!
 //! Windows keeps the list and shows it while the app isn't running. The app
-//! writes it at every start all the same, as its language may have changed and
-//! a portable copy may have moved. An installed or portable copy's entry names
-//! the executable by its path, and uninstalling removes the list
+//! writes it only when something in it changed, such as the app's language or
+//! the place of a portable copy, since that loads parts of Windows a start
+//! doesn't need otherwise. An installed or portable copy's entry names the
+//! executable by its path, and uninstalling removes the list
 //! (platform/windows/installer.iss). The Store package's entry names the app, as
 //! Microsoft has packages do
 //! (<https://learn.microsoft.com/windows/apps/develop/windows-integration/jump-list>),
@@ -35,9 +36,17 @@ use windows::Win32::UI::Shell::{
     DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink,
 };
 use windows::core::{HSTRING, Interface};
+use windows_registry::{CURRENT_USER, Key};
 
 /// The icon of the Store package's entry, from the package.
 const PACKAGED_ICON: &str = "ms-appx:///Assets/NewEmail.png";
+
+/// The Store package's key in the registry, which Windows keeps private to the
+/// package and removes with it.
+const PACKAGED_KEY: &str = r"Software\Flectar Mail";
+
+/// The value with what the list was last written for.
+const WRITTEN: &str = "JumpList";
 
 /// How long the list waits after a start, whose own work comes first.
 const WAIT: Duration = Duration::from_secs(3);
@@ -68,17 +77,50 @@ pub(crate) fn offer_new_email(title: slint::SharedString) {
 }
 
 fn write(title: &str) -> windows::core::Result<()> {
-    let Some(copy) = crate::notifications::unpackaged() else {
-        return write_packaged(title);
-    };
-    // SAFETY: this thread's own apartment, which ends once everything made in
-    // it is gone.
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let written = write_unpackaged(copy.app_id, title);
-        CoUninitialize();
-        written
+    let executable = std::env::current_exe()?;
+    let copy = crate::notifications::unpackaged();
+    let key = CURRENT_USER.create(match &copy {
+        Some(copy) => copy.registration(),
+        None => PACKAGED_KEY.to_owned(),
+    })?;
+    write_if_changed(&key, &contents(&executable, title), || {
+        let Some(copy) = &copy else {
+            return write_packaged(title);
+        };
+        // SAFETY: this thread's own apartment, which ends once everything made
+        // in it is gone.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let written = write_unpackaged(copy.app_id, &executable, title);
+            CoUninitialize();
+            written
+        }
+    })
+}
+
+/// What the list says. A new version writes it anew, with what that version
+/// puts in it, and brings back one that Windows lost.
+fn contents(executable: &Path, title: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format!("{version}|{}|{title}", executable.display())
+}
+
+/// Call `write` unless the list was last written for the same `contents`, which
+/// `key` keeps.
+fn write_if_changed(
+    key: &Key,
+    contents: &str,
+    write: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    match key.get_string(WRITTEN) {
+        Ok(written) if written == contents => return Ok(()),
+        // Forgotten until the list is written, so the next start makes up for
+        // one that fails or is cut short.
+        Ok(_) => key.remove_value(WRITTEN)?,
+        Err(_) => {}
     }
+    write()?;
+    key.set_string(WRITTEN, contents)
 }
 
 /// What the entry starts the app with.
@@ -101,8 +143,11 @@ fn write_packaged(title: &str) -> windows::core::Result<()> {
 /// # Safety
 ///
 /// COM must be initialized on the calling thread.
-unsafe fn write_unpackaged(app_id: &str, title: &str) -> windows::core::Result<()> {
-    let executable = std::env::current_exe()?;
+unsafe fn write_unpackaged(
+    app_id: &str,
+    executable: &Path,
+    title: &str,
+) -> windows::core::Result<()> {
     // SAFETY: COM is initialized, as the caller ensures, and the strings end
     // in NUL and outlive their calls.
     unsafe {
@@ -114,7 +159,7 @@ unsafe fn write_unpackaged(app_id: &str, title: &str) -> windows::core::Result<(
         let _: IObjectArray = list.BeginList(&mut fits)?;
         let tasks: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
-        tasks.AddObject(&new_email(&executable, title)?)?;
+        tasks.AddObject(&new_email(executable, title)?)?;
         list.AddUserTasks(&tasks)?;
         list.CommitList()
     }
@@ -169,6 +214,46 @@ mod tests {
             let title = title.GetValue(&PKEY_Title).unwrap();
             assert_eq!(title.to_string(), "Neue E-Mail");
         }
+    }
+
+    #[test]
+    fn the_list_is_written_only_when_it_changed() {
+        // Never committed, so the user's registry stays as it is.
+        let transaction = windows_registry::Transaction::new().unwrap();
+        let key = CURRENT_USER
+            .options()
+            .read()
+            .write()
+            .create()
+            .transaction(&transaction)
+            .open(r"Software\Flectar Mail test")
+            .unwrap();
+        let writes = |contents: &str, works: bool| {
+            let mut wrote = false;
+            let done = write_if_changed(&key, contents, || {
+                wrote = true;
+                match works {
+                    true => Ok(()),
+                    false => Err(windows::Win32::Foundation::E_FAIL.into()),
+                }
+            });
+            assert_eq!(done.is_ok(), works || !wrote);
+            wrote
+        };
+        let program = Path::new(r"C:\Programs\Flectar Mail\flectar-mail.exe");
+        let english = contents(program, "New email");
+        assert!(writes(&english, true));
+        assert!(!writes(&english, true));
+        // Another language, and a portable copy that moved.
+        let german = contents(program, "Neue E-Mail");
+        assert!(writes(&german, true));
+        assert!(!writes(&german, true));
+        let moved = contents(Path::new(r"D:\Mail\flectar-mail.exe"), "Neue E-Mail");
+        assert!(writes(&moved, true));
+        // What failed is written at the next start, whatever that asks for.
+        assert!(writes(&german, false));
+        assert!(writes(&moved, true));
+        assert!(!writes(&moved, true));
     }
 
     fn read(text: &[u16]) -> String {
