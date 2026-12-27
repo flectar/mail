@@ -3880,6 +3880,7 @@ impl ComposeSession {
             self.own_text_at.set(caret);
         }
         self.apply_document(&host);
+        self.place_field_cursor();
         if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
             // Only the original inserted here counts as the start, not any
             // suggested reply already in the editor.
@@ -9308,6 +9309,41 @@ mod tests {
         assert!(session.quote.borrow().is_none());
         session.history("undo");
         assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
+    }
+
+    /// The settings can arrive once the text field has the keyboard.
+    #[test]
+    fn typing_starts_below_the_original_when_the_settings_come_late() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_screen(&app);
+        app.invoke_open_compose("maya@example.test".into());
+        let session = composers.in_app().unwrap();
+        let ui = app.global::<ComposerUi>();
+        ui.set_mode("reply".into());
+        ui.set_account_id(1);
+        session.set_quote(
+            &ui,
+            Some(ComposeQuote::reply("Maya wrote:", "First line", None)),
+        );
+        settle(app.window());
+        assert!(text_field::field_with(app.window(), "").is_some());
+
+        let settings = Settings {
+            signature_list: vec![signature("<div>Alex</div>")],
+            ..Default::default()
+        };
+        let mut config = config(1, "me@example.test");
+        config.settings.reply_below_quote = true;
+        session.apply_preferences(1, Ok((settings, vec![config], Vec::new())));
+        settle(app.window());
+        press_key(app.window(), "!");
+        settle(app.window());
+        assert_eq!(ui.get_body(), "Maya wrote:\n│ First line\n\n!");
     }
 
     /// Account `id` as the core gives its settings, for [`ComposeSession::apply_preferences`].
