@@ -141,12 +141,9 @@ impl<Pixel: Clone + Default> SharedPixelBuffer<Pixel> {
     /// Creates a new SharedPixelBuffer with the given width and height. Each pixel will be initialized with the value
     /// that [`Default::default()`] returns for the Pixel type.
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            data: core::iter::repeat_n(Pixel::default(), width as usize * height as usize)
-                .collect(),
-        }
+        let mut data = SharedVector::default();
+        data.resize(width as usize * height as usize, Pixel::default());
+        Self { width, height, data }
     }
 }
 
