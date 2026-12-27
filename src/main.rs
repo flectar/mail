@@ -2484,7 +2484,7 @@ fn spawn_startup_load(
                 (Some(scope), painted)
             }
             FirstList::NotYet(list) => {
-                let snapshot = list.to_show(&paths).await;
+                let snapshot = list.into_shown(&paths).await;
                 loaded(snapshot.is_some());
                 let scope = snapshot.as_ref().map(|snapshot| snapshot.scope);
                 // Without a list there is nothing to wait for: the sender is

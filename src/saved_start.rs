@@ -134,7 +134,7 @@ pub(crate) enum List {
 impl List {
     /// The list, for a window that doesn't show it yet. Only the process that
     /// uses the profile asks, so it also deletes a file that can't be read.
-    pub(crate) async fn to_show(self, paths: &Paths) -> Option<Box<WarmStartSnapshot>> {
+    pub(crate) async fn into_shown(self, paths: &Paths) -> Option<Box<WarmStartSnapshot>> {
         let list = match self {
             Self::Read(list) => list,
             Self::Coming(coming) => tokio::task::spawn_blocking(move || coming.recv())
@@ -207,7 +207,7 @@ mod tests {
             start.settings();
             let list = start.list(LONG);
             assert!(paths.warm_start_file().exists());
-            assert!(list.to_show(&paths).await.is_none());
+            assert!(list.into_shown(&paths).await.is_none());
             assert!(!paths.warm_start_file().exists());
         }
         // A first start has no file.
@@ -231,7 +231,7 @@ mod tests {
         list_tx
             .send(read_list(&paths, MailGrouping::Conversations))
             .unwrap();
-        assert!(list.to_show(&paths).await.is_some());
+        assert!(list.into_shown(&paths).await.is_some());
     }
 
     /// A process that was closing saves its list after this one began to read.
