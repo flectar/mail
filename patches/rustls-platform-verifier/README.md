@@ -12,7 +12,7 @@ finds it there less than 1 ms (medians of 20 checks each).
 ## Sources and adaptation
 
 `crates/rustls-platform-verifier` is the published 0.7.1 archive, revision
-`252e25161a91af476cbea620e29d277592d27ec7`, plus one patch, which is ours.
+`252e25161a91af476cbea620e29d277592d27ec7`, plus two patches, which are ours.
 
 `0001-release-the-chain-engine.patch` changes `src/verification/windows.rs`
 alone. The verifier makes an engine for a check, and checks at the same time
@@ -22,6 +22,9 @@ process's own as before. The app calls it a minute after a check
 (`crates/flectar-mail-core/src/net/tls/windows.rs`), once and without a timer
 while there is nothing to free. Later connections mostly resume a TLS session,
 which checks no certificate.
+
+`0002-dependency-scanner.patch` lists the dependencies that `cargo machete`
+doesn't see in use.
 
 ## Why it decides as Windows' own engine
 
