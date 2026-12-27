@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-six patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-seven patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -451,6 +451,14 @@ title was joined with a row of the list, and the sidebar between them was drawn
 again. Now the two areas are joined, whether old or new, that add the least
 between them. Slint's main branch still joins the new one only.
 
+`0047-fill-pixel-buffers-at-once.patch` lets a `SharedVector`, which holds the
+pixels of every picture, count its elements once all of them are written. Slint
+raised the count after each one, which kept the compiler from writing several at
+once. A new pixel buffer is now cleared in one go, and one that grows moves its
+pixels instead of copying them one by one. A shared vector can also be resized
+to nothing, which panicked before. `tests/shared_vector.rs` compares it with a
+`Vec`.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -515,11 +523,11 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and that of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
-0041, 0043, 0046, 0050, 0051 and 0052 only save memory and time, and don't have
-to outlive the others. 0042 only saves memory, but `src/packed_tiles.rs` calls
-it. When a Slint release counts clicks by when they were made, keeps flings with
-reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
-reliable layer texture limit, places the Android text menu of
+0041, 0043, 0046, 0047, 0050, 0051 and 0052 only save memory and time, and don't
+have to outlive the others. 0042 only saves memory, but `src/packed_tiles.rs`
+calls it. When a Slint release counts clicks by when they were made, keeps
+flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
+reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's
