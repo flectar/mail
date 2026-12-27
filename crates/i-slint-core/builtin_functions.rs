@@ -42,6 +42,12 @@ macro_rules! builtin_functions {
 
 macro_rules! builtin_function {
     ($(#[$attr:meta])* ($($params:tt)*) -> $Ret:tt) => {};
+    (item_absolute_position ($($params:tt)*) -> $Ret:tt $body:block) => {
+        #[inline]
+        pub fn item_absolute_position(element: ItemRc) -> LogicalPosition {
+            logical_position_to_api(element.absolute_position())
+        }
+    };
     ($(#[$attr:meta])* $name:ident ($(& $context:ident $(,)?)? $($param:ident: $ty:tt $(<$gen:ident>)? $(=> $as:tt)?),*) -> $Ret:tt $body:block) => {
         $(#[$attr])*
         #[inline]

@@ -2,6 +2,7 @@ import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Icons } from "../look.slint";
+import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
 
 // Finding text in the message being written, and replacing it
@@ -101,7 +102,7 @@ export component ComposerFind inherits FocusScope {
         ? root.words-for(FindInText.replaced)
         : FindInText.query == "" ? ""
         : FindInText.places == 0 ? @tr("No matches")
-        : FindInText.place + "/" + FindInText.places;
+        : Numbers.count(FindInText.place) + "/" + Numbers.count(FindInText.places);
     private property <bool> in-words: root.status != "" && (FindInText.replaced > 0 || FindInText.places == 0);
     private property <length> control-size: root.compact ? 44px : LayoutMetrics.medium-control-height;
     private property <length> button-gap: root.compact ? 4px : 8px;
@@ -208,7 +209,7 @@ export component ComposerFind inherits FocusScope {
         x: 0px;
         y: 0px;
         visible: false;
-        text: root.in-words || root.status == "" ? root.status : FindInText.places + "/" + FindInText.places;
+        text: root.in-words || root.status == "" ? root.status : Numbers.count(FindInText.places) + "/" + Numbers.count(FindInText.places);
     }
 
     folded-status := StatusText {

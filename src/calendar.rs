@@ -369,12 +369,10 @@ pub(crate) fn editor_targets(
         CalendarEditorTarget {
             calendar_id: source.id.to_string().into(),
             account_id: source.account_id.to_string().into(),
-            label: if account.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name} · {account}")
-            }
-            .into(),
+            label: crate::direction::join(
+                &[name, &flectar_mail_core::display::address(account)],
+                " · ",
+            ),
             local: false,
             paused: paused.contains(&source.connection_id),
             provider: source.provider.into(),
@@ -1026,14 +1024,14 @@ fn event_row(
             .into(),
         account: account
             .map(|account| {
+                let email = flectar_mail_core::display::address(&account.email);
                 if account.name == account.email {
-                    account.email.clone()
+                    email.as_ref().into()
                 } else {
-                    format!("{} · {}", account.name, account.email)
+                    crate::direction::join(&[&account.name, &email], " · ")
                 }
             })
-            .unwrap_or_default()
-            .into(),
+            .unwrap_or_default(),
         calendar: match source {
             Some(source) => source.name.as_str().into(),
             // No account's: on this device alone (see `editor_targets`).
@@ -1102,15 +1100,16 @@ fn guest_list(app: &AppWindow, guests: &[EventAttendee]) -> String {
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| format!("{name} <{}>", guest.email))
                 .unwrap_or_else(|| guest.email.clone());
-            guest
+            let answer = guest
                 .partstat
                 .as_ref()
                 .filter(|answer| !answer.trim().is_empty())
-                .map(|answer| {
-                    let answer = answer.to_ascii_uppercase();
-                    format!("{identity} · {}", i18n.invoke_guest_answer(answer.into()))
-                })
-                .unwrap_or(identity)
+                .map(|answer| i18n.invoke_guest_answer(answer.to_ascii_uppercase().into()))
+                .unwrap_or_default();
+            crate::direction::join(
+                &[&crate::direction::person_label(&identity), &answer],
+                " · ",
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1186,6 +1185,7 @@ fn int_model(values: &[usize]) -> ModelRc<i32> {
 }
 
 pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today: NaiveDate) {
+    use crate::date_fields::FieldText as _;
     use slint::Model;
     let formats = date_format::current();
     let spans = shown_spans(state);
@@ -1206,7 +1206,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
         for (column, more_from) in week.from_lane.iter().enumerate() {
             let date = grid_start + ChronoDuration::days((row * 7 + column) as i64);
             month_days.push(CalendarDay {
-                day: date.day().to_string().into(),
+                day: formats.calendar_number(date.day() as i32).into(),
                 iso_date: date.format("%Y-%m-%d").to_string().into(),
                 date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
                 outside_month: date.month() != state.visible_month.month(),
@@ -1239,7 +1239,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                     .weekday(date.weekday().num_days_from_monday(), true)
                     .to_uppercase()
                     .into(),
-                day: date.day().to_string().into(),
+                day: formats.calendar_number(date.day() as i32).into(),
                 iso_date: date.format("%Y-%m-%d").to_string().into(),
                 date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
                 is_today: date == today,

@@ -1,7 +1,9 @@
-//! A swipe in from the left edge of the screen, which goes a page back in the
-//! system's own apps. An iPhone has no other Back than the one an app draws.
+//! A swipe in from the edge of the screen the interface starts at, which goes a
+//! page back in the system's own apps. An iPhone has no other Back than the one
+//! an app draws.
 
 use crate::AppWindow;
+use i_slint_core::mirroring::is_right_to_left;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -11,11 +13,14 @@ use objc2_ui_kit::{
 };
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 thread_local! {
     /// When a menu of UIKit's last began to close, by the clock of the touches.
     static MENU_CLOSED: Cell<f64> = const { Cell::new(0.0) };
+    /// The main window's, which lasts as long as the app.
+    static SWIPE: OnceCell<Retained<UIScreenEdgePanGestureRecognizer>> =
+        const { OnceCell::new() };
 }
 
 /// A menu of UIKit's begins to close.
@@ -69,8 +74,9 @@ define_class!(
             let Some(view) = swipe.view() else {
                 return;
             };
-            let moved = swipe.translationInView(Some(&view)).x;
-            let speed = swipe.velocityInView(Some(&view)).x;
+            let into_the_page = if is_right_to_left() { -1.0 } else { 1.0 };
+            let moved = swipe.translationInView(Some(&view)).x * into_the_page;
+            let speed = swipe.velocityInView(Some(&view)).x * into_the_page;
             // A flick glides on as what a finger scrolls does, which keeps this
             // much of its speed each millisecond
             // (https://developer.apple.com/videos/play/wwdc2018/803/).
@@ -90,6 +96,19 @@ define_class!(
         }
     }
 );
+
+/// Listens at the edge the interface starts at now.
+pub(super) fn turn() {
+    SWIPE.with(|swipe| {
+        if let Some(swipe) = swipe.get() {
+            swipe.setEdges(if is_right_to_left() {
+                UIRectEdge::Right
+            } else {
+                UIRectEdge::Left
+            });
+        }
+    });
+}
 
 /// Listens for swipes on the main window, once it is made.
 pub(crate) fn watch_edge_swipes(app: &AppWindow) {
@@ -121,15 +140,15 @@ pub(crate) fn watch_edge_swipes(app: &AppWindow) {
                 Some(sel!(swiped:)),
             )
         };
-        swipe.setEdges(UIRectEdge::Left);
         swipe.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         // The page under the finger hears of a touch once it is no swipe. That
         // is where the touch began and what it did since, so a finger that
         // scrolls from the edge isn't lost on it.
         swipe.setDelaysTouchesBegan(true);
+        SWIPE.with(|kept| _ = kept.set(swipe.clone()));
+        turn();
         view.addGestureRecognizer(&swipe);
-        // The main window lasts as long as the app, and UIKit doesn't keep
-        // what it tells.
+        // UIKit doesn't keep what it tells.
         std::mem::forget(target);
     });
 }

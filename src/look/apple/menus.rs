@@ -13,6 +13,7 @@
 
 mod content;
 
+use crate::direction::from_the_left;
 use crate::{MenuAnswer, MenuRequest, SystemMenus};
 use content::Choice;
 use slint::{ComponentHandle, Global, ModelRc, Weak};
@@ -52,7 +53,7 @@ where
     menus.on_show({
         let window = window.as_weak();
         let menus = menus.as_weak();
-        move |request| match open(&window, &menus, &request) {
+        move |request| match open(&window, &menus, request) {
             Some(number) => super::Held::model(number, close),
             None => ModelRc::default(),
         }
@@ -65,14 +66,16 @@ where
 fn open<W: ComponentHandle + 'static>(
     window: &Weak<W>,
     menus: &Weak<SystemMenus<'static>>,
-    request: &MenuRequest,
+    mut request: MenuRequest,
 ) -> Option<i32> {
-    let (page, choices) = content::pages(request);
+    let (page, choices) = content::pages(&request);
     if page.is_empty() {
         return None;
     }
     let number = LAST.get().checked_add(1).unwrap_or(1);
-    let menu = system::Menu::new(window.upgrade()?.window(), request, &page, number)?;
+    let window = window.upgrade()?;
+    request.x = from_the_left(window.window(), request.x, request.width);
+    let menu = system::Menu::new(window.window(), &request, &page, number)?;
     LAST.set(number);
     let before = OPEN.replace(Some(Open {
         number,

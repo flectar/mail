@@ -307,13 +307,11 @@ pub(crate) fn apply_contact_rows(app: &AppWindow, state: &Rc<RefCell<ContactDire
                         .is_some_and(|h| directory.photos.contains_key(h)),
                 source: contact.details.source.clone().unwrap_or_default().into(),
                 company: contact.company.clone().into(),
-                detail: match (contact.company.is_empty(), contact.job_title.is_empty()) {
-                    (false, false) => format!("{} · {}", contact.company, contact.job_title),
-                    (false, true) => contact.company.clone(),
-                    (true, false) => contact.job_title.clone(),
-                    (true, true) => contact.details.source.clone().unwrap_or_default(),
-                }
-                .into(),
+                detail: if contact.company.is_empty() && contact.job_title.is_empty() {
+                    contact.details.source.clone().unwrap_or_default().into()
+                } else {
+                    crate::direction::join(&[&contact.company, &contact.job_title], " · ")
+                },
                 last_contacted: contact_last_interacted(app, contact.last_interacted).into(),
                 favorite: contact.is_favorite,
                 suggested: !contact.is_managed,

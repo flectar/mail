@@ -1,8 +1,9 @@
 import { ScrollView } from "../scroll-view.slint";
 import { ComposeEditorTile } from "../models.slint";
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
+import { LeftToRight, LeftToRightInput } from "left-to-right.slint";
 import { TextPressArea } from "text-press-area.slint";
 
 // The same rich document and cosmic-text surface as the mail composer.
@@ -75,7 +76,9 @@ export component CalendarDescriptionLinkEditor inherits LinkEditor {
 
 export component CalendarDescriptionEditor inherits VerticalLayout {
     in property <bool> compact;
-    private property <length> input-caret-x;
+    // Where the unseen field has its own caret. Until the field tells, that is in
+    // its first line, at the side where the text starts.
+    private property <length> input-caret-x: CalendarDescription.caret-x * 1px;
     private property <length> input-caret-y;
     private property <color> ink: AppTheme.heading;
     private property <bool> link-open: CalendarDescription.link-editor-open;
@@ -174,7 +177,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 visible: CalendarDescription.text == "" && CalendarDescription.preedit == "";
                 text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body;
                 horizontal-alignment: CalendarDescription.active-align == "center" ? center
-                    : CalendarDescription.active-align == "right" || CalendarDescription.auto-align-right ? right : left;
+                    : (CalendarDescription.active-align == "right" || CalendarDescription.auto-align-right) != UiDirection.right-to-left ? right : left;
                 vertical-alignment: top;
             }
             for tile in CalendarDescription.tiles : Image {
@@ -183,11 +186,23 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 // Lets go of the last tile's pixels while out of view, too.
                 changed source => { }
             }
-            input := TextInput {
-                x: CalendarDescription.caret-x * 1px - root.input-caret-x;
+            input := LeftToRightInput {
+                // The cursor's place counts from the left, and this one from where
+                // the interface starts.
+                x: (CalendarDescription.caret-x * 1px - root.input-caret-x) * (UiDirection.right-to-left ? -1 : 1);
                 y: CalendarDescription.caret-y * 1px - root.input-caret-y;
                 width: scroll.visible-width;
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                // Its lines have the sides of the lines shown, so that it stays near
+                // them and a screen reader finds it by touch. Where the writer chose the
+                // side of the cursor's paragraph, all of them have that one.
+                horizontal-alignment: CalendarDescription.active-align == "auto" && CalendarDescription.active-direction == "auto" ? start
+                    : CalendarDescription.active-align == "center" ? center
+                    : CalendarDescription.active-align == "right" || CalendarDescription.auto-align-right ? right : left;
+                // That moves its caret.
+                changed horizontal-alignment => {
+                    self.set-selection-offsets(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                }
                 text <=> CalendarDescription.text;
                 color: transparent;
                 // Unseen, but Android's cursor handles take its color.
@@ -230,10 +245,12 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     reject
                 }
             }
-            Rectangle {
-                visible: input.has-focus;
-                x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
-                width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
+            LeftToRight {
+                caret := Rectangle {
+                    visible: input.has-focus;
+                    x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
+                    width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
+                }
             }
             TextPressArea {
                 width: scroll.visible-width;

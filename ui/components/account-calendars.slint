@@ -3,7 +3,7 @@ import { Button } from "button.slint";
 import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
@@ -78,10 +78,10 @@ component CalendarConnectionItem inherits Rectangle {
         : root.connection.host;
     private property <string> count: @tr("One calendar" | "{n} calendars" % root.connection.calendar-count);
     private property <string> detail: root.provider ? root.count
-        : root.jmap ? root.count + " · " + @tr("JMAP")
-        : root.exchange ? root.count + " · " + @tr("Exchange")
-        : (root.named ? root.connection.host : root.count)
-            + (root.connection.username != "" ? " · " + root.connection.username : "");
+        : root.jmap ? UiDirection.join(root.count, " · ", @tr("JMAP"))
+        : root.exchange ? UiDirection.join(root.count, " · ", @tr("Exchange"))
+        : UiDirection.join(root.named ? UiDirection.address-label(root.connection.host) : root.count, " · ",
+            UiDirection.person-label(root.connection.username));
     private property <string> state: !root.connection.enabled ? @tr("Paused")
         : root.connection.error == "needs_reauth"
             ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
@@ -315,7 +315,7 @@ export component AccountCalendars inherits VerticalLayout {
             }
             Text {
                 height: max(18px, self.preferred-height);
-                text: @tr("Invitations for events you create here are sent from {}.", root.account.email);
+                text: @tr("Invitations for events you create here are sent from {}.", UiDirection.address-label(root.account.email));
                 color: root.description-color;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;

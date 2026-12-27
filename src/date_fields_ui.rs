@@ -43,6 +43,8 @@ where
     });
     fields.on_month_of(|iso| date_fields::parse_iso(&iso).map_or(-1, date_fields::month_index));
     let formats = Rc::clone(&text);
+    fields.on_year_title(move |year, _revision| formats().calendar_number(year).into());
+    let formats = Rc::clone(&text);
     fields.on_month_title(move |month, _revision| {
         date_fields::month_start(month)
             .map(|month| formats().month_title(month))
@@ -83,7 +85,7 @@ where
             .into_iter()
             .map(|day| DateGridDay {
                 iso: date_fields::iso(day.date).into(),
-                day: day.date.day().to_string().into(),
+                day: formats.calendar_number(day.date.day() as i32).into(),
                 label: formats.date(day.date).into(),
                 outside: day.outside,
                 today: day.today,

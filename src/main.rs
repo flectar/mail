@@ -60,6 +60,7 @@ mod date_format;
 mod dav_discovery;
 #[cfg(desktop)]
 mod default_email_app;
+mod direction;
 mod document_preview;
 pub mod documents;
 mod email_document;
@@ -331,7 +332,7 @@ use std::{
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use ui_dispatch::{UiReceiver, UiSender, UiWake, bounded_ui_channel, recv_within};
-use ui_message::{AppWindowMessages, UiMessage, translated};
+use ui_message::{AppWindowMessages, UiMessage, translated, translated_unmarked};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
 };
@@ -1863,15 +1864,33 @@ fn privacy_policy_url(language: &str) -> &'static str {
 }
 
 fn apply_language(app: &AppWindow, preference: &str) {
-    let language_mode = normalized_language_preference(preference);
-    let selected = ui_language::selected_language(language_mode);
-    number_format::set_language(selected);
-    spelling::apply_display_language(language_mode);
+    apply_language_from(app, preference, ui_language::UI_LANGUAGES);
+}
+
+fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static str]) {
+    let (language_mode, selected) =
+        ui_language::resolve(preference, offered, platform::system_languages);
     // Before the translation, whose text is laid out again with these fonts.
     han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
-    if let Err(error) = slint::select_bundled_translation(selected) {
+    let selected = if let Err(error) = slint::select_bundled_translation(selected) {
         tracing::warn!(%error, "could not select the translation");
-    }
+        // The texts, their direction and the numbers go together.
+        if slint::select_bundled_translation("en").is_err() {
+            return;
+        }
+        han_fallback::set_ui_language("en", slint::fontique_012::shared_collection);
+        "en"
+    } else {
+        selected
+    };
+    direction::apply(&app.global(), ui_language::reads_right_to_left(selected));
+    composer::direction_changed();
+    quick_reply::replies_changed();
+    // What the system shows in the window turns around with it.
+    #[cfg(system_symbols)]
+    look::apple::turn(app);
+    number_format::set_language(selected, preference);
+    spelling::apply_display_language(language_mode);
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
@@ -1894,7 +1913,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
             .iter()
             .any(|code| selected.starts_with(code)),
     );
-    ui_language::show_choices(app, language_mode);
+    ui_language::show_choices(app, language_mode, offered);
     app.set_privacy_policy_url(privacy_policy_url(selected).into());
     app.invoke_app_language_changed(language_mode.into(), selected.into());
     date_format::reload(app);
@@ -2839,13 +2858,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
-    if let Some(settings) = startup_presentation.settings.take() {
-        startup::apply_presentation(&app, &settings, SettingsChange::Startup);
-    } else {
-        // A first start has none, and settings may be unreadable. Slint's own
-        // choice of language knows nothing of OpenHarmony's.
-        apply_language(&app, "system");
-    }
+    startup::apply_initial_presentation(&app, startup_presentation.settings.take());
     // Nobody hears of the saved light or dark yet. The main window isn't made
     // either, and gets its frame right as it is.
     #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
@@ -3268,10 +3281,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state = Rc::new(RefCell::new(initial_state));
     #[cfg(target_os = "macos")]
     menu_bar::connect(&state);
-    let app_language = platform.app_language.clone();
     let language_state = Rc::downgrade(&state);
-    app.on_app_language_changed(move |mode, selected| {
-        app_language.set(mode.as_str(), selected.as_str());
+    ui_language::connect_host(&app, platform.app_language.clone(), move || {
         // A folder filter matches standard mailboxes by their names in the
         // new language too. It runs again on the next event-loop turn,
         // outside whatever state the caller is holding.
@@ -4295,9 +4306,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             });
         });
 
-    // Counts group their digits the way the UI language does.
-    app.global::<Numbers>()
-        .on_count(|value| number_format::count(u64::try_from(value).unwrap_or(0)).into());
+    number_format::install(&app.global());
     // Addresses in event locations and descriptions open.
     text_links::install(&app);
 
@@ -8571,22 +8580,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         cfg!(desktop),
     );
     mailto_links::install(&app, composers);
-    // Composer and conversation windows have their own globals, and follow
-    // the main window's look through here, as the system's own parts do.
-    {
-        let app_weak = app.as_weak();
-        app.on_appearance_changed(move || {
-            if let Some(app) = app_weak.upgrade() {
-                #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
-                window_chrome::appearance_changed(&app);
-                #[cfg(desktop)]
-                {
-                    composer::appearance_changed(&app);
-                    reader_window::appearance_changed(&app);
-                }
-            }
-        });
-    }
+    theme::follow_appearance(&app);
     undo::install(&app, &state, &runtime, platform.external_urls.clone());
     unsubscribe::install(&app, &state, &runtime, platform.external_urls.clone());
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
@@ -11086,7 +11080,8 @@ mod tests {
 
         // Chosen in Settings, or followed from the system.
         let chosen = normalized_language_preference("zh_Hans");
-        let system = ui_language::bundled_language_for_locale("zh-Hans-CN").unwrap();
+        let system =
+            ui_language::catalog_for_locale("zh-Hans-CN", ui_language::UI_LANGUAGES).unwrap();
         for language in [chosen, system] {
             slint::select_bundled_translation(language).unwrap();
             let inbox = words.invoke_name(MailboxRole::Inbox);

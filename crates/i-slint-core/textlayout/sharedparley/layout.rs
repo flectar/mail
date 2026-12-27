@@ -4,16 +4,15 @@
 //! From shaped paragraphs to a [`Layout`]: line breaking, alignment, and the elision and
 //! `max-lines` cuts, plus the queries the entry points ask of the result.
 
+use super::bidi_cursor::BidiLine;
 use super::shaping::{Brush, TextParagraph};
 use super::*;
+use crate::item_rendering::RenderString;
 use crate::items::TextCursorAffinity;
 
 impl From<TextCursorAffinity> for parley::layout::Affinity {
     fn from(affinity: TextCursorAffinity) -> Self {
-        match affinity {
-            TextCursorAffinity::NextCharacter => Self::Downstream,
-            TextCursorAffinity::PreviousCharacter => Self::Upstream,
-        }
+        if affinity.is_before() { Self::Upstream } else { Self::Downstream }
     }
 }
 
@@ -33,6 +32,11 @@ pub(super) struct LayoutOptions {
     /// Maximum number of visible lines across all paragraphs.
     pub(super) max_lines: Option<usize>,
     pub(super) horizontal_align: TextHorizontalAlignment,
+    /// See [`RenderString::follows_letters`].
+    pub(super) follows_letters: bool,
+    /// With that, a paragraph of digits starts at the left, and only an empty one goes with the
+    /// one above. An email shows them this way.
+    pub(super) digits_from_left: bool,
     pub(super) vertical_align: TextVerticalAlignment,
     pub(super) text_overflow: TextOverflow,
 }
@@ -48,6 +52,8 @@ impl LayoutOptions {
             max_height,
             max_lines: None,
             horizontal_align: text_input.horizontal_alignment(),
+            follows_letters: text_input.follows_letters(),
+            digits_from_left: false,
             vertical_align: text_input.vertical_alignment(),
             text_overflow: TextOverflow::Clip,
         }
@@ -64,6 +70,8 @@ struct LineBreakingInputs {
     max_physical_width: Option<PhysicalLength>,
     /// The alignment as parley receives it, so `Start` and `Left` don't spuriously differ.
     alignment: parley::Alignment,
+    follows_letters: bool,
+    digits_from_left: bool,
     max_lines: Option<usize>,
     text_overflow: TextOverflow,
 }
@@ -81,6 +89,8 @@ impl LineBreakingInputs {
                     parley::Alignment::Right
                 }
             },
+            follows_letters: options.follows_letters,
+            digits_from_left: options.digits_from_left,
             max_lines: options.max_lines,
             text_overflow: options.text_overflow,
         }
@@ -174,10 +184,35 @@ pub(super) fn layout(
         paragraphs.iter().map(|para| para.layout.lines().len()).sum()
     };
     let previous_line_count = count_lines(&paragraphs);
+
+    // One without letters goes with the paragraph above that has some, or else with the first one
+    // below, as GTK lays it out
+    let own_way = |para: &TextParagraph| {
+        let has_one = if inputs.digits_from_left {
+            !para.range.is_empty()
+        } else {
+            para.has_letters || para.layout.is_rtl()
+        };
+        has_one.then(|| para.layout.is_rtl())
+    };
+    let mut goes_left =
+        if inputs.digits_from_left { None } else { paragraphs.iter().find_map(own_way) };
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
+        goes_left = own_way(para).or(goes_left);
+        para.goes_left = goes_left == Some(true);
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
-        para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
+        if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
+            // parley lays an empty text out as a space. It takes no room beside the cursor.
+            let space = para.layout.full_width();
+            para.layout.break_all_lines(Some(width.get() + space));
+        }
+        let alignment = match goes_left {
+            Some(true) if inputs.follows_letters => parley::Alignment::Right,
+            Some(false) if inputs.follows_letters => parley::Alignment::Left,
+            _ => inputs.alignment,
+        };
+        para.layout.align(alignment, parley::AlignmentOptions::default());
 
         para.y = PhysicalLength::new(para_y);
         para_y += para.layout.height();
@@ -513,11 +548,17 @@ impl Layout {
             });
             return (end.unwrap_or(0), crate::items::TextCursorAffinity::PreviousCharacter);
         };
-        let cursor = parley::editing::Cursor::from_point(
-            &paragraph.layout,
-            pos.x,
-            (pos.y_length() - self.y_offset - paragraph.y).get(),
-        );
+        let y = (pos.y_length() - self.y_offset - paragraph.y).get();
+        // Beside the line is its start or its end, and not a side of the letter there
+        if paragraph.is_bidi()
+            && let Some((letter, _)) = parley::Cluster::from_point(&paragraph.layout, pos.x, y)
+        {
+            let line = BidiLine::new(letter.line(), paragraph);
+            if let Some(gap) = line.gap_beyond(pos.x) {
+                return line.cursor(gap);
+            }
+        }
+        let cursor = parley::editing::Cursor::from_point(&paragraph.layout, pos.x, y);
         (paragraph.range.start + cursor.index(), cursor.affinity().into())
     }
 
@@ -531,6 +572,14 @@ impl Layout {
             return PhysicalRect::new(PhysicalPoint::default(), PhysicalSize::new(1.0, 1.0));
         };
 
+        let cursor = (byte_offset.min(paragraph.range.end), affinity);
+        if let Some((_, line)) = paragraph.bidi_line(cursor) {
+            let (x, y) = (line.x(line.gap(cursor)), line.y());
+            return PhysicalRect::new(
+                PhysicalPoint::new(x, y.start + (self.y_offset + paragraph.y).get()),
+                PhysicalSize::new(cursor_width.get(), y.end - y.start),
+            );
+        }
         let local_offset = (byte_offset - paragraph.range.start).min(paragraph.range.len());
         let cursor = parley::editing::Cursor::from_byte_index(
             &paragraph.layout,
@@ -590,11 +639,17 @@ impl Layout {
                 parley::PositionedLayoutItem::InlineBox(_) => None,
             })
         };
+        let text_cut = line
+            .runs()
+            .any(|run| run.is_rtl() != is_rtl)
+            .then(|| TextCut::new(line, if is_rtl { content_right } else { content_left }, &cut));
         // positioned_glyphs() yields a run's glyphs in visual order, left to right, and the runs
         // come in visual order too, so the first kept (or cut) glyph decides where the ellipsis
         // goes. The ellipsis belongs to the run of the text it follows: right of it for
         // right-to-left text, left of it otherwise.
-        let (ellipsis_x, ellipsis_run) = if is_rtl {
+        let (ellipsis_x, ellipsis_run) = if let Some(text_cut) = &text_cut {
+            text_cut.ellipsis
+        } else if is_rtl {
             let ellipsis_end = runs()
                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
@@ -619,6 +674,7 @@ impl Layout {
         let font_size = PhysicalLength::new(run.run().font_size());
         Some(LineElision {
             cut,
+            text_cut,
             ellipsis_run,
             ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
         })
@@ -628,6 +684,8 @@ impl Layout {
 /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
 pub(super) struct LineElision {
     cut: GlyphCut,
+    /// Counts instead of `cut` in a line with letters in both directions.
+    text_cut: Option<TextCut>,
     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
     ellipsis_run: usize,
     ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
@@ -650,17 +708,105 @@ impl GlyphCut {
     }
 }
 
+/// How a line with letters in both directions is cut: after the letters that fit, in the order of
+/// the text, as in Android and GTK. What stands at the edge of the box can be the start of a name.
+struct TextCut {
+    /// Which glyphs of each glyph run stay, and how far they move as the line closes up.
+    runs: Vec<(Range<usize>, f32)>,
+    /// The x of the ellipsis and its glyph run, those of the first letter that is cut off.
+    ellipsis: (f32, usize),
+}
+
+impl TextCut {
+    /// `start` is the edge the text starts from, the right one in a right-to-left paragraph.
+    fn new(line: &parley::layout::Line<Brush>, start: f32, cut: &GlyphCut) -> Self {
+        struct Glyph {
+            place: usize,
+            is_space: bool,
+            run: usize,
+            index: usize,
+            x: f32,
+            advance: f32,
+        }
+        let mut places = line.runs().flat_map(|run| run.visual_clusters()).flat_map(|cluster| {
+            let place = (cluster.text_range().start, cluster.is_space_or_nbsp());
+            cluster.glyphs().map(move |_| place)
+        });
+        let mut glyphs = Vec::new();
+        let mut runs = Vec::new();
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
+            let mut x = run.offset();
+            let run_index = runs.len();
+            for ((index, glyph), (place, is_space)) in run.glyphs().enumerate().zip(&mut places) {
+                let advance = glyph.advance;
+                glyphs.push(Glyph { place, is_space, run: run_index, index, x, advance });
+                x += advance;
+            }
+            runs.push((0..0, 0.));
+        }
+
+        let mut in_order: Vec<_> = glyphs.iter().collect();
+        in_order.sort_by_key(|glyph| glyph.place);
+        // Spaces at the end make way for the ellipsis
+        let end = in_order.iter().rposition(|glyph| !glyph.is_space).map_or(0, |last| last + 1);
+        let mut width = cut.ellipsis_advance;
+        let mut kept_count = 0;
+        for letter in in_order[..end].chunk_by(|a, b| a.place == b.place) {
+            let advance = letter.iter().map(|glyph| glyph.advance).sum::<f32>();
+            if width + advance > cut.max_width {
+                break;
+            }
+            width += advance;
+            kept_count += letter.len();
+        }
+        let first_cut = in_order.get(kept_count).map(|glyph| glyph.place);
+
+        let x = if cut.is_rtl { start - width } else { start };
+        let mut x = x.min(cut.max_width - width).max(0.);
+        let mut ellipsis = None;
+        if cut.is_rtl && first_cut.is_none() {
+            ellipsis = Some((x, 0));
+            x += cut.ellipsis_advance;
+        }
+        for glyph in &glyphs {
+            if first_cut.is_none_or(|place| glyph.place < place) {
+                let run = &mut runs[glyph.run];
+                if run.0.is_empty() {
+                    *run = (glyph.index..glyph.index, x - glyph.x);
+                }
+                run.0.end = glyph.index + 1;
+                x += glyph.advance;
+            } else if ellipsis.is_none() && first_cut == Some(glyph.place) {
+                ellipsis = Some((x, glyph.run));
+                x += cut.ellipsis_advance;
+            }
+        }
+        let ellipsis = ellipsis.unwrap_or((x, runs.len().saturating_sub(1)));
+        Self { runs, ellipsis }
+    }
+}
+
 impl LineElision {
-    /// Returns the glyphs of `glyph_run` that aren't cut off.
+    /// Returns the glyphs of `glyph_run`, the one at `run_index`, that aren't cut off.
     pub(super) fn glyphs<'a>(
         &'a self,
+        run_index: usize,
         glyph_run: &'a parley::layout::GlyphRun<Brush>,
     ) -> impl Iterator<Item = parley::layout::Glyph> + Clone + 'a {
-        let cut = &self.cut;
+        let cut = self.text_cut.is_none().then_some(&self.cut);
+        let (kept, shift) =
+            self.text_cut.as_ref().map_or((0..usize::MAX, 0.), |cut| cut.runs[run_index].clone());
         glyph_run
             .positioned_glyphs()
-            .skip_while(move |glyph| cut.is_rtl && !cut.keeps(glyph))
-            .take_while(move |glyph| cut.is_rtl || cut.keeps(glyph))
+            .skip(kept.start)
+            .take(kept.len())
+            .skip_while(move |glyph| cut.is_some_and(|cut| cut.is_rtl && !cut.keeps(glyph)))
+            .take_while(move |glyph| cut.is_none_or(|cut| cut.is_rtl || cut.keeps(glyph)))
+            .map(move |mut glyph| {
+                glyph.x += shift;
+                glyph
+            })
     }
 
     /// Returns the ellipsis glyph with its font and size if the glyph run at `run_index` draws it.
