@@ -436,13 +436,6 @@ takes 24 bytes for it, and one with more a block of just their number. While a
 binding is evaluated again, its places are used again in order, so a binding
 that reads the same properties as before allocates nothing.
 
-`0044-only-trees-near-the-repainted-part.patch` leaves out a component with all
-that is in it when none of it is in the part of the window that is painted
-again. Slint asked each of its elements. It already goes through all of them
-before to find that part, and now keeps the area that a component takes there.
-What is painted stays the same, as an element in the part is in that area too.
-`tests/partial_repaint.rs` compares it with whole pictures.
-
 `0045-visit-items-without-cloning.patch` backports the core's parts of Slint's
 `8dae287e0956a4c2eb120967fd04548ce131b4b5` and
 `f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
@@ -528,6 +521,24 @@ has the list once more in C++, which would need the same change.
 `--cfg slint_check_skipped_visits`, the window searches all the same, and stops
 with a message if that finds anything.
 
+`0057-pass-over-what-is-unchanged.patch` looks only at the changed parts of the
+window to find what to paint again. Slint visits every element for that before
+each picture, over a thousand in the mail view. Now an element with 16 or more
+below it keeps a tracker for all of them. While nothing marks it, and what is
+around them places and clips them as before, they are passed over. When a
+picture is painted, everything below such an element is left out if none of it is
+in the part that is painted. An element that changed or that is painted for
+the first time is visited once more before the next picture, so that what is
+around it knows its tracker. An element that is only painted along with others
+isn't.
+What is below an opacity of 0 isn't looked at either. It is never painted, so
+once something there had changed, Slint painted its place again in every picture
+that followed.
+`tests/unchanged_parts.rs` and `tests/partial_repaint.rs` compare what is
+painted with whole pictures. Built with `--cfg slint_check_skipped_visits`,
+Slint visits all elements, and stops with a message if one that would have been
+passed over needs to be painted.
+
 `0058-cut-a-line-in-one-walk.patch` is ours. A line that is too long for its
 width was gone through four times, letter by letter, to find where to cut it and
 which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
@@ -564,8 +575,8 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0058 and 0072
-only save memory and time, and don't have to outlive the others. 0049 only saves
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058 and
+0072 only save memory and time, and don't have to outlive the others. 0049 only saves
 time too, but the application calls its function at its start, and 0042 only
 saves memory, but `src/packed_tiles.rs` calls it. When a Slint release keeps
 flings with reduced motion, scrolls a `Flickable` for a drag near its edge,

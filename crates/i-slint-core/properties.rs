@@ -1406,6 +1406,11 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         self.holder.dirty.get()
     }
 
+    /// Whether the last evaluation read anything that can change.
+    pub fn has_dependencies(&self) -> bool {
+        !self.holder.dep_nodes.is_empty()
+    }
+
     /// Marks dirty the bindings and trackers that depend on this tracker.
     pub fn mark_dependents_dirty(&self) {
         unsafe { mark_dependencies_dirty(self.holder.dependencies.as_ptr() as *mut _) };
