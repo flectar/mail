@@ -86,6 +86,8 @@ fn finish_within(limit: Limit) {
     if let Some(work) = WORK.with(|slot| slot.borrow_mut().take()) {
         work(limit);
     }
+    #[cfg(desktop)]
+    crate::gpu_start::ended();
 }
 
 /// Call `quit` on the window's thread when the system ends the app, as it does
