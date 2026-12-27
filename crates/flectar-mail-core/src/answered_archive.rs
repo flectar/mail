@@ -5,7 +5,8 @@
 //! and without any it goes once the message is out. So does one that Archive
 //! would end a snooze or a reminder of, as nothing brings those back. It comes
 //! back when the message doesn't go out, and while the message waits for the
-//! user.
+//! user. The server hears of the archive when the message is due, and not
+//! before: while the computer sleeps, nothing here could take it back.
 
 use std::collections::BTreeSet;
 
@@ -278,12 +279,34 @@ pub(crate) fn carry(
         ended: false,
     };
     let thread = if at_once && !ends_a_wait(tx, &carried.archive)? {
-        make(tx, &mut carried)?
+        let thread = make(tx, &mut carried)?;
+        due_at(tx, &carried, due)?;
+        thread
     } else {
         None
     };
     write_carried(tx, send, &carried)?;
     Ok(thread)
+}
+
+/// Has the archive's actions wait until `at`.
+fn due_at(tx: &Connection, carried: &Carried, at: i64) -> Result<()> {
+    for action in carried.actions.iter().flatten() {
+        tx.execute(
+            "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1 AND state = 'pending'",
+            [*action, at],
+        )?;
+    }
+    Ok(())
+}
+
+/// The send `send` goes out now rather than at its time, as when the app ends,
+/// and what it archives goes with it.
+pub(crate) fn hurry(tx: &Connection, send: i64) -> Result<()> {
+    match carried(tx, send)? {
+        Some(carried) => due_at(tx, &carried, now_ms()),
+        None => Ok(()),
+    }
 }
 
 /// Brings back what a send of the draft `draft` that hasn't gone out archived,
