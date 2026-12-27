@@ -768,13 +768,14 @@ impl OnImap<'_> {
                 .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
-                    let folder = repo::folders::get(&tx, to)?;
+                    // Gone here since, if there is none.
+                    let there = repo::folders::get(&tx, to)?.is_some();
+                    let known = there
+                        && new.iter().any(Option::is_some)
+                        && repo::folders::takes_uids_of(&tx, to, uid_validity)?;
                     for (action, uid) in actions_of(some).iter().zip(new) {
                         repo::actions::set_state(&tx, action.id, "done", None)?;
-                        // Gone here since, if there is none.
-                        if let Some(folder) = &folder {
-                            let known =
-                                uid_validity.is_some() && folder.uidvalidity == uid_validity;
+                        if there {
                             let uid = uid.filter(|_| known).map(i64::from);
                             repo::actions::note_moved(&tx, action, to, uid)?;
                         }

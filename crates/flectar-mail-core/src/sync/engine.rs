@@ -666,6 +666,9 @@ pub struct SyncCtx {
     /// The sends that ended while a JMAP account's worker runs. Each worker
     /// starts with its own.
     pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
+    /// The newest mail of folders that a worker looked through for a message.
+    /// Each worker starts with its own.
+    pub(crate) newest_mail: Arc<crate::queue::NewestMail>,
 }
 
 impl SyncCtx {
@@ -719,6 +722,7 @@ impl SyncCtx {
             workers: Default::default(),
             open_drafts: Default::default(),
             jmap_sends: Default::default(),
+            newest_mail: Default::default(),
         }
     }
 }
@@ -3369,27 +3373,31 @@ async fn sync_folder(
         check.reported = None;
     }
 
-    // UIDVALIDITY handling.
-    if let (Some(stored), Some(remote)) = (folder.uidvalidity, selected.uid_validity)
-        && stored != remote
-    {
-        tracing::warn!(folder = %folder.path, "UIDVALIDITY changed; resetting uid map");
-        let fid = folder.id;
+    // The UIDVALIDITY that is stored now counts, not the one that `folder` was
+    // read with: a move into a folder that was never read stores one.
+    let renumbered = {
+        let (fid, uv, un) = (folder.id, selected.uid_validity, selected.uid_next);
         ctx.db
-            .write(move |conn| repo::folders::reset_uid_mappings(conn, fid))
-            .await?;
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let stored = repo::folders::get(&tx, fid)?.and_then(|folder| folder.uidvalidity);
+                let renumbered = stored.is_some() && uv.is_some() && stored != uv;
+                if renumbered {
+                    repo::folders::reset_uid_mappings(&tx, fid)?;
+                }
+                repo::folders::set_uid_state(&tx, fid, uv, un, None)?;
+                tx.commit()?;
+                Ok(renumbered)
+            })
+            .await?
+    };
+    if renumbered {
+        tracing::warn!(folder = %folder.path, "UIDVALIDITY changed; uid map reset");
         if is_inbox {
             *inbox_baseline = None;
         }
         // The old counts described the old numbering.
         check.known = None;
-    }
-
-    {
-        let (fid, uv, un) = (folder.id, selected.uid_validity, selected.uid_next);
-        ctx.db
-            .write(move |conn| repo::folders::set_uid_state(conn, fid, uv, un, None))
-            .await?;
     }
 
     let fresh_folder = {

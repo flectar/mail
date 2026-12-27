@@ -1017,6 +1017,25 @@ pub fn set_uid_state(
     Ok(())
 }
 
+/// Whether UIDs that the server gave under `uid_validity` name mail of the
+/// folder. One that was never read has no UIDVALIDITY here yet and takes this
+/// one, but nothing else: its first sync still has all to do. A server that
+/// gives none has no UIDs that last (RFC 3501 section 6.3.1).
+pub fn takes_uids_of(conn: &Connection, id: i64, uid_validity: Option<i64>) -> Result<bool> {
+    if uid_validity.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1 AND uidvalidity IS NULL",
+        params![id, uid_validity],
+    )?;
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND uidvalidity = ?2)",
+        params![id, uid_validity],
+        |row| row.get(0),
+    )?)
+}
+
 /// Marks the folders of an IMAP account that the server no longer lists,
 /// except INBOX, which always exists. Their mail waits to be matched by
 /// Message-ID with a copy elsewhere on the server, such as under the folder's
@@ -1370,6 +1389,33 @@ pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    /// A folder takes a UIDVALIDITY only while it has none, as one that was
+    /// never read or that the server didn't have for a while.
+    #[test]
+    fn a_folder_without_a_uidvalidity_takes_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects')",
+            [],
+        )
+        .unwrap();
+        let stored = || get(&conn, 2).unwrap().unwrap().uidvalidity;
+
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), None);
+        assert!(takes_uids_of(&conn, 2, Some(7)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert!(!takes_uids_of(&conn, 2, None).unwrap());
+        assert_eq!(stored(), Some(7));
+        assert_eq!(get(&conn, 1).unwrap().unwrap().uidvalidity, None);
+
+        mark_missing_on_server(&conn, 1, &HashSet::from(["INBOX".to_owned()])).unwrap();
+        assert!(takes_uids_of(&conn, 2, Some(8)).unwrap());
+        assert_eq!(stored(), Some(8));
+        assert!(!takes_uids_of(&conn, 3, Some(8)).unwrap());
+    }
 
     #[test]
     fn folders_are_walked_by_their_parent_after_a_first_sync() {
