@@ -2018,8 +2018,7 @@ export component AppWindow inherits Window {
             root.select-contact(id);
         } else if exit == ContactExit.new {
             root.new-contact();
-            // A phone's keyboard waits for a tap.
-            if !FormFocus.on-screen-keyboard { ContactNameForm.start(); }
+            ContactNameForm.start();
         } else if exit == ContactExit.scope {
             root.select-contact-scope(scope);
         }
