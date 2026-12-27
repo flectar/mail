@@ -275,7 +275,7 @@ pub(super) async fn sent_without(
         {
             return Ok(false);
         }
-        let made_anew = repo::actions::made_anew(&tx, action_id)?;
+        let made_anew = repo::actions::made_anew(&tx, draft_id)?;
         repo::actions::fail_uncertain(&tx, action_id, &said)?;
         if made_anew {
             // What Gmail has of the draft since is the text here.
