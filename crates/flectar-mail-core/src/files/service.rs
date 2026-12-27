@@ -894,7 +894,13 @@ impl FilesService {
                 .await
                 .map_err(|e| e.to_string())?;
             self.cached_space = Some(space);
-            core.files_db.write(move |c|{c.execute("UPDATE connections SET selected_space=(SELECT remote_id FROM spaces WHERE id=?2) WHERE account_id=?1",rusqlite::params![account,space])?;Ok(())}).await.map_err(|e|e.to_string())?;
+            if super::store::selected_space(&core.files_db, account)
+                .await
+                .map_err(|e| e.to_string())?
+                != Some(space)
+            {
+                core.files_db.write(move |c|{c.execute("UPDATE connections SET selected_space=(SELECT remote_id FROM spaces WHERE id=?2) WHERE account_id=?1",rusqlite::params![account,space])?;Ok(())}).await.map_err(|e|e.to_string())?;
+            }
             match self.client.as_mut().unwrap() {
                 FileClient::Jmap(client) => {
                     let state = client.state.clone();

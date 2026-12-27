@@ -390,8 +390,8 @@ async fn stage(core: &Core, space: i64, nodes: Vec<FileNode>) -> Result<()> {
 async fn publish(core: &Core, space: i64, state: Option<String>) -> Result<()> {
     core.files_db.write(move |c|{
         let tx=c.transaction()?;
-        tx.execute("DELETE FROM nodes WHERE space_id=?1",[space])?;
-        tx.execute("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) SELECT space_id,remote_id,json_extract(node_json,'$.parentId'),json_extract(node_json,'$.name'),json_extract(node_json,'$.type'),node_json FROM scan_nodes WHERE space_id=?1",[space])?;
+        tx.execute("DELETE FROM nodes WHERE space_id=?1 AND remote_id NOT IN (SELECT remote_id FROM scan_nodes WHERE space_id=?1)",[space])?;
+        tx.execute("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) SELECT space_id,remote_id,json_extract(node_json,'$.parentId'),json_extract(node_json,'$.name'),json_extract(node_json,'$.type'),node_json FROM scan_nodes WHERE space_id=?1 ON CONFLICT(space_id,remote_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,media_type=excluded.media_type,node_json=excluded.node_json WHERE (parent_id,name,media_type,node_json) IS NOT (excluded.parent_id,excluded.name,excluded.media_type,excluded.node_json)",[space])?;
         tx.execute("DELETE FROM content_cache WHERE space_id=?1 AND remote_id NOT IN (SELECT remote_id FROM nodes WHERE space_id=?1)",[space])?;
         tx.execute("UPDATE spaces SET state=?2,last_synced_at=?3 WHERE id=?1",params![space,state,chrono::Utc::now().timestamp_millis()])?;
         tx.execute("DELETE FROM collections WHERE space_id=?1",[space])?;

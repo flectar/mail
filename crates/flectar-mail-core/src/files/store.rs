@@ -145,16 +145,64 @@ pub async fn space(
     protocol: &str,
 ) -> Result<i64> {
     let protocol = protocol.to_owned();
+    let (of, named) = (remote.clone(), name.clone());
+    let known = db.read(move |c| {
+        let sql = "SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?2 AND name=?3";
+        Ok(c.query_row(sql, params![account, of, named], |r| r.get(0))
+            .optional()?)
+    });
+    if let Some(id) = known.await? {
+        return Ok(id);
+    }
     db.write(move |c| {
         c.execute("INSERT INTO spaces(account_id,remote_id,name,protocol) VALUES(?1,?2,?3,?4) ON CONFLICT(account_id,remote_id) DO UPDATE SET name=excluded.name",params![account,remote,name,protocol])?;
 
         Ok(c.query_row("SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?2",params![account,remote],|r|r.get(0))?)
     }).await
 }
-pub(crate) fn upsert(c: &rusqlite::Connection, space: i64, node: &FileNode) -> Result<()> {
-    c.execute("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(space_id,remote_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,media_type=excluded.media_type,node_json=excluded.node_json",params![space,node.id,node.parent_id,node.name,node.media_type,serde_json::to_string(node)?])?;
-    Ok(())
+/// Puts `node` in, and returns whether it wasn't there like that already.
+pub(crate) fn upsert(c: &rusqlite::Connection, space: i64, node: &FileNode) -> Result<bool> {
+    let changed = c.prepare_cached("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(space_id,remote_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,media_type=excluded.media_type,node_json=excluded.node_json WHERE (parent_id,name,media_type,node_json) IS NOT (excluded.parent_id,excluded.name,excluded.media_type,excluded.node_json)")?
+        .execute(params![space,node.id,node.parent_id,node.name,node.media_type,serde_json::to_string(node)?])?;
+    Ok(changed > 0)
 }
+/// Puts in all that a folder has, and writes only what differs. Returns
+/// whether any of its files and folders did.
+fn put_listing(
+    c: &rusqlite::Connection,
+    space: i64,
+    parent: Option<&str>,
+    nodes: &[FileNode],
+    query: Option<&str>,
+    token: Option<&str>,
+) -> Result<bool> {
+    // Apply moves before pruning. A promoted child must survive removal of
+    // its former parent, while deleted/revoked subtrees must leave search
+    // and the offline cache immediately after a complete folder refresh.
+    let mut changed = false;
+    for node in nodes {
+        changed |= upsert(c, space, node)?;
+    }
+    let ids = serde_json::to_string(&nodes.iter().map(|n| &n.id).collect::<Vec<_>>())?;
+    let removed = "WITH RECURSIVE removed(remote_id) AS (
+        SELECT remote_id FROM nodes WHERE space_id=?1 AND parent_id IS ?2
+          AND remote_id NOT IN (SELECT value FROM json_each(?3))
+        UNION
+        SELECT n.remote_id FROM nodes n JOIN removed r ON n.parent_id=r.remote_id WHERE n.space_id=?1
+    )";
+    for (table, key) in [
+        ("content_cache", "remote_id"),
+        ("collections", "parent_id"),
+        ("nodes", "remote_id"),
+    ] {
+        let gone = c.execute(&format!("{removed} DELETE FROM {table} WHERE space_id=?1 AND {key} IN (SELECT remote_id FROM removed)"), params![space,parent,ids])?;
+        changed |= gone > 0;
+    }
+    c.execute("INSERT INTO collections(space_id,parent_id,sync_token,query_state,complete,synced_at) VALUES(?1,?2,?3,?4,1,?5) ON CONFLICT(space_id,parent_id) DO UPDATE SET sync_token=excluded.sync_token,query_state=excluded.query_state,complete=1,synced_at=excluded.synced_at WHERE (sync_token,query_state,complete) IS NOT (excluded.sync_token,excluded.query_state,1)",params![space,parent.unwrap_or_default(),token,query,chrono::Utc::now().timestamp_millis()])?;
+    Ok(changed)
+}
+/// Puts in what the view read of a folder. Returns whether anything in it
+/// wasn't known like that.
 pub async fn replace_collection(
     db: &Db,
     space: i64,
@@ -163,27 +211,22 @@ pub async fn replace_collection(
     state: Option<String>,
     query: Option<String>,
     token: Option<String>,
-) -> Result<()> {
+) -> Result<bool> {
     db.write(move |c| {
-        let tx=c.transaction()?;
-        // Apply moves before pruning. A promoted child must survive removal of
-        // its former parent, while deleted/revoked subtrees must leave search
-        // and the offline cache immediately after a complete folder refresh.
-        let ids = serde_json::to_string(&nodes.iter().map(|n| &n.id).collect::<Vec<_>>())?;
-        for node in nodes { upsert(&tx,space,&node)?; }
-        let removed = "WITH RECURSIVE removed(remote_id) AS (
-            SELECT remote_id FROM nodes WHERE space_id=?1 AND parent_id IS ?2
-              AND remote_id NOT IN (SELECT value FROM json_each(?3))
-            UNION
-            SELECT n.remote_id FROM nodes n JOIN removed r ON n.parent_id=r.remote_id WHERE n.space_id=?1
-        )";
-        for (table, key) in [("content_cache", "remote_id"), ("collections", "parent_id"), ("nodes", "remote_id")] {
-            tx.execute(&format!("{removed} DELETE FROM {table} WHERE space_id=?1 AND {key} IN (SELECT remote_id FROM removed)"), params![space,parent,ids])?;
-        }
-        tx.execute("INSERT INTO collections(space_id,parent_id,sync_token,query_state,complete,synced_at) VALUES(?1,?2,?3,?4,1,?5) ON CONFLICT(space_id,parent_id) DO UPDATE SET sync_token=excluded.sync_token,query_state=excluded.query_state,complete=1,synced_at=excluded.synced_at",params![space,parent.unwrap_or_default(),token,query,chrono::Utc::now().timestamp_millis()])?;
-        let _=state; // Only a complete account scan owns the global sync cursor.
-        tx.commit()?; Ok(())
-    }).await
+        let tx = c.transaction()?;
+        let _ = state; // Only a complete account scan owns the global sync cursor.
+        let changed = put_listing(
+            &tx,
+            space,
+            parent.as_deref(),
+            &nodes,
+            query.as_deref(),
+            token.as_deref(),
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    })
+    .await
 }
 pub async fn cached(
     db: &Db,
