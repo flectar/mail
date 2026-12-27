@@ -47,7 +47,7 @@ pub fn prefetch_with(
             collection
         });
     let Ok(worker) = worker else { return false };
-    PENDING.set(Some(Pending::Prefetching(worker)));
+    PENDING.set(Some(alloc::boxed::Box::new(Pending::Prefetching(worker))));
     true
 }
 
