@@ -10,10 +10,10 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::db::{now_ms, repo};
+use crate::db::repo;
 use crate::error::Result;
 use crate::events::CoreEvent;
-use crate::models::{ActionKind, ActionParams, ArchiveFrom};
+use crate::models::{ActionKind, ActionParams, ArchiveFrom, now_ms};
 use crate::{Core, SyncCmd, by_itself};
 
 /// How long after its time a message may still wait before its conversation
@@ -389,7 +389,7 @@ impl Core {
 
     /// Finds the sends an earlier run of the app left.
     pub(crate) async fn find_answered_archives(&self) -> Result<()> {
-        let found = self.db.read(unfinished).await?;
+        let found = self.db.read(|conn| unfinished(conn)).await?;
         self.answered_archives.open.lock().await.extend(found);
         Ok(())
     }
