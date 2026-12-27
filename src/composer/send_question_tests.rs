@@ -187,7 +187,8 @@ fn a_picker_left_without_a_time_tells_the_composer() {
         window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
         window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
     };
-    for leave in [&escape as &dyn Fn(), &beside] {
+    let back = || assert!(asked.setup.app.invoke_navigate_back());
+    for leave in [&escape as &dyn Fn(), &beside, &back] {
         asked.ui().invoke_schedule_send();
         settle(window);
         assert!(picker.get_open());

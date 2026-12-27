@@ -7,7 +7,7 @@ import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFind, FindInText } from "composer-find.slint";
 import { FormFocus } from "../form-focus.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
-import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerMissing, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
+import { ComposerAttachments, ComposerFilesAdded, ComposerLimits, ComposerFooter, ComposerMissing, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
 import { TemplateExit, TemplateForm } from "../template-form.slint";
 import { DiscardQuestion } from "../dialogs/discard-question.slint";
@@ -1655,7 +1655,6 @@ export component EmailComposer inherits Rectangle {
             if !root.signature-mode && !root.short : ComposerMissing {
                 compact: root.compact;
                 missing: root.missing;
-                files-added: root.files-added;
                 retry => { root.retry-files(); }
             }
 
@@ -1715,6 +1714,12 @@ export component EmailComposer inherits Rectangle {
             importance <=> root.importance;
             request-close => { root.request-close(); }
         }
+    }
+
+    ComposerFilesAdded {
+        x: 0px;
+        y: 0px;
+        count: root.files-added;
     }
 
     // What sending asks first (#236): to send without files that aren't here

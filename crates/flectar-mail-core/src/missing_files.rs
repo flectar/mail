@@ -591,7 +591,13 @@ mod tests {
         let raw_path = kept.to_string_lossy().into_owned();
         core.db
             .write(move |conn| {
-                conn.execute("UPDATE accounts SET mail_protocol = 'local'", [])?;
+                conn.execute(
+                    "UPDATE accounts
+                     SET mail_protocol = 'local', email = NULL, provider = NULL, auth_kind = NULL,
+                         username = NULL, incoming_host = NULL, incoming_port = NULL,
+                         smtp_host = NULL, smtp_port = NULL, settings_json = NULL",
+                    [],
+                )?;
                 conn.execute("UPDATE messages SET raw_path = ?1", [raw_path])?;
                 Ok(())
             })
