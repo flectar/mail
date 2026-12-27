@@ -2008,6 +2008,9 @@ fn render_cpu_pass(
         &mut rgba,
     );
     emoji.end_paint();
+    let (mut least, mut short) = (255, 0);
+    for pixel in rgba.as_chunks::<4>().0 { if pixel[3] != 255 { short += 1; least = least.min(pixel[3]); } }
+    if short > 0 { eprintln!("ALPHA least {least} in {short} of {} pixels, {:?}", rgba.len() / 4, std::thread::current().name()); }
     email.document.set_viewport_scroll(DomPoint::ZERO);
     let rendered = start.map(|start| start.elapsed());
 
