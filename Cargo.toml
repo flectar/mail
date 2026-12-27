@@ -195,6 +195,8 @@ blitz-traits = "=0.3.0-beta.4"
 base64 = "0.22"
 percent-encoding = "2"
 data-url = "0.3"
+# Hashes the pictures in a message's page, which are megabytes of text.
+foldhash = "0.2"
 html5ever = "0.40"
 # Snapshot archives one verified database snapshot for the document provider.
 zip = { version = "9.0.4", default-features = false }

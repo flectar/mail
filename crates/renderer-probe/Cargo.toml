@@ -36,6 +36,7 @@ base64 = "0.22"
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
 css-inline = { version = "0.23", default-features = false }
 cssparser = "0.38"
+foldhash = "0.2"
 html5ever = "0.40"
 keyboard-types = "0.8"
 parley = "=0.12.0"

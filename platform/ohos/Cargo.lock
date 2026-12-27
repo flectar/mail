@@ -2141,6 +2141,7 @@ dependencies = [
  "flectar-macos-sandbox",
  "flectar-mail-core",
  "flectar-spell",
+ "foldhash 0.2.0",
  "fontique",
  "futures-util",
  "html5ever",

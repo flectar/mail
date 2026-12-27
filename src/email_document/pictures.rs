@@ -5,6 +5,7 @@
 //! finds the decoded picture by. So the document gets a short address for each
 //! long one, and the picture is read from the page once it is asked for.
 use blitz_traits::net::Bytes;
+use foldhash::{SharedSeed, quality::SeedableRandomState};
 use std::{
     collections::{HashMap, hash_map::Entry},
     hash::{BuildHasher, RandomState},
@@ -18,8 +19,17 @@ const LONG: usize = 1024;
 
 /// Makes the short addresses. A sender doesn't know it, so no message can hold
 /// one that this app would give a picture. The same picture has the same
-/// address in every message, by which two of them compare.
-static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+/// address in every message, by which two of them compare. The standard
+/// library's own hasher takes several milliseconds for a photo.
+static KEY: LazyLock<SeedableRandomState> = LazyLock::new(|| {
+    static SHARED: LazyLock<SharedSeed> = LazyLock::new(|| SharedSeed::from_u64(random()));
+    SeedableRandomState::with_seed(random(), &SHARED)
+});
+
+/// A number that nobody outside this process knows.
+fn random() -> u64 {
+    RandomState::new().hash_one(0)
+}
 
 /// The long addresses of a page, by the short ones its document has for them.
 pub(crate) struct EmbeddedPictures {
@@ -47,10 +57,7 @@ impl EmbeddedPictures {
         let (mut copied, mut read) = (0, 0);
         while let Some(start) = page[read..].find(START).map(|start| read + start) {
             let rest = start + START.len();
-            let end = page.as_bytes()[rest..]
-                .iter()
-                .position(|&byte| !in_address(byte))
-                .map_or(page.len(), |length| rest + length);
+            let end = rest + address_length(&page.as_bytes()[rest..]);
             read = end;
             if end - start <= LONG || !is_named(&page[..start], &page[end..]) {
                 continue;
@@ -101,9 +108,26 @@ impl EmbeddedPictures {
 }
 
 /// What the address of a picture has in it where no HTML, CSS or URL parser
-/// reads it as anything else.
+/// reads it as anything else. Without a branch, so that the compiler can ask
+/// for many bytes at once.
 fn in_address(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"+/=;,.%-_".contains(&byte)
+    let letter = (byte | 0x20).wrapping_sub(b'a') < 26;
+    // One range has the digits and + , - . / in it.
+    let digit = byte.wrapping_sub(b'+') <= b'9' - b'+';
+    letter | digit | (byte == b';') | (byte == b'=') | (byte == b'%') | (byte == b'_')
+}
+
+/// How many bytes `text` starts with that are [`in_address`].
+fn address_length(text: &[u8]) -> usize {
+    let (blocks, _) = text.as_chunks::<64>();
+    let whole = blocks
+        .iter()
+        .take_while(|block| block.iter().fold(true, |all, &byte| all & in_address(byte)))
+        .count()
+        * 64;
+    let rest = &text[whole..];
+    let length = rest.iter().position(|&byte| !in_address(byte));
+    whole + length.unwrap_or(rest.len())
 }
 
 /// Whether the address between `before` and `after` is all of an attribute that
@@ -184,6 +208,28 @@ mod tests {
             let long = scanned.pictures().unwrap().address(address).unwrap();
             assert_eq!(long, a.as_bytes());
         }
+    }
+
+    #[test]
+    fn an_address_ends_at_the_first_byte_that_is_not_in_one() {
+        for byte in 0..=u8::MAX {
+            let known = byte.is_ascii_alphanumeric() || b"+/=;,.%-_".contains(&byte);
+            assert_eq!(in_address(byte), known, "{byte}");
+            for blocks in [1, 2, 3] {
+                for place in [0, 31, 63, 64] {
+                    let place = 64 * (blocks - 1) + place;
+                    let mut text = vec![b'A'; 64 * blocks + 40];
+                    text[place] = byte;
+                    let length = if known { text.len() } else { place };
+                    assert_eq!(address_length(&text), length, "{byte} at {place}");
+                    // The text ends with the byte, too.
+                    text.truncate(place + 1);
+                    let length = if known { text.len() } else { place };
+                    assert_eq!(address_length(&text), length, "{byte} at {place}");
+                }
+            }
+        }
+        assert_eq!(address_length(b""), 0);
     }
 
     #[test]
