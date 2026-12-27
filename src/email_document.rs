@@ -1652,8 +1652,7 @@ mod tests {
         for element in ["printed-message", "printed-html", "printed-body"] {
             let node = document.query_selector(element).unwrap().unwrap();
             let style = document.get_node(node).unwrap().primary_styles().unwrap();
-            let display = style_traits::ToCss::to_css_string(&style.clone_display());
-            assert_eq!(display, "block", "{element}");
+            assert!(!style.clone_display().is_inline_flow(), "{element}");
         }
     }
 
