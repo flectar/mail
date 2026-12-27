@@ -19,8 +19,8 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
-/// How long the window must stay hidden before it frees its caches. A window
-/// shown again sooner still has them.
+/// How long the window must stay hidden before it lets go of its mail view. A
+/// window shown again sooner still has it.
 const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
@@ -164,6 +164,17 @@ pub(super) fn create_and_register_window_lifecycle(
         }
     });
     follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
+
+    // What kept a hidden window's mail view has ended.
+    let app_at_rest = app.as_weak();
+    app.on_view_at_rest(move || {
+        if app_at_rest
+            .upgrade()
+            .is_some_and(|app| !app.window().is_visible())
+        {
+            LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        }
+    });
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -415,14 +426,41 @@ pub(super) fn window_opened() {
     macos::set_dock_icon_visible(true);
 }
 
-/// Free the caches of a window that stays hidden. It fills them again when it
-/// shows.
+/// Let go of what the hidden window shows, as far as it can be built again:
+/// the mail view, as when another view takes its place, and the caches. While
+/// a draft or a conversation is open in a window of its own, everything stays,
+/// and `window_closed` asks again.
 fn release_hidden(app: &AppWindow) {
-    if app.window().is_visible() {
+    if app.window().is_visible() || other_windows() > 0 {
         return;
+    }
+    // A menu that was open goes with the view it belongs to.
+    if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+        app.invoke_release_view();
+        instantiate(app);
+        app.invoke_product_changed("".into());
     }
     slint::platform::software_renderer::clear_rendering_caches();
     crate::memory::release_while_hidden();
+}
+
+/// Bring back the view `release_hidden` let go of.
+fn restore_view(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    if !app.get_view_released() {
+        return;
+    }
+    app.invoke_restore_view();
+    instantiate(app);
+    if app.get_active_view() == "mail" {
+        app.invoke_product_changed("mail".into());
+    }
+}
+
+/// Slint creates and drops conditional elements at the next layout, which a
+/// hidden window doesn't get.
+fn instantiate(app: &AppWindow) {
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -452,6 +490,7 @@ pub(super) fn window_closed() {
     if let Some(app) = LIFECYCLE.with(|lifecycle| lifecycle.main_window.borrow().clone()) {
         schedule_dock_icon_sync(app);
     }
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
 }
 
 pub(super) fn show_from_tray(app: &AppWindow) {
@@ -483,7 +522,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
-    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

@@ -483,6 +483,8 @@ fn find_opens_what_is_folded() {
     assert_eq!((index, count), (1, 1));
     assert!(y.is_some());
     assert_eq!(is_open(&folded), Some(true));
+    // It is remembered by itself, unlike the sender's sections.
+    assert!(!folded.sections_changed());
 }
 
 /// Its place would be the top corner, over text it has nothing to do with.

@@ -185,6 +185,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+    ui.set_remote_images_shown(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -417,10 +418,11 @@ pub(super) fn apply_email(
         .flatten();
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
+    reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
     // Once its body is in, the message opens the way messages show.
     if email.html.is_some() && !email.body_pending && !reader.get_default_view_applied() {
         reader.set_default_view_applied(true);
-        reader.set_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
+        reader.set_reader_mode(reader.get_opens_in_reader_mode());
     }
     let html = translation
         .as_deref()
@@ -456,6 +458,7 @@ pub(super) fn apply_email(
     // The source is the message's own, translated or not.
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
     ui.set_remote_images_blocked(blocked);
+    ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
     ui.set_email_scroll_y(scroll);
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
@@ -469,14 +472,36 @@ pub(super) fn apply_email(
         .borrow()
         .repeated_end
         .clone()
-        .filter(|_| same_message)
-        .unwrap_or_else(|| email.repeated_end.clone());
+        .filter(|_| same_message);
     let look = email_renderer.borrow().appearance();
+    let left_end = email_renderer
+        .borrow()
+        .left_end
+        .clone()
+        .filter(|(id, _)| *id == email.id)
+        .map(|(_, end)| end)
+        .filter(|end| {
+            let compared = end.messages.is_empty() || end.look == look.number();
+            if !compared {
+                // Other colors open what is folded, as in a message that shows.
+                renderer::set_quote_opened(email.id, true);
+            }
+            compared
+        });
+    let repeated_end = left_end
+        .or(repeated_end)
+        .unwrap_or_else(|| email.repeated_end.clone());
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),
     };
-    email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
+    {
+        let mut renderer = email_renderer.borrow_mut();
+        renderer.repeated_end = loaded.then_some(repeated_end);
+        if loaded {
+            renderer.left_end = None;
+        }
+    }
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
@@ -708,6 +733,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let reader = host.email();
     reader.set_zoom(renderer.zoom);
     reader.set_auto_fit(renderer.auto_fit);
+    reader.set_sections_changed(renderer.sections_changed());
     reader.set_available(renderer.has_document());
     if !renderer.has_document() {
         clear_reader_projection(host);

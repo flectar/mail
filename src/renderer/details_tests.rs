@@ -144,6 +144,7 @@ fn find_opens_the_section_that_holds_the_match() {
     let (index, count, y) = renderer.find("needle", 0);
     assert_eq!((index, count), (1, 1));
     assert!(open(&renderer, "changes"));
+    assert!(renderer.sections_changed());
     assert!(y.is_some_and(|y| y > 0.0));
     assert_eq!(renderer.selected_text().as_deref(), Some("needle"));
 }
@@ -159,6 +160,7 @@ fn find_counts_matches_in_closed_sections_in_order() {
         !open(&renderer, "a"),
         "the first match is outside the section"
     );
+    assert!(!renderer.sections_changed());
     assert_eq!(renderer.find("needle", 1).0, 2);
     assert!(open(&renderer, "a"));
     assert_eq!(renderer.selected_text().as_deref(), Some("needle"));
@@ -204,7 +206,9 @@ fn reader_mode_lists_a_summary_as_a_button_that_opens_its_section() {
         "the heading inside the summary is part of its button"
     );
 
+    assert!(!renderer.sections_changed());
     assert!(renderer.toggle_section(0));
+    assert!(renderer.sections_changed());
     assert!(open(&renderer, "changes"));
     let items = renderer.reader_items();
     assert!(items.iter().any(|item| item.kind == "section" && item.open));

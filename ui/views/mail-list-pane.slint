@@ -574,6 +574,8 @@ export component MailListPane inherits FocusScope {
     out property <int> keyboard-email-id: -1;
     out property <bool> keyboard-focused: list-keyboard.has-focus;
     out property <bool> keyboard-focus-visible: list-keyboard.focus-visible;
+    // The keys go to the heads of a table's columns.
+    out property <bool> columns-focused: false;
     out property <length> scroll-y: mail-list-scroll.content-y;
     // The loaded rows end where the list asks for more, or sooner.
     out property <bool> near-end: pagination.near-end;
@@ -600,6 +602,7 @@ export component MailListPane inherits FocusScope {
     // It fits, or would once the list is made wider.
     private property <bool> table-possible: root.table-fits || (!root.compact && root.widest >= 580px);
     private property <bool> table: root.table-fits && ListColumnsUi.columns.length > 0;
+    changed table => { if !root.table { root.columns-focused = false; } }
     // Before the first column, for the checkbox and the unread mark.
     private property <length> table-start: 32px;
     private property <length> table-width: max(0px, root.row-width - root.table-start - 12px);
@@ -696,7 +699,16 @@ export component MailListPane inherits FocusScope {
         if root.keyboard-entry-index >= 0 && (open >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
+    // Puts the cursor where another list had it, with or without its ring.
+    public function take-cursor(id: int, ring: bool) {
+        root.keyboard-email-id = id;
+        root.place-cursor("kept", 1);
+        list-keyboard.focus();
+        if !ring { list-keyboard.pointer-activated(); }
+    }
+
     public function focus-search() { search-toolbar.focus-search(); }
+    out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
@@ -1607,6 +1619,7 @@ export component MailListPane inherits FocusScope {
                             width: root.table-width;
                             height: parent.height;
                             room: column-room.room;
+                            changed has-focus => { root.columns-focused = self.has-focus; }
                         }
                         Rectangle {
                             y: parent.height - self.height;
