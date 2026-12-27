@@ -188,7 +188,15 @@ pub struct Named {
 /// The messages that the selected mailbox has from the UID `first` on, in the
 /// order of their UIDs.
 pub async fn uid_fetch_message_ids(session: &mut Session, first: u32) -> Result<Vec<Named>> {
-    with_deadline("UID FETCH Message-IDs", METADATA_TIMEOUT, async {
+    fetch_message_ids(session, first, METADATA_TIMEOUT).await
+}
+
+async fn fetch_message_ids(
+    session: &mut Session,
+    first: u32,
+    time: Duration,
+) -> Result<Vec<Named>> {
+    with_deadline("UID FETCH Message-IDs", time, async {
         let mut found = Vec::new();
         uid_fetch_checked(
             session,
@@ -234,7 +242,7 @@ pub async fn uid_fetch_newest_message_ids(
         }
     };
     match first {
-        Some(first) => uid_fetch_message_ids(session, first).await,
+        Some(first) => fetch_message_ids(session, first, time_for(most as usize)).await,
         None => Ok(Vec::new()),
     }
 }
