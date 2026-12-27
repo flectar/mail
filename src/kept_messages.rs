@@ -167,6 +167,23 @@ impl KeptMessages {
         }
     }
 
+    /// The app left the screen, or is about to come back to it.
+    #[cfg(skia_window)]
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool) {
+        for message in &mut self.kept {
+            if !on_screen {
+                message.renderer.pack_tiles();
+                message.tiles.clear();
+                continue;
+            }
+            message.renderer.unpack_tiles();
+            if message.tiles.row_count() == 0 {
+                let tiles = message.renderer.retained_tiles().into_iter();
+                message.tiles.extend(tiles.map(slint_email_tile));
+            }
+        }
+    }
+
     /// Under memory pressure keep only the tiles in view.
     pub(crate) fn release_caches(&mut self, until: std::time::Instant) {
         for message in &mut self.kept {

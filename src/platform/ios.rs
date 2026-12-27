@@ -63,11 +63,13 @@ extern "C" fn flectar_memory_pressure(critical: bool) {
         // iOS may suspend the app as soon as this returns, and end it later.
         crate::sidebar_state::flush();
         crate::notifications::app_left_the_front();
+        crate::off_screen::set_on_screen(false);
         // iOS may suspend the app as soon as this returns, before the event
         // loop gets to it.
         let awake = stay_awake();
         let _ = slint::invoke_from_event_loop(move || {
             crate::composer::app_was_hidden();
+            crate::off_screen::follow();
             drop(awake);
         });
     }
@@ -76,6 +78,15 @@ extern "C" fn flectar_memory_pressure(critical: bool) {
     } else {
         crate::memory::MemoryPressure::Moderate
     });
+}
+
+/// Called by MemoryPressure.m on the main thread when the app is about to
+/// come back to the screen. What was packed has to be back before this
+/// returns, as iOS shows the next picture right after.
+#[unsafe(no_mangle)]
+extern "C" fn flectar_app_returns() {
+    crate::off_screen::set_on_screen(true);
+    crate::off_screen::follow();
 }
 
 pub(crate) fn watch_memory_pressure() {

@@ -927,8 +927,9 @@ fn a_photo_and_text_painted_after_a_rest_are_the_same() {
     }
 }
 
-/// Whatever comes after a rest, a message whose tiles were packed shows the
-/// same pictures as one whose tiles weren't, and paints no tile more.
+/// Whatever comes after a rest, or after a phone's app was off the screen, a
+/// message whose tiles were packed shows the same pictures as one whose tiles
+/// weren't, and paints no tile more.
 #[cfg(desktop)]
 #[test]
 fn packed_tiles_show_the_same_after_a_rest() {
@@ -954,24 +955,25 @@ fn packed_tiles_show_the_same_after_a_rest() {
         "<body style='margin:0'>{}</body>",
         "<p style='font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(60)
     );
-    // Whether tiles are packed is up to the thread, so each has its own.
-    let pictures = |packed: bool| {
+    type Pack = fn(&mut GpuEmailRenderer);
+    // Whether tiles rest packed is up to the thread, so each has its own.
+    let pictures = |rest: bool, pack: Pack| {
         let html = html.clone();
         std::thread::spawn(move || {
-            if packed {
+            if rest {
                 crate::packed_tiles::enable();
             }
             let mut r = renderer(&html);
             r.set_visible_region(0.0, 600.0);
             r.render_cpu_if_needed(520, 600, 1.0).unwrap();
             STEPS.map(|(step, take, scale)| {
-                crate::packed_tiles::pack_all();
+                pack(&mut r);
                 take(&mut r);
                 r.render_cpu_if_needed(520, 600, scale).unwrap();
                 let tiles: Vec<_> = r
                     .retained_tiles()
                     .iter()
-                    .map(|tile| tile.image.to_rgb8().unwrap().as_bytes().to_vec())
+                    .map(|tile| tile.image.to_rgba8().unwrap().as_bytes().to_vec())
                     .collect();
                 assert!(!tiles.is_empty(), "{step}");
                 (step, tiles, r.tile_count)
@@ -980,9 +982,49 @@ fn packed_tiles_show_the_same_after_a_rest() {
         .join()
         .unwrap()
     };
-    for (kept, packed) in pictures(false).into_iter().zip(pictures(true)) {
-        assert!(kept == packed, "{} differs", kept.0);
+    let kept = pictures(false, |_| {});
+    let rested = pictures(true, |_| crate::packed_tiles::pack_all());
+    let off_screen = pictures(false, GpuEmailRenderer::pack_tiles);
+    for ((kept, rested), off_screen) in kept.into_iter().zip(rested).zip(off_screen) {
+        assert!(kept == rested, "{} differs after a rest", kept.0);
+        assert!(kept == off_screen, "{} differs after a leave", kept.0);
     }
+}
+
+/// While a phone's app is off the screen its tiles hold no pixels, and memory
+/// pressure has nothing to show. A photo that doesn't pack stays as it is.
+#[test]
+fn tiles_hold_no_pixels_off_the_screen() {
+    let pixels = |r: &GpuEmailRenderer| -> Vec<_> {
+        r.retained_tiles()
+            .iter()
+            .map(|tile| tile.image.to_rgba8().unwrap().as_bytes().to_vec())
+            .collect()
+    };
+    let mut r = renderer(&long_message());
+    r.set_visible_region(0.0, 900.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    let shown = pixels(&r);
+    assert!(shown.len() > 1);
+    r.pack_tiles();
+    r.pack_tiles();
+    assert!(r.tiles.values().all(|tile| tile.image.size().width == 0));
+    assert!(!r.release_caches(Instant::now()));
+    let left = r.tiles.len();
+    r.unpack_tiles();
+    assert!(left > 0 && pixels(&r) == shown[..left]);
+
+    let mut state = 0x2545_f491_u32;
+    let mut noise = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(600, 256);
+    for byte in noise.make_mut_bytes() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = (state >> 11) as u8;
+    }
+    r.tiles.get_mut(&0).unwrap().image = slint::Image::from_rgba8_premultiplied(noise);
+    r.pack_tiles();
+    assert_eq!(r.tiles[&0].image.size().width, 600);
 }
 
 /// Tiles meet on whole device pixels whatever the display scale and the zoom,
