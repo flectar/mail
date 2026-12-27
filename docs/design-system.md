@@ -96,8 +96,9 @@ with a 16 px icon (`LayoutMetrics.small-icon-size`).
 **Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
 and Agenda, or the sections of an account's settings. The chosen tab is raised
 on a muted track. When the labels don't fit side by side, the tabs stack, unless
-`stack-when-narrow` is off for a short set that always fits. Actions stay
-outside the tabs. Today moves whichever view is shown to today, so it's a button
+`stack-when-narrow` is off for a short set that always fits. In a toolbar whose
+title they would cut, a menu button takes their place, as in the calendar.
+Actions stay outside the tabs. Today moves whichever view is shown to today, so it's a button
 beside them. The arrow keys move to the next or previous tab and choose it, and
 Home and End go to the first and last, as the
 [WAI-ARIA tabs pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) has it.

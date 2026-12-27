@@ -400,8 +400,7 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     ui.hide().unwrap();
 }
 
-/// The title and the week's number give way to the toolbar's buttons, of
-/// which none is pushed out of a narrower window.
+/// No button of the toolbar is pushed out of a narrower window.
 #[test]
 fn the_toolbars_buttons_stay_in_the_window() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -427,6 +426,70 @@ fn the_toolbars_buttons_stay_in_the_window() {
             .unwrap();
         let end = more.map_to_window(more.geometry().max());
         assert!(end.x <= width as f32, "{} at {width}", end.x);
+    }
+    ui.hide().unwrap();
+}
+
+/// Where the tabs would cut the title, a button with a menu takes their place.
+#[test]
+fn a_menu_chooses_the_view_where_the_tabs_do_not_fit() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    let resize = |width| {
+        ui.window().set_size(slint::PhysicalSize::new(width, 720));
+        // The toolbar takes its new width in a change handler.
+        render(&window, "view-menu");
+        render(&window, &format!("view-menu-{width}"));
+    };
+    let title_width = || {
+        let inner = WindowInner::from_pub(ui.window());
+        ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if label.as_deref() == Some("Dec 14 – 20, 2026") && item.is_visible() {
+                    ControlFlow::Break(item.geometry().width())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap()
+    };
+    let has_menu = || shown_with_role(&ui, AccessibleRole::Button).contains(&"Calendar".into());
+
+    resize(900);
+    assert_eq!(shown_with_role(&ui, AccessibleRole::Tab).len(), 4);
+    assert!(!has_menu());
+    assert!(title_width() >= 120., "{}", title_width());
+
+    resize(600);
+    assert!(shown_with_role(&ui, AccessibleRole::Tab).is_empty());
+    assert!(has_menu());
+    assert!(title_width() >= 120., "{}", title_width());
+    for (label, mode) in [("Day", "day"), ("Month", "month"), ("Agenda", "agenda")] {
+        activate(&ui, AccessibleRole::Button, "Calendar");
+        render(&window, &format!("view-menu-open-{mode}"));
+        let inner = WindowInner::from_pub(ui.window());
+        let menu = inner.active_popups().last().unwrap().component.clone();
+        ItemRc::new_root(menu)
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == AccessibleRole::Button
+                    && item.is_visible()
+                    && name.as_deref() == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+        render(&window, &format!("view-menu-{mode}"));
+        assert_eq!(ui.get_view_mode(), mode);
+        assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
     }
     ui.hide().unwrap();
 }
