@@ -1,0 +1,176 @@
+diff --git a/crates/i-slint-renderer-software/draw_functions.rs b/crates/i-slint-renderer-software/draw_functions.rs
+index 740fa874b..07d165639 100644
+--- a/crates/i-slint-renderer-software/draw_functions.rs
++++ b/crates/i-slint-renderer-software/draw_functions.rs
+@@ -96,6 +96,7 @@ pub(super) fn draw_texture_line(
+                     &mut line_buffer[begin..end],
+                     format,
+                     alpha,
++                    colorize,
+                     &data[(row_offset + pos.truncate() as usize) * bpp..][..(end - begin) * bpp],
+                 );
+             } else {
+@@ -204,16 +205,19 @@ pub(super) fn draw_texture_line(
+ 
+     fn has_contiguous_path(format: TexturePixelFormat, alpha: u8, colorize: Color) -> bool {
+         match format {
+-            TexturePixelFormat::Rgb => true,
++            TexturePixelFormat::Rgb | TexturePixelFormat::AlphaMap => true,
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
++                if colorize.alpha() > 0 =>
++            {
++                true
++            }
+             _ if alpha != 0xff => false,
+             #[cfg(feature = "image-pixel-format-rgb565")]
+             TexturePixelFormat::Rgb565 => true,
+             #[cfg(feature = "image-pixel-format-gray8")]
+             TexturePixelFormat::Gray8 => true,
+-            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => {
+-                colorize.alpha() == 0
+-            }
+-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => false,
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => true,
++            TexturePixelFormat::SignedDistanceField => false,
+         }
+     }
+ 
+@@ -221,9 +225,32 @@ pub(super) fn draw_texture_line(
+         line_buffer: &mut [impl TargetPixel],
+         format: TexturePixelFormat,
+         alpha: u8,
++        colorize: Color,
+         src: &[u8],
+     ) {
+         match format {
++            TexturePixelFormat::AlphaMap => {
++                TargetPixel::blend_coverage_slice(line_buffer, src, colorize, alpha, InternalToken);
++            }
++            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
++                if colorize.alpha() > 0 =>
++            {
++                let mut coverage = [0; 64];
++                let chunks = src.as_chunks::<4>().0.chunks(coverage.len());
++                for (pixels, src) in line_buffer.chunks_mut(coverage.len()).zip(chunks) {
++                    let coverage = &mut coverage[..src.len()];
++                    for (coverage, p) in coverage.iter_mut().zip(src) {
++                        *coverage = p[3];
++                    }
++                    TargetPixel::blend_coverage_slice(
++                        pixels,
++                        coverage,
++                        colorize,
++                        alpha,
++                        InternalToken,
++                    );
++                }
++            }
+             TexturePixelFormat::Rgb if alpha == 0xff => {
+                 TargetPixel::copy_rgb(line_buffer, src.as_chunks::<3>().0);
+             }
+@@ -257,7 +284,7 @@ pub(super) fn draw_texture_line(
+                     blend_premultiplied(pix, p);
+                 }
+             }
+-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => {
++            TexturePixelFormat::SignedDistanceField => {
+                 unreachable!("rejected by has_contiguous_path")
+             }
+         }
+@@ -1564,6 +1591,24 @@ pub trait TargetPixel: Sized + Copy {
+         }
+     }
+ 
++    /// Blend a color to the pixels in the slice, each with its `coverage` in 0..=255, which
++    /// `alpha` scales. The alpha of the color is ignored.
++    #[doc(hidden)]
++    #[inline]
++    fn blend_coverage_slice(
++        slice: &mut [Self],
++        coverage: &[u8],
++        color: Color,
++        alpha: u8,
++        _: InternalToken,
++    ) {
++        let opaque = Self::from_rgb(color.red(), color.green(), color.blue());
++        for (pix, coverage) in slice.iter_mut().zip(coverage) {
++            let coverage = ((*coverage as u16 * alpha as u16) / 255) as u8;
++            blend_coverage(pix, opaque, color, coverage);
++        }
++    }
++
+     /// Pixel which will be filled as the background in case the slint view has transparency
+     fn background() -> Self {
+         Self::from_rgb(0, 0, 0)
+@@ -2117,6 +2162,71 @@ fn blend_stops_interpolates_like_float() {
+     }
+ }
+ 
++#[test]
++fn unscaled_coverage_matches_pixel_by_pixel() {
++    use super::{SceneTexture, SceneTextureExtra};
++
++    // Every coverage, and the same as the alpha of pictures whose own colors don't count.
++    let map: alloc::vec::Vec<u8> = (0..=255).collect();
++    let rgba: alloc::vec::Vec<u8> = map.iter().flat_map(|a| [a / 2, 7, a / 3, *a]).collect();
++    let color = Color::from_rgb_u8(27, 110, 243);
++    let under = |i: usize| PremultipliedRgbaColor {
++        red: (i * 7) as u8,
++        green: (i * 3) as u8,
++        blue: i as u8,
++        alpha: 255 - (i / 2) as u8,
++    };
++    for (format, data) in [
++        (TexturePixelFormat::AlphaMap, &map),
++        (TexturePixelFormat::Rgba, &rgba),
++        (TexturePixelFormat::RgbaPremultiplied, &rgba),
++    ] {
++        for alpha in [255, 254, 128, 3, 0] {
++            // The second is drawn from the middle of the picture and wraps around its end.
++            for (start, len) in [(0, 256), (200, 100)] {
++                let texture = SceneTexture {
++                    data,
++                    format,
++                    pixel_stride: 256,
++                    extra: SceneTextureExtra {
++                        dx: Fixed::from_integer(1),
++                        dy: Fixed::from_integer(1),
++                        off_x: super::scene::TextureStep::from_integer(start),
++                        off_y: super::scene::TextureStep::default(),
++                        colorize: color,
++                        alpha,
++                        rotation: Default::default(),
++                    },
++                };
++                let mut line: alloc::vec::Vec<_> = (0..len).map(under).collect();
++                draw_texture_line(
++                    &PhysicalRect::from_size(euclid::size2(len as i16, 1)),
++                    PhysicalLength::new(0),
++                    &texture,
++                    &mut line,
++                    0,
++                    0,
++                );
++                for (i, found) in line.iter().enumerate() {
++                    let coverage = (start as usize + i) % 256 * alpha as usize / 255;
++                    let mut expected = under(i);
++                    expected.blend(PremultipliedRgbaColor::premultiply(Color::from_argb_u8(
++                        coverage as u8,
++                        27,
++                        110,
++                        243,
++                    )));
++                    assert_eq!(
++                        bytemuck::bytes_of(found),
++                        bytemuck::bytes_of(&expected),
++                        "pixel {i} from {start} with {alpha}"
++                    );
++                }
++            }
++        }
++    }
++}
++
+ #[test]
+ fn unscaled_texture_line_wraps_into_next_tile() {
+     use super::{SceneTexture, SceneTextureExtra};
