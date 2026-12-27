@@ -41,7 +41,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         .find(|line| begins(line) || line.eq_ignore_ascii_case("END:VCALENDAR"))
         .is_some_and(|line| !begins(line));
     if !whole {
-        return Err(CoreError::Network("the calendar breaks off".into()));
+        return Err(CoreError::CalendarBreaksOff);
     }
     let file = CalendarParts::parse(text);
     let value = |names: &[&str]| {
@@ -63,9 +63,8 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
     });
     let mut zones: HashMap<String, Component> = HashMap::new();
     let mut occurrences: Vec<(String, Component)> = Vec::new();
-    let mut grouped: Vec<Vec<Component>> = Vec::new();
-    let mut places: HashMap<String, usize> = HashMap::new();
-    let mut starts: HashMap<String, String> = HashMap::new();
+    let mut masters: Vec<(String, String, Component)> = Vec::new();
+    let mut starts: HashMap<String, BTreeSet<String>> = HashMap::new();
     for mut component in file.components {
         match component.kind.as_str() {
             "VTIMEZONE" => {
@@ -74,7 +73,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                 }
             }
             "VEVENT" => {
-                let mut uid = uid(&mut component);
+                let uid = uid(&mut component);
                 if let Some(zone) = &zone {
                     place_in(&mut component, zone);
                 }
@@ -82,41 +81,54 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                     occurrences.push((uid, component));
                     continue;
                 }
-                // Some files give every event the same UID.
                 let start = own_value(&component, "DTSTART").unwrap_or_default();
-                let first = starts.entry(uid.clone()).or_insert_with(|| start.clone());
-                if *first != start {
-                    uid = format!("{uid}/{start}");
-                    set_uid(&mut component, &uid);
-                }
-                match places.entry(uid) {
-                    Entry::Vacant(place) => {
-                        place.insert(grouped.len());
-                        grouped.push(vec![component]);
-                    }
-                    // Of two versions of an event, the newer.
-                    Entry::Occupied(place) => {
-                        let there = &mut grouped[*place.get()];
-                        if !version(&there[0]).supersedes(&version(&component)) {
-                            *there = vec![component];
-                        }
-                    }
-                }
+                starts.entry(uid.clone()).or_default().insert(start.clone());
+                masters.push((uid, start, component));
             }
             _ => {}
         }
     }
+    let mut events = Events::default();
+    // Where the occurrences with a UID belong.
+    let mut series: HashMap<String, (usize, String)> = HashMap::new();
+    for (uid, start, mut component) in masters {
+        // Some files give several events the same UID. Then each goes by its
+        // start too, the first as well, so that it stays the same event when
+        // another leaves the file.
+        let shared = starts[&uid].len() > 1;
+        let own = if shared {
+            format!("{uid}/{start}")
+        } else {
+            uid.clone()
+        };
+        if shared {
+            set_uid(&mut component, &own);
+        }
+        let repeats = ["RRULE", "RDATE"]
+            .iter()
+            .any(|name| own_value(&component, name).is_some());
+        let place = events.put(own.clone(), component);
+        if repeats || !shared {
+            series.entry(uid).or_insert((place, own));
+        }
+    }
     for (uid, mut occurrence) in occurrences {
-        match places.get(&uid) {
-            Some(&place) => grouped[place].push(occurrence),
+        match series.get(&uid) {
+            Some((place, own)) => {
+                if *own != uid {
+                    set_uid(&mut occurrence, own);
+                }
+                events.grouped[*place].push(occurrence);
+            }
             None => {
-                stand_alone(&mut occurrence, &uid);
-                grouped.push(vec![occurrence]);
+                let own = stand_alone(&mut occurrence, &uid);
+                events.put(own, occurrence);
             }
         }
     }
+    let grouped = events.grouped;
     if grouped.len() > MAX_EVENTS {
-        return Err(too_large());
+        return Err(CoreError::CalendarTooLarge);
     }
     let mut copies = Vec::with_capacity(grouped.len());
     let mut bytes = 0;
@@ -124,7 +136,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         let copy = calendar_of(components, &zones, &prod_id);
         bytes += copy.len();
         if bytes > MAX_COPIES_BYTES {
-            return Err(too_large());
+            return Err(CoreError::CalendarTooLarge);
         }
         copies.push(copy);
     }
@@ -145,8 +157,32 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
     })
 }
 
-pub(crate) fn too_large() -> CoreError {
-    CoreError::Other("the calendar is too large".into())
+/// The events of a file, each with its changed occurrences after it.
+#[derive(Default)]
+struct Events {
+    grouped: Vec<Vec<Component>>,
+    /// Where the event with a UID is.
+    places: HashMap<String, usize>,
+}
+
+impl Events {
+    /// Put the event `uid` where it goes, which is returned. Of two versions
+    /// of it, the newer stays.
+    fn put(&mut self, uid: String, event: Component) -> usize {
+        match self.places.entry(uid) {
+            Entry::Vacant(place) => {
+                self.grouped.push(vec![event]);
+                *place.insert(self.grouped.len() - 1)
+            }
+            Entry::Occupied(place) => {
+                let there = &mut self.grouped[*place.get()];
+                if !version(&there[0]).supersedes(&version(&event)) {
+                    *there = vec![event];
+                }
+                *place.get()
+            }
+        }
+    }
 }
 
 /// A calendar of the one event that `components` make up.
@@ -187,15 +223,15 @@ fn uid(component: &mut Component) -> String {
 }
 
 /// Makes an occurrence of a series that isn't in the file, as when someone
-/// was invited to it alone, an event of its own.
-fn stand_alone(occurrence: &mut Component, series: &str) {
-    let Some(start) = own_value(occurrence, "RECURRENCE-ID") else {
-        return;
-    };
+/// was invited to it alone, an event of its own, whose UID it returns.
+fn stand_alone(occurrence: &mut Component, series: &str) -> String {
+    let start = own_value(occurrence, "RECURRENCE-ID").unwrap_or_default();
     occurrence
         .lines
         .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
-    set_uid(occurrence, &format!("{series}/{start}"));
+    let uid = format!("{series}/{start}");
+    set_uid(occurrence, &uid);
+    uid
 }
 
 fn set_uid(component: &mut Component, uid: &str) {
@@ -310,17 +346,19 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     /// series, but not to the series.
     #[test]
     fn occurrences_without_their_series_are_events_of_their_own() {
-        let occurrence = |day: u32| {
+        let occurrence = |day: u32, sequence: u32, summary: &str| {
             format!(
-                "BEGIN:VEVENT\r\nUID:board@league.example\r\n\
+                "BEGIN:VEVENT\r\nUID:board@league.example\r\nSEQUENCE:{sequence}\r\n\
                  RECURRENCE-ID:202611{day}T100000Z\r\nDTSTART:202611{day}T110000Z\r\n\
-                 SUMMARY:Board {day}\r\nEND:VEVENT\r\n"
+                 SUMMARY:{summary}\r\nEND:VEVENT\r\n"
             )
         };
+        // The first is there twice, the newer version before the older.
         let file = read(&format!(
-            "BEGIN:VCALENDAR\r\n{}{}END:VCALENDAR\r\n",
-            occurrence(10),
-            occurrence(17)
+            "BEGIN:VCALENDAR\r\n{}{}{}END:VCALENDAR\r\n",
+            occurrence(10, 2, "Board 10"),
+            occurrence(10, 1, "Board, planned"),
+            occurrence(17, 0, "Board 17")
         ))
         .unwrap();
         let summaries: Vec<_> = file
@@ -346,7 +384,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         assert!(empty.events.is_empty());
         let end = LEAGUE.rfind("END:VCALENDAR").unwrap();
         for broken in [&LEAGUE[..end], &LEAGUE[..end - 30]] {
-            assert!(matches!(read(broken), Err(CoreError::Network(_))));
+            assert!(matches!(read(broken), Err(CoreError::CalendarBreaksOff)));
         }
         // Two calendars in a file are one here.
         assert!(read(&format!("{LEAGUE}{LEAGUE}")).is_ok());
@@ -378,10 +416,37 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!(
             events,
             [
-                ("game", "First, at home"),
+                ("game/20270601T180000Z", "First, at home"),
                 ("game/20270608T180000Z", "Second, away")
             ]
         );
+        // The others stay who they are when the first is over.
+        let uids = |events: &[String]| {
+            let text = format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR\r\n", events.concat());
+            let file = read(&text).unwrap();
+            let uids = file.events.into_iter().map(|(event, _)| event.uid);
+            uids.collect::<Vec<_>>()
+        };
+        let games = [
+            event("20270601T180000Z", 0, "First"),
+            event("20270608T180000Z", 0, "Second"),
+            event("20270615T180000Z", 0, "Third"),
+        ];
+        assert_eq!(uids(&games)[1..], uids(&games[1..]));
+    }
+
+    #[test]
+    fn an_occurrence_goes_to_the_series_among_events_with_its_uid() {
+        let text = LEAGUE.replace("UID:final@league.example", "UID:training@league.example");
+        let file = read(&text).unwrap();
+        let [(training, series), (last, _)] = &file.events[..] else {
+            panic!("{} events", file.events.len());
+        };
+        assert_eq!(training.uid, "training@league.example/20261102T100000");
+        assert_eq!(last.uid, "training@league.example/20270601");
+        let versions = parse_ics(series);
+        assert_eq!(versions.len(), 2, "{series}");
+        assert!(versions.iter().all(|version| version.uid == training.uid));
     }
 
     #[test]
@@ -422,10 +487,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
             "X-FILLER:0123456789012345678901234567890123456789\r\n".repeat(10_000)
         );
         for text in [many, repeated] {
-            assert_eq!(
-                read(&text).err().map(|error| error.to_string()),
-                Some(too_large().to_string())
-            );
+            assert!(matches!(read(&text), Err(CoreError::CalendarTooLarge)));
         }
     }
 }
