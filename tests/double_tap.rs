@@ -470,3 +470,26 @@ fn a_mouse_clicks_twice_at_nearly_one_place() {
         assert_eq!(page.0.get_double_clicks(), doubles, "{apart} px beside it");
     }
 }
+
+/// One that goes along a line soon gets a little above it.
+#[test]
+fn a_finger_above_the_text_stays_in_the_first_line() {
+    let page = Finger::new();
+    let middles = page.middles("one two");
+    for (y, by_finger, by_mouse) in [(8., 6, 6), (-12., 6, 0)] {
+        wait(1000);
+        page.is(TouchPhase::Started, middles[1], 8.);
+        page.is(TouchPhase::Moved, middles[5], y);
+        assert_eq!(page.selected(false).1, by_finger, "a finger at {y}");
+        page.is(TouchPhase::Ended, middles[5], y);
+
+        wait(1000);
+        page.mouse(true, middles[1], 8., None);
+        let position = slint::LogicalPosition::new(middles[5], y);
+        page.0
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        assert_eq!(page.selected(false).1, by_mouse, "a mouse at {y}");
+        page.mouse(false, middles[5], y, None);
+    }
+}

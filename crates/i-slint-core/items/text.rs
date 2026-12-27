@@ -1354,8 +1354,14 @@ impl Item for TextInput {
             MouseEvent::Moved { position, .. } => {
                 let pressed = self.as_ref().pressed.get();
                 if pressed > 0 {
+                    // Above the text a mouse is at its start. A finger stays in the first line, as in
+                    // a phone's own text fields.
+                    let position = match event.is_from_touch() {
+                        true => LogicalPoint::new(position.x, position.y.max(0 as Coord)),
+                        false => *position,
+                    };
                     let (clicked_offset, clicked_affinity) =
-                        self.byte_offset_for_position(*position, window_adapter, self_rc);
+                        self.byte_offset_for_position(position, window_adapter, self_rc);
                     let clicked_offset = clicked_offset as i32;
                     // Like Android's native text fields, dragging a finger after a single tap moves
                     // the cursor instead of selecting.

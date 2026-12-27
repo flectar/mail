@@ -127,6 +127,9 @@ Backspace takes back one code point in Slint 1.19. Most emoji have several, so a
 flag lost one of its two letters and a family one of its members, and something
 else showed in their place.
 
+A finger that drags the cursor along a line soon gets a little above the text.
+The cursor then went to the start of that.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -438,6 +441,11 @@ characters. An accent that was typed after its letter or digit still goes alone.
 Android's own text fields do the same
 ([`BaseKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/BaseKeyListener.java)).
 
+`0040-a-finger-above-the-text.patch` keeps it in the first line, as the text
+fields of iOS and Android do
+([`TextView.getLineAtCoordinate`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
+A mouse above the text still goes to its start.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -472,8 +480,9 @@ how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break, asks the font for emoji first for
 an emoji, takes a finger's second tap beside the first, counts clicks by when
-they were made, selects what is between two words by itself and takes back a
-whole emoji with Backspace, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+they were made, selects what is between two words by itself, takes back a whole
+emoji with Backspace and keeps a finger above a text in its first line, remove
+the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
