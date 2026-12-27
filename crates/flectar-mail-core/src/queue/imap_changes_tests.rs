@@ -23,6 +23,8 @@ fn name(uid: u32) -> String {
 struct World {
     _temp: tempfile::TempDir,
     core: Core,
+    /// One for all turns, as the account's worker has.
+    ctx: SyncCtx,
     config: AccountConfig,
     server: Server,
     session: Session,
@@ -80,6 +82,7 @@ impl World {
         let session = server.connect().await;
         Self {
             _temp: temp,
+            ctx: core.sync_ctx(),
             core,
             config,
             server,
@@ -109,7 +112,7 @@ impl World {
     }
 
     async fn turn(&mut self) -> Result<ActionSliceResult> {
-        execute(&self.core.sync_ctx(), &self.config, &mut self.session).await
+        execute(&self.ctx, &self.config, &mut self.session).await
     }
 
     /// Takes turns until nothing is due.
@@ -1410,4 +1413,130 @@ async fn a_server_that_makes_no_folder_is_not_asked_for_each() {
     world.run().await;
     assert_eq!(world.server.mailbox("Archive").len(), 1);
     assert_eq!(world.server.mailbox("Archive.2026.2026-05").len(), 1);
+}
+
+/// Undo brings mail back at once from a folder by date that was made for it.
+/// The folder was never read, so what the server says of the move, if it says
+/// anything, is all that is known of its mail.
+#[tokio::test]
+async fn undo_brings_mail_back_from_a_folder_made_for_it() {
+    for tells_uids in [true, false] {
+        let mut world = by_month().await;
+        world.server.now(|ways| {
+            ways.tells_uids = tells_uids;
+            // One of the two has to do.
+            ways.searches_headers = !tells_uids;
+        });
+        let archived = world.perform(ActionKind::Archive, [1, 2]).await;
+        world.run().await;
+        assert_eq!(world.mail_in("INBOX"), [3]);
+        let here = world.here().await;
+        for uid in [1, 2] {
+            assert_eq!(here[&uid].1, tells_uids.then_some(1), "{uid}");
+        }
+        // The first sync of the folders still has all else to do.
+        let states = world.core.db.read(|conn| {
+            let folders = repo::folders::list(conn, Some(1))?.into_iter();
+            Ok(folders
+                .filter(|folder| folder.path.contains("2026-"))
+                .map(|folder| {
+                    let read = (folder.uidnext, folder.last_seen_uid, folder.backfill_cursor);
+                    (folder.uidvalidity, read, folder.backfill_done)
+                })
+                .collect::<Vec<_>>())
+        });
+        let state = (tells_uids.then_some(7), (None, 0, None), false);
+        assert_eq!(states.await.unwrap(), [state, state]);
+
+        assert!(world.core.undo_actions(archived).await.unwrap());
+        world.run().await;
+        let mut inbox = world.mail_in("INBOX");
+        inbox.sort_unstable();
+        assert_eq!(inbox, [1, 2, 3], "{tells_uids}");
+        let outcomes = world.outcomes().await;
+        assert!(
+            outcomes.iter().all(|(_, state, _)| state == "done"),
+            "{outcomes:?}"
+        );
+    }
+}
+
+/// Mail that another device archived already is known by its UID in the
+/// folder it is in, also when that was never read here.
+#[tokio::test]
+async fn mail_that_is_there_already_has_its_uid_in_an_unread_folder() {
+    let mut world = World::new(1..=2, Ways::default()).await;
+    let unknown = world.core.db.write(|conn| {
+        conn.execute_batch(
+            "UPDATE messages SET uid = NULL WHERE uid = 1;
+             UPDATE folders SET uidvalidity = NULL WHERE id = 2;",
+        )?;
+        Ok(())
+    });
+    unknown.await.unwrap();
+    world.server.change(|mailboxes| {
+        let message = mailboxes.get_mut("INBOX").unwrap().1.remove(0);
+        *mailboxes.get_mut("Archive").unwrap() = (
+            101,
+            vec![Stored {
+                uid: 100,
+                ..message
+            }],
+        );
+    });
+    world.perform(ActionKind::Archive, [1]).await;
+    world.run().await;
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 1)]);
+    assert_eq!(world.here().await[&1], (ARCHIVE, Some(100)));
+    let archive = world.core.db.read(|conn| repo::folders::get(conn, ARCHIVE));
+    assert_eq!(archive.await.unwrap().unwrap().uidvalidity, Some(7));
+}
+
+/// Mail is found again on a server that neither says where it moved mail to
+/// nor looks at Message-IDs when it searches. The newest mail of the folder is
+/// read for that, once for all that is looked for until new mail comes there.
+#[tokio::test]
+async fn mail_is_found_where_the_search_skips_message_ids() {
+    let ways = Ways {
+        searches_headers: false,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    world.server.change(|mailboxes| {
+        let older = (2001..=3200).map(|uid| stored(uid, &format!("older-{uid}@test.dev"), &[]));
+        *mailboxes.get_mut("Archive").unwrap() = (3201, older.collect());
+    });
+    let archived = world.perform(ActionKind::Archive, 1..=3).await;
+    world.run().await;
+    assert!(world.mail_in("INBOX").is_empty());
+    assert_eq!(world.here().await[&1], (ARCHIVE, None));
+
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.server.commands();
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3]);
+    assert_eq!(world.server.mailbox("Archive").len(), 1200);
+    let read = |world: &World| {
+        let commands = world.server.commands().into_iter();
+        let read = commands.filter_map(|command| {
+            let rest = command.strip_prefix("UID FETCH ")?;
+            let (set, _) = rest.split_once(" (UID FLAGS RFC822.SIZE BODY")?;
+            Some(set.to_owned())
+        });
+        read.collect::<Vec<_>>()
+    };
+    // The newest thousand of 1,203 messages.
+    assert_eq!(read(&world), ["2204:*"]);
+
+    let archived = world.perform(ActionKind::Archive, [1]).await;
+    world.run().await;
+    assert_eq!(read(&world), ["1:*"], "the Inbox");
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3], "after new mail came to the archive");
+    assert_eq!(read(&world), ["2202:*"]);
 }
