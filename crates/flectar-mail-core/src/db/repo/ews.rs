@@ -152,6 +152,7 @@ pub fn place_folders(
     account_id: i64,
     placed: &[PlacedFolder],
 ) -> Result<(Removed, Vec<i64>)> {
+    let favorites = super::favorite_folders::of_account(conn, account_id)?;
     let wanted = placed
         .iter()
         .map(|folder| folder.ews_id.as_str())
@@ -230,6 +231,7 @@ pub fn place_folders(
     for thread_id in removed.thread_ids.iter().chain(&moved) {
         super::threads::recompute(conn, *thread_id)?;
     }
+    super::favorite_folders::follow(conn, account_id, &favorites)?;
     Ok((removed, moved))
 }
 

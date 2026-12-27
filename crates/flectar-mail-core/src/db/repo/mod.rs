@@ -18,6 +18,7 @@ pub mod email_stats;
 pub mod embeddings;
 pub mod event_reminders;
 pub mod ews;
+pub mod favorite_folders;
 pub mod folders;
 pub mod gmail;
 pub(crate) mod graph_contacts;

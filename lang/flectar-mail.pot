@@ -8567,6 +8567,7 @@ msgstr ""
 #. A screen reader hears which file it is for.
 #: ui/components/label-row.slint
 #: ui/components/settings-components.slint
+#: ui/components/sidebar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/transfers-page.slint
 msgid "{}, {}"
@@ -9372,6 +9373,22 @@ msgid "Mark all as read…"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
+msgid "Add to Favorites"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Remove from Favorites"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Move up"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+msgid "Move down"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
 msgid "New subfolder"
 msgstr ""
 
@@ -9423,14 +9440,6 @@ msgstr ""
 
 #: ui/components/sidebar-controls.slint
 msgid "Edit saved search…"
-msgstr ""
-
-#: ui/components/sidebar-controls.slint
-msgid "Move up"
-msgstr ""
-
-#: ui/components/sidebar-controls.slint
-msgid "Move down"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
@@ -9513,6 +9522,11 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Clear folder filter"
+msgstr ""
+
+#: ui/components/sidebar.slint
+msgctxt "favorite folders"
+msgid "Favorites"
 msgstr ""
 
 #: ui/components/sidebar.slint

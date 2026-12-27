@@ -72,7 +72,8 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
         previous.get(row.key.as_str()).is_some_and(|old| {
             (matches!(
                 row.kind,
-                SidebarRowKind::UnifiedSection
+                SidebarRowKind::FavoritesSection
+                    | SidebarRowKind::UnifiedSection
                     | SidebarRowKind::Account
                     | SidebarRowKind::CategoriesSection
                     | SidebarRowKind::GlobalLabelsSection
@@ -250,6 +251,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         status,
         refused,
         opens_shared_mailboxes,
+        favorite,
     } = &a.mailbox;
     let other = &b.mailbox;
     a.key == b.key
@@ -288,6 +290,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *status == other.status
         && *refused == other.refused
         && *opens_shared_mailboxes == other.opens_shared_mailboxes
+        && *favorite == other.favorite
         && (!has_avatar || *avatar_image == other.avatar_image)
 }
 
@@ -447,6 +450,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         )
     };
     crate::sidebar_views::annotate(&mut rows, &state.sidebar_views);
+    crate::favorite_folders::mark(&mut rows, &state.favorites);
     if !filtering {
         crate::sidebar_views::place(
             &mut rows,
@@ -462,6 +466,14 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             state
                 .local_mail
                 .and_then(|local| i32::try_from(local.account_id).ok()),
+        );
+        crate::favorite_folders::place(
+            &mut rows,
+            &state.favorites,
+            &state.mailboxes,
+            &state.labels,
+            |folder_id| state.folder_refusals.contains_key(&folder_id),
+            &state.collapsed_sidebar_sections,
         );
     }
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
@@ -514,7 +526,9 @@ fn set_label_badges(
                 let id = i64::from(row.label.id);
                 own(id).saturating_add(hidden.get(&id).copied().unwrap_or(0))
             }
-            SidebarRowKind::AccountLabel => own(row.label.id.into()),
+            SidebarRowKind::AccountLabel | SidebarRowKind::FavoriteLabel => {
+                own(row.label.id.into())
+            }
             _ => continue,
         };
         row.label.count = sidebar_badge_text(count as usize).into();
