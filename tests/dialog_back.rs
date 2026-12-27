@@ -9,7 +9,7 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEventRow, CalendarFiles, CalendarSubscriptions, ComposerUi,
     ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi, LinkWarning, MailListEntry,
     MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi,
-    SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    SyncUi, TabsUi, TemplateForm, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -115,7 +115,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 13] = [
+const DIALOGS: [Dialog; 14] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -177,6 +177,11 @@ const DIALOGS: [Dialog; 13] = [
         |app| app.global::<WhenUi>().get_open(),
     ),
     (
+        "template made from a message",
+        |app| app.global::<TemplateForm>().set_from_message(true),
+        |app| app.global::<TemplateForm>().get_from_message(),
+    ),
+    (
         "link warning",
         |app| app.global::<LinkWarning>().set_open(true),
         |app| app.global::<LinkWarning>().get_open(),
@@ -228,6 +233,25 @@ fn desktop_back_and_the_close_button_close_them_too() {
         !app.invoke_system_back_requested(),
         "with none open the close button closes the window"
     );
+    app.hide().unwrap();
+}
+
+/// The move picker lies over the editor of a template made from a message, so
+/// it closes first.
+#[test]
+fn back_closes_what_lies_over_a_template() {
+    let (app, draw) = window(1320, 800, true);
+    let template = app.global::<TemplateForm>();
+    let picker = app.global::<MovePickerUi>();
+    template.set_from_message(true);
+    picker.set_open(true);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(!picker.get_open() && template.get_from_message());
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(!template.get_from_message());
     app.hide().unwrap();
 }
 
