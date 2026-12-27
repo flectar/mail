@@ -1,13 +1,14 @@
 # The vendored winit
 
-The vendored winit differs from the published one in twelve things. On macOS
+The vendored winit differs from the published one in thirteen things. On macOS
 these are the accent menu of a held key, the text an input method gives without
 marking it first, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
 tables, and on X11 when it tells an input method where the cursor is, which
-preedits it passes on and how often it counts a step of the wheel. Under
+preedits it passes on, how often it counts a step of the wheel and what composes
+accents without an input method. Under
 Wayland it also tells when a scroll event happened, and that a swipe starts
 when the wheel was used before it.
 
@@ -274,6 +275,16 @@ phase of a swipe, also the parts of a step that compositors built on smithay sen
 in pixels. The first swipe on a touchpad after the wheel had no
 start, so Slint took it for steps of the wheel and the content didn't glide on.
 
+`0019-x11-compose-with-xkbcommon-alone.patch` opens only the input method that
+`XMODIFIERS` names. Without one, winit had Xlib compose the accents, which reads
+the locale's whole Compose file at the first text input, 6 to 8 ms on the
+window's thread and 0.4 MB, though xkbcommon has a table of the same file. Now
+xkbcommon composes them there, as it does under Wayland and outside a text. In a
+text it goes by each press of a held key, and a key that breaks a sequence isn't
+sent, as with Xlib, so Backspace after an accent only takes the accent back. A
+server that doesn't run yet, or that ends, is waited for. The window keeps
+what it asked for meanwhile, and a word that such a server had begun is ended.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -299,6 +310,11 @@ change to it, or to winit or libX11, type in the message of a new email on X11:
   line. The window with the candidates has to follow to the new line.
 - with either, while the input method is paused with `kill -STOP` for more than a
   second and then goes on with `kill -CONT`. The letters have to keep their order.
+
+After a change to patch 0019, type on X11 without an input method, with a
+Spanish layout and a Compose key: an accent with a, twice, with q, with Backspace
+and with Return, and a Compose sequence. Then start fcitx5 after the app, end it
+in the middle of a word and type on.
 
 Patches 0002 and 0003 go together with Slint winit patches 0012 and 0028 when a
 winit release that Slint uses has winit#4748, winit#4785 and winit#4903, and
