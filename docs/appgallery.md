@@ -114,7 +114,9 @@ Never make the app anew, since that gives it another APP ID.
    **测试和正式上架**. When the package is **已达标**, start **上架自检**, which tries it
    on Huawei's phones and says what a reviewer might refuse.
 4. Try the same signed package on a phone, a folding phone, a tablet and a PC. A
-   later release can support more kinds of devices, but it can't drop one.
+   later release can support more kinds of devices, but it can't drop one. Look
+   that **设置** has no AI pages and **翻译** there doesn't list Google Translate,
+   since no check reads that from the package.
    - [Cloud devices](https://developer.huawei.com/consumer/cn/doc/app/agc-help-clouddebug-introduction-0000002254916514)
      are real phones, tablets and folding PCs shown in the browser. Under
      **质量和运维 > 云调试 > 单机调试**, pick one marked **惠** with API 23 or later
@@ -214,6 +216,7 @@ Superlatives and words like beta are refused too.
 > 1. 同意隐私政策后，点按“连接其他服务商”，选择 IMAP。
 > 2. 填写测试邮箱的地址和密码。IMAP 服务器 …，端口 993；SMTP 服务器 …，端口 465；加密方式均为 SSL/TLS。
 > 3. 点按“连接账户”。
+> 翻译功能需先在“设置 > 翻译”中选择服务，并填写用户自己的 API 密钥或服务器地址。
 > 剪贴板权限只在用户主动粘贴时使用，例如写邮件时长按输入框并选择“粘贴”。
 > Google 或 Microsoft 登录只用于访问用户自己的邮箱，不是本应用的账号登录方式。
 
