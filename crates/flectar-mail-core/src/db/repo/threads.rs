@@ -2353,7 +2353,7 @@ mod tests {
         let conn = crate::db::testutil::conn();
         seed_accounts(&conn, 1);
         conn.execute_batch(
-            "UPDATE accounts SET provider = 'gmail' WHERE id = 1;
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail' WHERE id = 1;
              INSERT INTO folders (id, account_id, path, role) VALUES (8, 1, 'Travel', NULL);
              INSERT INTO threads (id, account_id, subject_norm, last_message_at)
              VALUES (1, 1, 'trip', 30);
