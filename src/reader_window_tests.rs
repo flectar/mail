@@ -317,6 +317,41 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// Settings names the language messages are translated into from the start, and
+/// also while the service can't be asked for its own.
+#[test]
+fn settings_names_the_chosen_language_without_the_service() {
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+        libretranslate_url: "http://localhost:9".into(),
+        target: "de".into(),
+        ..Default::default()
+    };
+    inbox
+        .runtime
+        .block_on(core.set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let german_shows = || {
+        let choices = ui.get_target_choices();
+        let chosen = usize::try_from(ui.get_target_index()).unwrap();
+        choices.row_count() == 2
+            && choices
+                .row_data(chosen)
+                .is_some_and(|name| name == "German")
+    };
+    assert_eq!(ui.get_target_choices().row_count(), 0);
+    crate::translation::core_ready(core);
+    until(&inbox, &events, german_shows);
+
+    ui.set_target_choices(ModelRc::default());
+    ui.invoke_refresh();
+    until(&inbox, &events, german_shows);
+}
+
 /// A translation belongs to its message. Every reader that has it open shows
 /// that it is under way and how it ended, also after another message, and
 /// Cancel in any of them ends it.
