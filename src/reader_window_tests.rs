@@ -2555,6 +2555,30 @@ fn every_reader_tells_how_a_send_went() {
     let other = other.iter().find(|row| row.thread_id == Some(2)).unwrap();
     show_in_main(&inbox, other, 2);
     assert_eq!(changed(true), (Some(2), false));
+
+    // A reply sent at once has no mark while it goes out. When it can't, it is
+    // a draft to go on with again.
+    write(&inbox, "DELETE FROM pending_actions");
+    let send = flectar_mail_core::models::QueueSendArgs {
+        draft_id: 4,
+        send_at: None,
+        remind_at: None,
+    };
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().queue_send(send))
+        .unwrap();
+    show_in_window(&inbox, 1);
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(reader_window::draft_beside(1), Some(3));
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='failed', last_error='refused' WHERE message_id=4",
+    );
+    assert_eq!(changed(true), (Some(1), true));
+    until(&inbox, &events, || {
+        reader_window::draft_beside(1) == Some(4)
+    });
     reader_window::close_all();
 }
 
