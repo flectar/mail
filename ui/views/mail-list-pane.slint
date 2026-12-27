@@ -1160,7 +1160,7 @@ export component MailListPane inherits FocusScope {
         mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
     }
     private property <int> restore-request: TabsUi.list-restore-request;
-    private property <length> list-content-height: mail-list-scroll.content-height;
+    out property <length> list-content-height: mail-list-scroll.content-height;
     // The last tab's wait for its rows does not end this one's.
     changed restore-request => {
         restore-settle.stop();

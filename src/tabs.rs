@@ -14,8 +14,10 @@ use crate::retained_model::sync_rows;
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
 use flectar_mail_core::tasks::SpawnTask as _;
+use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
 use std::io::Write as _;
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::Weak;
 
 /// Tabs beyond this many are refused; each inactive mail tab keeps its rows.
@@ -703,6 +705,8 @@ struct Tabs {
     /// Where the mail view was when another screen, such as Settings,
     /// replaced it in this tab. Showing mail again returns there.
     mail_return: RefCell<Option<Place>>,
+    /// The list's top row while the hidden window has no mail view.
+    away_row: RefCell<Option<Pin<Box<ModelChangeListenerContainer<AwayRow>>>>>,
     /// The screen a shown tab switched to. The window reports mail hidden or
     /// shown for that switch after the tab has set where mail is, so that
     /// report is skipped.
@@ -844,6 +848,7 @@ impl Tabs {
             reader_timer: slint::Timer::default(),
             reader_restore: Cell::new(None),
             mail_return: RefCell::new(None),
+            away_row: RefCell::default(),
             restored_view: RefCell::new(None),
             restored: Cell::new(false),
             weak: weak.clone(),
@@ -1522,6 +1527,7 @@ impl Tabs {
         }
         let (place, ..) = self.live_mail(&app, false);
         *self.mail_return.borrow_mut() = Some(place);
+        self.away_row.take();
         // A position still being restored belongs to the view that is gone.
         app.global::<TabsUi>().set_list_restore(-1.0);
         self.reader_timer.stop();
@@ -1533,6 +1539,31 @@ impl Tabs {
     fn mail_released(&self) {
         self.restored_view.take();
         self.mail_hidden();
+        let (Some(app), Some(offset)) = (
+            self.app(),
+            self.mail_return
+                .borrow()
+                .as_ref()
+                .map(|place| place.scroll.list),
+        ) else {
+            return;
+        };
+        let entries = Rc::clone(&self.context.state.borrow().mail_list_entries);
+        let height =
+            app.global::<TabsUi>().get_list_content_height() / entries.row_count().max(1) as f32;
+        if height <= 0.0 {
+            return;
+        }
+        let was = (offset / height) as usize;
+        let row = Box::pin(ModelChangeListenerContainer::new(AwayRow {
+            was,
+            height,
+            now: Cell::new(was),
+        }));
+        entries
+            .model_tracker()
+            .attach_peer(row.as_ref().model_peer());
+        *self.away_row.borrow_mut() = Some(row);
     }
 
     /// Mail shows again: return to where it was, unless it was sent
@@ -1542,6 +1573,7 @@ impl Tabs {
             return;
         };
         let restored = self.restored_view.take();
+        let moved = self.away_row.take().map_or(0.0, |row| row.moved());
         let Some(saved) = self.mail_return.borrow_mut().take() else {
             return;
         };
@@ -1570,7 +1602,7 @@ impl Tabs {
             let state = self.context.state.borrow();
             format!("{}\n{}\n{}", state.scope, state.query, state.search_filter)
         };
-        request_list_restore(&app, saved.scroll.list, view);
+        request_list_restore(&app, (saved.scroll.list + moved).max(0.0), view);
         if !gone && let Some(conversation) = saved.conversation() {
             self.restore_reader(conversation, saved.thread_message, saved.scroll.reader);
         }
@@ -1887,6 +1919,42 @@ struct MailPlace {
     conversation: Option<i32>,
     thread_message: Option<i32>,
     scroll: Scroll,
+}
+
+/// Follows the list's top row while no list shows it. A list that shows keeps
+/// that row in place when rows above it come and go, and one that is built
+/// anew is scrolled by as much.
+struct AwayRow {
+    /// The number of the row when the list went, and the height of a row.
+    was: usize,
+    height: f32,
+    now: Cell<usize>,
+}
+
+impl AwayRow {
+    /// How much further down the row is by now.
+    fn moved(&self) -> f32 {
+        (self.now.get() as f32 - self.was as f32) * self.height
+    }
+}
+
+impl ModelChangeListener for AwayRow {
+    fn row_changed(self: Pin<&Self>, _row: usize) {}
+
+    fn row_added(self: Pin<&Self>, index: usize, count: usize) {
+        if index < self.now.get() {
+            self.now.set(self.now.get() + count);
+        }
+    }
+
+    fn row_removed(self: Pin<&Self>, index: usize, count: usize) {
+        let now = self.now.get();
+        if index < now {
+            self.now.set(now.saturating_sub(count).max(index));
+        }
+    }
+
+    fn reset(self: Pin<&Self>) {}
 }
 
 /// Scroll the list to `offset` once the rows of `view`, its mailbox, search
@@ -3108,6 +3176,55 @@ mod tests {
         tabs.mail_shown();
         assert_eq!(ui.get_list_restore(), 640.0);
         assert!(tabs.reader_restore.get().is_none());
+
+        // The list goes on at the row it showed, whatever comes and goes above
+        // it meanwhile.
+        let entries = Rc::clone(&state.borrow().mail_list_entries);
+        let keys = RefCell::new((0..20).map(|key| key.to_string()).collect::<Vec<_>>());
+        let show = || {
+            let row = |key: &String| {
+                ListRow::Header(Box::new(MailListEntry {
+                    is_header: true,
+                    group_key: key.into(),
+                    ..MailListEntry::default()
+                }))
+            };
+            let rows = keys.borrow().iter().map(row).collect();
+            entries.show(rows, RowLook::default());
+        };
+        let add = |at: usize, key: &str| {
+            keys.borrow_mut().insert(at, key.into());
+            show();
+        };
+        let remove = |at: usize| {
+            keys.borrow_mut().remove(at);
+            show();
+        };
+        show();
+        let change = |change: &dyn Fn()| {
+            ui.set_list_content_height(100.0 * entries.row_count() as f32);
+            ui.set_list_restore(-1.0);
+            ui.set_list_offset(640.0);
+            app.invoke_release_view();
+            tabs.mail_released();
+            change();
+            app.invoke_restore_view();
+            tabs.mail_shown();
+            ui.get_list_restore()
+        };
+        assert_eq!(change(&|| remove(0)), 540.0);
+        assert_eq!(change(&|| add(0, "above")), 740.0);
+        assert_eq!(change(&|| add(6, "there")), 640.0);
+        assert_eq!(change(&|| remove(7)), 640.0);
+        // At its top it shows what is new.
+        ui.set_list_restore(-1.0);
+        ui.set_list_offset(0.0);
+        app.invoke_release_view();
+        tabs.mail_released();
+        add(0, "newest");
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 0.0);
     }
 
     /// A tab shown with Settings open goes back to its own mail place when

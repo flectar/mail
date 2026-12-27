@@ -170,6 +170,8 @@ export component MailView inherits FocusScope {
     // Whether the list's loaded rows end near the ones it shows.
     private property <bool> list-near-end: list-pane.near-end;
     changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
+    private property <length> list-content-height: list-pane.list-content-height;
+    changed list-content-height => { TabsUi.list-content-height = root.list-content-height; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -383,6 +385,7 @@ export component MailView inherits FocusScope {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
+        TabsUi.list-content-height = root.list-content-height;
         root.follow-layout();
         MenuCommands.cursor-row = root.cursor-row;
     }
