@@ -1553,6 +1553,182 @@ async fn only_drafts_move_into_drafts() {
     assert_eq!(queued_moves(&core).await.len(), 1);
 }
 
+/// Where all of a conversation is, or of the messages chosen of it.
+#[tokio::test]
+async fn mail_is_in_the_folders_that_all_of_it_is_in() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    // Of each conversation, the folders its messages are in, their home first.
+    const INBOX: i64 = 1;
+    const DRAFTS: i64 = 2;
+    const TRASH: i64 = 3;
+    const PROJECTS: i64 = 5;
+    const SENT: i64 = 6;
+    const ARCHIVE: i64 = 7;
+    const ALL: i64 = 8;
+    const IN_TRASH: i64 = 9;
+    let conversations: [&[&[i64]]; 9] = [
+        &[&[INBOX]],
+        &[&[INBOX], &[SENT], &[DRAFTS]],
+        &[&[INBOX], &[PROJECTS]],
+        &[&[ARCHIVE, PROJECTS], &[PROJECTS]],
+        // In the Inbox it isn't archived yet.
+        &[&[INBOX, ARCHIVE, PROJECTS, ALL]],
+        &[&[ARCHIVE, ALL]],
+        &[&[SENT]],
+        // What was thrown away says nothing of the rest.
+        &[&[INBOX], &[TRASH], &[IN_TRASH]],
+        &[&[TRASH]],
+    ];
+    let seeded = core
+        .db
+        .write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role)
+                   VALUES (6, 1, 'Sent', 'sent'), (7, 1, 'Archive', 'archive'),
+                          (8, 1, 'All Mail', 'all');
+                 INSERT INTO folders (id, account_id, path, parent_id)
+                   VALUES (9, 1, 'Trash/Old', 3);",
+            )?;
+            let mut seeded = Vec::new();
+            for messages in conversations {
+                let (thread, first) =
+                    testutil::seed_message(conn, "alice@mail.example", "Plans", false);
+                let mut ids = vec![first];
+                for _ in 1..messages.len() {
+                    let (_, next) =
+                        testutil::seed_message(conn, "alice@mail.example", "Plans", false);
+                    conn.execute(
+                        "UPDATE messages SET thread_id = ?2 WHERE id = ?1",
+                        [next, thread],
+                    )?;
+                    ids.push(next);
+                }
+                for (id, folders) in ids.iter().zip(messages) {
+                    conn.execute(
+                        "UPDATE messages SET folder_id = ?2, is_draft = (?2 = 2) WHERE id = ?1",
+                        [*id, folders[0]],
+                    )?;
+                    for folder in &folders[1..] {
+                        conn.execute(
+                            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+                            [id, folder],
+                        )?;
+                    }
+                }
+                seeded.push((thread, ids));
+            }
+            Ok(seeded)
+        })
+        .await
+        .unwrap();
+    let whole = seeded
+        .iter()
+        .map(|(thread, _)| ActionTarget::Threads(vec![*thread]))
+        .collect();
+    assert_eq!(
+        core.folders_of_all(whole).await.unwrap(),
+        [
+            vec![INBOX],
+            vec![INBOX],
+            vec![],
+            vec![PROJECTS],
+            vec![INBOX, PROJECTS],
+            vec![ARCHIVE, ALL],
+            vec![SENT],
+            vec![INBOX],
+            vec![TRASH],
+        ]
+    );
+    // A message chosen on its own is where it is, a reply too. One that is
+    // gone is nowhere.
+    let messages = [seeded[1].1[1], seeded[2].1[1], 9_999]
+        .map(|id| ActionTarget::Messages(vec![id]))
+        .to_vec();
+    assert_eq!(
+        core.folders_of_all(messages).await.unwrap(),
+        [vec![SENT], vec![PROJECTS], vec![]]
+    );
+}
+
+/// A move into the Inbox out of a list of no folder, such as a search, takes
+/// neither the user's reply nor what was thrown away, unless the conversation
+/// has nothing else.
+#[tokio::test]
+async fn a_conversation_comes_to_the_inbox_without_replies_and_deleted_mail() {
+    use crate::models::ActionParams;
+    const INBOX: i64 = 1;
+    const TRASH: i64 = 3;
+    const PROJECTS: i64 = 5;
+    const SENT: i64 = 6;
+    const SPAM: i64 = 7;
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let conversations: [&[i64]; 2] = [&[PROJECTS, SENT, TRASH, SPAM], &[SENT, TRASH]];
+    let seeded = core
+        .db
+        .write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role)
+                   VALUES (6, 1, 'Sent', 'sent'), (7, 1, 'Junk', 'spam');",
+            )?;
+            let mut seeded = Vec::new();
+            for folders in conversations {
+                let mut thread = None;
+                let mut ids = Vec::new();
+                for folder in folders {
+                    let (own, id) =
+                        testutil::seed_message(conn, "alice@mail.example", "Plans", false);
+                    let thread = *thread.get_or_insert(own);
+                    conn.execute(
+                        "UPDATE messages SET thread_id = ?2, folder_id = ?3 WHERE id = ?1",
+                        [id, thread, *folder],
+                    )?;
+                    ids.push(id);
+                }
+                seeded.push((thread.unwrap(), ids));
+            }
+            Ok(seeded)
+        })
+        .await
+        .unwrap();
+    let to_inbox = |target| {
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target,
+            params: Some(ActionParams {
+                target_folder_id: Some(INBOX),
+                ..Default::default()
+            }),
+        })
+    };
+    let places = async |ids: &[i64]| {
+        let mut places = Vec::new();
+        for id in ids {
+            places.push(folder_of(&core, *id).await.unwrap());
+        }
+        places
+    };
+
+    let (thread, ids) = &seeded[0];
+    let moved = to_inbox(ActionTarget::Threads(vec![*thread]))
+        .await
+        .unwrap();
+    assert_eq!(places(ids).await, [INBOX, SENT, TRASH, SPAM]);
+    assert_eq!(moved.action_ids.len(), 1);
+    assert!(core.undo_actions(moved.action_ids).await.unwrap());
+    assert_eq!(places(ids).await, [PROJECTS, SENT, TRASH, SPAM]);
+    // A message chosen on its own goes, a reply too.
+    to_inbox(ActionTarget::Messages(vec![ids[1]]))
+        .await
+        .unwrap();
+    assert_eq!(places(ids).await, [PROJECTS, INBOX, TRASH, SPAM]);
+
+    let (thread, ids) = &seeded[1];
+    to_inbox(ActionTarget::Threads(vec![*thread]))
+        .await
+        .unwrap();
+    assert_eq!(places(ids).await, [INBOX, INBOX]);
+}
+
 /// A move that ends after its draft was sent leaves the message in Sent.
 #[tokio::test]
 async fn a_move_that_ends_late_leaves_a_sent_draft_where_it_is() {

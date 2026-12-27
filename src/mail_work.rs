@@ -338,6 +338,9 @@ struct ActionRequest {
     /// The user agreed that Trash cancels the scheduled sends of the mail
     /// it moves, and was asked about these drafts.
     cancels_sends: Option<Vec<i64>>,
+    /// Rows the user chose along with these that need no change. They are
+    /// done once any of the others is.
+    as_asked: Vec<i32>,
 }
 
 /// Trash would cancel scheduled sends, so it asks first.
@@ -609,6 +612,7 @@ async fn run(request: ActionRequest) -> ActionResult {
         epoch,
         operations,
         cancels_sends,
+        as_asked,
     } = request;
     // Also those of rows it leaves out, which are free again after it.
     let ids: Vec<_> = operations.iter().map(|(id, _, _)| *id).collect();
@@ -660,6 +664,9 @@ async fn run(request: ActionRequest) -> ActionResult {
         async move { operation.perform(&core, targets).await }
     })
     .await;
+    if !result.completed.is_empty() {
+        result.completed.extend(as_asked);
+    }
     result.may_still_go_out = may_still_go_out;
     result.ids = ids;
     result
@@ -848,7 +855,8 @@ fn answer_send_trash(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
             operations,
             drafts,
         }) = asked
-            && let Err(error) = enqueue_request(&answer_state, core, operations, Some(drafts))
+            && let Err(error) =
+                enqueue_request(&answer_state, core, operations, Some(drafts), Vec::new())
         {
             crate::undo::warn(&app, UiMessage::detail("Message action failed: {}", error));
         }
@@ -1358,7 +1366,18 @@ pub(super) fn enqueue(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
 ) -> Result<(), String> {
-    enqueue_request(state, core, operations, None)
+    enqueue_request(state, core, operations, None, Vec::new())
+}
+
+/// The same for some of the rows the user chose, of which `as_asked` need no
+/// change: like the changed ones, they don't stay checked.
+pub(super) fn enqueue_beside(
+    state: &Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    operations: Vec<(i32, MailTarget, Operation)>,
+    as_asked: Vec<i32>,
+) -> Result<(), String> {
+    enqueue_request(state, core, operations, None, as_asked)
 }
 
 fn enqueue_request(
@@ -1366,6 +1385,7 @@ fn enqueue_request(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
     cancels_sends: Option<Vec<i64>>,
+    as_asked: Vec<i32>,
 ) -> Result<(), String> {
     if operations.is_empty() {
         return Err("no message is selected".into());
@@ -1393,6 +1413,7 @@ fn enqueue_request(
             epoch: work.epoch,
             operations,
             cancels_sends,
+            as_asked,
         },
     )
 }
@@ -2502,6 +2523,7 @@ mod tests {
                 epoch: 0,
                 operations: vec![(1, target, Operation::Action(action.into()))],
                 cancels_sends: None,
+                as_asked: Vec::new(),
             }))
         };
 
