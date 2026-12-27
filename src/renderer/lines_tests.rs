@@ -127,7 +127,9 @@ fn assert_same_lines(name: &str, a: &[Vec<u8>], b: &[Vec<u8>], shift: usize) {
     assert_eq!(a.len(), b.len(), "{name}: the height");
     // Text is darker than the page and the bars beside a quote.
     let has_text = |row: &[u8]| {
-        row.chunks_exact(4)
+        row.as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[3] > 127 && p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() < 440)
     };
     let runs = |rows: &[Vec<u8>]| {
