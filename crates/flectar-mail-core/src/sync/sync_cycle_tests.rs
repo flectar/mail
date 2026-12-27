@@ -4915,7 +4915,9 @@ async fn an_imap_account_is_back_soon_after_its_server() {
     let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
     let (tx, actor) = spawn_actor(&ctx, &config);
     server
-        .passes(&ctx.db, || tx.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, config.id, || {
+            tx.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     actor.abort();
 }

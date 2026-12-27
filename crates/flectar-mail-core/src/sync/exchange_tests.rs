@@ -1558,7 +1558,7 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
         mpsc::channel(1).0.downgrade(),
     );
     server
-        .passes(&fixture.ctx.db, || {
+        .passes(&fixture.ctx, fixture.config.id, || {
             commands.try_send(SyncCmd::RunActions).unwrap()
         })
         .await;

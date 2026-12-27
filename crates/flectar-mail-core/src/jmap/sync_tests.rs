@@ -9423,6 +9423,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
     crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let account_id = config.id;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
@@ -9441,7 +9442,9 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         ),
     ));
     server
-        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx, account_id, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     worker.abort();
 }

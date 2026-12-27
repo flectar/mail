@@ -2200,8 +2200,9 @@ list of messages and search also tells them how far sync got for each account
 it covers: up to date, catching up, not synced on this device, needs sign-in,
 offline, or waiting because the server asked Flectar Mail to wait. An account
 is up to date only after a complete sync of its Inbox since Flectar Mail
-started and since you last changed its mail history setting, edited its server
-or turned on sync for one of its folders. That sync must have started in the
+started, since you last changed its mail history setting, edited its server
+or turned on sync for one of its folders, and since it was last offline,
+waiting or in need of a sign-in. That sync must have started in the
 last 15 minutes, or in the last two of the account's intervals between checks
 if that is longer, so an account isn't up to date right after your computer
 slept. An account that checks only when you ask keeps its state, and the answer
