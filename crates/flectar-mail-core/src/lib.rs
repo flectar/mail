@@ -10502,11 +10502,20 @@ impl Core {
         }
         let account_id = self
             .db
-            .write(move |conn| repo::actions::expedite(conn, action_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let account_id = repo::actions::expedite(&tx, action_id)?;
+                if account_id.is_some() {
+                    answered_archive::hurry(&tx, action_id)?;
+                }
+                tx.commit()?;
+                Ok(account_id)
+            })
             .await?;
         match account_id {
-            Some(account_id) => {
-                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+            Some(_) => {
+                // What it archives can be in another account.
+                self.nudge(None, || SyncCmd::RunActions).await;
                 Ok(true)
             }
             None => Ok(false),

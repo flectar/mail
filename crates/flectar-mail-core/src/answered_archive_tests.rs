@@ -305,6 +305,90 @@ async fn undo_moves_back_what_the_server_has_archived_already() {
     }
 }
 
+impl Answer {
+    /// The archive's action, and when it and the send are due.
+    async fn times(&self, send: i64) -> (i64, i64, i64) {
+        self.write(move |conn| {
+            Ok(conn.query_row(
+                "SELECT archive.id, archive.not_before, send.not_before
+                 FROM pending_actions archive JOIN pending_actions send ON send.id = ?1
+                 WHERE archive.kind = 'archive'",
+                [send],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .await
+    }
+}
+
+/// The server hears of the archive no sooner than of the message, and at once
+/// with it when that goes out early.
+#[tokio::test]
+async fn the_archive_is_not_due_before_the_message() {
+    for kind in ["imap", "gmail", "jmap", "exchange", "graph", "pop3"] {
+        let answer = Answer::begin_at(kind).await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        let (_, archived, sent) = answer.times(send).await;
+        assert!(archived > now_ms(), "{kind}");
+        assert!(archived >= sent, "{kind}: {archived} {sent}");
+
+        assert!(answer.core.send_now(send).await.unwrap());
+        let (_, archived, sent) = answer.times(send).await;
+        assert!(archived <= now_ms() && archived >= sent, "{kind}");
+    }
+}
+
+/// While the archive waits, a sync that finds the mail in the Inbox leaves it
+/// archived here, and what is done with the mail next waits for the archive.
+#[tokio::test]
+async fn an_archive_that_waits_holds_its_place() {
+    for kind in ["imap", "gmail", "jmap", "exchange", "graph"] {
+        let answer = Answer::begin_at(kind).await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        let (archive, due, _) = answer.times(send).await;
+        let (thread, message) = (answer.thread, answer.message);
+        answer
+            .core
+            .db
+            .write(move |conn| {
+                assert!(repo::actions::has_active_move_from(conn, message, INBOX)?);
+                assert!(repo::actions::has_pending_for_message(conn, message)?);
+                let guards = repo::actions::jmap_reconciliation_guards(conn, message)?;
+                assert_eq!(guards, (false, true));
+
+                let star = ActionKind::Star;
+                let star = crate::apply_thread_action(conn, thread, None, star, None)?.ids();
+                let params = ActionParams {
+                    target_folder_id: Some(PROJECTS),
+                    ..Default::default()
+                };
+                let on = ActionKind::Move;
+                let on = crate::apply_thread_action(conn, thread, None, on, Some(&params))?.ids();
+                let ready = |now| -> Result<Vec<i64>> {
+                    let due = repo::actions::due_except_send(conn, 1, now, 10)?;
+                    let due = due
+                        .into_iter()
+                        .filter(|due| due.message_id == Some(message));
+                    Ok(due.map(|due| due.id).collect())
+                };
+                let after = [star, on].concat();
+                assert_eq!(after.len(), 2, "{kind}");
+                // A JMAP server is told of each change by what it adds and
+                // takes away, so there one can overtake another.
+                let early = if kind == "jmap" {
+                    after.clone()
+                } else {
+                    vec![]
+                };
+                assert_eq!(ready(due - 1)?, early, "{kind}");
+                assert_eq!(ready(due)?, [vec![archive], after].concat(), "{kind}");
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn undo_too_late_leaves_the_conversation_archived() {
     let answer = Answer::begin().await;
