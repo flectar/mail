@@ -1269,12 +1269,11 @@ fn an_edited_copy_attaches_the_pictures_it_cannot_show() {
     assert_eq!(files, ["large.png", "phone.heic"]);
 }
 
-/// A logo in a signature laid out in a table stays there and doesn't come as a file as well.
-#[test]
-fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
+/// The HTML and the text of a message whose signature is laid out in a table with a logo, and
+/// the logo's address in it.
+fn signed_with_a_logo(logo: &[u8]) -> (String, String, String) {
     use base64::Engine;
-    let logo = photo(0);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&logo);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(logo);
     let address = format!("data:image/png;base64,{encoded}");
     let signature = format!(
         "<table><tr><td><img src=\"{address}\" alt=\"Logo\"></td><td><b>Ana</b></td></tr></table>"
@@ -1286,18 +1285,31 @@ fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
     let html = document.body_html().unwrap();
     let plain = crate::rich_compose::with_plain_text_quotes(&document.plain_text());
     assert!(html.contains(&address));
-    let keeps_the_logo = |session: &ComposeSession| {
-        let document = session.document.borrow();
-        assert_eq!(document.text(), "Acid: 5 ml\n\n-- \n\u{fffc}");
-        assert!(document.layouts().next().unwrap().html.contains(&address));
-    };
+    (html, plain, address)
+}
 
-    let picture = ("image1.png", "image/png", logo.clone());
-    let (_setup, _core, session) = edited(html.clone(), plain.clone(), &[picture], true);
-    keeps_the_logo(&session);
+fn assert_shows_the_logo(session: &ComposeSession, address: &str) {
+    let document = session.document.borrow();
+    assert_eq!(document.text(), "Acid: 5 ml\n\n-- \n\u{fffc}");
+    assert!(document.layouts().next().unwrap().html.contains(address));
+}
+
+/// A logo in a signature laid out in a table stays there and doesn't come as a file as well.
+#[test]
+fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
+    let logo = photo(0);
+    let (html, plain, address) = signed_with_a_logo(&logo);
+    let picture = ("image1.png", "image/png", logo);
+    let (_setup, _core, session) = edited(html, plain, &[picture], true);
+    assert_shows_the_logo(&session, &address);
     assert!(missing_names(&session).is_empty());
+}
 
-    // The block can't hold the other picture.
+/// Beside the logo, a picture the signature can't show comes as a file.
+#[test]
+fn an_edited_copy_attaches_what_its_signature_cannot_show() {
+    let logo = photo(0);
+    let (html, plain, address) = signed_with_a_logo(&logo);
     let html = html.replace(&address, "cid:logo.png@x").replacen(
         "<td>",
         "<td><img src=\"cid:phone.heic@x\">",
@@ -1309,7 +1321,7 @@ fn an_edited_copy_keeps_the_logo_of_its_signature_once() {
         ("phone.heic", "image/heic", b"\0\0\0\x18ftypheic".to_vec()),
     ];
     let (_setup, _core, session) = edited(html, plain, &pictures, false);
-    keeps_the_logo(&session);
+    assert_shows_the_logo(&session, &address);
     assert_eq!(missing_names(&session), ["phone.heic"]);
 }
 
