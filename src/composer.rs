@@ -5339,11 +5339,19 @@ impl ComposeSession {
         // What is being written of it goes first, so that the save takes it over.
         self.settle_kept();
         // A draft of another app in which nothing changed stays as it is on its server.
+        // Outside Drafts it is saved, which moves it there.
         let servers = self.servers_draft.get();
         let foreign = servers || self.foreign_draft.borrow().is_some();
         let as_opened = foreign && self.is_as_opened(&host) == Some(true);
         let draft_id = self.intent.borrow().draft_id;
-        if let Some(draft_id) = draft_id.filter(|_| as_opened && !send) {
+        let in_drafts = |draft_id: &i64| {
+            composers
+                .runtime
+                .block_on(core.file_core().is_in_drafts(*draft_id))
+                .inspect_err(|error| tracing::warn!(%error, "whether a draft is in Drafts"))
+                .unwrap_or_default()
+        };
+        if let Some(draft_id) = draft_id.filter(|_| as_opened && !send).filter(in_drafts) {
             self.dispose();
             app.set_sync_status(UiMessage::detail("Draft saved locally (#{}).", draft_id));
             mailto_links::open_pending_soon(&app);
