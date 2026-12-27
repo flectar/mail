@@ -1047,6 +1047,9 @@ impl Core {
         let Some(row) = self.db.read(|conn| store::load_row(conn)).await? else {
             return Ok(());
         };
+        // Once more, for a start that couldn't, such as with a full disk.
+        // Until it can, this device sends nothing.
+        self.db.write(take_on_new_settings).await?;
         let secrets = match credentials::load_async(self.credentials.clone(), 0, Slot::DeviceSync)
             .await
         {
