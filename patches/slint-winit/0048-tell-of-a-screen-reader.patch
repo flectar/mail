@@ -1,0 +1,74 @@
+diff --git a/crates/i-slint-backend-winit/accesskit.rs b/crates/i-slint-backend-winit/accesskit.rs
+index 9b8204744..dedf11338 100644
+--- a/crates/i-slint-backend-winit/accesskit.rs
++++ b/crates/i-slint-backend-winit/accesskit.rs
+@@ -130,23 +130,28 @@ impl AccessKitAdapter {
+                         self.global_property_tracker.as_ref(),
+                     )
+                 });
+-                self.initial_tree_sent = true;
++                let first = !std::mem::replace(&mut self.initial_tree_sent, true);
+                 self.pending_update = false;
+                 self.updated();
+-                None
++                first.then_some(DeferredAccessKitAction::TextReaderChanged)
+             }
+             accesskit_winit::WindowEvent::ActionRequested(r) => self.handle_request(r),
+             accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+-                self.initial_tree_sent = false;
++                let had_reader = std::mem::take(&mut self.initial_tree_sent);
+                 self.pending_update = false;
+                 self.update_timer.stop();
+                 self.last_update = None;
+                 self.nodes.text_state.clear_all();
+-                None
++                had_reader.then_some(DeferredAccessKitAction::TextReaderChanged)
+             }
+         }
+     }
+ 
++    /// Whether something reads the window's tree, and with it the texts.
++    pub fn has_text_reader(&self) -> bool {
++        self.initial_tree_sent
++    }
++
+     pub fn handle_focus_item_change(&mut self) {
+         // Ignore focus changes until an initial tree was sent, to avoid sending `tree: None`.
+         if !self.initial_tree_sent {
+@@ -1101,6 +1106,7 @@ impl From<accesskit_winit::Event> for SlintEvent {
+ pub enum DeferredAccessKitAction {
+     SetFocus(ItemRc),
+     InvokeAccessibleAction(ItemRc, AccessibilityAction),
++    TextReaderChanged,
+ }
+ 
+ impl DeferredAccessKitAction {
+@@ -1113,6 +1119,9 @@ impl DeferredAccessKitAction {
+             DeferredAccessKitAction::InvokeAccessibleAction(item, accessibility_action) => {
+                 item.accessible_action(accessibility_action);
+             }
++            DeferredAccessKitAction::TextReaderChanged => {
++                WindowInner::from_pub(window).text_reader_changed();
++            }
+         }
+     }
+ }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 91bdba97e..3868e7912 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -2960,6 +2960,14 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+         false
+     }
+ 
++    #[cfg(enable_accesskit)]
++    fn has_text_reader(&self) -> bool {
++        // It is borrowed while it builds the tree for someone.
++        self.accesskit_adapter().is_some_and(|adapter| {
++            adapter.try_borrow().map_or(true, |adapter| adapter.has_text_reader())
++        })
++    }
++
+     #[cfg(enable_accesskit)]
+     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
+         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };

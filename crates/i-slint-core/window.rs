@@ -271,6 +271,13 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// where that was. A long press can then select the word at the cursor.
     fn text_pressed(&self) {}
 
+    /// Whether something reads the texts in the window, as a screen reader does. It hears where
+    /// the letters of an input are, also of one of which nothing shows. The window adapter calls
+    /// [`WindowInner::text_reader_changed`] when this changes.
+    fn has_text_reader(&self) -> bool {
+        false
+    }
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -1885,6 +1892,27 @@ impl WindowInner {
         }
     }
 
+    /// Called by the window adapter once
+    /// [`has_text_reader`](WindowAdapterInternal::has_text_reader) has another answer.
+    pub fn text_reader_changed(&self) {
+        let window_adapter = self.window_adapter();
+        #[cfg(feature = "shared-parley")]
+        if !window_adapter
+            .internal(crate::InternalToken)
+            .is_some_and(|window_adapter| window_adapter.has_text_reader())
+            && let Some(cache) = window_adapter.renderer().text_layout_cache()
+        {
+            // The next frame lays out again what shows.
+            cache.clear_all();
+        }
+        let focus_item = self.focus_item.borrow().upgrade();
+        if let Some(item) = focus_item
+            && let Some(text_input) = item.downcast::<crate::items::TextInput>()
+        {
+            text_input.as_pin_ref().tell_cursor_again(&window_adapter, &item);
+        }
+    }
+
     fn disable_input_method(&self) {
         if let Some(window_adapter) = self.window_adapter().internal(crate::InternalToken) {
             window_adapter.input_method_request(InputMethodRequest::Disable);
@@ -1931,7 +1959,7 @@ impl WindowInner {
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
                     self.track_focus_item(item);
-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    self.scroll_item_into_visible(item, crate::items::ScrollBehavior::Smooth);
                 }
 
                 result
@@ -2969,6 +2997,21 @@ impl WindowInner {
         }
     }
 
+    /// Brings all of `item` into view where it fits, of a text input its text.
+    fn scroll_item_into_visible(
+        &self,
+        item: &ItemRc,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let geometry = match item.downcast::<crate::items::TextInput>() {
+            Some(text_input) => text_input.as_pin_ref().text_geometry(&self.window_adapter(), item),
+            None => Some(item.geometry()),
+        };
+        if let Some(geometry) = geometry {
+            item.try_scroll_rect_into_visible(geometry, geometry, scroll_behavior);
+        }
+    }
+
     /// Brings the focused item into view after the room for the content has changed.
     pub(crate) fn scroll_focus_item_into_visible(
         &self,
@@ -2990,7 +3033,7 @@ impl WindowInner {
                 &focus_item,
                 scroll_behavior,
             ),
-            None => focus_item.try_scroll_into_visible(scroll_behavior),
+            None => self.scroll_item_into_visible(&focus_item, scroll_behavior),
         }
     }
 
