@@ -1106,7 +1106,8 @@ pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions
-         SET payload = CASE WHEN json_extract(payload, '$.archive') IS NULL THEN ?2
+         SET payload = CASE WHEN NOT json_valid(payload) THEN ?2
+                            WHEN json_extract(payload, '$.archive') IS NULL THEN ?2
                             ELSE json_set(?2, '$.archive', json(json_extract(payload, '$.archive')))
                        END
          WHERE id=?1",
