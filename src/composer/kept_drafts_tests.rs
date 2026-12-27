@@ -1998,6 +1998,16 @@ fn an_edited_copy_attaches_what_its_signature_cannot_show() {
     assert_eq!(missing_names(&session), ["phone.heic"]);
 }
 
+/// Photos larger than the text a style sheet is read for don't keep its margins out.
+#[test]
+fn an_edited_copy_with_a_large_photo_keeps_the_margins_of_its_style_sheet() {
+    let html = "<style>p { margin: 0 }</style>\
+                <p>Hi Ben,</p><p><img src=\"cid:plan.png@x\"></p><p>Bye</p>";
+    let picture = ("plan.png", "image/png", photo(3 << 20));
+    let (_setup, _core, session) = edited(html.into(), "The plan".into(), &[picture], false);
+    assert_eq!(session.document.borrow().text(), "Hi Ben,\n\u{fffc}\nBye");
+}
+
 /// Its HTML can hold more than a message may send, which it says as it opens.
 #[test]
 fn an_edited_copy_over_the_limit_says_so() {
