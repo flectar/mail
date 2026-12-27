@@ -11626,10 +11626,15 @@ impl Core {
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
                     repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
-                    let left = repo::sent_drafts::leave_imap_version(&tx, draft_id, as_opened)?;
-                    let action =
-                        schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
-                    repo::sent_drafts::note_imap_version(&tx, action, left.as_ref())?;
+                    let action = schedule_shared_send(
+                        &tx,
+                        &row,
+                        &policy,
+                        dispatch_at,
+                        me,
+                        uploads_drafts,
+                        as_opened,
+                    )?;
                     remind(&tx)?;
                     tx.commit()?;
                     return Ok((action, row.account_id, row.thread_id, false));
@@ -19110,9 +19115,11 @@ fn schedule_shared_send(
     send_at: i64,
     me: &str,
     uploads_drafts: bool,
+    as_opened: bool,
 ) -> Result<i64> {
     let now = now_ms();
     let draft_id = draft.id;
+    let left = repo::sent_drafts::leave_imap_version(conn, draft_id, as_opened)?;
     let (message_id, unnamed) = name_draft(conn, draft_id)?;
     let upload_waiting: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pending_actions
@@ -19126,12 +19133,15 @@ fn schedule_shared_send(
     if !upload_waiting && uploads_drafts && !repo::actions::save_again(conn, draft_id)? && unnamed {
         repo::actions::queue_save(conn, draft.account_id, draft_id, draft.thread_id, None)?;
     }
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "draftId": draft_id,
         "mailSecurity": policy,
         "scheduled": true,
         "sendAt": send_at,
     });
+    if let Some(left) = left {
+        payload["imapVersion"] = left;
+    }
     // One the mail server took is still on its way.
     let queued: Option<(i64, String, bool)> = conn
         .query_row(
@@ -25888,7 +25898,8 @@ mod read_receipt_answer_tests {
             let draft = repo::messages::get_row(conn, draft_id)?.unwrap();
             let policy = crate::mail_security::MailSecurity::default();
             let at = now_ms() + 3_600_000;
-            let shared = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
+            let shared =
+                schedule_shared_send(conn, &draft, &policy, at, "this-device", true, false)?;
             Ok((shared, repo::draft_versions::noted_imports(conn, draft_id)?))
         });
         assert_eq!(shared.await.unwrap(), (send, noted));

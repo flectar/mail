@@ -519,22 +519,6 @@ pub fn leave_imap_version(
     Ok(Some(left))
 }
 
-/// Note what [`leave_imap_version`] returned for the send that was queued then.
-pub fn note_imap_version(
-    conn: &Connection,
-    action_id: i64,
-    left: Option<&serde_json::Value>,
-) -> Result<()> {
-    if let Some(left) = left {
-        conn.execute(
-            "UPDATE pending_actions SET payload = json_set(payload, '$.imapVersion', json(?2))
-             WHERE id = ?1",
-            params![action_id, left.to_string()],
-        )?;
-    }
-    Ok(())
-}
-
 /// The Message-ID of the draft's version on its IMAP server, if the send notes it.
 pub fn imap_version_id(conn: &Connection, action_id: i64) -> Result<Option<String>> {
     Ok(conn.query_row(
@@ -653,10 +637,9 @@ mod tests {
             };
             let first = name("own@test.dev");
             assert_eq!(first == "plans@test.dev", as_opened);
-            let payload = serde_json::json!({ "draftId": draft });
+            let payload = serde_json::json!({ "draftId": draft, "imapVersion": left });
             let send =
                 actions::enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
-            note_imap_version(&conn, send, left.as_ref()).unwrap();
             actions::set_state(&conn, send, "cancelled", None).unwrap();
 
             let again = leave_imap_version(&conn, draft, false).unwrap();
