@@ -6,6 +6,7 @@
 use flectar_mail_core::{
     Core,
     accounts::credentials::{CredentialStore, Slot},
+    archive_by_date::ArchiveBy,
     config::Paths,
     device_sync::{DeviceSyncState, PairingEvent, SyncBillingStatus, SyncCodeOutcome},
     error::{CoreError, Result},
@@ -1399,6 +1400,162 @@ fn a_cancel_before_the_sync_keys_are_read_reaches_the_other_devices() {
             send_of(&laptop).await.map(|(state, _)| state),
             Some("cancelled".into())
         );
+    });
+}
+
+/// The phone's version before didn't know archiving by date. It kept the
+/// laptop's choice for the group, but not for itself.
+#[test]
+fn a_device_that_updates_later_takes_on_a_new_account_setting() {
+    let credentials = [(); 2].map(|()| Arc::new(MemoryCredentials::default()));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start = async |device: usize| {
+        start_core_with(dirs[device].path(), credentials[device].clone()).await
+    };
+    let archives_by = async |core: &Core| {
+        let account = core.list_accounts().await.unwrap()[0].id;
+        let config = core
+            .db
+            .read(move |conn| flectar_mail_core::db::repo::accounts::get_config(conn, account))
+            .await
+            .unwrap();
+        let settings = config.unwrap().settings;
+        (settings.archive_by, settings.archived_by_date)
+    };
+    let forget = async |core: &Core| {
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET settings_json =
+                       json_remove(settings_json, '$.archiveBy', '$.archivedByDate')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    };
+    let by_month = (ArchiveBy::Month, true);
+    let first = runtime();
+    let Some(server) = first.block_on(start_server()) else {
+        return;
+    };
+    first.block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        let config = imap_account("me@example.com");
+        let account = share_account(&server, &laptop, &phone, config).await;
+        laptop
+            .db
+            .write(move |conn| {
+                use flectar_mail_core::db::repo::accounts;
+                let mut settings = accounts::get_config(conn, account)?.unwrap().settings;
+                (settings.archive_by, settings.archived_by_date) = by_month;
+                accounts::set_settings(conn, account, &settings)
+            })
+            .await
+            .unwrap();
+        laptop.device_sync_run().await.unwrap();
+        phone.device_sync_run().await.unwrap();
+        assert_eq!(archives_by(&phone).await, by_month);
+        forget(&phone).await;
+    });
+    drop(first);
+
+    runtime().block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        assert_eq!(archives_by(&phone).await, by_month);
+        // Had the start not managed it, Sync does before it sends anything.
+        forget(&phone).await;
+        for core in [&phone, &laptop] {
+            core.notify_ui_ready();
+            eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;
+            core.device_sync_run().await.unwrap();
+        }
+        assert_eq!(archives_by(&laptop).await, by_month);
+        assert_eq!(archives_by(&phone).await, by_month);
+    });
+}
+
+/// The phone's app is closed while the laptop updates and chooses how to
+/// archive, so the phone hasn't heard of the choice when it updates.
+#[test]
+fn a_device_that_updates_after_its_app_was_closed_keeps_a_choice_made_elsewhere() {
+    let credentials = [(); 2].map(|()| Arc::new(MemoryCredentials::default()));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start = async |device: usize| {
+        start_core_with(dirs[device].path(), credentials[device].clone()).await
+    };
+    // Change the settings of the only account.
+    let change = async |core: &Core, change: fn(&mut AccountSettings)| {
+        let account = core.list_accounts().await.unwrap()[0].id;
+        core.db
+            .write(move |conn| {
+                use flectar_mail_core::db::repo::accounts;
+                let mut settings = accounts::get_config(conn, account)?.unwrap().settings;
+                change(&mut settings);
+                accounts::set_settings(conn, account, &settings)
+            })
+            .await
+            .unwrap();
+    };
+    let first = runtime();
+    let Some(server) = first.block_on(start_server()) else {
+        return;
+    };
+    first.block_on(async {
+        let (laptop, phone) = (start(0).await, start(1).await);
+        share_account(&server, &laptop, &phone, imap_account("me@example.com")).await;
+        // Neither the devices nor what they know of the group have the
+        // setting yet, as with the version before.
+        for core in [&laptop, &phone] {
+            core.db
+                .write(|conn| {
+                    conn.execute_batch(
+                        "UPDATE accounts SET settings_json =
+                           json_remove(settings_json, '$.archiveBy', '$.archivedByDate');
+                         UPDATE device_sync_mirror SET body = json_remove(body,
+                           '$.settings.archiveBy', '$.settings.archivedByDate')
+                         WHERE collection = 'account';",
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    });
+    drop(first);
+
+    let synced = async |core: &Core| {
+        core.notify_ui_ready();
+        eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;
+        core.device_sync_run().await.unwrap();
+    };
+    runtime().block_on(async {
+        let laptop = start(0).await;
+        change(&laptop, |settings| {
+            settings.archive_by = ArchiveBy::Year;
+            settings.archived_by_date = true;
+        })
+        .await;
+        synced(&laptop).await;
+
+        // The phone also has something of its own to send.
+        let phone = start(1).await;
+        change(&phone, |settings| settings.sender_name = Some("Ada".into())).await;
+        synced(&phone).await;
+        synced(&laptop).await;
+        for core in [&laptop, &phone] {
+            let account = core.list_accounts().await.unwrap()[0].id;
+            let config = core
+                .db
+                .read(move |conn| flectar_mail_core::db::repo::accounts::get_config(conn, account))
+                .await
+                .unwrap();
+            let settings = config.unwrap().settings;
+            assert_eq!(settings.archive_by, ArchiveBy::Year);
+            assert!(settings.archived_by_date);
+            assert_eq!(settings.sender_name.as_deref(), Some("Ada"));
+        }
     });
 }
 
