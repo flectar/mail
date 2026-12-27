@@ -867,10 +867,11 @@ pub fn chronological_page(
     if cursor.is_some_and(|cursor| cursor.relaxed) {
         query.fts = query.fts_or.clone();
     }
-    let mut page = chronological_page_for_query(conn, &query, cursor, limit)?;
+    let mut page =
+        chronological_page_for_query(conn, &query, cursor, limit, is_common(conn, &query)?)?;
     if page.threads.is_empty() && cursor.is_none() && !q.fts.is_empty() && q.fts_or != q.fts {
         query.fts = query.fts_or.clone();
-        page = chronological_page_for_query(conn, &query, None, limit)?;
+        page = chronological_page_for_query(conn, &query, None, limit, is_common(conn, &query)?)?;
         if let Some(next_cursor) = &mut page.next_cursor {
             next_cursor.relaxed = true;
         }
@@ -878,19 +879,48 @@ pub fn chronological_page(
     Ok(page)
 }
 
-/// The query's own clauses for a chronological search, and the join its
-/// full-text match needs. With mail a server search found, which needn't
-/// match here, the full-text match is a condition instead of a join.
+/// SQL with the values for its parameters.
+type Statement = (String, Vec<Box<dyn rusqlite::types::ToSql>>);
+
+/// A page of up to this many matches is found fastest by looking up each of
+/// them and sorting them all.
+const FEW_MATCHES: i64 = 1000;
+
+/// Whether so many messages match the words of `q` that a page is found
+/// fastest by going through the mail by date until it is full.
+fn is_common(conn: &Connection, q: &ParsedQuery) -> Result<bool> {
+    if q.fts.is_empty() || !q.found.is_empty() {
+        return Ok(false);
+    }
+    // To count the matches of one or two letters takes as long as the search.
+    if crate::search::starts_with_few_letters(&q.fts) {
+        return Ok(true);
+    }
+    let count = conn
+        .prepare_cached(
+            "SELECT COUNT(*) FROM
+             (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ?1 LIMIT ?2)",
+        )?
+        .query_row(params![q.fts, FEW_MATCHES + 1], |row| row.get::<_, i64>(0))?;
+    Ok(count > FEW_MATCHES)
+}
+
+/// The query's own clauses for a chronological search, and what follows
+/// `messages m` for them: the join its full-text match needs, or `by_date` the
+/// index to go through the mail with. The full-text match is a condition then
+/// instead of a join, as it is with mail a server search found, which needn't
+/// match here.
 fn chronological_matching(
     q: &ParsedQuery,
+    by_date: bool,
     bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
 ) -> (&'static str, Vec<String>) {
     let mut matching = Vec::new();
-    let fts_join = if q.fts.is_empty() {
+    let from = if q.fts.is_empty() {
         ""
     } else {
         bind.push(Box::new(q.fts.clone()));
-        if q.found.is_empty() {
+        if q.found.is_empty() && !by_date {
             matching.push(format!("messages_fts MATCH ?{}", bind.len()));
             "JOIN messages_fts ON messages_fts.rowid = m.id"
         } else {
@@ -898,11 +928,31 @@ fn chronological_matching(
                 "m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?{})",
                 bind.len()
             ));
-            ""
+            match (by_date, q.account_id) {
+                (false, _) => "",
+                (true, None) => "INDEXED BY idx_messages_recent",
+                (true, Some(_)) => "INDEXED BY idx_messages_account_recent",
+            }
         }
     };
     append_operator_clauses(q, &mut matching, bind);
-    (fts_join, matching)
+    (from, matching)
+}
+
+/// The statement for the conversations of all messages `q` matches, newest
+/// first. `None` when the query matches nothing.
+fn chronological_threads_sql(q: &ParsedQuery, by_date: bool) -> Option<Statement> {
+    let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    let (from, matching) = chronological_matching(q, by_date, &mut bind);
+    let matches = match_clause(q, matching, &mut bind)?;
+    let mut where_clauses = vec!["m.thread_id IS NOT NULL".to_owned(), matches];
+    append_account_clauses(q, &mut where_clauses, &mut bind);
+    let sql = format!(
+        "SELECT m.thread_id, m.date FROM messages m {from}
+         WHERE {} ORDER BY m.date DESC, m.thread_id DESC",
+        where_clauses.join(" AND "),
+    );
+    Some((sql, bind))
 }
 
 /// Only the first `limit + 1` distinct threads beyond the cursor are needed.
@@ -913,23 +963,14 @@ fn chronological_page_for_query(
     q: &ParsedQuery,
     cursor: Option<SearchCursor>,
     limit: i64,
+    by_date: bool,
 ) -> Result<SearchPage> {
-    let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let (fts_join, matching) = chronological_matching(q, &mut bind);
-    let Some(matches) = match_clause(q, matching, &mut bind) else {
+    let Some((sql, bind)) = chronological_threads_sql(q, by_date) else {
         return Ok(SearchPage {
             threads: Vec::new(),
             next_cursor: None,
         });
     };
-    let mut where_clauses = vec!["m.thread_id IS NOT NULL".to_owned(), matches];
-    append_account_clauses(q, &mut where_clauses, &mut bind);
-
-    let sql = format!(
-        "SELECT m.thread_id, m.date FROM messages m {fts_join}
-         WHERE {} ORDER BY m.date DESC, m.thread_id DESC",
-        where_clauses.join(" AND "),
-    );
     let mut stmt = conn.prepare_cached(&sql)?;
     let params_ref: Vec<&dyn rusqlite::types::ToSql> =
         bind.iter().map(|value| value.as_ref()).collect();
@@ -995,10 +1036,13 @@ pub fn chronological_message_page(
         query.fts = query.fts_or.clone();
     }
     let position = cursor.map(|cursor| cursor.position);
-    let mut page = chronological_message_page_for_query(conn, &query, position, limit, relaxed)?;
+    let by_date = is_common(conn, &query)?;
+    let mut page =
+        chronological_message_page_for_query(conn, &query, position, limit, relaxed, by_date)?;
     if page.messages.is_empty() && cursor.is_none() && !q.fts.is_empty() && q.fts_or != q.fts {
         query.fts = query.fts_or.clone();
-        page = chronological_message_page_for_query(conn, &query, None, limit, true)?;
+        let by_date = is_common(conn, &query)?;
+        page = chronological_message_page_for_query(conn, &query, None, limit, true, by_date)?;
     }
     Ok(page)
 }
@@ -1011,9 +1055,10 @@ fn chronological_message_page_for_query(
     cursor: Option<MessageCursor>,
     limit: i64,
     relaxed: bool,
+    by_date: bool,
 ) -> Result<MessageSearchPage> {
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let (fts_join, matching) = chronological_matching(q, &mut bind);
+    let (from, matching) = chronological_matching(q, by_date, &mut bind);
     let Some(matches) = match_clause(q, matching, &mut bind) else {
         return Ok(MessageSearchPage {
             messages: Vec::new(),
@@ -1022,7 +1067,7 @@ fn chronological_message_page_for_query(
     };
     let mut where_clauses = vec!["m.thread_id IS NOT NULL".to_owned(), matches];
     append_account_clauses(q, &mut where_clauses, &mut bind);
-    let page = message_page(conn, fts_join, where_clauses, bind, cursor, limit)?;
+    let page = message_page(conn, from, where_clauses, bind, cursor, limit)?;
     Ok(MessageSearchPage {
         messages: page.messages,
         next_cursor: page
@@ -1074,7 +1119,7 @@ fn chronological_lists(
         query.fts = query.fts_or.clone();
     }
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let (fts_join, matching) = chronological_matching(&query, &mut bind);
+    let (fts_join, matching) = chronological_matching(&query, false, &mut bind);
     let Some(matches) = match_clause(&query, matching, &mut bind) else {
         return Ok(false);
     };
@@ -1112,7 +1157,7 @@ pub fn scoped_message_page(
         });
     }
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let (fts_join, matching) = chronological_matching(q, &mut bind);
+    let (fts_join, matching) = chronological_matching(q, false, &mut bind);
     let mut where_clauses = vec!["m.thread_id IS NOT NULL".to_owned()];
     where_clauses.extend(matching);
     append_account_clauses(q, &mut where_clauses, &mut bind);
@@ -1120,10 +1165,10 @@ pub fn scoped_message_page(
 }
 
 /// One page of the messages that meet `where_clauses`, newest first, from
-/// past `cursor`, and where the next page starts.
+/// past `cursor`, and where the next page starts. `from` follows `messages m`.
 fn message_page(
     conn: &Connection,
-    fts_join: &str,
+    from: &str,
     mut where_clauses: Vec<String>,
     mut bind: Vec<Box<dyn rusqlite::types::ToSql>>,
     cursor: Option<MessageCursor>,
@@ -1139,7 +1184,7 @@ fn message_page(
         ));
     }
     let sql = format!(
-        "SELECT m.id, m.date FROM messages m {fts_join}
+        "SELECT m.id, m.date FROM messages m {from}
          WHERE {} ORDER BY m.date DESC, m.id DESC LIMIT {}",
         where_clauses.join(" AND "),
         limit + 1,
@@ -1277,7 +1322,7 @@ pub fn unread_matches(conn: &Connection, q: &ParsedQuery, conversations: bool) -
 /// matches any message at all, as 1 or 0.
 fn count_matches(conn: &Connection, q: &ParsedQuery, counted: Option<&str>) -> Result<i64> {
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let (fts_join, matching) = chronological_matching(q, &mut bind);
+    let (fts_join, matching) = chronological_matching(q, false, &mut bind);
     let Some(matches) = match_clause(q, matching, &mut bind) else {
         return Ok(0);
     };
@@ -2126,5 +2171,173 @@ mod tests {
         let query = crate::search::parse("rosterplan");
         assert_eq!(thread(&query, plan, false), None);
         assert_eq!(message(&query, first, false), None);
+    }
+
+    /// Mail in two accounts and in the inbox, Trash and Spam, of which many
+    /// messages share a date and a conversation. Every word is in some of it.
+    fn seed_many(c: &Connection) {
+        testutil::seed_account(c);
+        c.execute_batch(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                 incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, username, incoming_host,
+                 incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Trash', 'trash'), (3, 1, 'Spam', 'spam'), (4, 2, 'INBOX', 'inbox');",
+        )
+        .unwrap();
+        for i in 0..240_i64 {
+            let subject = match i % 4 {
+                0 => "roster plan",
+                1 => "roster",
+                2 => "plan",
+                _ => "lunch",
+            };
+            let from = if i % 5 == 0 { "ann@b.dev" } else { "ben@b.dev" };
+            let (own, id) = testutil::seed_message(c, from, subject, false);
+            let folder = match i % 7 {
+                5 => 2,
+                6 => 3,
+                0 => 4,
+                _ => 1,
+            };
+            // Up to three messages in a conversation, and eight with a date.
+            let thread = if i % 6 < 3 { own - i % 6 } else { own };
+            c.execute(
+                "UPDATE messages SET thread_id = ?1, folder_id = ?2, date = ?3, is_read = ?4,
+                     account_id = (SELECT account_id FROM folders WHERE id = ?2)
+                 WHERE id = ?5",
+                params![thread, folder, 1000 + (i * 37 % 240) / 8, i % 3 == 0, id],
+            )
+            .unwrap();
+            index_message(c, id).unwrap();
+        }
+    }
+
+    /// Queries with every kind of condition, and whether any words match.
+    fn queries_of_many() -> Vec<ParsedQuery> {
+        let mut queries = Vec::new();
+        for text in [
+            "roster",
+            "r",
+            "plan roster",
+            "roster from:ann",
+            "plan is:unread in:inbox",
+            "roster in:trash",
+            "plan in:anywhere",
+            "roster -plan",
+            "nowhere",
+        ] {
+            let query = crate::search::parse(text);
+            assert!(
+                !query.fts.is_empty() && query.expression.is_none(),
+                "{text}"
+            );
+            let mut one = query.clone();
+            one.account_id = Some(2);
+            let mut some = query.clone();
+            some.account_ids = Some(vec![1]);
+            let mut folder = query.clone();
+            folder.folder_ids = Some(vec![1, 4]);
+            // As once no message has every word.
+            let mut relaxed = query.clone();
+            relaxed.fts = relaxed.fts_or.clone();
+            queries.extend([query, one, some, folder, relaxed]);
+        }
+        queries
+    }
+
+    /// Going through the mail by date lists what looking up every match does,
+    /// on the first page and on all that follow.
+    #[test]
+    fn mail_by_date_gives_the_same_pages() {
+        let c = testutil::conn();
+        seed_many(&c);
+        let mut listed = 0;
+        for query in queries_of_many() {
+            for limit in [1, 7, 500] {
+                let threads = |by_date| {
+                    let (mut pages, mut cursor) = (Vec::new(), None);
+                    loop {
+                        let page = chronological_page_for_query(&c, &query, cursor, limit, by_date)
+                            .unwrap();
+                        pages.push(page.threads.iter().map(|t| t.id).collect::<Vec<_>>());
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            return pages;
+                        }
+                    }
+                };
+                let messages = |by_date| {
+                    let (mut pages, mut cursor) = (Vec::new(), None);
+                    loop {
+                        let page = chronological_message_page_for_query(
+                            &c, &query, cursor, limit, false, by_date,
+                        )
+                        .unwrap();
+                        pages.push(page.messages.iter().map(|m| m.id).collect::<Vec<_>>());
+                        cursor = page.next_cursor.map(|cursor| cursor.position);
+                        if cursor.is_none() {
+                            return pages;
+                        }
+                    }
+                };
+                assert_eq!(threads(true), threads(false), "{query:?}, {limit}");
+                let by_date = messages(true);
+                assert_eq!(by_date, messages(false), "{query:?}, {limit}");
+                listed += by_date.concat().len();
+            }
+        }
+        assert!(listed > 1000, "{listed}");
+    }
+
+    /// By date, the mail comes in the order of an index. Only conversations
+    /// with the same date are put in order, so a full page ends the search.
+    #[test]
+    fn mail_by_date_sorts_nothing_but_equal_dates() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        for query in queries_of_many() {
+            let (sql, bind) = chronological_threads_sql(&query, true).unwrap();
+            let mut stmt = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let bind: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|v| v.as_ref()).collect();
+            let plan = stmt
+                .query_map(bind.as_slice(), |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            let sorts: Vec<_> = plan
+                .iter()
+                .filter(|step| step.ends_with("ORDER BY"))
+                .collect();
+            assert_eq!(
+                sorts,
+                ["USE TEMP B-TREE FOR LAST TERM OF ORDER BY"],
+                "{plan:?}"
+            );
+        }
+    }
+
+    /// Words that few messages have are looked up one by one.
+    #[test]
+    fn only_common_words_go_by_date() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001)
+             INSERT INTO messages_fts (rowid, subject)
+             SELECT i, CASE WHEN i > 1 THEN 'roster plan' ELSE 'plan' END FROM n",
+        )
+        .unwrap();
+        let common = |text: &str| is_common(&c, &crate::search::parse(text)).unwrap();
+        assert!(!common("roster"), "1,000 messages");
+        assert!(common("plan"), "1,001 messages");
+        assert!(!common("roster plan"));
+        assert!(common("ro"));
+        assert!(!common("from:ann"));
+        let mut found = crate::search::parse("plan");
+        found.found = vec![1];
+        assert!(!is_common(&c, &found).unwrap());
     }
 }

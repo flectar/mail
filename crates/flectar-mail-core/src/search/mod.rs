@@ -651,6 +651,21 @@ pub(crate) fn starting(words: &str) -> String {
     unspaced::matching(words, true)
 }
 
+/// Whether a word that is only started in the FTS5 expression `fts` has just
+/// one or two letters yet. So many words start with them that the index reads
+/// long lists. Scripts with thousands of characters have few words for each.
+pub(crate) fn starts_with_few_letters(fts: &str) -> bool {
+    // The words are between quotes, with none in them.
+    let parts: Vec<&str> = fts.split('"').collect();
+    parts.windows(2).skip(1).step_by(2).any(|pair| {
+        let last = pair[0].rsplit(|c: char| !c.is_alphanumeric()).next();
+        pair[1].starts_with('*')
+            && last.is_some_and(|word| {
+                word.chars().count() <= 2 && word.chars().all(|c| c < '\u{e00}')
+            })
+    })
+}
+
 /// One FTS5 prefix term for typed words. The index tokenizer
 /// (unicode61 remove_diacritics 2) folds Vietnamese vowel diacritics but not
 /// đ/Đ - a distinct letter, not a combining mark - so a leading unaccented
@@ -708,6 +723,25 @@ mod tests {
                 .as_ref()
                 .unwrap_or_else(|| panic!("{input} is a boolean query")),
         )
+    }
+
+    #[test]
+    fn a_word_of_few_letters_is_told_from_longer_ones() {
+        let few = |input: &str| starts_with_few_letters(&parse(input).fts);
+        for input in ["r", "re", "do", "är", "report re", "subject:r", "l'o", "по"] {
+            assert!(few(input), "{input}");
+        }
+        for input in [
+            "",
+            "rep",
+            "re-port",
+            "don",
+            "\"re\"",
+            "会议",
+            "from:r report",
+        ] {
+            assert!(!few(input), "{input}");
+        }
     }
 
     #[test]
