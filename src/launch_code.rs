@@ -1,4 +1,5 @@
-//! Reads the code of a launch from the disk in one go.
+//! Reads the code of a launch from the disk in one go, and lets go of what only
+//! the launch needs.
 //!
 //! Linux reads a program piece by piece as it runs, so the first launch after
 //! a restart waits for the disk at each new piece. In the Linux packages
@@ -7,8 +8,11 @@
 //! thus ask for them all at once, and most are in memory by the time it gets
 //! to them. Chromium does the same with its code:
 //! https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/android/library_loader/library_prefetcher.cc
+//!
+//! About half of that code never runs again. It comes first, up to a third
+//! mark, and leaves the app's memory at its first rest.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Once};
 
 /// How far apart the marks can be, in bytes. In any other build they lie next
 /// to each other, or anywhere.
@@ -29,15 +33,31 @@ extern "C" fn flectar_launch_code_end() -> u8 {
     2
 }
 
-pub(crate) fn read_ahead() {
-    // Pages have up to 64 KiB, and requests begin with one.
-    let start = flectar_launch_code_start as *const () as usize & !(64 * 1024 - 1);
+/// Where what only a launch uses ends. A list of functions from before this
+/// mark doesn't put it between the other two.
+#[unsafe(no_mangle)]
+extern "C" fn flectar_launch_only_end() -> u8 {
+    3
+}
+
+/// The code of a launch, if the functions lie in the list's order.
+fn launch_code() -> Option<Range<usize>> {
+    let start = flectar_launch_code_start as *const () as usize;
     let end = flectar_launch_code_end as *const () as usize;
+    SIZE.contains(&end.wrapping_sub(start)).then_some(start..end)
+}
+
+pub(crate) fn read_ahead() {
+    let Some(Range { start, end }) = launch_code() else {
+        return;
+    };
     // An AppImage unpacks what it reads in one thread, for which the app would
     // wait as long.
-    if !SIZE.contains(&end.wrapping_sub(start)) || std::env::var_os("APPIMAGE").is_some() {
+    if std::env::var_os("APPIMAGE").is_some() {
         return;
     }
+    // Pages have up to 64 KiB, and requests begin with one.
+    let start = start & !(64 * 1024 - 1);
     // The requests take a while when the disk is slow, so the app goes on
     // meanwhile. Without the thread it starts as it would without them.
     let _ = std::thread::Builder::new()
@@ -49,4 +69,164 @@ pub(crate) fn read_ahead() {
                 unsafe { libc::madvise(from as *mut libc::c_void, STEP, libc::MADV_WILLNEED) };
             }
         });
+}
+
+/// Takes what only the launch needed out of the app's memory, once: its code,
+/// and the loader's table of the addresses to adjust. Call it when the app
+/// rests. Linux reads a page again if it is needed after all.
+pub(crate) fn let_go() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let only = flectar_launch_only_end as *const () as usize;
+        let code = launch_code().filter(|code| code.contains(&only));
+        for part in [code.map(|code| code.start..only), relocations()] {
+            if let Some(pages) = part.and_then(|part| whole_pages(part, page_size())) {
+                // SAFETY: these are pages of the program's file that nothing
+                // writes to.
+                unsafe { take_out(pages) };
+            }
+        }
+    });
+}
+
+/// Takes pages of a file out of the app's memory.
+///
+/// # Safety
+///
+/// Nothing may have written to them, as they are read from the file again.
+unsafe fn take_out(pages: Range<usize>) {
+    // SAFETY: the caller sees to it that they hold the same when they return.
+    unsafe {
+        libc::madvise(
+            pages.start as *mut libc::c_void,
+            pages.len(),
+            libc::MADV_DONTNEED,
+        )
+    };
+}
+
+fn page_size() -> usize {
+    // SAFETY: sysconf only reads a constant.
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+}
+
+/// The pages that lie in `part` as a whole, if there are any.
+fn whole_pages(part: Range<usize>, size: usize) -> Option<Range<usize>> {
+    let start = part.start.checked_next_multiple_of(size)?;
+    let end = part.end / size * size;
+    (start < end).then_some(start..end)
+}
+
+/// The program's table of the places that hold an address, which the loader
+/// adjusts to where the program lies, once, before it runs.
+fn relocations() -> Option<Range<usize>> {
+    /// An entry of the dynamic section (`ElfW(Dyn)`).
+    #[repr(C)]
+    struct Entry {
+        tag: usize,
+        value: usize,
+    }
+    const DT_NULL: usize = 0;
+    const DT_RELA: usize = 7;
+    const DT_RELASZ: usize = 8;
+
+    unsafe extern "C" fn program(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        found: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: the loader passes what describes a loaded object, whose
+        // segments stay mapped, and `found` is what `relocations` passes.
+        let (base, segments, found) = unsafe {
+            let info = &*info;
+            let segments = std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into());
+            (
+                info.dlpi_addr as usize,
+                segments,
+                &mut *found.cast::<Option<Range<usize>>>(),
+            )
+        };
+        let (mut start, mut size) = (None, 0);
+        if let Some(segment) = segments.iter().find(|part| part.p_type == libc::PT_DYNAMIC) {
+            let mut entry = (base + segment.p_vaddr as usize) as *const Entry;
+            // SAFETY: the section ends with an entry of the kind DT_NULL.
+            while let Entry { tag, value } = unsafe { &*entry }
+                && *tag != DT_NULL
+            {
+                match *tag {
+                    // glibc puts the address in memory in its place.
+                    DT_RELA => start = Some(if *value < base { base + value } else { *value }),
+                    DT_RELASZ => size = *value,
+                    _ => {}
+                }
+                entry = entry.wrapping_add(1);
+            }
+        }
+        *found = start.map(|start| start..start + size).filter(|table| {
+            segments.iter().any(|part| {
+                let start = base + part.p_vaddr as usize;
+                part.p_type == libc::PT_LOAD
+                    && part.p_flags & libc::PF_W == 0
+                    && start <= table.start
+                    && table.end <= start + part.p_filesz as usize
+            })
+        });
+        // The program comes first, and its libraries keep theirs.
+        1
+    }
+
+    let mut found: Option<Range<usize>> = None;
+    // SAFETY: `program` takes what is passed here, and only during the call.
+    unsafe { libc::dl_iterate_phdr(Some(program), (&raw mut found).cast()) };
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{page_size, relocations, take_out, whole_pages};
+    use std::{fs::File, ops::Range, os::unix::fs::FileExt};
+
+    #[test]
+    fn only_whole_pages_are_let_go() {
+        assert_eq!(whole_pages(1..3 * 4096 + 1, 4096), Some(4096..3 * 4096));
+        assert_eq!(whole_pages(4096..8192, 4096), Some(4096..8192));
+        assert_eq!(whole_pages(4097..12287, 4096), None);
+        assert_eq!(whole_pages(1..4095, 4096), None);
+    }
+
+    /// How many of these pages are in the process's memory.
+    fn in_memory(pages: &Range<usize>) -> usize {
+        let map = File::open("/proc/self/pagemap").unwrap();
+        pages
+            .clone()
+            .step_by(page_size())
+            .filter(|page| {
+                let mut entry = [0; 8];
+                map.read_exact_at(&mut entry, (page / page_size() * 8) as u64)
+                    .unwrap();
+                u64::from_ne_bytes(entry) >> 63 == 1
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_loaders_table_leaves_the_memory_and_reads_the_same_again() {
+        let table = relocations().expect("the program has relocations");
+        // A page read next to these brings up to 64 KB around it along, and other
+        // tests may run at the same time.
+        let inner = table.start + 64 * 1024..table.end - 64 * 1024;
+        // A distribution may have its linker pack the table to a few pages.
+        let Some(pages) = whole_pages(inner, page_size()) else {
+            return;
+        };
+        // SAFETY: the table is mapped for as long as the program runs.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(pages.start as *const u8, pages.len()) };
+        let before = bytes.to_vec();
+        assert_eq!(in_memory(&pages), pages.len() / page_size());
+        // SAFETY: only the loader uses the table, and it reads it.
+        unsafe { take_out(pages.clone()) };
+        assert_eq!(in_memory(&pages), 0);
+        assert!(before == bytes);
+    }
 }
