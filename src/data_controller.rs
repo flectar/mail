@@ -6,16 +6,14 @@
 //! credential-exclusion and destructive-reset behavior reviewable together.
 
 use super::*;
-use chrono::Utc;
+use crate::mail::backup::{AccountBackup, account_backup_bytes};
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
-    normalized_workspace_sidebar_width,
+    MailExport, Settings, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-const MAX_ACCOUNT_BACKUP_BYTES: u64 = 1024 * 1024;
 const STORAGE_CATEGORY_COUNT: usize = 5;
 const STORAGE_MAIL: usize = 0;
 const STORAGE_ATTACHMENTS: usize = 1;
@@ -622,46 +620,23 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
-/// Restores a Flectar Mail account backup: account settings, profiles,
-/// colors, and preferences. Existing accounts are kept unchanged.
+/// Restores account settings, profiles, colors, preferences and composer data.
+/// Existing accounts keep their connection settings and signature defaults.
 pub(super) fn restore_account_backup(
     app: &AppWindow,
-    bytes: &[u8],
+    source: AccountBackup,
     core: &CoreMailSource,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) -> Result<BackupRestore, String> {
-    if bytes.len() as u64 > MAX_ACCOUNT_BACKUP_BYTES {
-        return Err("backup is larger than the 1 MB safety limit".into());
-    }
+    let AccountBackup {
+        restore,
+        mut backup,
+    } = source;
     type Restored = (BackupRestore, Settings, Vec<Account>, Vec<AccountConfig>);
     let result = (|| -> Result<Restored, String> {
-        let backup: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|error| format!("invalid JSON: {error}"))?;
-        if backup.get("format").and_then(|value| value.as_str()) != Some(account_backup::FORMAT) {
-            return Err("this is not a Flectar Mail account backup".into());
-        }
-        let Some(version) = backup.get("version").and_then(|value| value.as_u64()) else {
-            return Err("this backup version is not supported".into());
-        };
-        if backup
-            .get("includesCredentials")
-            .and_then(|value| value.as_bool())
-            == Some(true)
-        {
-            return Err("backups containing credentials are not accepted".into());
-        }
-        let configs = account_backup::parse_accounts(
-            version,
-            backup
-                .get("accounts")
-                .cloned()
-                .ok_or_else(|| "backup has no accounts list".to_owned())?,
-        )?;
-        if configs.len() > 100 {
-            return Err("backup contains more than 100 accounts".into());
-        }
-        let imported_emails = configs
+        let imported_emails = restore
+            .accounts()
             .iter()
             .map(|config| config.email.trim().to_ascii_lowercase())
             .collect::<HashSet<_>>();
@@ -672,11 +647,11 @@ pub(super) fn restore_account_backup(
         let has_portable_colors = portable_colors.is_some();
         let portable_colors = portable_colors.unwrap_or_default();
 
-        let preferences = backup.get("preferences").cloned();
+        let preferences = backup.get_mut("preferences").map(serde_json::Value::take);
         let has_preferences = preferences.is_some();
 
-        let backup_accounts = configs.len();
-        let imported = runtime.block_on(core.import_account_configs(configs))?;
+        let backup_accounts = restore.accounts().len();
+        let imported = runtime.block_on(core.import_account_backup(restore))?;
         if let Some(preferences) = preferences {
             runtime.block_on(
                 core.update_settings(move |settings| restore_preferences(settings, &preferences)),
@@ -1366,20 +1341,28 @@ pub(super) fn register_data_management_callbacks(
         if exporting_backup.get() {
             return;
         }
-        let (core, configs) = {
-            let state = state_for_backup.borrow();
-            (state.core.clone(), state.account_configs.clone())
+        let Some(core) = state_for_backup.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Local data storage is unavailable. Retry startup.",
+            ));
+            return;
         };
-        if configs.is_empty() {
+        if state_for_backup.borrow().account_configs.is_empty() {
             app.set_sync_status(UiMessage::plain(
                 "Connect an account before creating a backup.",
             ));
             return;
         }
-        let preferences = core
-            .as_ref()
-            .and_then(|core| runtime_for_backup.block_on(core.load_settings()).ok())
-            .map(|settings| {
+        let dialog = backup_dialog(&app, UiMessage::plain("Export Flectar Mail account backup"));
+        let documents = documents_for_backup.clone();
+        let staging = paths_for_backup.temp_dir();
+        let request: documents::DocumentFuture<bool> = Box::pin(async move {
+            let account_backup::Contents {
+                configs,
+                settings,
+                composer,
+            } = core.account_backup().await?;
+            let preferences = {
                 let mail_profiles = settings
                     .mail_profiles
                     .iter()
@@ -1453,39 +1436,14 @@ pub(super) fn register_data_management_callbacks(
                     "accountColors": account_colors,
                     "mailProfiles": mail_profiles
                 })
-            })
-            .unwrap_or_else(|| serde_json::json!({}));
-        let accounts = configs
-            .iter()
-            .map(PortableAccountConfig::from)
-            .collect::<Vec<_>>();
-        let backup = serde_json::json!({
-            "format": account_backup::FORMAT,
-            "version": account_backup::VERSION,
-            "createdAt": Utc::now().to_rfc3339(),
-            "includesCredentials": false,
-            "accounts": accounts,
-            "preferences": preferences
+            };
+            let bytes = account_backup_bytes(&configs, preferences, composer)?;
+            let name = format!(
+                "flectar-mail-backup-{}.json",
+                Local::now().format("%Y-%m-%d")
+            );
+            documents::export_bytes(documents, staging, bytes, name, dialog).await
         });
-        let bytes = match serde_json::to_vec_pretty(&backup) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                app.set_sync_status(UiMessage::failed("Could not export backup: {}", error));
-                return;
-            }
-        };
-        let name = format!(
-            "flectar-mail-backup-{}.json",
-            Local::now().format("%Y-%m-%d")
-        );
-        let dialog = backup_dialog(&app, UiMessage::plain("Export Flectar Mail account backup"));
-        let request = documents::export_bytes(
-            documents_for_backup.clone(),
-            paths_for_backup.temp_dir(),
-            bytes,
-            name,
-            dialog,
-        );
         let app_weak = app.as_weak();
         let exporting = Rc::clone(&exporting_backup);
         exporting.set(true);

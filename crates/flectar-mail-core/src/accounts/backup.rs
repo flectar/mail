@@ -10,6 +10,9 @@
 use crate::models::PortableAccountConfig;
 use serde_json::{Map, Value};
 
+mod composer;
+pub use composer::{BackupSignature, Composer, Contents, Restore};
+
 pub const FORMAT: &str = "flectar-mail-account-backup";
 pub const VERSION: u64 = 2;
 
@@ -148,8 +151,9 @@ mod tests {
     use super::*;
     use crate::models::{
         AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings, MailHistory,
-        MailProtocol, Provider,
+        MailProtocol, Provider, Signature, SignatureDefaults,
     };
+    use crate::{Core, config::Paths, signatures};
     use serde_json::json;
 
     fn version_1(provider: &str, extra: Value) -> Value {
@@ -287,5 +291,315 @@ mod tests {
             parse_accounts(VERSION, version_1_shape).is_err(),
             "current backups never carry version 1 names"
         );
+    }
+
+    fn accounts(emails: &[&str]) -> Vec<PortableAccountConfig> {
+        let entries = emails
+            .iter()
+            .map(|email| version_1("imap", json!({"email": email})));
+        parse_accounts(1, entries.collect()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn composer_data_round_trips_without_local_ids_or_usage_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        core.import_account_configs(accounts(&["me@example.test"]))
+            .await
+            .unwrap();
+        let account_id = core.list_accounts().await.unwrap()[0].id;
+        for (id, html) in [("long", "<b>Alex</b>"), ("short", "A.")] {
+            core.save_signature(Signature {
+                id: id.into(),
+                account_id,
+                name: "Work".into(),
+                html: html.into(),
+            })
+            .await
+            .unwrap();
+        }
+        core.set_signature_defaults(
+            account_id,
+            SignatureDefaults {
+                new_id: Some("long".into()),
+                reply_id: Some("short".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let template = core
+            .save_snippet(
+                None,
+                "Thanks".into(),
+                Some("ty".into()),
+                Some("Hello".into()),
+                "Hi {{recipient.first_name}}".into(),
+            )
+            .await
+            .unwrap();
+        core.use_snippet(template.id).await.unwrap();
+
+        core.save_sender_identity(
+            account_id,
+            "team@example.test".into(),
+            Some("Our team".into()),
+            Some("inbox@example.test".into()),
+        )
+        .await
+        .unwrap();
+        let backup = core.account_backup().await.unwrap();
+        let file = serde_json::to_value(backup.composer).unwrap();
+        assert_eq!(
+            file,
+            json!({
+                "byAccount": {"me@example.test": {"signatures": [
+                    {"name":"Work","html":"<b>Alex</b>","forNewMail":true,"forReplies":false},
+                    {"name":"Work","html":"A.","forNewMail":false,"forReplies":true}
+                ], "manualSenders": [{"email":"team@example.test", "displayName":"Our team", "replyToEmail":"inbox@example.test"}]}},
+                "templates": [{"name":"Thanks","shortcut":"ty","subject":"Hello","bodyText":"Hi {{recipient.first_name}}"}]
+            })
+        );
+
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = Core::start_mail_ui(Paths::for_tests(other_dir.path()))
+            .await
+            .unwrap();
+        other
+            .import_account_configs(accounts(&["another@example.test"]))
+            .await
+            .unwrap();
+        for count in [1, 0] {
+            let configs = backup
+                .configs
+                .iter()
+                .map(PortableAccountConfig::from)
+                .collect();
+            let composer = serde_json::from_value(file.clone()).unwrap();
+            let mut restore = Restore::new(configs, composer).unwrap();
+            restore.approve_signature_defaults(&[0, 1].into());
+            assert_eq!(other.import_account_backup(restore).await.unwrap(), count);
+        }
+        let restored = other.account_backup().await.unwrap();
+        assert_eq!(serde_json::to_value(restored.composer).unwrap(), file);
+        let signatures = restored.settings.signature_list;
+        assert_ne!(signatures[0].account_id, account_id);
+        assert_ne!(signatures[0].id, "long");
+        let templates = other.list_snippets().await.unwrap();
+        assert_eq!(templates[0].usage_count, 0);
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_local_defaults_and_shortcuts_and_cleans_untrusted_html() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        core.import_account_configs(accounts(&["alexsmith@gmail.com"]))
+            .await
+            .unwrap();
+        let account_id = core.list_accounts().await.unwrap()[0].id;
+        let local = core
+            .save_snippet(None, "Mine".into(), Some("hi".into()), None, "Hello".into())
+            .await
+            .unwrap();
+        core.use_snippet(local.id).await.unwrap();
+        let file = json!({
+            "byAccount": {"alex.smith@googlemail.com": {"signatures": [{
+                "name":"New", "html":"<b>Alex</b><script>run()</script><img src='https://example.test/x'>",
+                "forNewMail":true, "forReplies":true
+            }]}},
+            "templates": [
+                {"name":"Mine","shortcut":"other","bodyText":"Hello"},
+                {"name":"New","shortcut":"hi","bodyText":"Hello"},
+                {"name":"New","shortcut":"hi","bodyText":"Hello"},
+                {"name":"New","subject":"Subject only","bodyText":""}
+            ]
+        });
+        for _ in 0..2 {
+            let composer = serde_json::from_value(file.clone()).unwrap();
+            let mut restore =
+                Restore::new(accounts(&["Alex.Smith@googlemail.com"]), composer).unwrap();
+            restore.approve_signature_defaults(&[0].into());
+            assert_eq!(core.import_account_backup(restore).await.unwrap(), 0);
+        }
+        let settings = core.get_settings().await.unwrap();
+        assert!(settings.signature_defaults.is_empty());
+        assert_eq!(settings.signature_list.len(), 1);
+        assert_eq!(settings.signature_list[0].account_id, account_id);
+        assert_eq!(settings.signature_list[0].html, "<b>Alex</b>");
+        let templates = core.list_snippets().await.unwrap();
+        assert_eq!(templates.len(), 3);
+        assert_eq!(templates[0].id, local.id);
+        assert_eq!(templates[0].usage_count, 1);
+        assert_eq!(templates[0].shortcut.as_deref(), Some("hi"));
+        assert!(templates[1..].iter().all(|t| t.shortcut.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_file_cannot_approve_its_own_signature_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        let composer = serde_json::from_value(json!({
+            "byAccount":{"me@example.test":{"signatures":[
+                {"name":"New","html":"One","forNewMail":true,"approved":true},
+                {"name":"Reply","html":"Two","forReplies":true}
+            ]}}
+        }))
+        .unwrap();
+        let mut restore = Restore::new(accounts(&["me@example.test"]), composer).unwrap();
+        let (email, reply) = restore.signature_defaults().nth(1).unwrap();
+        assert_eq!(email, "me@example.test");
+        assert_eq!(reply.name, "Reply");
+        restore.approve_signature_defaults(&[1].into());
+        core.import_account_backup(restore).await.unwrap();
+        let settings = core.get_settings().await.unwrap();
+        let saved = &settings.signature_list[1];
+        let defaults = &settings.signature_defaults[&saved.account_id.to_string()];
+        assert!(defaults.new_id.is_none());
+        assert_eq!(defaults.reply_id.as_ref(), Some(&saved.id));
+    }
+
+    #[tokio::test]
+    async fn manual_senders_need_review_and_cannot_replace_existing_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        let file = json!({"byAccount":{"me@example.test":{"manualSenders":[
+            {"email":"ME@example.test","replyToEmail":"other@example.test"},
+            {"email":"team@example.test","replyToEmail":"other@example.test",
+             "verificationStatus":"accepted","isProviderDefault":true,
+             "bcc":[{"email":"other@example.test"}]},
+            {"email":"Team@example.test"}
+        ]}}});
+        let mut configs = accounts(&["me@example.test"]);
+        configs[0].settings.default_sender_email = Some("team@example.test".into());
+        core.import_account_backup(
+            Restore::new(
+                configs.clone(),
+                serde_json::from_value(file.clone()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let id = core.list_accounts().await.unwrap()[0].id;
+        let all = core.list_sender_identities(id).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all[0].is_primary && all[0].reply_to_email.is_none());
+        assert!(!all[1].is_selectable());
+        assert!(!all[1].is_provider_default);
+        assert!(all[1].bcc.is_empty());
+        assert!(core.default_sender_identity(id).await.unwrap().is_primary);
+        assert!(
+            core.set_default_sender_identity(id, all[1].email.clone())
+                .await
+                .is_err()
+        );
+        core.save_sender_identity(id, all[1].email.clone(), Some("Local".into()), None)
+            .await
+            .unwrap();
+        assert!(core.default_sender_identity(id).await.unwrap().is_primary);
+        core.set_default_sender_identity(id, all[1].email.clone())
+            .await
+            .unwrap();
+        core.import_account_backup(
+            Restore::new(configs, serde_json::from_value(file).unwrap()).unwrap(),
+        )
+        .await
+        .unwrap();
+        let kept = core.default_sender_identity(id).await.unwrap();
+        assert_eq!(kept.email, "team@example.test");
+        assert_eq!(kept.display_name.as_deref(), Some("Local"));
+        assert!(kept.reply_to_email.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_cannot_grant_a_provider_managed_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        let gmail = version_1("gmail", json!({"email":"me@gmail.com"}));
+        let jmap = version_1(
+            "imap",
+            json!({"mailProtocol":"jmap", "jmapUrl":"https://example.test"}),
+        );
+        let configs = parse_accounts(1, json!([gmail, jmap])).unwrap();
+        let data = json!({"manualSenders":[{"email":"new@example.test"}]});
+        let composer = serde_json::from_value(json!({"byAccount":{
+            "me@gmail.com":data, "me@example.test":data
+        }}))
+        .unwrap();
+        core.import_account_backup(Restore::new(configs, composer).unwrap())
+            .await
+            .unwrap();
+        for account in core.list_accounts().await.unwrap() {
+            let identities = core.list_sender_identities(account.id).await.unwrap();
+            if account.mail_protocol == MailProtocol::Gmail {
+                assert_eq!(identities.len(), 1);
+            } else {
+                assert_eq!(identities.len(), 2);
+                assert!(!identities[1].is_selectable());
+            }
+            assert!(
+                core.save_sender_identity(account.id, "new@example.test".into(), None, None)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_composer_data_and_failed_merges_leave_the_setup_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(dir.path()))
+            .await
+            .unwrap();
+        let full = (0..signatures::MAX_SIGNATURES_PER_ACCOUNT)
+            .map(|n| json!({"name": n.to_string(), "html": "Hi"}))
+            .collect::<Vec<_>>();
+        let first = json!({"byAccount":{"full@example.test":{"signatures":full}}});
+        core.import_account_backup(
+            Restore::new(
+                accounts(&["full@example.test"]),
+                serde_json::from_value(first).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        for file in [
+            json!({"byAccount":{"outside@example.test":{"signatures":[{"name":"Other","html":"Hello"}]}}}),
+            json!({"byAccount":{"new@example.test":{"manualSenders":[{"email":"*@example.test"}]}}}),
+            json!({"byAccount":{"new@example.test":{"signatures":[
+                {"name":"One","html":"One","forReplies":true},
+                {"name":"Two","html":"Two","forReplies":true}
+            ]}}}),
+            json!({"templates":[{"name":"Bad","subject":"Hi\r\nBcc: other@example.test","bodyText":"Hi"}]}),
+            json!({"templates":[{"name":"Bad","bodyText":"   "}]}),
+            json!({"byAccount":{"full@example.test":{"signatures":[{"name":"Extra","html":"Hi"}]}},
+                   "templates":[{"name":"New","bodyText":"Hello"}]}),
+        ] {
+            let composer = serde_json::from_value(file).unwrap();
+            let result = match Restore::new(
+                accounts(&["new@example.test", "full@example.test"]),
+                composer,
+            ) {
+                Ok(restore) => core.import_account_backup(restore).await,
+                Err(error) => Err(error),
+            };
+            assert!(result.is_err());
+            assert_eq!(core.list_accounts().await.unwrap().len(), 1);
+            assert!(core.list_snippets().await.unwrap().is_empty());
+            assert_eq!(
+                core.get_settings().await.unwrap().signature_list.len(),
+                signatures::MAX_SIGNATURES_PER_ACCOUNT
+            );
+        }
     }
 }

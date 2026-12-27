@@ -798,6 +798,10 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
     }
     // A backup cannot opt this device into sending searches to Microsoft.
     config.settings.company_directory = false;
+    // Let the provider or the user choose the default. Otherwise a file
+    // could select an address as soon as a domain grant arrives or a
+    // restored manual address is saved.
+    config.settings.default_sender_email = None;
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
@@ -2882,18 +2886,25 @@ impl Core {
         &self,
         configs: Vec<PortableAccountConfig>,
     ) -> Result<usize> {
-        for config in &configs {
-            validate_portable_account(config)?;
-        }
+        let restore =
+            accounts::backup::Restore::new(configs, accounts::backup::Composer::default())?;
+        self.import_account_backup(restore).await
+    }
+
+    /// Restore the accounts and their composer data together. A failed
+    /// merge leaves both the existing setup and the account list intact.
+    pub async fn import_account_backup(&self, restore: accounts::backup::Restore) -> Result<usize> {
+        let accounts::backup::Restore { configs, composer } = restore;
         let configs = configs
             .into_iter()
             .map(restored_account)
             .collect::<Vec<_>>();
 
-        self.db
+        let imported = self
+            .db
             .write(move |conn| {
                 let transaction = conn.transaction()?;
-                let mut imported = 0usize;
+                let mut added = HashSet::new();
                 for config in &configs {
                     if repo::accounts::find_by_mailbox(&transaction, config.email.trim())?.is_some()
                     {
@@ -2922,12 +2933,15 @@ impl Core {
                     )?;
                     let name = config.name.as_deref().and_then(clean_account_name);
                     repo::accounts::set_name(&transaction, id, name.as_deref())?;
-                    imported += 1;
+                    added.insert(id);
                 }
+                composer.merge(&transaction, &added)?;
                 transaction.commit()?;
-                Ok(imported)
+                Ok(added.len())
             })
-            .await
+            .await?;
+        self.device_sync_now();
+        Ok(imported)
     }
 
     /// Give an account the name lists of accounts show instead of its

@@ -1923,7 +1923,7 @@ mod warm_start_tests {
         });
         crate::data_controller::restore_account_backup(
             app,
-            backup.to_string().as_bytes(),
+            crate::mail::backup::AccountBackup::parse(backup.to_string().as_bytes()).unwrap(),
             &core,
             &harness.state,
             core_runtime.handle(),

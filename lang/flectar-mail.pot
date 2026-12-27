@@ -5586,6 +5586,16 @@ msgid "Server allows any address at this domain"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr ""
 
@@ -5796,6 +5806,7 @@ msgid "New signature"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr ""
 
@@ -11485,6 +11496,10 @@ msgid "Choose file…"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr ""
 
@@ -11504,6 +11519,10 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Choose accounts to import"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Review signature defaults"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11569,6 +11588,24 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"All signatures will be saved. Choose which ones to add to outgoing mail "
+"automatically. These previews show text only."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for {1} on {2}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Replies and forwards"
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -14129,8 +14166,8 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

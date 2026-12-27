@@ -418,20 +418,26 @@ fn quotation_start(body: &str) -> Option<usize> {
     })
 }
 
+pub(crate) fn new_id() -> String {
+    format!("sig-{:032x}", rand::random::<u128>())
+}
+
+/// Signatures from a file go through the same checks as ones from the editor.
+pub(crate) fn checked_signature(name: &str, html: &str) -> Result<(String, String)> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 100 || html.len() > MAX_SIGNATURE_BYTES {
+        return Err(CoreError::Other(
+            "Use a signature name of 1–100 bytes and a body under 256 KiB".into(),
+        ));
+    }
+    Ok((name.to_owned(), sanitize_html(html)))
+}
+
 impl Core {
     pub async fn save_signature(&self, mut signature: Signature) -> Result<Signature> {
-        signature.name = signature.name.trim().to_owned();
-        if signature.name.is_empty()
-            || signature.name.len() > 100
-            || signature.html.len() > MAX_SIGNATURE_BYTES
-        {
-            return Err(CoreError::Other(
-                "Use a signature name of 1–100 bytes and a body under 256 KiB".into(),
-            ));
-        }
-        signature.html = sanitize_html(&signature.html);
+        (signature.name, signature.html) = checked_signature(&signature.name, &signature.html)?;
         if signature.id.is_empty() {
-            signature.id = format!("sig-{:032x}", rand::random::<u128>());
+            signature.id = new_id();
         }
         self.db
             .write(move |conn| {

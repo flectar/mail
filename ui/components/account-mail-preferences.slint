@@ -257,6 +257,11 @@ export component AccountMailSection inherits VerticalLayout {
         if identity.wildcard {
             return @tr("Server allows any address at this domain");
         }
+        if identity.pending && identity.manual {
+            return identity.reply-to != ""
+                ? @tr("Restored from a backup. Replies will go to {}. Edit and save this address to use it.", identity.reply-to)
+                : @tr("Restored from a backup. Edit and save this address to use it.");
+        }
         if identity.pending {
             return @tr("Awaiting verification by the provider; cannot be selected yet");
         }

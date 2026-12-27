@@ -43,6 +43,16 @@ export struct ImportFailureRow {
     error: string,
 }
 
+export struct ImportSignatureRow {
+    choice: int,
+    email: string,
+    name: string,
+    text: string,
+    for-new-mail: bool,
+    for-replies: bool,
+    selected: bool,
+}
+
 // A store of mail the source keeps, followed by its folders.
 export struct ImportMailRow {
     is-store: bool,
@@ -67,8 +77,9 @@ export global AccountImport {
     // The import goes on with the dialog hidden; a row above the mail list
     // shows how far it is, and then how it ended.
     in-out property <bool> in-background: false;
-    // choose | reading | review | mail | importing | done | error
+    // choose | reading | review | signatures | mail | importing | done | error
     in-out property <string> stage: "choose";
+    in-out property <[ImportSignatureRow]> backup-signatures;
     // k9 | thunderbird
     in property <string> source;
     in property <[ImportProfileRow]> profiles;
@@ -365,10 +376,11 @@ export component ImportDialog inherits Rectangle {
     private property <string> other-label: root.stage == "choose" ? (AccountImport.folder-supported ? @tr("Choose folder…") : "")
         : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
         : root.goes-back ? @tr("Back") : "";
-    private property <bool> goes-back: root.stage == "review" || root.stage == "mail" || root.stage == "error";
+    private property <bool> goes-back: root.stage == "review" || root.stage == "signatures" || root.stage == "mail" || root.stage == "error";
     private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
     // With no folder chosen, the accounts chosen before are imported alone.
     private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
+        : root.stage == "signatures" ? @tr("Restore backup")
         : root.stage == "review" && AccountImport.has-mail ? @tr("Next")
         : root.stage == "review" || (root.stage == "mail" && AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0)
             ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
@@ -432,6 +444,7 @@ export component ImportDialog inherits Rectangle {
 
             FormTitle {
                 text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
+                    : AccountImport.stage == "signatures" ? @tr("Review signature defaults")
                     : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                     : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
                     : AccountImport.stage == "done" ? @tr("Import complete")
@@ -602,6 +615,70 @@ export component ImportDialog inherits Rectangle {
             }
 
             // Review: one row per source account.
+            if AccountImport.stage == "signatures" : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Text {
+                    text: @tr("All signatures will be saved. Choose which ones to add to outgoing mail automatically. These previews show text only.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                StepScroll {
+                    compact: root.compact;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for signature in AccountImport.backup-signatures : Rectangle {
+                            border-radius: LayoutMetrics.corner-radius;
+                            border-width: 1px;
+                            border-color: signature.selected ? AppTheme.accent : AppTheme.border-subtle;
+                            background: AppTheme.surface-raised;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                SelectionCheckBox {
+                                    checked: signature.selected;
+                                    accessible-label: @tr("Use {0} for {1} on {2}", signature.name, mode.text, signature.email);
+                                    toggled(checked) => { signature.selected = checked; }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    Text {
+                                        text: signature.email;
+                                        color: AppTheme.title;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    mode := Text {
+                                        text: signature.for-new-mail && signature.for-replies ? @tr("All messages")
+                                            : signature.for-new-mail ? @tr("New messages") : @tr("Replies and forwards");
+                                        color: AppTheme.secondary;
+                                        font-size: TypeScale.secondary;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: signature.name;
+                                        color: AppTheme.title;
+                                        font-size: TypeScale.body;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: signature.text;
+                                        color: AppTheme.body;
+                                        font-size: TypeScale.body;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if AccountImport.stage == "review" : VerticalLayout {
                 spacing: 10px;
                 vertical-stretch: 1;
