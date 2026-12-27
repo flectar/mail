@@ -588,14 +588,24 @@ fn network_error(error: reqwest::Error) -> CoreError {
     }
 }
 
+const LIST_REFUSED: &str = "Google Calendar API rejected calendar discovery (HTTP 403).";
+
+/// Whether `error` of [`list_calendars`] says that Google refuses the list,
+/// which someone has to change in the Google project or the sign-in.
+pub(crate) fn refuses_list(error: &CoreError) -> bool {
+    matches!(error, CoreError::CalDav(said) if said.starts_with(LIST_REFUSED))
+}
+
 fn calendar_api_error(status: u16, body: &str) -> CoreError {
     let detail = response_excerpt(body);
+    // Google says with either that these were too many requests.
+    let limited = status == 429 || (status == 403 && carddav::google::over_calendar_limit(body));
     match status {
-        403 => CoreError::CalDav(format!(
-            "Google Calendar API rejected calendar discovery (HTTP 403). Enable calendar-json.googleapis.com and confirm the Calendar OAuth scope.{detail}"
+        _ if limited => CoreError::CalDav(format!(
+            "Google Calendar is temporarily rate-limiting calendar discovery (HTTP {status}). Retry shortly.{detail}"
         )),
-        429 => CoreError::CalDav(format!(
-            "Google Calendar is temporarily rate-limiting calendar discovery (HTTP 429). Retry shortly.{detail}"
+        403 => CoreError::CalDav(format!(
+            "{LIST_REFUSED} Enable calendar-json.googleapis.com and confirm the Calendar OAuth scope.{detail}"
         )),
         500..=599 => CoreError::CalDav(format!(
             "Google Calendar is temporarily unavailable (HTTP {status}).{detail}"
@@ -938,6 +948,27 @@ mod tests {
         assert_eq!(listed("#123456").1, "#123456");
         repo::caldav::set_calendar_color(&conn, id, "#0b8043", true).unwrap();
         assert_eq!(listed("#f83a22").1, "#0b8043");
+    }
+
+    #[test]
+    fn a_limit_is_no_refusal_of_the_list() {
+        let because =
+            |reason: &str| format!(r#"{{"error": {{"errors": [{{"reason": "{reason}"}}]}}}}"#);
+        for (status, body, refused) in [
+            (403, because("accessNotConfigured"), true),
+            (403, String::new(), true),
+            (403, because("rateLimitExceeded"), false),
+            (403, because("userRateLimitExceeded"), false),
+            (429, String::new(), false),
+            (500, String::new(), false),
+        ] {
+            let error = calendar_api_error(status, &body);
+            assert_eq!(refuses_list(&error), refused, "{error}");
+            let said = error.to_string();
+            assert!(said.contains(&format!("(HTTP {status})")), "{said}");
+            let limited = !refused && status != 500;
+            assert_eq!(said.contains("Retry shortly."), limited, "{said}");
+        }
     }
 
     #[test]

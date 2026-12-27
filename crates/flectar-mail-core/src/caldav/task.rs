@@ -1826,7 +1826,7 @@ impl Cycle<'_> {
                                 %error,
                                 "could not list the Google calendars"
                             );
-                            list_error = Some(error_text(&error));
+                            list_error = Some(error);
                         }
                     }
                 }
@@ -1850,7 +1850,16 @@ impl Cycle<'_> {
                 )
                 .await?;
                 synced.changed |= list_changed;
-                synced.calendar_error = synced.calendar_error.or(list_error);
+                if let Some(error) = list_error {
+                    // A refusal says what to turn on. Anything else matters
+                    // less than an event that didn't sync.
+                    if crate::googlecal::refuses_list(&error) {
+                        synced.calendar_error = None;
+                    }
+                    synced
+                        .calendar_error
+                        .get_or_insert_with(|| error_text(&error));
+                }
                 Ok((synced, refreshed))
             }
             Session::Graph { token } => {
@@ -2775,7 +2784,8 @@ mod tests {
     }
 
     /// Events go up and come although Google fails to list the calendars, and
-    /// the connection has the error until a list is here.
+    /// the connection has the error until a list is here. A calendar's own
+    /// error goes before it, but not before a refusal.
     #[tokio::test]
     async fn a_failed_list_of_google_calendars_holds_no_event_back() {
         use crate::caldav::listing::tests::{Server, connected, serve};
@@ -2797,6 +2807,9 @@ mod tests {
                  SELECT 1, 'waiting', 1000, 2000, 1, id, 1 FROM calendars",
                 [],
             )?;
+            // The server doesn't find this one yet.
+            let family = format!("{base}/home/family/");
+            repo::caldav::upsert_calendar(conn, &connection, &family, Some("family"), None, false)?;
             Ok(())
         })
         .await
@@ -2806,12 +2819,13 @@ mod tests {
             credentials.clone(),
             Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
         );
-        let failed = Response {
-            status: 500,
+        let failed = |status| Response {
+            status,
             body: serde_json::json!({}),
         };
         let listed = Response::json(serde_json::json!({"items": []}));
-        let mut google = MockGraph::start(vec![failed, listed]).await;
+        let answers = vec![failed(500), failed(403), failed(500), listed];
+        let mut google = MockGraph::start(answers).await;
         google.sign_in(&tokens, 1).await;
         let bus = EventBus::new();
         let cycle = Cycle {
@@ -2848,14 +2862,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(came, 1);
-        let error = said().await;
-        assert!(
-            error.as_deref().is_some_and(|error| error.contains("500")),
-            "{error:?}"
-        );
+        let error = said().await.unwrap();
+        assert!(error.starts_with("family: "), "{error}");
+        cycle.run(&mut lists, Check::Due).await.unwrap();
+        let error = said().await.unwrap();
+        assert!(error.contains("(HTTP 403)"), "{error}");
+        server.add("family");
+        cycle.run(&mut lists, Check::Due).await.unwrap();
+        let error = said().await.unwrap_or_default();
+        assert!(error.contains("(HTTP 500)"), "{error}");
         cycle.run(&mut lists, Check::Due).await.unwrap();
         assert_eq!(said().await, None);
-        assert_eq!(google.finish().await.len(), 2);
+        assert_eq!(google.finish().await.len(), 4);
     }
 
     #[tokio::test]
