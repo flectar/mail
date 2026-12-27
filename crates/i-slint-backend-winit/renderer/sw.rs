@@ -369,6 +369,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         let _ = occluded;
     }
 
+    #[cfg(target_os = "macos")]
+    fn hidden(&self) {
+        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.release_picture();
+        }
+    }
+
     fn resume(
         &self,
         active_event_loop: &ActiveEventLoop,
@@ -580,6 +587,16 @@ mod iosurface {
         /// Frees the surfaces, except the one the layer shows.
         pub fn release_buffers(&mut self) {
             self.surfaces.clear();
+        }
+
+        /// Frees the one the layer shows as well. The next frame is drawn whole.
+        pub fn release_picture(&mut self) {
+            self.surfaces.clear();
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            // SAFETY: a layer may have no contents.
+            unsafe { self.layer.setContents(None) };
+            CATransaction::commit();
         }
 
         /// Lets the system take the memory of the surfaces that aren't on screen, which the next

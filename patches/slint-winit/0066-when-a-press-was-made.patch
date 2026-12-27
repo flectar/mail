@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index bef95828cb..678d021a3e 100644
+index 91bdba97ed..2ba6f9a9c7 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
-@@ -2087,7 +2087,7 @@ impl WinitWindowAdapter {
+@@ -2093,7 +2093,7 @@ impl WinitWindowAdapter {
                  });
                  runtime_window.set_scroll_time(None);
              }
@@ -11,7 +11,7 @@ index bef95828cb..678d021a3e 100644
                  let button = match button {
                      #[cfg(target_os = "macos")]
                      winit::event::MouseButton::Left => {
-@@ -2128,7 +2128,9 @@ impl WinitWindowAdapter {
+@@ -2134,7 +2134,9 @@ impl WinitWindowAdapter {
                          }
                      }
                  };
@@ -21,7 +21,7 @@ index bef95828cb..678d021a3e 100644
              }
              WinitWindowEvent::Touch(touch) => {
                  let location = touch.location.to_logical(runtime_window.scale_factor() as f64);
-@@ -2142,6 +2144,7 @@ impl WinitWindowAdapter {
+@@ -2148,6 +2150,7 @@ impl WinitWindowAdapter {
                      }
                  };
                  if let Some(finger_id) = finger_id {
@@ -29,7 +29,7 @@ index bef95828cb..678d021a3e 100644
                      self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
                          id: finger_id,
                          position,
-@@ -2149,6 +2152,7 @@ impl WinitWindowAdapter {
+@@ -2155,6 +2158,7 @@ impl WinitWindowAdapter {
                          event_time: None,
                          history: Default::default(),
                      });
