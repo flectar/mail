@@ -2186,9 +2186,11 @@ fn first(values: Option<&[String]>) -> Option<String> {
 /// stored, so an interrupted run need not fetch it again. An Email received
 /// before `insert_after` only updates a message already here. Rules sort mail
 /// new here (#238) with `rules`, the headers they test fetched with it, unless
-/// it is None: what a search on the server finds is never new mail. An Email
-/// of a message that is being sent, or was since the page was asked for, stays
-/// for the next pass (see [`sends`]). Returns the new mail whose rules wait
+/// it is None: what a search on the server finds is never new mail. With them,
+/// mail new here that is only in the folders this device leaves out by now
+/// stays away (#253), also when the pass began before the change. An Email of a
+/// message that is being sent, or was since the page was asked for, stays for
+/// the next pass (see [`sends`]). Returns the new mail whose rules wait
 /// for its body.
 async fn persist_emails(
     ctx: &SyncCtx,
@@ -2209,6 +2211,17 @@ async fn persist_emails(
         .write(move |conn| {
             let tx = conn.transaction()?;
             let settings = repo::settings::get(&tx)?;
+            // `config` is from the start of the pass, and the user may have left
+            // a folder out since.
+            let left_out = match repo::accounts::get_config(&tx, account_id)? {
+                Some(stored) if rules.is_some() => {
+                    repo::folders::left_out(&tx, account_id, &stored.settings.unsynced_folders)?
+                        .into_iter()
+                        .map(|folder| folder.id)
+                        .collect::<HashSet<_>>()
+                }
+                _ => HashSet::new(),
+            };
             let mut waiting = Vec::new();
             let mut left = Vec::new();
             let sending = match asked {
@@ -2362,7 +2375,10 @@ async fn persist_emails(
                         None => None,
                     },
                 };
-                if existing.is_none() && insert_after.is_some_and(|after| date < after) {
+                if existing.is_none()
+                    && (insert_after.is_some_and(|after| date < after)
+                        || folder_ids.iter().all(|id| left_out.contains(id)))
+                {
                     continue;
                 }
                 // A full sync that stops midway and starts again skips only
