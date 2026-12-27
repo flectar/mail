@@ -994,7 +994,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
-    crate::reader_host::offer_texts(&host, &windows.state);
+    crate::reader_host::offer_texts(&host, &windows.state, &windows.runtime);
     crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -1340,14 +1340,7 @@ fn print(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::print_shown_message(
-        &app,
-        &windows.state,
-        ReaderKey::Window(id),
-    ) {
-        Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-        Err(error) => crate::undo::tell(&app, error),
-    }
+    crate::account_controller::print_shown_message(&app, &windows.state, &windows.runtime, ReaderKey::Window(id));
 }
 
 fn open_in_browser(id: u64) {
@@ -1357,7 +1350,11 @@ fn open_in_browser(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    crate::account_controller::open_in_browser(&app, &windows.state, ReaderKey::Window(id));
+    crate::account_controller::open_shown_message_in_browser(
+        &app,
+        &windows.state, &windows.runtime,
+        ReaderKey::Window(id),
+    );
 }
 
 /// Load once in the window showing this message.
