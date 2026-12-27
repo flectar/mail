@@ -664,10 +664,7 @@ impl ComposeSession {
             .as_ref()
             .is_some_and(|late| late.why != Some(WhyMissing::Gone));
         ui.set_send_check("original".into());
-        ui.set_send_check_files(SendCheckFiles {
-            count: 1,
-            ..send_check_files(&[], retry)
-        });
+        ui.set_send_check_files(send_check_files(&[], retry));
         ui.set_send_check_open(true);
         *self.send_question.borrow_mut() = Some(SendQuestion {
             check: "original",
