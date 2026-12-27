@@ -85,8 +85,12 @@ struct State {
     mailbox: Mailbox,
     turn: Option<Turn>,
     asked: Vec<String>,
-    /// The SELECTs of the Inbox in this pass.
-    selects: usize,
+    /// All commands since the test last looked, by what they ask for.
+    commands: Vec<&'static str>,
+    /// Whether the client looked into the Inbox in this pass.
+    looked: bool,
+    /// Turn down a FETCH of headers that names no last message.
+    wants_uids: bool,
     /// Whether the folder that is open is "Filed".
     in_filed: bool,
     /// The tag of the last IDLE, and whether it runs.
@@ -121,9 +125,11 @@ impl State {
     fn answer(&mut self, line: &str) -> String {
         let fields: Vec<_> = line.split_whitespace().collect();
         let tag = fields[0].to_owned();
+        self.commands.push(asks_for(line));
         match (fields.get(1).copied(), fields.get(2).copied()) {
             (None, _) => {
                 self.idles = false;
+                self.looked = false;
                 let said = self.turn("DONE");
                 format!("{said}{} OK done\r\n", self.idle)
             }
@@ -133,7 +139,6 @@ impl State {
             (Some("LIST"), _) => {
                 if line.contains("STATUS") {
                     self.turn("PASS");
-                    self.selects = 0;
                 }
                 let inbox = self.mailbox.listed("INBOX");
                 let filed = self.mailbox.filed.as_ref();
@@ -143,12 +148,9 @@ impl State {
             (Some("SELECT"), path) => {
                 self.in_filed = path.is_some_and(|path| path.contains("Filed"));
                 if !self.in_filed {
-                    self.selects += 1;
-                    self.turn(if self.selects > 1 {
-                        "SELECT AGAIN"
-                    } else {
-                        "SELECT"
-                    });
+                    let again = self.looked;
+                    self.looked = !again;
+                    self.turn(if again { "SELECT AGAIN" } else { "SELECT" });
                 } else {
                     self.turn("SELECT FILED");
                     if self.mailbox.filed.is_none() {
@@ -179,7 +181,13 @@ impl State {
                 let said = self.turn("SEARCH");
                 format!("* SEARCH{found}\r\n{said}{tag} OK done\r\n")
             }
+            (Some("UID"), Some("FETCH"))
+                if self.wants_uids && line.contains("HEADER.FIELDS") && line.contains(":*") =>
+            {
+                format!("{tag} NO which ones?\r\n")
+            }
             (Some("UID"), Some("FETCH")) if line.contains("HEADER.FIELDS") => {
+                self.looked |= !self.in_filed;
                 let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
                 let mut reply = String::new();
                 for (number, uid) in self.open().held(fields[3]) {
@@ -203,9 +211,34 @@ impl State {
                 self.idles = true;
                 format!("{said}+ idling\r\n{pushed}")
             }
+            // The worker for the user's changes opens the Inbox by itself.
+            (Some("UID"), Some("STORE")) => {
+                self.looked = false;
+                format!("{tag} OK done\r\n")
+            }
             _ => format!("{tag} OK done\r\n"),
         }
     }
+}
+
+fn asks_for(line: &str) -> &'static str {
+    [
+        "HEADER.FIELDS",
+        "BODYSTRUCTURE",
+        "SEARCH",
+        "STATUS",
+        "LIST",
+        "SELECT",
+        "CAPABILITY",
+        "LOGIN",
+        "IDLE",
+        "STORE",
+        "MOVE",
+        "DONE",
+    ]
+    .into_iter()
+    .find(|part| line.contains(part))
+    .unwrap_or("another")
 }
 
 /// An account whose worker runs, on a server whose main folder is the Inbox. A
@@ -214,6 +247,7 @@ impl State {
 struct Account {
     _dir: tempfile::TempDir,
     ctx: SyncCtx,
+    config: AccountConfig,
     inbox: i64,
     server: Arc<Mutex<State>>,
     commands: mpsc::Sender<SyncCmd>,
@@ -260,7 +294,9 @@ impl Account {
             mailbox,
             turn: Some(Box::new(turn)),
             asked: Vec::new(),
-            selects: 0,
+            commands: Vec::new(),
+            looked: false,
+            wants_uids: false,
             in_filed: false,
             idle: String::new(),
             idles: false,
@@ -304,6 +340,7 @@ impl Account {
         Self {
             _dir: dir,
             ctx,
+            config,
             inbox: inbox.id,
             server,
             commands,
@@ -331,7 +368,30 @@ impl Account {
 
     /// Has it make another pass.
     fn check_again(&self) {
-        self.commands.try_send(SyncCmd::RunActions).unwrap();
+        let pass = SyncCmd::SyncNow { complete: None };
+        self.commands.try_send(pass).unwrap();
+    }
+
+    /// Closes the app and starts it again. `meanwhile` happens on the server.
+    async fn restart(&mut self, meanwhile: impl FnOnce(&mut Mailbox)) {
+        self.actor.abort();
+        let _ = (&mut self.actor).await;
+        {
+            let mut server = self.server.lock().unwrap();
+            meanwhile(&mut server.mailbox);
+            server.looked = false;
+            server.idles = false;
+            server.asked.clear();
+            server.commands.clear();
+        }
+        tokio::time::resume();
+        (self.commands, self.actor) = spawn_actor(&self.ctx, &self.config);
+        tokio::time::pause();
+    }
+
+    /// The commands since the last call.
+    fn commands(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.server.lock().unwrap().commands)
     }
 
     /// Reads the store while the clock stands still. Otherwise the wait for it
@@ -773,4 +833,80 @@ async fn a_folder_that_goes_during_a_pass_ends_neither_the_pass_nor_the_wait() {
     let paths: Vec<_> = listed.into_iter().map(|it| it.path).collect();
     assert_eq!(paths, ["INBOX"]);
     assert_eq!(account.state().await.as_deref(), Some("idle"));
+}
+
+/// As the app starts, the Inbox comes before the folder list, what the server
+/// offers is asked once after the sign-in, and a few UIDs without a SEARCH.
+#[tokio::test]
+async fn new_mail_comes_first_as_the_app_starts() {
+    let mut account = Account::new(2, |_, _, _| quiet()).await;
+    account.waits_after(1).await;
+    for (come, brings) in [
+        (0, &[][..]),
+        (1, &["HEADER.FIELDS", "BODYSTRUCTURE"]),
+        // Some that are gone again leave gaps.
+        (3, &["HEADER.FIELDS", "BODYSTRUCTURE"]),
+        (51, &["SEARCH", "HEADER.FIELDS"]),
+    ] {
+        account
+            .restart(|mailbox| {
+                (0..come).for_each(|_| drop(mailbox.arrive()));
+                if come == 3 {
+                    mailbox.uids.retain(|uid| *uid != 4);
+                }
+            })
+            .await;
+        account.waits_after(1).await;
+        let commands = account.commands();
+        let signed_in = commands.iter().position(|command| *command == "LOGIN");
+        let after = &commands[signed_in.unwrap() + 1..];
+        let expected = [&["CAPABILITY", "SELECT"][..], brings, &["LIST"]].concat();
+        assert_eq!(after[..expected.len()], expected, "{come}: {after:?}");
+        assert!(after.ends_with(&["STATUS", "SELECT", "IDLE"]), "{after:?}");
+        let on_server = account.server.lock().unwrap().mailbox.uids.clone();
+        let here = account.stored().await;
+        let on_server: Vec<_> = on_server.into_iter().map(i64::from).collect();
+        assert_eq!(here, on_server);
+    }
+}
+
+/// Mail that comes while the app waits takes one trip after the wait. The
+/// other folders are asked after it.
+#[tokio::test]
+async fn new_mail_comes_first_as_the_wait_ends() {
+    for wants_uids in [false, true] {
+        let account = Account::new(2, |name, times, mailbox| match (name, times) {
+            ("WAITING", 2) => mailbox.arrive() + &mailbox.arrive(),
+            _ => quiet(),
+        })
+        .await;
+        account.waits_after(1).await;
+        account.server.lock().unwrap().wants_uids = wants_uids;
+        account.commands();
+        account.check_again();
+        account.waits_after(3).await;
+        let commands = account.commands();
+        let waits = commands.iter().position(|command| *command == "IDLE");
+        let after = &commands[waits.unwrap() + 1..];
+        let brings = match wants_uids {
+            false => &["HEADER.FIELDS"][..],
+            true => &["HEADER.FIELDS", "SELECT", "HEADER.FIELDS"],
+        };
+        let rest = &["BODYSTRUCTURE", "STATUS", "SELECT", "IDLE"];
+        assert_eq!(after, [&["DONE"][..], brings, rest].concat());
+        assert_eq!(account.stored().await, [1, 2, 3, 4]);
+    }
+}
+
+/// One of the messages that came is gone again before the wait ends, so how
+/// many the server has to send isn't known.
+#[tokio::test]
+async fn mail_that_came_and_went_during_the_wait_opens_the_inbox_again() {
+    let account = Account::new(2, |name, times, mailbox| match (name, times) {
+        ("WAITING", 1) => mailbox.arrive() + &mailbox.arrive() + &mailbox.lose(),
+        _ => quiet(),
+    })
+    .await;
+    account.waits_after(2).await;
+    assert_eq!(account.stored().await, [2, 3, 4]);
 }
