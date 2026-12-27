@@ -24,6 +24,8 @@ pub(super) struct ServerSearch {
     found: usize,
     /// Counts searches, so that an answer for an earlier one is dropped.
     generation: u64,
+    /// The search that runs, or the last one.
+    task: Option<tokio::task::AbortHandle>,
 }
 
 #[derive(Clone)]
@@ -34,6 +36,23 @@ enum Progress {
 }
 
 impl ServerSearch {
+    /// Starts over for `list`. A search for another list ends, so that this
+    /// one doesn't wait behind it.
+    fn start(&mut self, list: (Scope, String), accounts: Vec<i64>) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        *self = Self {
+            list: Some(list),
+            accounts: accounts
+                .into_iter()
+                .map(|account_id| (account_id, Progress::Start))
+                .collect(),
+            generation: self.generation,
+            ..Self::default()
+        };
+    }
+
     /// Takes in the answer to a search of the accounts in `asked`, and says
     /// how many of the rows it found aren't among the list's `known` rows.
     /// An account that failed goes on from where it was when tried again.
@@ -199,15 +218,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         let searchable = searchable_accounts(&state);
         let search = &mut state.server_search;
         if search.list.as_ref() != Some(&list) {
-            *search = ServerSearch {
-                list: Some(list.clone()),
-                accounts: searchable
-                    .into_iter()
-                    .map(|account_id| (account_id, Progress::Start))
-                    .collect(),
-                generation: search.generation,
-                ..ServerSearch::default()
-            };
+            search.start(list.clone(), searchable);
         }
         if search.searching {
             return;
@@ -241,6 +252,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         async move { core.search_server(query, ids, cursors).await }
     });
     let abort = task.abort_handle();
+    state.borrow_mut().server_search.task = Some(abort.clone());
     let weak = app.as_weak();
     let state = Rc::clone(state);
     let runtime = runtime.clone();
@@ -351,6 +363,23 @@ mod tests {
         state.scope = Scope::UNIFIED_INBOX;
         state.profile_accounts = Some(vec![2, 3]);
         assert!(searchable_list(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_search_of_another_list_ends_the_one_that_runs() {
+        let running = tokio::spawn(std::future::pending::<()>());
+        let mut search = ServerSearch {
+            searching: true,
+            generation: 7,
+            task: Some(running.abort_handle()),
+            ..started()
+        };
+        let other = (Scope::UNIFIED_INBOX, "receipt".to_owned());
+        search.start(other.clone(), vec![1]);
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), running).await;
+        assert!(ended.expect("it goes on").unwrap_err().is_cancelled());
+        assert_eq!(search.stage(&other), "more");
+        assert_eq!(search.generation, 7);
     }
 
     #[test]
