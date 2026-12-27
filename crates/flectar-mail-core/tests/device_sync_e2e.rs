@@ -1422,6 +1422,19 @@ fn a_device_that_updates_later_takes_on_a_new_account_setting() {
         let settings = config.unwrap().settings;
         (settings.archive_by, settings.archived_by_date)
     };
+    let forget = async |core: &Core| {
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET settings_json =
+                       json_remove(settings_json, '$.archiveBy', '$.archivedByDate')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    };
     let by_month = (ArchiveBy::Month, true);
     let first = runtime();
     let Some(server) = first.block_on(start_server()) else {
@@ -1444,24 +1457,15 @@ fn a_device_that_updates_later_takes_on_a_new_account_setting() {
         laptop.device_sync_run().await.unwrap();
         phone.device_sync_run().await.unwrap();
         assert_eq!(archives_by(&phone).await, by_month);
-        phone
-            .db
-            .write(|conn| {
-                conn.execute(
-                    "UPDATE accounts SET settings_json =
-                       json_remove(settings_json, '$.archiveBy', '$.archivedByDate')",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        forget(&phone).await;
     });
     drop(first);
 
     runtime().block_on(async {
         let (laptop, phone) = (start(0).await, start(1).await);
         assert_eq!(archives_by(&phone).await, by_month);
+        // Had the start not managed it, Sync does before it sends anything.
+        forget(&phone).await;
         for core in [&phone, &laptop] {
             core.notify_ui_ready();
             eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;

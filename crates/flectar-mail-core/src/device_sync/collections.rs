@@ -2757,6 +2757,17 @@ mod tests {
         run();
         assert_eq!(goes_up(&conn, id), (0, None));
 
+        // The record arrives while the account changes here.
+        set_local_hash(&conn, &id, Some(body_hash(&theirs))).unwrap();
+        let before = BTreeMap::from([(id, own_record(&conn, id, None))]);
+        repo::accounts::set_name(&conn, local, Some("Home")).unwrap();
+        let now = BTreeMap::from([(id, own_record(&conn, id, None))]);
+        let (previous, next) = (None, Some(theirs.clone()));
+        let incoming = BTreeMap::from([(id, Incoming { previous, next })]);
+        apply(&conn, &incoming, &BTreeMap::new(), &before, &now).unwrap();
+        let hashes = super::super::store::load_local_hashes(&conn).unwrap();
+        assert_eq!(hashes.get(&id), Some(&UNREADABLE));
+
         // A change that waited before the update goes up as it is.
         let mut waiting = theirs.clone();
         waiting.body["name"] = json!("Office");
