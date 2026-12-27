@@ -543,9 +543,29 @@ fn any_keyword(parts: Vec<Keyword>) -> Keyword {
 /// `value` as KQL takes a value: a word on its own, which also finds the
 /// longer words it starts, or in quotes, where colons, parentheses and the
 /// words `AND`, `OR` and `NOT` are text. A quote or backslash can't be in
-/// one, and Exchange reads either as the space between two words. None when
-/// nothing is left to look for.
+/// one, and Exchange reads either as the space between two words. It takes
+/// no curly quotes and no marks for the direction of text either
+/// (https://learn.microsoft.com/exchange/policy-and-compliance/ediscovery/message-properties-and-search-operators).
+/// None when nothing is left to look for.
 fn keyword_value(value: &str, phrase: bool) -> Option<String> {
+    let value = value
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{61c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+        })
+        .map(|c| match c {
+            '\u{2018}'..='\u{201b}' => '\'',
+            c => c,
+        })
+        .collect::<String>();
     let words = value
         .split(|c: char| {
             c.is_whitespace()
@@ -1077,6 +1097,8 @@ mod tests {
         assert_eq!(from("re:(plan)"), "from:\"re:(plan)\"");
         assert_eq!(from("not"), "from:\"not\"");
         assert_eq!(from("\u{201c}ana\u{201d}"), "from:ana*");
+        assert_eq!(from("O\u{2019}Neil"), "from:\"O'Neil\"");
+        assert_eq!(from("\u{200f}שלום\u{200e}"), "from:שלום*");
         assert_eq!(from("仕事"), "from:仕事*");
         assert_eq!(from("Déjà vu"), "from:\"Déjà vu\"");
         assert_eq!(from("Привет"), "from:Привет*");
