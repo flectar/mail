@@ -2,7 +2,7 @@
 //! validation still runs before the test-only transport rewrite; mock next and
 //! delta links must therefore use the trusted Graph origin too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,6 +80,63 @@ pub(crate) enum Pace {
     Stops,
 }
 
+/// What an answer is about, as far as it says.
+#[derive(PartialEq)]
+enum About {
+    /// The id of a folder that is asked for by name.
+    Name,
+    Tree,
+    Other,
+}
+
+impl About {
+    fn answer(response: &Response) -> Self {
+        let links = ["@odata.nextLink", "@odata.deltaLink"];
+        let link = links.iter().find_map(|link| response.body[link].as_str());
+        let fields = response.body.as_object().map_or(0, |body| body.len());
+        if link.is_some_and(|link| link.contains("/mailFolders/delta")) {
+            Self::Tree
+        } else if fields == 1 && response.body.get("id").is_some() {
+            Self::Name
+        } else {
+            Self::Other
+        }
+    }
+
+    /// The first of `answers` that a request for `path` can get. The Inbox's
+    /// changes can come before the ids of the folders and before their tree.
+    fn place(path: &str, answers: &VecDeque<(Response, Pace)>) -> usize {
+        let passes = |about: Self| match about {
+            Self::Name => path.contains("/delta?"),
+            Self::Tree => !path.contains("/mailFolders/delta"),
+            Self::Other => false,
+        };
+        let place = answers
+            .iter()
+            .position(|(answer, _)| !passes(Self::answer(answer)));
+        place.unwrap_or(0)
+    }
+}
+
+/// The requests in a batch that only reads, unless its answer is in `answers`
+/// as one. Each gets one of its own then.
+fn reads(request: &Request, answers: &VecDeque<(Response, Pace)>) -> Option<Vec<Request>> {
+    let (next, _) = answers.front()?;
+    if !request.path.ends_with("/$batch") || !next.body["responses"].is_null() {
+        return None;
+    }
+    let parts = request.body["requests"].as_array()?.iter();
+    let parts = parts.map(|part| {
+        (part["method"] == "GET").then(|| Request {
+            method: "GET".into(),
+            path: format!("/v1.0{}", part["url"].as_str().unwrap()),
+            headers: format!("Prefer: {}", part["headers"]["Prefer"].as_str().unwrap()),
+            body: serde_json::Value::Null,
+        })
+    });
+    parts.collect()
+}
+
 pub(crate) struct MockGraph {
     pub token: String,
     task: Option<tokio::task::JoinHandle<Vec<Request>>>,
@@ -106,7 +163,8 @@ impl MockGraph {
             .insert(token.clone(), format!("http://{address}"));
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for (response, pace) in responses {
+            let mut responses = VecDeque::from(responses);
+            while !responses.is_empty() {
                 let (mut stream, _) =
                     tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
                         .await
@@ -135,7 +193,7 @@ impl MockGraph {
                     bytes.extend_from_slice(&chunk[..read]);
                 }
                 let mut request_line = headers.lines().next().unwrap().split_whitespace();
-                requests.push(Request {
+                let request = Request {
                     method: request_line.next().unwrap().into(),
                     path: request_line.next().unwrap().into(),
                     body: if length == 0 {
@@ -159,7 +217,31 @@ impl MockGraph {
                         serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
                     },
                     headers,
-                });
+                };
+                let (response, pace) = if let Some(parts) = reads(&request, &responses) {
+                    let answers = parts.iter().enumerate().map(|(id, part)| {
+                        let place = About::place(&part.path, &responses);
+                        let (response, _) = responses.remove(place).expect("expected Graph batch");
+                        let headers = match response.status {
+                            429 => serde_json::json!({"Retry-After": "37"}),
+                            _ => serde_json::json!({}),
+                        };
+                        serde_json::json!({
+                            "id": id.to_string(),
+                            "status": response.status,
+                            "headers": headers,
+                            "body": response.body,
+                        })
+                    });
+                    let answers = answers.collect::<Vec<_>>();
+                    requests.extend(parts);
+                    let batch = Response::json(serde_json::json!({"responses": answers}));
+                    (batch, Pace::AtOnce)
+                } else {
+                    let place = About::place(&request.path, &responses);
+                    requests.push(request);
+                    responses.remove(place).unwrap()
+                };
                 if response.status == 0 {
                     continue;
                 }

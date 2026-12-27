@@ -1,7 +1,7 @@
 //! Requests that go out together ("Combine multiple HTTP requests using JSON
 //! batching", Microsoft Graph documentation).
 
-use super::{Mail, PREFER, PREFER_MINIMAL, Payload, invalid, refused};
+use super::{Mail, PREFER, PREFER_MINIMAL, Payload, invalid, only_this_failed, refused};
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::retry_after;
@@ -65,7 +65,7 @@ impl Request {
 }
 
 /// What Graph answered to a request.
-pub(super) struct Answer {
+pub(crate) struct Answer {
     pub(super) status: StatusCode,
     pub(super) body: Value,
 }
@@ -78,6 +78,11 @@ impl Answer {
         } else {
             Err(refused(self.status))
         }
+    }
+
+    /// Whether nothing follows the changes in it.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.body.get("@odata.nextLink").is_none()
     }
 }
 
@@ -176,5 +181,50 @@ impl Mail {
             self.tokens.invalidate_rejected(self.owner, &token).await;
         }
         Ok(answers)
+    }
+
+    /// Reads each of `urls`, in batches, and returns how each went. What a
+    /// batch doesn't bring for another reason than its being gone, or a limit,
+    /// is asked for alone.
+    pub(super) async fn read_together(&self, urls: Vec<Url>) -> Result<Vec<Result<Value>>> {
+        let mut values = Vec::with_capacity(urls.len());
+        for batch in urls.chunks(BATCH_MOST) {
+            let requests = batch
+                .iter()
+                .map(|url| Request::new(Method::GET, url.clone()));
+            let answers = match batch.len() {
+                1 => vec![Err(invalid("batch"))],
+                _ => match self.together(requests.collect()).await {
+                    Ok(answers) => answers,
+                    Err(error) if only_this_failed(&error).is_some() => {
+                        Vec::from_iter(batch.iter().map(|_| Err(invalid("batch"))))
+                    }
+                    Err(error) => return Err(error),
+                },
+            };
+            let limited = answers
+                .iter()
+                .any(|answer| matches!(answer, Err(CoreError::RateLimited { .. })));
+            for (url, answer) in batch.iter().zip(answers) {
+                values.push(match answer {
+                    Ok(answer)
+                        if limited
+                            || answer.status.is_success()
+                            || answer.status == StatusCode::NOT_FOUND =>
+                    {
+                        answer.success()
+                    }
+                    Err(error) if limited => Err(error),
+                    _ => match self.get(url.clone()).await {
+                        Err(error) if only_this_failed(&error).is_none() => return Err(error),
+                        value => value,
+                    },
+                });
+            }
+            if limited {
+                break;
+            }
+        }
+        Ok(values)
     }
 }
