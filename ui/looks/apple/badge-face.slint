@@ -9,7 +9,7 @@ import { Apple } from "apple.slint";
 export component BadgeFace inherits Rectangle {
     // The content.
     in property <string> text;
-    // `neutral`, `accent`, `solid` or `destructive`.
+    // `neutral`, `word`, `accent`, `solid` or `destructive`.
     in property <string> tone;
 
     // The width of the whole text.
@@ -35,7 +35,8 @@ export component BadgeFace inherits Rectangle {
         width: min(self.preferred-width, parent.width - 8px);
         text: root.text;
         color: root.filled ? Apple.on-accent
-            : root.tone == "accent" ? AppTheme.accent : AppTheme.secondary;
+            : root.tone == "accent" ? AppTheme.accent
+            : root.tone == "word" ? AppTheme.body : AppTheme.secondary;
         font-size: TypeScale.caption;
         font-weight: 500;
         vertical-alignment: center;

@@ -105,8 +105,11 @@ pub struct MailMessage {
     /// it isn't sent again by itself.
     pub send_uncertain: bool,
     /// Its send was tried and is tried again by itself, as after a sign-in
-    /// the server refused: `send_error` says why it hasn't gone out yet.
+    /// the server refused. Of a scheduled one, `send_error` says why it hasn't
+    /// gone out yet.
     pub send_waiting: bool,
+    /// It is a draft on its way out, whose send hasn't failed so far.
+    pub being_sent: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
     /// That time came with no reply.
@@ -227,6 +230,7 @@ impl MailMessage {
             send_error: None,
             send_uncertain: false,
             send_waiting: false,
+            being_sent: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: email.to.to_owned(),
@@ -322,6 +326,20 @@ impl MailMessage {
         self.label == "DRAFT"
     }
 
+    /// Whether it is a draft that is neither scheduled nor being sent, and that
+    /// can't have gone out already. One whose send failed stays a draft while
+    /// it waits to be tried again.
+    pub(crate) fn is_unsent_draft(&self) -> bool {
+        self.is_draft() && self.send_at.is_none() && !self.being_sent && !self.send_uncertain
+    }
+
+    /// Whether Continue editing opens it from another message of its
+    /// conversation. One in Trash, or kept in a folder of the user's own, is
+    /// opened from its card, as is one whose send is tried again by itself.
+    pub(crate) fn goes_on_from_beside(&self) -> bool {
+        self.is_unsent_draft() && !self.send_waiting && self.in_drafts && self.opens_as_draft()
+    }
+
     /// Whether nobody sent it yet. The name of its list doesn't say so, as a
     /// folder of the user's own can be named "Drafts" too.
     pub(crate) fn is_unsent(&self) -> bool {
@@ -391,6 +409,8 @@ impl MailMessage {
             ListedFor::Send
         } else if self.is_draft() {
             ListedFor::Draft
+        } else if self.from_trash {
+            ListedFor::Trash
         } else {
             ListedFor::Mail
         }
@@ -739,12 +759,13 @@ impl MailTarget {
 }
 
 /// What a list shows a conversation for, which its reader opens on: its
-/// soonest scheduled draft in Scheduled, its newest draft in Drafts, and its
-/// last message elsewhere.
+/// soonest scheduled draft in Scheduled, its newest draft in Drafts, its last
+/// message in Trash, and its last one that isn't an unsent draft elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListedFor {
     Send,
     Draft,
+    Trash,
     Mail,
 }
 
@@ -2202,8 +2223,9 @@ impl CoreMailSource {
             (None, None) => None,
         };
         Ok(current.map(|mut current| {
-            // Only its list says these: when it comes back, what Archive
-            // takes, and when it is sent.
+            // Only its list says these: whether it shows what is in Trash, what
+            // Archive takes, when it comes back, and when it is sent.
+            current.from_trash = row.from_trash;
             current.archive_list = row.archive_list;
             current.snoozed_until = row.snoozed_until;
             current.send_at = row.send_at;
@@ -2432,7 +2454,8 @@ impl CoreMailSource {
             .messages
             .iter()
             .find(|message| Some(message.id) == message_id)
-            .or_else(|| thread.messages.last())
+            // A reply that is scheduled or may be out isn't one to answer either.
+            .or_else(|| newest_mail(row.listed_for(), &thread.messages, |_| false))
             .ok_or_else(|| "thread has no messages".to_owned())?;
         let answering = self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
@@ -2851,12 +2874,20 @@ impl CoreMailSource {
             .map_err(DraftRefused::from_core)
     }
 
-    /// The newest draft that answers message `message_id`, and how its text starts.
+    /// The newest draft that answers message `message_id`, and how its text
+    /// starts. None in a mailbox the user can't send from, where it doesn't
+    /// open.
     pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>, String> {
-        self.core
+        let draft = self
+            .core
             .draft_answering(message_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let Some((id, _)) = draft else {
+            return Ok(None);
+        };
+        let row = self.draft_row(id).await?;
+        Ok(draft.filter(|_| row.is_some_and(|row| row.opens_as_draft())))
     }
 
     /// The row of draft `draft_id` alone, to open it by.
@@ -6277,6 +6308,7 @@ fn summary_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: thread.reply_reminder_at,
         reply_reminder_due: thread.reply_reminder_due,
         to: String::new(),
@@ -6415,6 +6447,7 @@ fn message_summary_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: message.reply_reminder_at,
         reply_reminder_due: message.reply_reminder_due,
         to: recipients_line(&message.to, &[]),
@@ -6509,9 +6542,24 @@ fn display_thread_subject(subject: &str) -> String {
     }
 }
 
+/// The newest message of a conversation that isn't an unsent draft, which has
+/// nothing to archive, star or answer. Drafts for which `sent` holds count as
+/// mail. Trash also lists a conversation for a draft thrown away there, so its
+/// newest message can be one, as can that of a conversation of drafts alone.
+fn newest_mail(
+    listed_for: ListedFor,
+    messages: &[MessageDetail],
+    sent: impl Fn(&MessageDetail) -> bool,
+) -> Option<&MessageDetail> {
+    messages
+        .iter()
+        .rfind(|message| listed_for == ListedFor::Trash || !message.is_draft || sent(message))
+        .or_else(|| messages.last())
+}
+
 /// The message a conversation opens on when none was asked for. One without
 /// the draft its list is about, as when that was sent meanwhile, opens on its
-/// newest message.
+/// newest mail.
 fn opening_message(
     listed_for: ListedFor,
     messages: &[MessageDetail],
@@ -6529,9 +6577,15 @@ fn opening_message(
             .find(|draft| draft.in_drafts)
             .or_else(|| drafts().next())
             .map(|draft| draft.id),
-        ListedFor::Mail => None,
+        ListedFor::Mail | ListedFor::Trash => None,
     };
-    draft.or_else(|| messages.last().map(|message| message.id))
+    // A scheduled reply, and one that may have gone out, tell so when they open.
+    // Once thrown away, the latter has told it.
+    let sent = |message: &MessageDetail| {
+        message.in_drafts && message.send_state.as_deref() == Some("uncertain")
+            || sends.iter().any(|send| send.draft_id == message.id)
+    };
+    draft.or_else(|| newest_mail(listed_for, messages, sent).map(|message| message.id))
 }
 
 /// `message` of the conversation that `row` lists. A draft has its own send
@@ -6581,6 +6635,7 @@ fn detail_to_message(
         send_error: None,
         send_uncertain: false,
         send_waiting: false,
+        being_sent: false,
         reply_reminder_at: row.reply_reminder_at,
         reply_reminder_due: row.reply_reminder_due,
         to: recipients_line(&message.to, &message.cc),
@@ -6675,8 +6730,11 @@ fn detail_to_message(
         detached: false,
     };
     let mut shown = with_send(shown, send);
+    let send_is = |state| message.is_draft && message.send_state.as_deref() == Some(state);
+    shown.being_sent = send_is("queued");
     // Also of one sent at once, which isn't among the scheduled ones.
-    shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
+    shown.send_waiting |= send_is("retrying");
+    shown.send_uncertain |= send_is("uncertain");
     shown
 }
 

@@ -65,7 +65,9 @@ pub(super) fn attach(reader: &ReaderRef) {
 /// A row that is about a draft has none: its conversation's other messages
 /// aren't what it shows.
 pub(super) fn targets(state: &InboxState, trigger_id: i32) -> Vec<ActionTarget> {
-    action_targets(state, trigger_id, |row| row.listed_for() == ListedFor::Mail)
+    action_targets(state, trigger_id, |row| {
+        matches!(row.listed_for(), ListedFor::Mail | ListedFor::Trash)
+    })
 }
 
 /// Save the messages of `targets`, chosen in the list.
