@@ -1,0 +1,848 @@
+//! Archiving a conversation together with the answer to it.
+
+use super::*;
+use crate::db::testutil;
+use crate::models::{QueueSendArgs, QueueSendResult};
+use crate::{Paths, SendPermission};
+
+const INBOX: i64 = 1;
+const ARCHIVE: i64 = 2;
+const PROJECTS: i64 = 5;
+const TRASH: i64 = 6;
+
+/// A started app with an account and a conversation in its Inbox, to which a
+/// reply is written.
+struct Answer {
+    temp: tempfile::TempDir,
+    core: Core,
+    thread: i64,
+    message: i64,
+    draft: i64,
+}
+
+fn args(draft_id: i64) -> QueueSendArgs {
+    QueueSendArgs {
+        draft_id,
+        send_at: None,
+        remind_at: None,
+    }
+}
+
+/// A message of the conversation `thread` in `folder`.
+fn add_message(conn: &Connection, thread: i64, from: &str, folder: i64) -> i64 {
+    conn.execute(
+        "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                               from_addr, date, is_read, is_automated, is_draft, is_outgoing)
+         SELECT ?1, 1, ?3, 7000 + MAX(id), 'more-' || MAX(id), 'Re: Plan', ?2, 2000, 0, 0, 0,
+                ?2 = 'me@test.dev'
+         FROM messages",
+        params![thread, from, folder],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+        [id, folder],
+    )
+    .unwrap();
+    id
+}
+
+impl Answer {
+    async fn begin() -> Self {
+        Self::begin_at("imap").await
+    }
+
+    /// `kind` is the account's protocol.
+    async fn begin_at(kind: &'static str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        testutil::sorted_after_start(&core).await;
+        let (thread, message, draft) = core
+            .db
+            .write(move |conn| {
+                testutil::seed_account(conn);
+                conn.execute_batch(match kind {
+                    "gmail" => "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail'",
+                    "jmap" => {
+                        "UPDATE accounts SET mail_protocol = 'jmap',
+                                             jmap_url = 'https://mail.test.dev'"
+                    }
+                    "exchange" => {
+                        "UPDATE accounts SET mail_protocol = 'exchange',
+                                             ews_url = 'https://mail.test.dev/EWS/Exchange.asmx'"
+                    }
+                    "graph" => {
+                        "UPDATE accounts SET mail_protocol = 'graph', provider = 'microsoft',
+                                             auth_kind = 'oauth2'"
+                    }
+                    "pop3" => "UPDATE accounts SET mail_protocol = 'pop3'",
+                    _ => "",
+                })?;
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path, role)
+                     VALUES (2, 1, 'Archive', 'archive'), (3, 1, 'Sent', 'sent'),
+                            (4, 1, 'Drafts', 'drafts'), (5, 1, 'Projects', NULL),
+                            (6, 1, 'Trash', 'trash');",
+                )?;
+                let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                repo::sender_identities::ensure_primary(conn, &account)?;
+                let (thread, message) = testutil::seed_message(conn, "a@test.dev", "Plan", false);
+                conn.execute(
+                    "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
+                    [message],
+                )?;
+                let draft = add_message(conn, thread, "me@test.dev", 4);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1, uid = NULL,
+                            to_json = '[{\"email\":\"a@test.dev\"}]' WHERE id = ?1",
+                    [draft],
+                )?;
+                Ok((thread, message, draft))
+            })
+            .await
+            .unwrap();
+        Self {
+            temp,
+            core,
+            thread,
+            message,
+            draft,
+        }
+    }
+
+    /// The app closes and starts again.
+    async fn restart(self) -> Self {
+        let Self {
+            temp,
+            core,
+            thread,
+            message,
+            draft,
+        } = self;
+        drop(core);
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        Self {
+            temp,
+            core,
+            thread,
+            message,
+            draft,
+        }
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> T {
+        self.core.db.write(move |conn| change(conn)).await.unwrap()
+    }
+
+    async fn no_time_to_undo(&self) {
+        self.write(|conn| {
+            let mut settings = repo::settings::get(conn)?;
+            settings.undo_send_seconds = 0;
+            repo::settings::set(conn, &settings)
+        })
+        .await;
+    }
+
+    async fn wish(&self) -> ArchiveAnswered {
+        self.core
+            .archive_answered(self.thread, Some(self.message), false, ArchiveFrom::Inbox)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn send(&self, wish: ArchiveAnswered) -> QueueSendResult {
+        self.core
+            .queue_send_and_archive(args(self.draft), false, Some(wish))
+            .await
+            .unwrap()
+    }
+
+    async fn state(&self, send: i64, state: &'static str) {
+        self.write(move |conn| repo::actions::set_state(conn, send, state, None))
+            .await;
+    }
+
+    async fn folder_of(&self, message: i64) -> i64 {
+        self.core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT folder_id FROM messages WHERE id = ?1",
+                    [message],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The folder of the answered message.
+    async fn folder(&self) -> i64 {
+        self.folder_of(self.message).await
+    }
+
+    /// The queued changes to the answered message, as kind and state.
+    async fn changes(&self) -> Vec<(String, String)> {
+        let message = self.message;
+        self.core
+            .db
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT kind, state FROM pending_actions WHERE message_id = ?1 ORDER BY id",
+                    )?
+                    .query_map([message], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Waits until the app has done by itself what the sends' ends ask for.
+    async fn moves_to(&self, folder: i64) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while self.folder().await != folder {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the conversation moves");
+    }
+}
+
+fn change(kind: &str, state: &str) -> (String, String) {
+    (kind.into(), state.into())
+}
+
+#[tokio::test]
+async fn the_conversation_goes_with_the_answer_and_comes_back_with_undo() {
+    for kind in ["imap", "gmail", "jmap", "exchange", "graph", "pop3"] {
+        let answer = Answer::begin_at(kind).await;
+        let mut events = answer.core.bus.subscribe();
+        let sent = answer.send(answer.wish().await).await;
+        assert_eq!(answer.folder().await, ARCHIVE, "{kind}");
+        assert_eq!(
+            answer
+                .core
+                .archived_with(sent.action_id)
+                .await
+                .unwrap()
+                .map(|actions| actions.len()),
+            Some(1),
+            "{kind}"
+        );
+        let mut told = false;
+        while let Ok(event) = events.try_recv() {
+            told |= matches!(event, CoreEvent::MailUpdated { thread_ids }
+                             if thread_ids.contains(&answer.thread));
+        }
+        assert!(told, "{kind}");
+
+        assert!(answer.core.cancel_send(sent.action_id).await.unwrap());
+        assert_eq!(answer.folder().await, INBOX, "{kind}");
+        assert_eq!(
+            answer.changes().await,
+            [change("archive", "cancelled")],
+            "{kind}"
+        );
+        let left = answer.core.archived_with(sent.action_id).await.unwrap();
+        assert_eq!(left, None, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn undo_moves_back_what_the_server_has_archived_already() {
+    for kind in ["imap", "gmail", "jmap", "exchange", "graph"] {
+        // An IMAP server with MOVE or UIDPLUS tells the number the message has
+        // in Archive, and another doesn't.
+        for uid in [None, Some(77)] {
+            let answer = Answer::begin_at(kind).await;
+            let sent = answer.send(answer.wish().await).await;
+            let message = answer.message;
+            answer
+                .write(move |conn| {
+                    conn.execute(
+                        "UPDATE pending_actions SET state = 'done' WHERE kind = 'archive'",
+                        [],
+                    )?;
+                    conn.execute(
+                        "UPDATE messages SET uid = ?2 WHERE id = ?1",
+                        params![message, uid],
+                    )?;
+                    Ok(())
+                })
+                .await;
+
+            assert!(answer.core.cancel_send(sent.action_id).await.unwrap());
+            assert_eq!(answer.folder().await, INBOX, "{kind} {uid:?}");
+            assert_eq!(
+                answer.changes().await,
+                [change("archive", "done"), change("move", "pending")],
+                "{kind} {uid:?}"
+            );
+            let (from, known): (i64, Option<i64>) = answer
+                .write(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT json_extract(payload, '$.srcFolderId'),
+                                json_extract(payload, '$.srcUid')
+                         FROM pending_actions WHERE kind = 'move'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?)
+                })
+                .await;
+            assert_eq!((from, known), (ARCHIVE, uid), "{kind} {uid:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn undo_too_late_leaves_the_conversation_archived() {
+    let answer = Answer::begin().await;
+    let sent = answer.send(answer.wish().await).await;
+    answer.state(sent.action_id, "done").await;
+    assert!(!answer.core.cancel_send(sent.action_id).await.unwrap());
+    answer.core.wait_for_send(sent.action_id).await.unwrap();
+    assert_eq!(answer.folder().await, ARCHIVE);
+    assert_eq!(answer.changes().await, [change("archive", "pending")]);
+}
+
+#[tokio::test]
+async fn without_time_to_undo_the_conversation_goes_once_the_message_is_out() {
+    let answer = Answer::begin().await;
+    answer.no_time_to_undo().await;
+    let sent = answer.send(answer.wish().await).await;
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.folder().await, INBOX);
+    let archived = answer.core.archived_with(sent.action_id);
+    assert_eq!(archived.await.unwrap(), None);
+
+    answer.state(sent.action_id, "done").await;
+    answer.core.wait_for_send(sent.action_id).await.unwrap();
+    assert_eq!(answer.folder().await, ARCHIVE);
+    let archived = answer.core.archived_with(sent.action_id);
+    let archived = archived.await.unwrap().unwrap();
+    assert_eq!(archived.len(), 1);
+
+    // Moved back by hand, it stays there.
+    answer.core.undo_actions(archived).await.unwrap();
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+#[tokio::test]
+async fn a_message_that_cannot_be_sent_brings_its_conversation_back() {
+    // Nobody waits for the send here, so the app has to see to it by itself.
+    let answer = Answer::begin().await;
+    let sent = answer.send(answer.wish().await).await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+    answer.state(sent.action_id, "failed").await;
+    answer.core.bus.emit(CoreEvent::ActionState {
+        action_id: sent.action_id,
+        state: "failed".into(),
+        error: Some("refused".into()),
+    });
+    answer.moves_to(INBOX).await;
+}
+
+#[tokio::test]
+async fn a_message_that_fails_without_time_to_undo_archives_nothing() {
+    let answer = Answer::begin().await;
+    answer.no_time_to_undo().await;
+    let sent = answer.send(answer.wish().await).await;
+    answer.state(sent.action_id, "failed").await;
+    assert!(answer.core.wait_for_send(sent.action_id).await.is_err());
+    assert_eq!(answer.folder().await, INBOX);
+    assert!(answer.changes().await.is_empty());
+}
+
+#[tokio::test]
+async fn deleting_the_message_that_waits_brings_the_conversation_back() {
+    let answer = Answer::begin().await;
+    answer.send(answer.wish().await).await;
+    answer.core.delete_draft(answer.draft).await.unwrap();
+    answer.moves_to(INBOX).await;
+}
+
+#[tokio::test]
+async fn a_conversation_moved_since_stays_where_it_is() {
+    let answer = Answer::begin().await;
+    let sent = answer.send(answer.wish().await).await;
+    let thread = answer.thread;
+    answer
+        .core
+        .db
+        .write(move |conn| {
+            let params = ActionParams {
+                target_folder_id: Some(PROJECTS),
+                ..Default::default()
+            };
+            crate::apply_thread_action(conn, thread, None, ActionKind::Move, Some(&params))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(answer.core.cancel_send(sent.action_id).await.unwrap());
+    assert_eq!(answer.folder().await, PROJECTS);
+}
+
+#[tokio::test]
+async fn mail_from_somebody_else_meanwhile_keeps_the_conversation() {
+    for at_once in [true, false] {
+        let answer = Answer::begin().await;
+        if !at_once {
+            answer.no_time_to_undo().await;
+        }
+        let wish = answer.wish().await;
+        let thread = answer.thread;
+        let new = answer
+            .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", INBOX)))
+            .await;
+        let sent = answer.send(wish).await;
+        answer.state(sent.action_id, "done").await;
+        answer.core.wait_for_send(sent.action_id).await.unwrap();
+        assert_eq!(answer.folder().await, INBOX, "{at_once}");
+        assert_eq!(answer.folder_of(new).await, INBOX, "{at_once}");
+        let archived = answer.core.archived_with(sent.action_id);
+        assert_eq!(archived.await.unwrap(), None, "{at_once}");
+    }
+}
+
+/// With no time to undo, mail can also come in while the message goes out.
+#[tokio::test]
+async fn mail_that_comes_while_the_answer_goes_out_keeps_the_conversation() {
+    let answer = Answer::begin().await;
+    answer.no_time_to_undo().await;
+    let sent = answer.send(answer.wish().await).await;
+    let thread = answer.thread;
+    answer
+        .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", INBOX)))
+        .await;
+    answer.state(sent.action_id, "done").await;
+    answer.core.wait_for_send(sent.action_id).await.unwrap();
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+#[tokio::test]
+async fn the_persons_own_mail_and_mail_thrown_away_keep_nothing() {
+    let answer = Answer::begin().await;
+    let wish = answer.wish().await;
+    let thread = answer.thread;
+    answer
+        .write(move |conn| {
+            add_message(conn, thread, "me@test.dev", 3);
+            add_message(conn, thread, "b@test.dev", TRASH);
+            Ok(())
+        })
+        .await;
+    answer.send(wish).await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+}
+
+#[tokio::test]
+async fn a_list_of_single_messages_archives_the_answered_one_alone() {
+    let answer = Answer::begin().await;
+    let thread = answer.thread;
+    let other = answer
+        .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", INBOX)))
+        .await;
+    let wish = answer
+        .core
+        .archive_answered(thread, Some(answer.message), true, ArchiveFrom::Inbox)
+        .await
+        .unwrap()
+        .unwrap();
+    let later = answer
+        .write(move |conn| Ok(add_message(conn, thread, "c@test.dev", INBOX)))
+        .await;
+    let sent = answer.send(wish).await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+    assert_eq!(answer.folder_of(other).await, INBOX);
+    assert_eq!(answer.folder_of(later).await, INBOX);
+    assert!(answer.core.cancel_send(sent.action_id).await.unwrap());
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+/// Archive takes the mail of the list the answer was begun in, and leaves the
+/// rest of the conversation where it is.
+#[tokio::test]
+async fn a_conversation_in_several_folders_goes_as_with_archive() {
+    for (from, folders) in [
+        (ArchiveFrom::Inbox, [ARCHIVE, PROJECTS]),
+        (ArchiveFrom::Folder(PROJECTS), [INBOX, ARCHIVE]),
+        (ArchiveFrom::Wherever, [ARCHIVE, PROJECTS]),
+    ] {
+        let answer = Answer::begin().await;
+        let thread = answer.thread;
+        let filed = answer
+            .write(move |conn| Ok(add_message(conn, thread, "b@test.dev", PROJECTS)))
+            .await;
+        let wish = answer
+            .core
+            .archive_answered(thread, None, false, from)
+            .await
+            .unwrap()
+            .unwrap();
+        answer.send(wish).await;
+        assert_eq!(
+            [answer.folder().await, answer.folder_of(filed).await],
+            folders,
+            "{from:?}"
+        );
+    }
+}
+
+/// The same conversation in two accounts is two, and the answer archives the
+/// one it was begun in, whichever account it goes out from.
+#[tokio::test]
+async fn the_same_conversation_in_another_account_stays() {
+    let answer = Answer::begin().await;
+    let draft = answer.draft;
+    let other = answer
+        .write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                   SELECT 2, 'other@test.dev', provider, auth_kind, 'other', incoming_host,
+                          incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                          settings_json
+                   FROM accounts WHERE id = 1;
+                 INSERT INTO folders (id, account_id, path, role)
+                   VALUES (21, 2, 'INBOX', 'inbox'), (22, 2, 'Archive', 'archive'),
+                          (24, 2, 'Drafts', 'drafts');",
+            )?;
+            let account = repo::accounts::get_config(conn, 2)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &account)?;
+            let (thread, message) = testutil::seed_message(conn, "a@test.dev", "Plan", false);
+            conn.execute("UPDATE threads SET account_id = 2 WHERE id = ?1", [thread])?;
+            conn.execute(
+                "UPDATE messages SET account_id = 2, folder_id = 21 WHERE id = ?1",
+                [message],
+            )?;
+            // The reply goes out from the other account.
+            conn.execute(
+                "UPDATE messages SET account_id = 2, folder_id = 24, thread_id = ?2,
+                        from_addr = 'other@test.dev' WHERE id = ?1",
+                [draft, thread],
+            )?;
+            Ok(message)
+        })
+        .await;
+    let sent = answer.send(answer.wish().await).await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+    assert_eq!(answer.folder_of(other).await, 21);
+    assert!(answer.core.cancel_send(sent.action_id).await.unwrap());
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+#[tokio::test]
+async fn the_answer_goes_out_where_nothing_can_be_archived() {
+    let answer = Answer::begin().await;
+    let wish = answer.wish().await;
+    answer
+        .write(|conn| {
+            conn.execute("DELETE FROM folders WHERE id = ?1", [ARCHIVE])?;
+            Ok(())
+        })
+        .await;
+    let sent = answer.send(wish).await;
+    assert_eq!(answer.folder().await, INBOX);
+    let archived = answer.core.archived_with(sent.action_id);
+    assert_eq!(archived.await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn only_a_message_of_the_conversation_is_answered_there() {
+    let answer = Answer::begin().await;
+    let (_, stranger) = answer
+        .write(|conn| Ok(testutil::seed_message(conn, "b@test.dev", "Other", false)))
+        .await;
+    for (message, found) in [
+        (Some(answer.message), Some(answer.message)),
+        (None, Some(answer.message)),
+        (Some(stranger), None),
+        (Some(answer.draft), None),
+    ] {
+        let wish = answer
+            .core
+            .archive_answered(answer.thread, message, false, ArchiveFrom::Inbox)
+            .await
+            .unwrap();
+        assert_eq!(wish.map(|wish| wish.message_id), found, "{message:?}");
+    }
+}
+
+/// Archive is also done with a conversation that waits for a reply, though none
+/// of its mail is in the Inbox.
+#[tokio::test]
+async fn a_snoozed_conversation_is_done_with_too() {
+    let answer = Answer::begin().await;
+    let (thread, message) = (answer.thread, answer.message);
+    answer
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                [message, PROJECTS],
+            )?;
+            conn.execute(
+                "INSERT INTO snoozes (thread_id, account_id, wake_at) VALUES (?1, 1, ?2)",
+                [thread, now_ms() + 3_600_000],
+            )?;
+            Ok(())
+        })
+        .await;
+    let sent = answer.send(answer.wish().await).await;
+    let archived = answer.core.archived_with(sent.action_id);
+    assert_eq!(archived.await.unwrap(), Some(Vec::new()));
+    let snoozed = answer
+        .write(|conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM snoozes", [], |row| {
+                row.get::<_, i64>(0)
+            })?)
+        })
+        .await;
+    assert_eq!(snoozed, 0);
+}
+
+#[tokio::test]
+async fn a_message_for_later_archives_nothing() {
+    let answer = Answer::begin().await;
+    let mut later = args(answer.draft);
+    later.send_at = Some(now_ms() + 3_600_000);
+    let sent = answer
+        .core
+        .queue_send_and_archive(later, false, Some(answer.wish().await))
+        .await
+        .unwrap();
+    assert_eq!(answer.folder().await, INBOX);
+    answer.state(sent.action_id, "done").await;
+    answer.core.wait_for_send(sent.action_id).await.unwrap();
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+/// Sent once more, for later or without the archive, the message no longer
+/// takes the conversation with it.
+#[tokio::test]
+async fn queued_again_the_answer_brings_its_conversation_back() {
+    for send_at in [None, Some(now_ms() + 3_600_000)] {
+        let answer = Answer::begin().await;
+        let first = answer.send(answer.wish().await).await;
+        assert_eq!(answer.folder().await, ARCHIVE);
+        let mut again = args(answer.draft);
+        again.send_at = send_at;
+        let second = answer.core.queue_send(again).await.unwrap();
+        assert_eq!(second.action_id, first.action_id);
+        assert_eq!(answer.folder().await, INBOX, "{send_at:?}");
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_a_permission_the_conversation_is_back() {
+    let answer = Answer::begin_at("graph").await;
+    let sent = answer.send(answer.wish().await).await;
+    let send = sent.action_id;
+    let wait = move |conn: &Connection| {
+        repo::actions::set_state(conn, send, "inflight", None)?;
+        repo::graph_sends::wait(conn, send, SendPermission::Send)
+    };
+    answer.write(wait).await;
+    answer.core.bus.emit(CoreEvent::SendPermissionsChanged);
+    answer.moves_to(INBOX).await;
+
+    // Allowed to go, it archives the conversation once it is out.
+    answer
+        .write(|conn| repo::graph_sends::release(conn, 1, SendPermission::Send))
+        .await;
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.folder().await, INBOX);
+    answer.state(send, "done").await;
+    answer.core.wait_for_send(send).await.unwrap();
+    assert_eq!(answer.folder().await, ARCHIVE);
+}
+
+#[tokio::test]
+async fn a_message_taken_back_while_it_waits_for_a_permission_archives_nothing() {
+    let answer = Answer::begin_at("graph").await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    answer
+        .write(move |conn| {
+            repo::actions::set_state(conn, send, "inflight", None)?;
+            repo::graph_sends::wait(conn, send, SendPermission::Send)
+        })
+        .await;
+    assert!(answer.core.cancel_send(send).await.unwrap());
+    assert_eq!(answer.folder().await, INBOX);
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.folder().await, INBOX);
+    assert_eq!(answer.changes().await, [change("archive", "cancelled")]);
+}
+
+/// Without a network after a restart nobody waits for the message. Its
+/// conversation comes back, and goes again once the message is out.
+#[tokio::test]
+async fn a_message_that_stays_behind_gives_its_conversation_back() {
+    let answer = Answer::begin().await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    let now = now_ms();
+    let look = move |conn: &Connection, now: i64, since: i64| {
+        let carried = carried(conn, send)?.unwrap();
+        step(conn, send, &carried, now, since)
+    };
+    answer
+        .write(move |conn| {
+            let due = carried(conn, send)?.unwrap().due;
+            assert_eq!(look(conn, due, 0)?, Step::Wait);
+            assert_eq!(look(conn, due + LATE_MS, 0)?, Step::TakeBackForNow);
+            // The app wasn't running when it was due.
+            assert_eq!(look(conn, due + LATE_MS, due + 1)?, Step::Wait);
+            // Another message holds it up.
+            let (_, other) = testutil::seed_message(conn, "me@test.dev", "Long", false);
+            let empty = serde_json::json!({});
+            let first = repo::actions::enqueue(conn, 1, "send", Some(other), None, &empty, None)?;
+            repo::actions::set_state(conn, first, "inflight", None)?;
+            assert_eq!(look(conn, due + LATE_MS, 0)?, Step::Wait);
+            repo::actions::set_state(conn, first, "done", None)?;
+            conn.execute(
+                "UPDATE pending_actions SET payload = json_set(payload, '$.archive.due', ?2)
+                 WHERE id = ?1",
+                [send, now - 3 * LATE_MS],
+            )?;
+            Ok(())
+        })
+        .await;
+    let since = answer.core.answered_archives.since;
+    let late = answer
+        .core
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let carried = carried(&tx, send)?.unwrap();
+            let step = step(&tx, send, &carried, since + LATE_MS, since)?;
+            let threads = end(&tx, send, carried, step)?;
+            tx.commit()?;
+            Ok(threads)
+        })
+        .await
+        .unwrap();
+    assert_eq!(late, [answer.thread]);
+    assert_eq!(answer.folder().await, INBOX);
+    answer.state(send, "done").await;
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+}
+
+#[tokio::test]
+async fn an_app_closed_in_between_sees_to_the_conversation_when_it_starts() {
+    // The end of the send, whether there was time to undo, and where the
+    // conversation belongs.
+    for (state, undo, folder) in [
+        ("done", true, ARCHIVE),
+        ("done", false, ARCHIVE),
+        ("failed", true, INBOX),
+        ("failed", false, INBOX),
+    ] {
+        let answer = Answer::begin().await;
+        if !undo {
+            answer.no_time_to_undo().await;
+        }
+        let send = answer.send(answer.wish().await).await.action_id;
+        // The app ends right after the send did, before anything else.
+        answer.core.answered_archives.open.lock().await.clear();
+        answer.state(send, state).await;
+        let answer = answer.restart().await;
+        answer.moves_to(folder).await;
+        let open = answer.core.answered_archives.open.lock().await.clone();
+        assert!(open.is_empty(), "{state} {undo}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_closed_before_the_answer_went_out_follows_it_after_the_start() {
+    let answer = Answer::begin().await;
+    let send = answer.send(answer.wish().await).await.action_id;
+    let answer = answer.restart().await;
+    assert_eq!(answer.folder().await, ARCHIVE);
+    assert!(answer.core.cancel_send(send).await.unwrap());
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+/// A send of an earlier version says nothing of an archive, and one of a later
+/// version may say it in another way. Both go out as they are.
+#[tokio::test]
+async fn a_send_that_says_nothing_of_an_archive_is_left_alone() {
+    let answer = Answer::begin().await;
+    let sent = answer.core.queue_send(args(answer.draft)).await.unwrap();
+    let send = sent.action_id;
+    let payload = move |conn: &Connection| {
+        let payload: String = conn.query_row(
+            "SELECT payload FROM pending_actions WHERE id = ?1",
+            [send],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str::<serde_json::Value>(&payload)?)
+    };
+    let before = answer.write(payload).await;
+    assert!(before.get("archive").is_none());
+    let answer = answer.restart().await;
+    answer.core.settle_answered_archives().await;
+    assert_eq!(answer.write(payload).await, before);
+    answer
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.archive', json('{\"ended\":false}'))
+                 WHERE id = ?1",
+                [send],
+            )?;
+            Ok(())
+        })
+        .await;
+    let answer = answer.restart().await;
+    answer.state(send, "done").await;
+    answer.core.wait_for_send(send).await.unwrap();
+    assert_eq!(answer.folder().await, INBOX);
+}
+
+/// An earlier version sends the message as it stands and leaves the note.
+#[test]
+fn the_rest_of_the_payload_reads_as_before() {
+    let conn = testutil::conn();
+    testutil::seed_account(&conn);
+    let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "Plan", false);
+    let payload = serde_json::json!({ "draftId": draft });
+    let send = repo::actions::enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+    let carried_now = |actions: Option<Vec<i64>>| Carried {
+        archive: ArchiveAnswered {
+            message_id: 1,
+            newest: 1,
+            alone: false,
+            from: ArchiveFrom::Folder(5),
+        },
+        due: 9,
+        actions,
+        stays: false,
+        ended: false,
+    };
+    write_carried(&conn, send, &carried_now(None)).unwrap();
+    let mut old = repo::actions::get(&conn, send).unwrap().unwrap().payload;
+    assert_eq!(old["draftId"], draft);
+
+    // The queue writes the payload it read before the archive was made.
+    write_carried(&conn, send, &carried_now(Some(vec![4]))).unwrap();
+    old["sentAppendStarted"] = true.into();
+    repo::actions::set_payload(&conn, send, &old).unwrap();
+    let kept = repo::actions::get(&conn, send).unwrap().unwrap().payload;
+    assert_eq!(kept["sentAppendStarted"], true);
+    assert_eq!(kept["archive"]["actions"], serde_json::json!([4]));
+    assert_eq!(kept["archive"]["from"], serde_json::json!({ "folder": 5 }));
+}
