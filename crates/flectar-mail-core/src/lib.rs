@@ -21165,16 +21165,18 @@ pub(crate) fn apply_thread_action_in(
             } else {
                 roles::SPAM
             };
-            let archived = match kind {
+            // A search in Archive or Spam also finds the mail in the folders
+            // inside.
+            let inside = match kind {
                 ActionKind::Unarchive => repo::folders::archived(tx, account_id)?,
-                _ => Default::default(),
+                _ => repo::folders::in_role(tx, account_id, from_role)?,
             };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
                 let source = filed.iter().find(|(folder, role)| {
                     let role = role.as_deref();
                     role == Some(from_role)
-                        || archived.contains(folder)
+                        || inside.contains(folder)
                         || (kind == ActionKind::Unarchive && role == Some(roles::ALL))
                 });
                 let Some((source, _)) = source else {

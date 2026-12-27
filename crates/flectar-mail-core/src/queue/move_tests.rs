@@ -1871,6 +1871,7 @@ async fn a_conversation_leaves_trash_and_spam_with_the_folders_inside() {
         &[&[1], &[12], &[13], &[11]],
         &[&[3], &[11]],
         &[&[1], &[11]],
+        &[&[10], &[12], &[13], &[11]],
     ];
     let seeded = seed_places(&core, places).await;
     for (at, from, to, after) in [
@@ -1889,6 +1890,17 @@ async fn a_conversation_leaves_trash_and_spam_with_the_folders_inside() {
         assert!(!moved.gone, "out of {from}");
         assert_eq!(homes_of(&core, ids).await, after, "out of {from}");
     }
+
+    // To the Inbox, mail in Spam goes as what is no spam.
+    let (thread, ids) = &seeded[5];
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::NotSpam,
+        target: ActionTarget::Threads(vec![*thread]),
+        params: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(homes_of(&core, ids).await, [10, 1, 1, 11]);
 
     // A deleted reply that nobody sent goes back into Drafts.
     let (thread, ids) = &seeded[4];
