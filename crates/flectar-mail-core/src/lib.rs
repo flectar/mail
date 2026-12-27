@@ -20591,8 +20591,8 @@ impl FolderList {
 /// The mail that a move or a copy of the whole conversation takes: what the
 /// open list `listed` has of it, or in a list of no folder what [`filed_mail`]
 /// counts. The Inbox also lists a conversation for a reply that is overdue,
-/// wherever its mail is, so out of there it takes that mail too when nothing
-/// is in the Inbox.
+/// wherever its mail is. So out of there a conversation that has nothing in
+/// the Inbox any more moves from where it is now, whatever took it out.
 fn mail_to_move(
     conn: &rusqlite::Connection,
     thread_id: i64,
