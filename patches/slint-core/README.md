@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-three patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -521,6 +521,24 @@ has the list once more in C++, which would need the same change.
 `--cfg slint_check_skipped_visits`, the window searches all the same, and stops
 with a message if that finds anything.
 
+`0057-pass-over-what-is-unchanged.patch` looks only at the changed parts of the
+window to find what to paint again. Slint visits every element for that before
+each picture, over a thousand in the mail view. Now an element with 16 or more
+below it keeps a tracker for all of them. While nothing marks it, and what is
+around them places and clips them as before, they are passed over. When a
+picture is painted, everything below such an element is left out if none of it is
+in the part that is painted. An element that changed or that is painted for
+the first time is visited once more before the next picture, so that what is
+around it knows its tracker. An element that is only painted along with others
+isn't.
+What is below an opacity of 0 isn't looked at either. It is never painted, so
+once something there had changed, Slint painted its place again in every picture
+that followed.
+`tests/unchanged_parts.rs` and `tests/partial_repaint.rs` compare what is
+painted with whole pictures. Built with `--cfg slint_check_skipped_visits`,
+Slint visits all elements, and stops with a message if one that would have been
+passed over needs to be painted.
+
 `0058-cut-a-line-in-one-walk.patch` is ours. A line that is too long for its
 width was gone through four times, letter by letter, to find where to cut it and
 which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
@@ -571,10 +589,10 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
-0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056 and 0058 only save
-memory and time, and don't have to outlive the others. 0049 only saves time too,
-but the application calls its function at its start. 0042 only saves memory, but
-`src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057 and 0058 only
+save memory and time, and don't have to outlive the others. 0049 only saves time
+too, but the application calls its function at its start. 0042 only saves
+memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
 `patches/slint-winit`. When a Slint release counts clicks by when they were
 made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
 its edge, reports a reliable layer texture limit, places the Android text menu

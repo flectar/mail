@@ -17,8 +17,8 @@ slint::slint! {
 
         // Lines right beside what changes, on each side of it. At any scale it
         // has a pixel in common with one of them.
-        Rectangle { x: 0px; y: 9.75px; width: 100px; height: 1px; background: black; }
-        Rectangle { x: 0px; y: 31.25px; width: 100px; height: 1px; background: black; }
+        // Two are components of their own, which are left out as a whole.
+        for line in [9.75px, 31.25px] : Rectangle { x: 0px; y: line; width: 100px; height: 1px; background: black; }
         Rectangle { x: 20px; y: 0px; width: 1px; height: 50px; background: black; }
         Rectangle { x: 62px; y: 0px; width: 1px; height: 50px; background: black; }
 

@@ -2385,6 +2385,9 @@ impl WindowInner {
                 })
             });
         self.has_active_animations.set(has_active_animations);
+        if crate::CHECK_SKIPPED_VISITS {
+            crate::partial_renderer::check_groups_after_drawing();
+        }
         Some(result)
     }
 

@@ -106,7 +106,7 @@ index 9563e835fc..78f5813862 100644
  
                  return MouseEvent::Pressed {
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index 164cac07c3..0d7cf9d5d4 100644
+index e9a8dbdddc..0272c5b9eb 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
 @@ -727,6 +727,7 @@ pub struct WindowInner {

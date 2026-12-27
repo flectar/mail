@@ -292,8 +292,11 @@ pub fn render_item_children(
                 RenderingResult::ContinueRenderingChildren
             };
 
-            if matches!(render_result, RenderingResult::ContinueRenderingChildren) {
+            if matches!(render_result, RenderingResult::ContinueRenderingChildren)
+                && renderer.enters_children(item)
+            {
                 render_item_children(renderer, component, index as isize, window_adapter);
+                renderer.leaves_children(item);
             }
             renderer.restore_state();
             VisitChildrenResult::CONTINUE
@@ -887,6 +890,15 @@ pub trait ItemRenderer {
             Some(item_geometry.size),
         )
     }
+
+    /// Called before the children of `item` are rendered. They are left out if this returns false,
+    /// because nothing below the item is in the part of the window that is drawn.
+    fn enters_children(&mut self, _item: Pin<ItemRef>) -> bool {
+        true
+    }
+
+    /// Called after the children of `item` were rendered, if [`Self::enters_children`] returned true.
+    fn leaves_children(&mut self, _item: Pin<ItemRef>) {}
 
     fn window(&self) -> &crate::window::WindowInner;
 
