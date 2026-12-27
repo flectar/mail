@@ -3,7 +3,7 @@
 //! throughout a failed scan; memory is bounded to a protocol page.
 use super::{
     ConnectionSettings, FileClient, FileNode,
-    dav_check::{DavCheck, MINUTE},
+    dav_check::{DavCheck, MINUTE, QUARTER_HOUR},
     onedrive::Change,
     store,
 };
@@ -414,7 +414,9 @@ impl Checked {
         let looked_at = core.file_attention.looked_at(id);
         match self {
             Self::WebDav(check) => check.due(looked_at, core.metered.is_metered()),
-            Self::Whole(last) => last.map_or_else(Instant::now, |last| last + MINUTE),
+            Self::Whole(None) => Instant::now(),
+            Self::Whole(Some(last)) if looked_at => *last + MINUTE,
+            Self::Whole(Some(last)) => *last + QUARTER_HOUR,
         }
     }
 

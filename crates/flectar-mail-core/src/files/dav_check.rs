@@ -22,7 +22,7 @@ use tokio::time::Instant;
 pub(super) const MINUTE: Duration = Duration::from_secs(60);
 /// The view asks every minute while it shows a storage.
 const LOOKED_AT_FOR: Duration = Duration::from_secs(150);
-const QUARTER_HOUR: Duration = Duration::from_secs(15 * 60);
+pub(super) const QUARTER_HOUR: Duration = Duration::from_secs(15 * 60);
 /// A storage that nobody looks at has a quarter of an hour for each request
 /// that a check takes, up to this many of them.
 const MOST_QUARTERS: u32 = 24;
