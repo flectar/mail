@@ -1672,6 +1672,7 @@ mod tests {
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             shows_messages_inside: false,
             text_repair: Default::default(),
         }
