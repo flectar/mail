@@ -1929,7 +1929,11 @@ async fn a_pass_of_another_folder_reads_the_inbox_too_after_a_wait() {
         wake.try_send(()).unwrap();
     };
     let caught_up = async || {
-        let synced = fixture.ctx.db.read(repo::accounts::caught_up).await;
+        let synced = fixture
+            .ctx
+            .db
+            .read(|conn| repo::accounts::caught_up(conn))
+            .await;
         synced.unwrap()[&id] >= fixture.ctx.sync_baseline.of(id)
     };
     let trees = || mailbox.requests("SyncFolderHierarchy").len();
