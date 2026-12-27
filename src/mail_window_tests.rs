@@ -1464,7 +1464,7 @@ fn a_message_prints_once_its_body_is_here() {
             message.body_failure = failure.into();
         }
         let reader = crate::reader_host::ReaderKey::Main;
-        crate::account_controller::print_shown_message(&mail.app, &mail.state, reader)
+        crate::account_controller::start_printing(&mail.app, &mail.state, mail.runtime.handle(), reader)
     };
     let loading = UiMessage::plain("This message is still loading. Print it again in a moment.");
     assert_eq!(print_after(""), Err(loading));

@@ -137,7 +137,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_sidebar_rows(Rc::clone(&state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(state));
     register_settings_preference_callbacks(&app, &state, runtime.handle());
-    reader_host::offer_texts(&ReaderRef::main(&app), &state);
+    reader_host::offer_texts(&ReaderRef::main(&app), &state, runtime.handle());
     render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(requests.borrow().last(), Some(&ids[0]));
     let sidebar = app.get_sidebar_rows();
@@ -359,6 +359,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     draw("desktop-dark", 1280, 900);
     assert!(app.global::<MessageColors>().get_dark());
     let source = reader_host::html_source(&state, ReaderKey::Main);
+    assert!(source.is_some());
     let selection = renderer.borrow().selected_text();
     let loaded_key = renderer.borrow().loaded_key;
     let tile_count = renderer.borrow().tile_count;
@@ -1132,7 +1133,7 @@ impl SoftwareReader {
             ExternalUrlOpener::new(|_| Err("test host unavailable".into())),
         );
         let state = Rc::new(RefCell::new(state));
-        reader_host::offer_texts(&ReaderRef::main(&app), &state);
+        reader_host::offer_texts(&ReaderRef::main(&app), &state, runtime.handle());
         Self {
             window,
             app,
@@ -1322,7 +1323,7 @@ fn the_texts_of_a_message_are_made_when_something_asks_for_them() {
     assert!(ui.get_has_plain_text());
     assert_eq!(ui.get_selected_source(), "");
 
-    reader_host::offer_texts(&ReaderRef::main(&view.app), &view.state);
+    reader_host::offer_texts(&ReaderRef::main(&view.app), &view.state, view.runtime.handle());
     let shown = ui.invoke_plain_text(0);
     assert!(shown.contains("Hello <team>,") && shown.contains("the log"));
     // The text view has it as it was written.

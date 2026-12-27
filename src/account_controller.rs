@@ -1103,10 +1103,24 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
-/// Print the message `reader` shows.
+/// Print the message `reader` shows, and tell what came of it.
 pub(super) fn print_shown_message(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    reader: ReaderKey,
+) {
+    if let Err(error) = start_printing(app, state, runtime, reader) {
+        crate::undo::tell(app, error);
+    }
+}
+
+/// An error that is known at once. The page can take a moment to read, and tells
+/// of itself.
+pub(super) fn start_printing(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
     reader: ReaderKey,
 ) -> Result<(), UiMessage> {
     let failed = |error: String| UiMessage::detail("Could not print message: {}", error);
@@ -1123,19 +1137,51 @@ pub(super) fn print_shown_message(
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
-    let page = crate::print_page::of(app, &message, pictures);
-    open_temporary_html(PRINTED_FILE, &page).map_err(failed)
+    let page = crate::mail_render_projection::html_source(&message);
+    let weak = app.as_weak();
+    crate::reader_host::with_whole_page(state, runtime, page, move |html| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let opened = html.and_then(|html| {
+            let page = crate::print_page::of(&app, &message, &html, pictures);
+            open_temporary_html(PRINTED_FILE, &page)
+        });
+        match opened {
+            Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
+            Err(error) => crate::undo::tell(&app, failed(error)),
+        }
+    });
+    Ok(())
 }
 
-/// Open the message `reader` shows in the browser.
+/// Open the message `reader` shows in the browser, and tell what came of it.
 pub(super) fn open_shown_message_in_browser(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
     reader: ReaderKey,
-) -> Result<(), String> {
-    let message = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "selected message is no longer available".to_owned())?;
-    let html = crate::mail_render_projection::html_source(&message);
-    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(html.short()))
+) {
+    let tell = |app: &AppWindow, opened: Result<(), String>| match opened {
+        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
+        Err(error) => {
+            let error = UiMessage::detail("Could not open message in browser: {}", error);
+            crate::undo::tell(app, error);
+        }
+    };
+    let Some(message) = crate::reader_host::shown_message(state, reader) else {
+        return tell(app, Err("selected message is no longer available".into()));
+    };
+    let page = crate::mail_render_projection::html_source(&message);
+    let weak = app.as_weak();
+    crate::reader_host::with_whole_page(state, runtime, page, move |html| {
+        if let Some(app) = weak.upgrade() {
+            let opened = html.and_then(|html| {
+                open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+            });
+            tell(&app, opened);
+        }
+    });
 }
 
 /// How the names of the files start that a browser prints and opens messages from.

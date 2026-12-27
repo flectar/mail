@@ -1584,6 +1584,7 @@ export component MailReadingPane inherits FocusScope {
     callback copy_email_status(string);
     callback report_rendering_issue();
     callback html-source() -> string;
+    callback copy-html-source();
     changed source_mode => {
         root.selected_source = root.source_mode ? root.html-source() : "";
     }
@@ -4454,8 +4455,7 @@ export component MailReadingPane inherits FocusScope {
                     muted-color: root.muted-text;
                     title-color: root.title-color;
                     copy-source => {
-                        root.copy-to-clipboard(root.html-source());
-                        root.copy_email_status("Copied HTML source");
+                        root.copy-html-source();
                     }
                     report-issue => { root.report_rendering_issue(); }
                 }
