@@ -1,0 +1,32 @@
+name: The functions a phone calls
+on:
+  push:
+    branches: [tmp/phone-record]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { plain: ["", "1"] } }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: apks, path: apks, run-id: "52051901302", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: names, path: names, run-id: "52051901302", github-token: "${{ github.token }}" }
+      - run: ls -lR names | head -20; ls -l apks; rm apks/order.apk apks/once.apk; sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: false
+          script: PLAIN=${{ matrix.plain }} bash probe/record.sh apks/usual.apk "$(find names -name usual.names.gz)" out probe/bench.db.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "record${{ matrix.plain }}", path: out, retention-days: 14 }
