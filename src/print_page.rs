@@ -8,10 +8,14 @@ use crate::ui_message::{UiMessage, translated};
 use crate::{AppWindow, I18n, MessageDetails, ui_language};
 use slint::{ComponentHandle, Model};
 
-/// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
+/// The page for `message`, whose HTML is `html`. Nothing in it is fetched: `pictures` holds those from the web that are
 /// here already.
-pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> String {
-    let html = crate::mail_render_projection::html_source(message);
+pub(crate) fn of(
+    app: &AppWindow,
+    message: &MailMessage,
+    html: &str,
+    pictures: Pictures,
+) -> String {
     let line = |line: UiMessage| translated(app, &line).to_string();
     // As the reader names a message without one.
     let subject = match message.subject.as_str() {
@@ -35,7 +39,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         head: &head,
         pictures,
     };
-    print_html(html.short(), page)
+    print_html(html, page)
 }
 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`

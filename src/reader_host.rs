@@ -121,15 +121,100 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
     with_shown_message(state, key, MailMessage::clone)
 }
 
-/// The HTML source of the message a reader shows.
-pub(crate) fn html_source(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString {
-    with_shown_message(state, key, |message| {
-        mail_render_projection::html_source(message)
-            .short()
-            .as_ref()
-            .into()
-    })
-    .unwrap_or_default()
+/// Calls `then` with all of `page`, its pictures in it: at once when none of
+/// them is in a file, and otherwise once they are read.
+pub(crate) fn with_whole_page(
+    state: &RefCell<InboxState>,
+    runtime: &tokio::runtime::Handle,
+    page: MessagePage,
+    then: impl FnOnce(Result<Arc<str>, String>) + 'static,
+) {
+    if page.files().is_empty() {
+        return then(Ok(Arc::clone(page.short())));
+    }
+    let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
+    let Some(core) = core else {
+        return then(Err("the mail isn't open".to_owned()));
+    };
+    let whole = runtime.spawn(async move { core.whole_page(&page).await });
+    let waits = slint::spawn_local(async move {
+        then(match whole.await {
+            Ok(whole) => whole.map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        });
+    });
+    if let Err(error) = waits {
+        tracing::warn!(%error, "nothing waits for the message's pictures");
+    }
+}
+
+/// The HTML source of the message a reader shows, while its pictures aren't in
+/// files. [`with_html_source`] has it for each message.
+pub(crate) fn html_source(
+    state: &RefCell<InboxState>,
+    key: ReaderKey,
+) -> Option<slint::SharedString> {
+    let page = with_shown_message(state, key, mail_render_projection::html_source);
+    page.map_or_else(
+        || Some(Default::default()),
+        |page| {
+            page.files()
+                .is_empty()
+                .then(|| page.short().as_ref().into())
+        },
+    )
+}
+
+/// Calls `then` with the HTML source of the message a reader shows. A picture
+/// that can't be had is named there as in the message.
+pub(crate) fn with_html_source(
+    state: &RefCell<InboxState>,
+    runtime: &tokio::runtime::Handle,
+    key: ReaderKey,
+    then: impl FnOnce(slint::SharedString) + 'static,
+) {
+    let Some(page) = with_shown_message(state, key, mail_render_projection::html_source) else {
+        return then(Default::default());
+    };
+    let named = page.clone();
+    with_whole_page(state, runtime, page, move |whole| {
+        then(match whole {
+            Ok(whole) => whole.as_ref().into(),
+            Err(error) => {
+                tracing::warn!(%error, "the source shows without its pictures");
+                named.without_pictures().into()
+            }
+        });
+    });
+}
+
+/// The source for the view of it, or nothing yet, and then it shows once it's
+/// there. `asked` counts how often it was asked for.
+fn source_to_show(
+    host: &ReaderHost,
+    state: &RefCell<InboxState>,
+    runtime: &tokio::runtime::Handle,
+    key: ReaderKey,
+    asked: &Rc<Cell<u64>>,
+) -> slint::SharedString {
+    let this = asked.get().wrapping_add(1);
+    asked.set(this);
+    if let Some(source) = html_source(state, key) {
+        return source;
+    }
+    let shown = with_shown_message(state, key, |message| message.id);
+    let (host, asked) = (host.clone(), Rc::clone(asked));
+    with_html_source(state, runtime, key, move |source| {
+        let Some(reader) = host.upgrade() else {
+            return;
+        };
+        let ui = reader.ui();
+        let same = shown == Some(reader.email().get_message_id());
+        if same && asked.get() == this && ui.get_source_mode() {
+            ui.set_selected_source(source);
+        }
+    });
+    Default::default()
 }
 
 /// The text of the message a reader shows.
@@ -160,10 +245,27 @@ fn text_view(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString
 
 /// The reader takes the source and the text of its message when something asks
 /// for them, and doesn't keep them. They can be megabytes long.
-pub(crate) fn offer_texts(host: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
+pub(crate) fn offer_texts(
+    host: &ReaderRef,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
     let (ui, key) = (host.ui(), host.key());
     let shown = Rc::clone(state);
-    ui.on_html_source(move || html_source(&shown, key));
+    let (reader, asked) = (host.host(), Rc::new(Cell::new(0)));
+    let handle = runtime.clone();
+    ui.on_html_source(move || source_to_show(&reader, &shown, &handle, key, &asked));
+    let (shown, reader) = (Rc::clone(state), host.host());
+    let handle = runtime.clone();
+    ui.on_copy_html_source(move || {
+        let reader = reader.clone();
+        with_html_source(&shown, &handle, key, move |source| {
+            if let Some(reader) = reader.upgrade() {
+                renderer_input_controller::copy_text(&reader, source.into());
+                reader.ui().invoke_copy_email_status("Copied HTML source".into());
+            }
+        });
+    });
     let shown = Rc::clone(state);
     ui.on_plain_text(move |_| plain_text(&shown, key));
     let shown = Rc::clone(state);

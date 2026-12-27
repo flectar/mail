@@ -75,7 +75,9 @@ export global ReaderUi {
     callback email-key-event(string, bool, bool, bool, bool, bool, bool);
     callback select-email-text();
     // The HTML source of the message shown.
+    // What there is of it at once. The rest goes to selected_source later.
     callback html-source() -> string;
+    callback copy-html-source();
 }
 
 // Conversations in windows of their own on the desktop (#254).
@@ -138,6 +140,7 @@ export component BoundReadingPane inherits MailReadingPane {
     }
     select-email-text => { ReaderUi.select-email-text(); }
     html-source => { return ReaderUi.html-source(); }
+    copy-html-source => { ReaderUi.copy-html-source(); }
     plain-text => {
         return ReaderUi.has-plain-text ? ReaderUi.plain-text(ReaderUi.plain-text-version) : "";
     }

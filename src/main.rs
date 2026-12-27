@@ -8566,23 +8566,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_print = Rc::clone(&state);
+    let runtime_for_print = runtime.clone();
     app.on_print_message(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match print_shown_message(&app, &state_for_print, ReaderKey::Main) {
-            Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-            Err(error) => undo::tell(&app, error),
-        }
+        print_shown_message(&app, &state_for_print, &runtime_for_print, ReaderKey::Main);
     });
 
     let app_weak = app.as_weak();
     let state_for_browser = Rc::clone(&state);
+    let runtime_for_browser = runtime.clone();
     app.on_open_message_in_browser(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        open_in_browser(&app, &state_for_browser, ReaderKey::Main);
+        open_shown_message_in_browser(&app, &state_for_browser, &runtime_for_browser, ReaderKey::Main);
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
@@ -9794,9 +9793,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         use_wgpu,
         platform.external_urls.clone(),
     );
-    reader_host::offer_texts(&ReaderRef::main(&app), &state);
+    reader_host::offer_texts(&ReaderRef::main(&app), &state, &runtime);
     let state_for_report = Rc::clone(&state);
     let state_for_reported_source = Rc::clone(&state);
+    let runtime_for_reported_source = runtime.clone();
     rendering_report::register(
         &app,
         move || {
@@ -9806,7 +9806,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .as_ref()
                 .map(|core| core.file_core())
         },
-        move |reader| reader_host::html_source(&state_for_reported_source, reader),
+        move |reader, then| {
+            reader_host::with_html_source(&state_for_reported_source, &runtime_for_reported_source, reader, then)
+        },
         &runtime,
         platform.documents.clone(),
         platform.paths.temp_dir(),

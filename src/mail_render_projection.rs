@@ -496,7 +496,18 @@ pub(super) fn apply_email(
     }
     // The source is the message's own, translated or not.
     if ui.get_source_mode() {
-        ui.set_selected_source(html_source(&email).short().as_ref().into());
+        let page = html_source(&email);
+        if page.files().is_empty() {
+            ui.set_selected_source(page.short().as_ref().into());
+        } else {
+            // Its pictures are read once the reader's state has the message.
+            let reader = host.host();
+            let _ = slint::spawn_local(async move {
+                if let Some(reader) = reader.upgrade() {
+                    reader.ui().invoke_html_source();
+                }
+            });
+        }
     }
     ui.set_remote_images_blocked(blocked);
     ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
