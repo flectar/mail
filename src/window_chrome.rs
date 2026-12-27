@@ -99,6 +99,33 @@ fn focus_changed(app: &AppWindow, focused: bool) {
         FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
     }
     chrome.set_active(focused);
+    if focused {
+        OPENING.with(slint::Timer::stop);
+        chrome.set_opening(false);
+    }
+}
+
+/// How long a window that opens looks like the active one without the focus.
+#[cfg(desktop)]
+const FIRST_FOCUS: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(desktop)]
+thread_local! {
+    static OPENING: slint::Timer = slint::Timer::default();
+}
+
+/// Call it as the main window is about to show.
+#[cfg(desktop)]
+pub(crate) fn opening(app: &AppWindow) {
+    app.global::<WindowChrome>().set_opening(true);
+    let app = app.as_weak();
+    OPENING.with(|timer| {
+        timer.start(slint::TimerMode::SingleShot, FIRST_FOCUS, move || {
+            if let Some(app) = app.upgrade() {
+                app.global::<WindowChrome>().set_opening(false);
+            }
+        });
+    });
 }
 
 /// Whether the main window has the focus, or had it a moment ago.
@@ -644,6 +671,7 @@ pub(crate) fn before_show(app: &AppWindow) {
     #[cfg(desktop)]
     if !app.window().has_winit_window() {
         app.global::<WindowChrome>().set_active(false);
+        opening(app);
     }
     let _ = app;
 }
@@ -702,11 +730,15 @@ mod active_tests {
     };
     use std::rc::Rc;
 
-    struct Headless(Rc<MinimalSoftwareWindow>);
+    struct Headless(Rc<MinimalSoftwareWindow>, Rc<Cell<std::time::Duration>>);
 
     impl Platform for Headless {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.1.get()
         }
     }
 
@@ -715,16 +747,23 @@ mod active_tests {
     #[test]
     fn a_window_without_the_focus_yet_is_not_the_active_one() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let clock = Rc::new(Cell::new(std::time::Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless(window, clock.clone()))).unwrap();
         let app = AppWindow::new().unwrap();
         let active = || app.global::<WindowChrome>().get_active();
+        let looks_active = || app.global::<WindowChrome>().get_looks_active();
+        let wait = |time| {
+            clock.set(clock.get() + time);
+            slint::platform::update_timers_and_animations();
+        };
 
         register_desktop_events(&app);
-        assert!(!active());
+        opening(&app);
+        assert!(!active() && looks_active());
         focus_changed(&app, false);
         assert!(!recently_focused(&app), "it never had the focus");
         focus_changed(&app, true);
-        assert!(active());
+        assert!(active() && looks_active());
 
         // Closed with the focus, and shown again without it.
         before_show(&app);
@@ -732,5 +771,13 @@ mod active_tests {
         focus_changed(&app, true);
         focus_changed(&app, false);
         assert!(!active() && recently_focused(&app));
+        assert!(!looks_active(), "a window that lost it shows that at once");
+
+        before_show(&app);
+        wait(FIRST_FOCUS / 2);
+        focus_changed(&app, false);
+        assert!(!active() && looks_active());
+        wait(FIRST_FOCUS);
+        assert!(!looks_active(), "nobody gave it the focus");
     }
 }
