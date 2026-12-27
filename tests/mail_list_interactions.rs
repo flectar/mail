@@ -2088,6 +2088,55 @@ fn a_column_gets_wider_and_narrower_as_its_commands_say() {
 }
 
 #[test]
+fn a_date_shows_whole_where_the_columns_give_way() {
+    use slint::platform::Key;
+    let (list, asked) = table();
+    let window = list.ui.window();
+    window.set_size(slint::PhysicalSize::new(600, 640));
+    settle(&list.window, Duration::ZERO);
+    let width = |column| bounds(&head(window, column).expect("the column's head")).2;
+    let (squeezed, size) = (width("Date"), width("Size"));
+    let ui = list.ui.global::<ListColumnsUi>();
+    ui.set_longest_dates("Sep 12\n20. Sept. 2025".into());
+    settle(&list.window, Duration::ZERO);
+    let whole = width("Date");
+    assert!(whole > squeezed + 5.0, "it was {squeezed}, now {whole}");
+    assert!(width("Size") < size - 0.5, "the others give way more");
+    ui.set_longest_dates("Sep 12".into());
+    settle(&list.window, Duration::ZERO);
+    assert!(
+        (width("Date") - squeezed).abs() < 0.5,
+        "it asks for no more"
+    );
+    ui.set_longest_dates("Sep 12\n20. Sept. 2025".into());
+    settle(&list.window, Duration::ZERO);
+
+    // Made narrower than its dates, it is so from the first step.
+    let (x, y, _, height) = bounds(&head(window, "Date").expect("the date's head"));
+    let narrowed = || {
+        let asked = std::mem::take(&mut *asked.borrow_mut());
+        let to = asked[0].strip_prefix("resize date ").expect("a resize");
+        to.parse::<f32>().expect("a width")
+    };
+    drag(&list, x - 4.0, y + height / 2.0, 10.0);
+    assert!(
+        (narrowed() - (whole - 10.0)).abs() < 1.0,
+        "dragged from {whole}"
+    );
+    click(window, x + 20.0, y + height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    press(&list, Some(Key::Shift), Key::LeftArrow);
+    let asked = narrowed();
+    assert!((asked - (whole - 16.0)).abs() < 1.0, "a step from {whole}");
+    let columns = ui.get_columns();
+    let mut column = columns.row_data(3).expect("the date's column");
+    column.width = asked;
+    columns.set_row_data(3, column);
+    settle(&list.window, Duration::ZERO);
+    assert!(width("Date") < whole - 1.0, "who asks for less gets it");
+}
+
+#[test]
 fn the_filter_menu_offers_columns_where_they_fit() {
     let (list, asked) = table();
     let window = list.ui.window();

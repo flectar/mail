@@ -1338,6 +1338,36 @@ fn a_change_in_sent_keeps_the_recipients_of_other_lists() {
     assert_eq!(kept(), saved);
 }
 
+/// The date's column keeps the room of the longest date there can be in its
+/// list, on the clock that is chosen.
+#[test]
+fn a_table_knows_the_longest_dates_of_its_list() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let ui = app.global::<ListColumnsUi>();
+    let longest = |scope| {
+        let columns = list_columns::Columns::parse("subject:0,date:120");
+        inbox.core.set_columns(scope, columns);
+        state.borrow_mut().scope = scope;
+        list_columns::show(app, &state.borrow());
+        ui.get_longest_dates().to_string()
+    };
+    let shows = |texts: &str, text: &str| texts.lines().any(|line| line == text);
+    app.set_time_format("24h".into());
+    crate::date_format::reload(app);
+    let received = longest(Scope::UNIFIED_INBOX);
+    assert!(shows(&received, "Sep 88, 8888"), "{received}");
+    let snoozed = longest(Scope::Snoozed);
+    assert!(!shows(&snoozed, "Sep 88, 8888"), "{snoozed}");
+    assert!(snoozed.contains("Sep 88, 8888"), "with a time: {snoozed}");
+    longest(Scope::UNIFIED_INBOX);
+    app.set_time_format("12h".into());
+    crate::date_format::reload(app);
+    refresh_message_dates(app, state, inbox.runtime.handle());
+    let received = ui.get_longest_dates();
+    assert!(shows(&received, "88:88 PM"), "{received}");
+}
+
 /// Columns that can't be saved are gone in the next session, so it says so.
 #[test]
 fn a_list_says_that_its_columns_were_not_saved() {

@@ -8,6 +8,7 @@ use crate::mail::ListedFor;
 use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
+use std::collections::BTreeSet;
 
 pub(super) fn refresh_from_source(
     app: &AppWindow,
@@ -2097,6 +2098,41 @@ pub(super) fn upcoming_time(at_ms: i64, now: &chrono::DateTime<Local>) -> String
     }
 }
 
+/// The longest texts of [`mail_list_time`], or `ahead` of [`upcoming_time`],
+/// one in each line. Which month and which half of the day is the widest
+/// depends on the language and the font, so all of them are here, and any
+/// digit can be the widest.
+pub(super) fn longest_list_times(ahead: bool) -> String {
+    let formats = date_format::current();
+    let mut texts = BTreeSet::new();
+    for month in 1..=12 {
+        let date = chrono::NaiveDate::from_ymd_opt(2020, month, 20).expect("a date");
+        for style in [DateStyle::ShortDayMonth, DateStyle::Short] {
+            if ahead {
+                for hour in [10, 22] {
+                    let at = date.and_hms_opt(hour, 0, 0).expect("a time");
+                    texts.insert(formats.date_time(style, at));
+                }
+            } else {
+                texts.insert(formats.date(style, date));
+            }
+        }
+    }
+    texts.extend([10, 22].map(|hour| formats.time(hour, 0)));
+    in_the_widest_digits(texts)
+}
+
+/// These texts, each line with all of its digits the same.
+pub(super) fn in_the_widest_digits(texts: impl IntoIterator<Item = String>) -> String {
+    let lines: BTreeSet<_> = texts
+        .into_iter()
+        .flat_map(|text| {
+            ["0", "4", "8"].map(|digit| text.replace(|c: char| c.is_ascii_digit(), digit))
+        })
+        .collect();
+    Vec::from_iter(lines).join("\n")
+}
+
 /// The time or date in a conversation's message headers.
 pub(super) fn message_time(date_ms: i64, now: &chrono::DateTime<Local>) -> String {
     message_time_label(date_ms, now, true)
@@ -2392,6 +2428,7 @@ pub(super) fn refresh_message_dates(
     runtime: &tokio::runtime::Handle,
 ) {
     refresh_rows_only(app, state, runtime);
+    crate::list_columns::show(app, &state.borrow());
     let date_ms = {
         let state = state.borrow();
         state.selected_id.and_then(|id| {
@@ -2992,6 +3029,21 @@ mod tests {
         assert_eq!(message_time(today, &now), "12:00");
         assert_eq!(message_time(yesterday, &now), "Yesterday");
         assert_eq!(message_time(last_year, &now), "Dec 20, 2025");
+    }
+
+    #[test]
+    fn a_column_of_dates_knows_the_longest_it_can_show() {
+        let received = longest_list_times(false);
+        for text in ["Jan 00, 0000", "Sep 88, 8888", "Dec 44", "00:00"] {
+            assert!(received.lines().any(|line| line == text), "{text}");
+        }
+        let now = Local.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+        let next_year = Local.with_ymd_and_hms(2027, 11, 13, 8, 0, 0).unwrap();
+        let shown = upcoming_time(next_year.timestamp_millis(), &now);
+        let shown = shown.replace(|c: char| c.is_ascii_digit(), "8");
+        let ahead = longest_list_times(true);
+        assert!(ahead.lines().any(|line| line == shown), "{shown}");
+        assert!(!received.contains(&shown), "{shown}");
     }
 
     #[test]

@@ -1233,7 +1233,14 @@ fn states() -> Vec<State> {
                 let columns = app.global::<ListColumnsUi>();
                 columns.set_columns(model(list_columns()));
                 columns.set_tables(true);
+                columns.set_longest_dates("Yesterday\nSep 12".into());
+                columns.set_longest_sizes("24.6 KB".into());
                 let mut entries = mail_entries(false);
+                // The name of a folder may end in "…", as any name.
+                for entry in &mut entries {
+                    entry.email.mailbox = "Projects".into();
+                    entry.email.mailbox_role = MailboxRole::None;
+                }
                 entries[1].email.high_importance = true;
                 entries[2].email.labels = model(vec![MailLabelRow {
                     id: 1,
@@ -2085,6 +2092,21 @@ fn in_sidebar(item: &ItemRc) -> bool {
     false
 }
 
+/// Whether the text is the head of a column of the mail list, which gives way
+/// with its column. The pointer shows all of it.
+fn is_column_head(item: &ItemRc) -> bool {
+    let columns = translate("Columns");
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.accessible_role() == AccessibleRole::Groupbox {
+            let label = ancestor.accessible_string_property(AccessibleStringProperty::Label);
+            return label.as_deref() == Some(columns.as_str());
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 fn overlaps(inks: &[Ink]) -> Overlaps {
     let mut overlaps = Overlaps::new();
     for (index, ink) in inks.iter().enumerate() {
@@ -2179,6 +2201,7 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             if text.overflow == TextOverflow::Elide
                 && !is_hint(item)
                 && !in_sidebar(item)
+                && !is_column_head(item)
                 && OWN_TEXTS.with_borrow(|own| own.has(&text.text))
             {
                 let (actual, needed) = match text.wrap {

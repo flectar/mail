@@ -375,15 +375,26 @@ fn columns_in_view(core: &CoreMailSource, state: &InboxState) -> (Columns, bool)
 pub(super) fn show(app: &AppWindow, state: &InboxState) {
     if let Some(core) = &state.core {
         let (columns, own_mail) = columns_in_view(core, state);
-        show_columns(app, &columns, own_mail);
+        show_columns(app, &columns, state.scope, own_mail);
         app.global::<ListColumnsUi>().set_tables(core.has_tables());
     }
 }
 
-/// Shows the list with `columns`, of the user's own mail or not.
-pub(super) fn show_columns(app: &AppWindow, columns: &Columns, own_mail: bool) {
+/// The longest texts of the column of sizes, one in each line.
+fn longest_sizes() -> String {
+    let sizes = (0..4_u32).map(|step| crate::number_format::bytes(1000_u64 << (10 * step)));
+    mail_view_model::in_the_widest_digits(sizes)
+}
+
+/// Shows the list of `scope` with `columns`, of the user's own mail or not.
+pub(super) fn show_columns(app: &AppWindow, columns: &Columns, scope: Scope, own_mail: bool) {
     let ui = app.global::<ListColumnsUi>();
     ui.set_own_mail(own_mail);
+    if columns.is_table() {
+        let ahead = matches!(scope, Scope::Snoozed | Scope::Scheduled);
+        ui.set_longest_dates(mail_view_model::longest_list_times(ahead).into());
+        ui.set_longest_sizes(longest_sizes().into());
+    }
     let subject = columns.position(SUBJECT);
     let shown = columns.is_table().then_some(&columns.0);
     let rows = shown.into_iter().flatten().enumerate();
@@ -429,6 +440,14 @@ mod tests {
             ),
         ] {
             assert_eq!(Columns::parse(saved).to_string(), read);
+        }
+    }
+
+    #[test]
+    fn a_column_of_sizes_knows_the_longest_it_can_show() {
+        let longest = longest_sizes();
+        for text in ["0,000\u{a0}B", "8,888\u{a0}MB"] {
+            assert!(longest.lines().any(|line| line == text), "{longest}");
         }
     }
 

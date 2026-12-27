@@ -532,12 +532,13 @@ pub(crate) fn apply_warm_start_snapshot(
     // The mailbox is a conditional element keyed on Slint's account model.
     // Publishing only the cached rows leaves that entire view uninstantiated.
     apply_connected_account_rows(app, account_rows);
-    let own_mail = state.borrow().scope.lists_own_mail("");
+    let scope = state.borrow().scope;
+    let own_mail = scope.lists_own_mail("");
     let mut columns = list_columns::Columns::parse(&snapshot.columns);
     if own_mail {
         columns = columns.of_own_mail();
     }
-    list_columns::show_columns(app, &columns, own_mail);
+    list_columns::show_columns(app, &columns, scope, own_mail);
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_startup_hydrated(true);

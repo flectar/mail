@@ -3,7 +3,7 @@ import { LabelChip } from "label-chip.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics } from "../design-system.slint";
-import { ListColumn, ListColumnsUi } from "../list-columns.slint";
+import { ColumnRoom, ListColumn, ListColumnsUi } from "../list-columns.slint";
 import { Icons } from "../look.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { EmailRow } from "../models.slint";
@@ -12,22 +12,64 @@ import { TypeScale } from "../typography.slint";
 // The mail list as a table (#1270): its head, and the cells of a row, which
 // the list shows in place of the row's lines.
 
+// What the columns keep where they need more than there is: the subject a
+// fifth, and the date and the size what they say, as far as the others at
+// their narrowest leave it. The text here doesn't show, it is measured.
+export component ColumnRoomProbe inherits Rectangle {
+    in property <length> table-width;
+    out property <ColumnRoom> room: {
+        subject: root.subject,
+        date: 32px + root.date-more,
+        size: 32px + root.size-more,
+    };
+
+    private property <length> subject: max(96px, min(200rem / 12, root.table-width / 5));
+    private property <length> marks: 12px * ((ListColumnsUi.shows("starred") ? 1 : 0)
+        + (ListColumnsUi.shows("importance") ? 1 : 0) + (ListColumnsUi.shows("attachments") ? 1 : 0));
+    // Each of the others has its narrowest, and the gap beside it.
+    private property <length> spare: max(0px, root.table-width - root.subject + root.marks
+        - (ListColumnsUi.columns.length - 1) * 40px);
+    private property <length> date-more: !ListColumnsUi.shows("date") ? 0px
+        : clamp(ceil(dates.preferred-width / 1px) * 1px - 32px, 0px, root.spare);
+    private property <length> size-more: !ListColumnsUi.shows("size") ? 0px
+        : clamp(ceil(sizes.preferred-width / 1px) * 1px - 32px, 0px, root.spare - root.date-more);
+
+    visible: false;
+    width: 0px;
+    height: 0px;
+
+    dates := Text {
+        text: ListColumnsUi.longest-dates;
+        font-size: TypeScale.body;
+        accessible-role: none;
+    }
+    sizes := Text {
+        text: ListColumnsUi.longest-sizes;
+        font-size: TypeScale.body;
+        accessible-role: none;
+    }
+}
+
 // The place of a column. The head and the rows lay the same columns out in the
 // same width, so they line up. Widths are for text of the usual size, 12px,
 // and grow with it.
 component ColumnCell inherits Rectangle {
     in property <ListColumn> column;
-    // How wide the whole table is.
-    in property <length> table-width;
+    in property <ColumnRoom> room;
     out property <bool> subject: root.column.key == "subject";
     // Numbers line up at their last digit.
     out property <TextHorizontalAlignment> side: root.column.key == "size" ? end : start;
     out property <float> text-scale: 1rem / 12px;
 
-    // Where the columns need more than there is, the subject keeps a fifth and
-    // the others give way.
-    min-width: root.subject ? max(96px, min(200px * root.text-scale, root.table-width / 5)) : 32px;
-    preferred-width: root.subject ? max(240px, root.min-width) : max(32px, root.column.width * root.text-scale);
+    // Where the columns need more than there is, they give way down to this. A
+    // column of marks still has room for its mark, and one that was made
+    // narrower than what it says stays so.
+    out property <length> least-width: root.subject ? root.room.subject
+        : root.column.key == "starred" || root.column.key == "importance" || root.column.key == "attachments" ? 20px
+        : min(root.preferred-width, root.column.key == "date" ? root.room.date
+            : root.column.key == "size" ? root.room.size : 32px);
+    min-width: root.least-width;
+    preferred-width: root.subject ? max(240px, root.room.subject) : max(32px, root.column.width * root.text-scale);
     max-width: root.subject ? 100000px : root.preferred-width;
     horizontal-stretch: root.subject ? 1 : 0;
 }
@@ -39,6 +81,12 @@ component HeadCell inherits ColumnCell {
     in property <bool> lands-before;
     in property <bool> lands-after;
     out property <bool> dragging;
+    // The width that a step narrower starts from. That is the saved one, as
+    // squeezed columns show with less, each by the same share. One that is at
+    // its least already would show no change from there, so it starts from
+    // what it shows with.
+    out property <length> narrow-from: root.least-width < root.preferred-width && root.width < root.least-width + 0.5px
+        ? root.least-width / root.text-scale : root.column.width;
     callback chosen();
     callback dragged(/* to, in the window */ length);
     callback dropped();
@@ -109,7 +157,7 @@ component HeadCell inherits ColumnCell {
     }
     ActionTooltipSource {
         shown: area.has-hover && !root.dragging && !root.menu-open && !ActionTooltip.keyboard
-            && (root.marked || root.column.key == "importance");
+            && (root.marked || root.column.key == "importance" || title.preferred-width > root.width);
         text: ListColumnsUi.name(root.column.key);
         pointer-x: area.mouse-x;
         pointer-y: area.mouse-y;
@@ -123,7 +171,8 @@ component HeadCell inherits ColumnCell {
         image-fit: contain;
         accessible-role: none;
     }
-    if !root.marked : Text {
+    title := Text {
+        visible: !root.marked;
         width: parent.width;
         height: parent.height;
         text: root.column.key == "importance" ? "!" : ListColumnsUi.name(root.column.key);
@@ -167,15 +216,16 @@ component HeadCell inherits ColumnCell {
             private property <length> pointer: self.absolute-position.x + self.mouse-x;
             private property <length> first-pointer;
             private property <length> first-width;
+            private property <length> first-narrow;
             mouse-cursor: col-resize;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
                     self.first-pointer = self.pointer;
-                    self.first-width = root.column.width * root.text-scale;
+                    self.first-width = root.column.width;
+                    self.first-narrow = root.narrow-from;
                 } else if event.kind == PointerEventKind.move && self.pressed {
-                    let moved = self.pointer - self.first-pointer;
-                    ListColumnsUi.resize(root.column.key,
-                        (self.first-width + (root.column.trailing ? -moved : moved)) / root.text-scale);
+                    let moved = (self.pointer - self.first-pointer) * (root.column.trailing ? -1 : 1) / root.text-scale;
+                    ListColumnsUi.resize(root.column.key, (moved < 0px ? self.first-narrow : self.first-width) + moved);
                 } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                     ListColumnsUi.resized();
                 }
@@ -187,12 +237,14 @@ component HeadCell inherits ColumnCell {
 // The head of the table. Tab comes to it once, the arrow keys go from column
 // to column, and with Ctrl or Shift they move or resize the one they are on.
 export component MailTableHead inherits FocusVisibleScope {
+    in property <ColumnRoom> room;
     private property <int> last: ListColumnsUi.columns.length - 1;
     private property <int> chosen;
     private property <int> current: min(root.chosen, root.last);
     private property <ListColumn> column: ListColumnsUi.columns[root.current];
     // Where the focused column is in the window, for its menu.
     private property <length> column-x;
+    private property <length> narrow-from;
     // The column whose head is dragged, or -1, where the pointer has it, and
     // the column whose place it takes.
     private property <int> dragged: -1;
@@ -212,10 +264,8 @@ export component MailTableHead inherits FocusVisibleScope {
         }
     }
 
-    // From the width that is saved, as squeezed columns show with less, each
-    // by the same share.
     function resize(by: length) {
-        ListColumnsUi.resize(root.column.key, root.column.width + by);
+        ListColumnsUi.resize(root.column.key, (by < 0px ? root.narrow-from : root.column.width) + by);
         ListColumnsUi.resized();
     }
 
@@ -251,6 +301,7 @@ export component MailTableHead inherits FocusVisibleScope {
         for entry[index] in ListColumnsUi.columns : HeadCell {
             private property <bool> under-focus: index == root.current;
             private property <length> menu-x: self.under-focus ? self.absolute-position.x : -1px;
+            private property <length> step-from: self.under-focus ? self.narrow-from : -1px;
             // The first and the last head go on to where the list ends.
             private property <bool> under-drag: root.dragged >= 0
                 && (index == 0 || root.drag-x >= self.absolute-position.x - 4px)
@@ -274,7 +325,7 @@ export component MailTableHead inherits FocusVisibleScope {
             }
             accessible-item-index: index;
             column: entry;
-            table-width: root.width;
+            room: root.room;
             focused: root.focus-visible && self.under-focus;
             menu-open: menu.is-open && self.under-focus;
             chosen => {
@@ -286,8 +337,14 @@ export component MailTableHead inherits FocusVisibleScope {
                 root.chosen = index;
                 menu.open-at(x, y, false);
             }
-            init => { if self.under-focus { root.column-x = self.menu-x; } }
+            init => {
+                if self.under-focus {
+                    root.column-x = self.menu-x;
+                    root.narrow-from = self.step-from;
+                }
+            }
             changed menu-x => { if self.under-focus { root.column-x = self.menu-x; } }
+            changed step-from => { if self.under-focus { root.narrow-from = self.step-from; } }
         }
     }
 
@@ -316,6 +373,7 @@ export component MailTableHead inherits FocusVisibleScope {
 // A message in the table. The row it is in says all of it to a screen reader
 // (ListColumnsUi.spoken).
 export component MailTableRow inherits HorizontalLayout {
+    in property <ColumnRoom> room;
     in property <EmailRow> mail;
     in property <string> account;
     // The look fills the row with the accent.
@@ -329,7 +387,7 @@ export component MailTableRow inherits HorizontalLayout {
 
     for entry in ListColumnsUi.columns : cell := ColumnCell {
         column: entry;
-        table-width: root.width;
+        room: root.room;
         clip: true;
 
         if !cell.subject : Text {

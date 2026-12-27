@@ -12,6 +12,13 @@ export struct ListColumn {
     trailing: bool,
 }
 
+// The least widths of the columns that keep one while the others give way.
+export struct ColumnRoom {
+    subject: length,
+    date: length,
+    size: length,
+}
+
 // The columns of the mail list in view (#1270). Each list keeps its own
 // (src/list_columns.rs).
 export global ListColumnsUi {
@@ -22,6 +29,9 @@ export global ListColumnsUi {
     // The list has nothing but the user's own mail, whose rows name the people
     // it is to. The senders' column does so too, under a head that says it.
     in property <bool> own-mail;
+    // The longest dates and sizes the list can show, one in each line.
+    in property <string> longest-dates;
+    in property <string> longest-sizes;
     // How wide the list was before it was made wide enough for a table, or 0.
     in property <length> width-before;
 
