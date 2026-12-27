@@ -6782,11 +6782,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         } else if view == "calendar" {
             // The line for the current time shows again with the events.
             app.set_calendar_now_minutes(-1);
-            let month = product_calendar.borrow().visible_month;
+            let (month, date) = {
+                let calendar = product_calendar.borrow();
+                (calendar.visible_month, calendar.selected_date)
+            };
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
-                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month).await;
+                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month, date).await;
                 let _ = updates
                     .send(StartupUpdate::Calendar {
                         generation,
@@ -7327,7 +7330,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         let account_id = i64::from(account_id);
-        let calendar_month = calendar_for_account_delete.borrow().visible_month;
         let (core, view, local, shared_mailboxes) = {
             let state = state_for_account_delete.borrow();
             let Some(core) = state.core.clone() else {
@@ -7367,7 +7369,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .collect::<Vec<_>>();
             (
                 core,
-                RemovalView::of(&state, &going, calendar_month),
+                RemovalView::of(&state, &going, &calendar_for_account_delete.borrow()),
                 local,
                 shared_mailboxes,
             )

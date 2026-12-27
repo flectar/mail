@@ -162,12 +162,17 @@ pub(super) struct RemovalView {
     limit: i64,
     profile: Option<Vec<i64>>,
     calendar_month: NaiveDate,
+    calendar_date: NaiveDate,
 }
 
 impl RemovalView {
     /// The view of `state` as `accounts` go. A selection inside one of them
     /// falls back to the unified inbox.
-    pub(super) fn of(state: &InboxState, accounts: &[i64], calendar_month: NaiveDate) -> Self {
+    pub(super) fn of(
+        state: &InboxState,
+        accounts: &[i64],
+        calendar: &calendar::LocalCalendarState,
+    ) -> Self {
         Self {
             scope: if accounts
                 .iter()
@@ -182,7 +187,8 @@ impl RemovalView {
             // first page, including when deleting from a unified scope.
             limit: state.messages.len().max(PAGE_SIZE) as i64,
             profile: state.profile_accounts.clone(),
-            calendar_month,
+            calendar_month: calendar.visible_month,
+            calendar_date: calendar.selected_date,
         }
     }
 }
@@ -228,16 +234,9 @@ pub(super) async fn read_account_removal(
         .ok()
         .map(calendar::calendar_sources);
     let calendar_events =
-        if let Ok((start, end)) = calendar::calendar_range_millis(view.calendar_month) {
-            core.load_events(start, end).await.ok().map(|events| {
-                events
-                    .into_iter()
-                    .map(calendar::core_calendar_event)
-                    .collect()
-            })
-        } else {
-            None
-        };
+        calendar::load_shown_events(core, view.calendar_month, view.calendar_date)
+            .await
+            .ok();
     AccountRemovalUpdate {
         account_id,
         removed,

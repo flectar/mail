@@ -7,7 +7,7 @@ use crate::{
     avatar_initials,
     calendar::{
         LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
-        calendar_range_millis, calendar_sources, core_calendar_event,
+        calendar_sources, load_shown_events,
     },
     list_columns,
     mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
@@ -896,18 +896,13 @@ pub(crate) async fn load_startup_calendar_snapshot(
     core: &CoreMailSource,
     accounts: &[Account],
     visible_month: chrono::NaiveDate,
+    selected_date: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
-    let calendar_range = calendar_range_millis(visible_month);
     let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
-        async {
-            match calendar_range {
-                Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
-                Err(error) => Err(error),
-            }
-        },
+        load_shown_events(core, visible_month, selected_date),
         core.load_calendars(None),
         core.hidden_calendars(),
     );
@@ -916,11 +911,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
         jmap_contacts: jmap_contacts.unwrap_or_default(),
-        calendar_events: events
-            .unwrap_or_default()
-            .into_iter()
-            .map(core_calendar_event)
-            .collect(),
+        calendar_events: events.unwrap_or_default(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
         hidden_calendars: hidden
