@@ -27,7 +27,7 @@ index 10b7160315..2d9fc6be09 100644
          &mut self,
          keycode: u32,
 diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
-index ca6b01a2f9..5472bffb99 100644
+index ca6b01a2f..31c9b3733 100644
 --- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
 +++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
 @@ -1,5 +1,5 @@
@@ -77,6 +77,15 @@ index ca6b01a2f9..5472bffb99 100644
              }
              let ime = match window_target.ime.as_mut() {
                  Some(ime) => ime,
+@@ -854,7 +867,7 @@ impl EventProcessor {
+         callback(&self.target, event);
+     }
+ 
+-    fn destroy_notify<T: 'static, F>(&self, xev: &XDestroyWindowEvent, mut callback: F)
++    fn destroy_notify<T: 'static, F>(&mut self, xev: &XDestroyWindowEvent, mut callback: F)
+     where
+         F: FnMut(&RootAEL, Event<T>),
+     {
 @@ -874,6 +887,7 @@ impl EventProcessor {
                  .remove_context(window as XWindow)
                  .expect("Failed to destroy input context");
