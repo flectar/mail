@@ -1025,13 +1025,18 @@ fn a_match_stays_in_view_as_the_find_bar_grows_in_a_narrow_window() {
         .ui
         .window()
         .set_size(slint::PhysicalSize::new(420, 480));
+    // The bar gets its rows, and the text its room, as a frame is drawn.
+    let frame = || {
+        harness.settle();
+        harness.draw(420, 480);
+    };
     let find = harness.ui.global::<FindInText>();
     find.set_query("cat".into());
     find.set_places(12);
     find.invoke_show();
-    harness.settle();
+    frame();
     harness.ui.set_caret_y(1000.0);
-    harness.settle();
+    frame();
     let height = || {
         let bar = place(&harness.item("Find and replace"));
         bar.end - bar.start
@@ -1048,12 +1053,12 @@ fn a_match_stays_in_view_as_the_find_bar_grows_in_a_narrow_window() {
     assert_line_in_view();
     let before = height();
     find.set_replaced(5_000);
-    harness.settle();
+    frame();
     let grown = height() - before;
     assert!(grown > 15.0, "the bar grew by {grown}");
     assert_line_in_view();
     harness.ui.set_copies("bob@example.com".into());
-    harness.settle();
+    frame();
     harness.item("Bcc");
     let send = place(&harness.item("Send"));
     assert!(send.end <= 480.0, "Send is at {send:?}");
