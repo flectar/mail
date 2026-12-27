@@ -1050,11 +1050,7 @@ fn short_name(name: &str) -> String {
 /// whether one of them may still come.
 fn send_check_files(names: &[String], retry: bool) -> SendCheckFiles {
     let count = |number: usize| i32::try_from(number).unwrap_or(i32::MAX);
-    let shown: Vec<_> = names
-        .iter()
-        .take(3)
-        .map(|name| short_name(name))
-        .collect();
+    let shown: Vec<_> = names.iter().take(3).map(|name| short_name(name)).collect();
     SendCheckFiles {
         count: count(names.len()),
         more: count(names.len() - shown.len()),
@@ -5369,7 +5365,8 @@ impl ComposeSession {
             ui.set_send_check(check.into());
             ui.set_send_check_keyword(keyword.into());
             ui.set_send_check_open(true);
-            self.send_question.set(Some(SendQuestion { check, send_at }));
+            self.send_question
+                .set(Some(SendQuestion { check, send_at }));
             return;
         }
         let Some(core) = composers.core() else {
