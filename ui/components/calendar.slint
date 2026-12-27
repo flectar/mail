@@ -914,7 +914,8 @@ export component FunctionalCalendarView inherits Rectangle {
             z: 20;
             // Integrated window controls can cover the trailing corner. Where
             // the tabs leave too little for a day's date, a menu button takes
-            // their place. A week's title can be longer, and is cut there.
+            // their place. A week's title can be longer, and is cut there. The
+            // week's number goes before any title is cut.
             private property <length> title-room: self.width
                 - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading)
                 - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.trailing)
@@ -923,7 +924,7 @@ export component FunctionalCalendarView inherits Rectangle {
             // The dates are of one year. Another's digits can be a little wider.
             private property <length> date-room: 1.02 * date-width.preferred-width;
             private property <bool> tabs-now: self.title-room >= self.date-room;
-            private property <bool> roomy-now: self.title-room >= self.date-room + max(42px, week-text.preferred-width);
+            private property <bool> roomy-now: self.title-room >= max(self.date-room, period-text.preferred-width) + max(42px, week-text.preferred-width);
             // The keyboard's focus goes to what takes the place of the other.
             changed tabs-now => {
                 if self.tabs-now {
@@ -959,7 +960,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-id: "calendar-sidebar-button";
                     clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 }
-                Text { horizontal-stretch: 1; min-width: 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                period-text := Text { horizontal-stretch: 1; min-width: 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 week-text := Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
                 ToolbarIconButton { grouped: true; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { grouped: true; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }

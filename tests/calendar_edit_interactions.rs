@@ -491,6 +491,29 @@ fn the_tabs_leave_room_for_a_whole_date() {
     ui.hide().unwrap();
 }
 
+/// The week's number shows only beside a title that is whole.
+#[test]
+fn the_weeks_number_goes_before_the_title_is_cut() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    let title = "28 de dezembro de 2026 – 3 de janeiro de 2027";
+    ui.set_period_title(title.into());
+    let (mut cut, mut numbered) = (0, 0);
+    for width in (650..=1200).step_by(10) {
+        resize(&ui, &window, width);
+        let (has, needed) = text_width(&ui, title).unwrap();
+        let number = text_width(&ui, "Week 51").is_some();
+        assert!(!number || has >= needed, "{has} of {needed} at {width}");
+        cut += u32::from(has < needed);
+        numbered += u32::from(number);
+    }
+    assert!(cut > 0 && numbered > 0, "{cut} cut, {numbered} numbered");
+    ui.hide().unwrap();
+}
+
 /// The keyboard stays on the view's choice as the tabs and the menu button
 /// take turns.
 #[test]
