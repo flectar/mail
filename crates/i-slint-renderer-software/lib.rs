@@ -1998,10 +1998,15 @@ struct RenderToBuffer<'a, B: target_pixel_buffer::TargetPixelBuffer> {
     kept: kept_fills::KeptFills<B::TargetPixel>,
 }
 
-/// An opaque rounded shape is worth its parts when it has this many lines between its corners.
-const LINES_WORTH_KEEPING: i32 = 64;
-/// A picture smaller than this many pixels isn't worth cutting what it hides into parts.
-const PIXELS_WORTH_HIDING: i32 = 64 * 64;
+/// Something opaque with fewer pixels between its rounded corners isn't worth the parts it's drawn
+/// in, nor those it cuts from what it hides.
+const PIXELS_WORTH_PARTS: i32 = 64 * 64;
+
+/// Whether so many `lines` of something opaque in `geometry` are worth drawing them on their own.
+fn is_worth_parts(geometry: &PhysicalRect, lines: &core::ops::Range<i16>) -> bool {
+    let lines = lines.end as i32 - lines.start as i32;
+    lines > 0 && lines * geometry.width() as i32 >= PIXELS_WORTH_PARTS
+}
 
 /// Where the letters of a run may be drawn, worked out once for all of them.
 #[cfg(feature = "systemfonts")]
@@ -2078,20 +2083,20 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
         self.foreach_ranges(&area.to_rect(), |_, buffer, _, _| buffer.fill(pixel));
     }
 
-    /// Paints the fills that something in `geometry` will be drawn on.
+    /// Paints the lines of the fills that something in `geometry` will be drawn on.
     #[inline]
     fn show_below(&mut self, geometry: &PhysicalRect) {
         if self.kept.may_touch(geometry) {
             while let Some((area, pixel)) = self.kept.take_below(geometry) {
                 self.paint_fill(area, pixel);
             }
+            self.paint_surplus_fills();
         }
     }
 
     fn paint_surplus_fills(&mut self) {
-        if let Some((area, pixel)) = self.kept.take_surplus() {
+        while let Some((area, pixel)) = self.kept.take_surplus() {
             self.paint_fill(area, pixel);
-            self.paint_kept_fills();
         }
     }
 
@@ -2208,12 +2213,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
             return;
         };
 
-        if self.kept.may_touch(&geometry)
-            && texture.is_opaque()
-            && geometry.width() as i32 * geometry.height() as i32 >= PIXELS_WORTH_HIDING
-        {
+        if self.kept.may_touch(&geometry) && texture.is_opaque() {
             let lines = lines_between_corners(rounded_clips, &geometry, geometry.y_range());
-            if !lines.is_empty() {
+            if is_worth_parts(&geometry, &lines) {
                 self.kept.hide(euclid::Box2D::new(
                     euclid::point2(geometry.min_x(), lines.start),
                     euclid::point2(geometry.max_x(), lines.end),
@@ -2312,7 +2314,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
             && let Some((lines, columns)) = rr.opaque_middle(&geometry)
         {
             let lines = lines_between_corners(rounded_clips, &geometry, lines);
-            if lines.end as i32 - lines.start as i32 >= LINES_WORTH_KEEPING {
+            if is_worth_parts(&geometry, &lines) {
                 for (from, to, color) in columns {
                     self.fill(
                         euclid::Box2D::new(
@@ -2341,7 +2343,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         if self.keeps_fills && color.alpha == u8::MAX && !geometry.is_empty() {
             let all = geometry.y_range();
             let lines = lines_between_corners(rounded_clips, &geometry, all.clone());
-            if lines == all || lines.end as i32 - lines.start as i32 >= LINES_WORTH_KEEPING {
+            if lines == all || is_worth_parts(&geometry, &lines) {
                 self.fill(
                     euclid::Box2D::new(
                         euclid::point2(geometry.min_x(), lines.start),
@@ -4597,6 +4599,50 @@ fn kept_fills_leave_the_same_picture() {
                 "pixel {} of line {} with {seed}",
                 at % 120,
                 at / 120
+            );
+        }
+    }
+}
+
+#[test]
+fn a_picture_hides_only_what_its_corners_leave() {
+    let screen = PhysicalSize::new(100, 90);
+    let whole = PhysicalRect::from_size(screen);
+    for radius in [0, 6, 20] {
+        for rect in [euclid::rect(5, 5, 90, 80), euclid::rect(0, 0, 100, 60)] {
+            let picture = PhysicalRect::from_size(euclid::size2(90, 80));
+            let pixels = SharedPixelBuffer::clone_from_slice(&[77; 90 * 80 * 3], 90, 80);
+            let texture = target_pixel_buffer::DrawTextureArgs {
+                data: target_pixel_buffer::TextureDataContainer::Shared {
+                    buffer: SharedBufferData::SharedImage(SharedImageBuffer::RGB8(pixels)),
+                    source_rect: picture,
+                },
+                colorize: None,
+                alpha: 255,
+                dst_x: 5,
+                dst_y: 5,
+                dst_width: 90,
+                dst_height: 80,
+                rotation: RenderingRotation::NoRotation,
+                tiling: None,
+            };
+            let radius = PhysicalBorderRadius::new_uniform(radius);
+            let draw = |keeps_fills| {
+                let one = ScaleFactor::new(1.);
+                render_region_keeping(keeps_fills, screen, &[whole], one, |processor| {
+                    let red = Color::from_rgb_u8(255, 0, 0).into();
+                    processor.process_simple_rectangle(whole, red, &[]);
+                    processor.process_target_texture(
+                        &texture,
+                        rect,
+                        &[RoundedClip { rect, radius }],
+                    );
+                })
+            };
+            let (found, expected) = (draw(true), draw(false));
+            assert!(
+                bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+                "{radius:?} in {rect:?}"
             );
         }
     }
