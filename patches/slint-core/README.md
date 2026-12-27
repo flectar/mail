@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-six patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -416,6 +416,11 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0054-one-look-for-a-gpu.patch` returns the WGPU instance that found a GPU, and
+sets up a window's device with a given instance. The instance that the backend
+selector looks for a GPU with goes on to the first renderer. slint-winit's patch
+0050 keeps it from then on.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -433,7 +438,8 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
 one for text without spare room only save memory and time, and don't have to
-outlive the others. When a Slint release
+outlive the others. The one for a single look for a GPU goes with slint-winit's
+patch 0050. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
