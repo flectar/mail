@@ -1,7 +1,7 @@
 import { FormSurface } from "form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -10,6 +10,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { RuntimeColorPicker } from "theme-editor.slint";
 import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
+import { Numbers } from "../numbers.slint";
 
 // The colors offered for profiles and accounts.
 export global ProfilePalette {
@@ -26,7 +27,7 @@ export global ProfilePalette {
     public pure function count-label(count: int) -> string {
         return count == 0 ? @tr("No accounts")
             : count == 1 ? @tr("1 account")
-            : @tr("{} accounts", count);
+            : @tr("{} accounts", Numbers.count(count));
     }
 }
 
@@ -206,9 +207,9 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
     callback toggled();
 
     // An account in another profile moves to this one when checked.
-    private property <string> detail: root.member.other_profile == "" ? root.member.email
-        : root.member.checked ? @tr("{} · moves from {}", root.member.email, root.member.other_profile)
-        : @tr("{} · in {}", root.member.email, root.member.other_profile);
+    private property <string> detail: root.member.other_profile == "" ? UiDirection.address-label(root.member.email)
+        : root.member.checked ? @tr("{} · moves from {}", UiDirection.address-label(root.member.email), root.member.other_profile)
+        : @tr("{} · in {}", UiDirection.address-label(root.member.email), root.member.other_profile);
 
     height: max(48px, member-name.preferred-height + member-detail.preferred-height + 16px);
     focus-on-click: true;
@@ -324,7 +325,7 @@ export component AccountProfilePicker inherits FormSurface {
         root.custom-open = true;
     }
 
-    name: @tr("Choose a profile for {}", root.account.name);
+    name: @tr("Choose a profile for {}", UiDirection.person-label(root.account.name));
     leave => { root.close(); }
     edge: AppTheme.border-subtle;
     clip: true;
@@ -369,8 +370,8 @@ export component AccountProfilePicker inherits FormSurface {
                         wrap: word-wrap;
                     }
                     Text {
-                        text: root.account.name == root.account.email ? root.account.email
-                            : root.account.name + " · " + root.account.email;
+                        text: root.account.name == root.account.email ? UiDirection.address-label(root.account.email)
+                            : UiDirection.join(root.account.name, " · ", UiDirection.address-label(root.account.email));
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         overflow: elide;
@@ -439,7 +440,7 @@ export component AccountProfilePicker inherits FormSurface {
                         value: swatch;
                         selected: root.account.has_account_color && !root.custom-open
                             && root.account.profile_color == swatch;
-                        label: @tr("Account color {}", index + 1);
+                        label: @tr("Account color {}", Numbers.count(index + 1));
                         chosen => {
                             root.custom-open = false;
                             root.choose-color(swatch, false);

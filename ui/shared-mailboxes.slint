@@ -1,4 +1,4 @@
-import { AppTheme, DialogMetrics, LayoutMetrics } from "design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
@@ -74,7 +74,7 @@ export component SharedMailboxDialog inherits Rectangle {
                         color: AppTheme.title;
                     }
                     Text {
-                        text: SharedMailboxes.account-email;
+                        text: UiDirection.address-label(SharedMailboxes.account-email);
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         overflow: elide;

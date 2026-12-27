@@ -1,0 +1,66 @@
+name: Interface tests that need the app
+
+# Temporary, on a throwaway branch.
+on:
+  push:
+    branches:
+      - "tmp/rtl-fit"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  quality:
+    name: Interface tests with the app
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # The tests then name the elements they report.
+      SLINT_EMIT_DEBUG_INFO: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: tmp/rtl-work
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - name: The tests as they are
+        run: |
+          mkdir -p out
+          cargo test --locked -p flectar-mail --no-fail-fast --test popup_back --test selectable_text --test phone_edges \
+            --test system_menus > out/small.txt 2>&1 || failed=1
+          grep -E '^error|FAILED|panicked|test result' out/small.txt | head -40
+          cargo test --locked -p flectar-mail --test text_fit every_screen_mirrors > out/fit.txt 2>&1 || failed=1
+          grep -A60 -E '^error|panicked' out/fit.txt | cut -c1-400 | head -90; tail -3 out/fit.txt
+          exit ${failed:-0}
+      - name: What a dialog's first opening differs in
+        if: success() || failure()
+        run: |
+          sed -i 's/let \[_, before, after\] = \[false, false, true\]/let [before, after] = [false, true]/' tests/text_fit.rs
+          test "$(git diff --numstat | awk '{n += $1} END {print n}')" = 1
+          cargo test --locked -p flectar-mail --test text_fit every_screen_mirrors > out/first.txt 2>&1 || true
+          grep -A6 -E '^error|panicked' out/first.txt | cut -c1-600 | head -20; tail -3 out/first.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: fit
+          path: out/
+          retention-days: 2

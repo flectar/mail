@@ -526,7 +526,7 @@ pub(crate) fn texts(
         .map(|(reminder, shows_at)| {
             let title = match reminder.summary.trim() {
                 "" => untitled.to_owned(),
-                summary => summary.to_owned(),
+                summary => flectar_mail_core::display::label(summary).into_owned(),
             };
             let today = chrono::Local
                 .timestamp_millis_opt(*shows_at)

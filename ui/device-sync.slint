@@ -8,13 +8,14 @@ import { Button } from "components/button.slint";
 import { LineEdit, Switch } from "components/controls.slint";
 import { FocusVisibleScope } from "components/focus-visible-scope.slint";
 import { SettingsCard } from "components/settings-components.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
 import { InputShield } from "components/input-shield.slint";
 import { DialogBack } from "dialog-back.slint";
 import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
+import { Numbers } from "numbers.slint";
 
 export struct SyncDeviceRow {
     id: string,
@@ -526,7 +527,7 @@ component SubscriptionOffer inherits Rectangle {
             alignment: center;
             PeriodSwitch {
                 yearly: root.yearly;
-                saving: SyncUi.yearly-saving > 0 ? @tr("Save {}%", SyncUi.yearly-saving) : "";
+                saving: SyncUi.yearly-saving > 0 ? @tr("Save {}%", Numbers.count(SyncUi.yearly-saving)) : "";
                 choose(yearly) => { root.yearly = yearly; }
             }
         }
@@ -729,7 +730,7 @@ export component SyncSettingsPage inherits VerticalBox {
         description: SyncUi.state == "error"
             ? @tr("Sync could not finish and will try again.")
             : root.paused ? @tr("Changes made here wait to upload; nothing is lost.")
-            : SyncUi.server-url != "" ? @tr("Syncing with {}", SyncUi.server-url) : "";
+            : SyncUi.server-url != "" ? @tr("Syncing with {}", UiDirection.address-label(SyncUi.server-url)) : "";
         note: SyncUi.state == "syncing" ? @tr("Syncing…")
             : SyncUi.state == "error" ? SyncUi.error
             : SyncUi.last-synced == "" ? @tr("Not synced yet.")
@@ -1052,7 +1053,7 @@ component WordGrid inherits Rectangle {
         spacing: 6px;
         Text {
             width: 22px;
-            text: index + 1;
+            text: Numbers.count(index + 1);
             color: root.secondary-text;
             font-size: TypeScale.caption;
             horizontal-alignment: right;

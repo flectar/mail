@@ -1163,6 +1163,15 @@ async fn an_entry_names_its_file_and_its_folder() {
     profile.payload(id, Some(payload.clone())).await;
     assert_eq!(place(&profile).await.0, "/Documents / Old");
     payload["history"] = json!([]);
-    profile.payload(id, Some(payload)).await;
+    profile.payload(id, Some(payload.clone())).await;
     assert_eq!(place(&profile).await.0, "/");
+
+    let is_folder = async |profile: &Profile| {
+        let listed = store::operations(&profile.core.files_db, 1).await.unwrap();
+        listed[0].directory
+    };
+    assert!(!is_folder(&profile).await);
+    payload["node"] = json!({"id": "1", "name": "Plans 2.0", "nodeType": "directory"});
+    profile.payload(id, Some(payload)).await;
+    assert!(is_folder(&profile).await);
 }

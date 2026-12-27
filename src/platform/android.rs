@@ -346,7 +346,8 @@ pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
             let (Some(takes), Some(app)) = (SYSTEM_SWIPES.get(), window.upgrade()) else {
                 return false;
             };
-            takes(x * app.window().scale_factor())
+            let screen = app.window();
+            takes(crate::direction::from_the_left(screen, x, 0.0) * screen.scale_factor())
         });
     // Its Back can be a button too, in the bar at the end of the screen. The
     // window asks as that bar changes its height, which it does from buttons
