@@ -149,6 +149,8 @@ async fn a_worker_with_nothing_left_waits_for_a_write() {
         at_this_moment(running.ctx.db.write(|_| Ok(())))
             .await
             .unwrap();
+        // The worker has to hear of it before its wait can pass.
+        settle().await;
         advance(SETTLE + Duration::from_millis(2)).await;
         until(|| running.server.connections() > 0).await;
     }
