@@ -931,11 +931,12 @@ async fn sync_mail(
             .is_some_and(|(inbox, ..)| is_inbox(inbox) && inbox.item_state.is_some())
     {
         // Nothing tells which one waited before this session began. Any of
-        // them gets a page, so none stays behind if sessions are short.
+        // them gets a page, so none stays behind if sessions are short. One
+        // that is checked has a page anyway.
         let listed = (1..folders.len())
             .filter(|at| {
-                let folder = &folders[*at].0;
-                folder.listing || folder.item_state.is_none()
+                let (folder, _, checked) = &folders[*at];
+                !checked && (folder.listing || folder.item_state.is_none())
             })
             .collect::<Vec<_>>();
         let unbegun = listed
@@ -1024,8 +1025,9 @@ async fn sync_mail(
 }
 
 /// The one of the `listed` folders that a session's first pass begins with.
-/// Half of the time it is one of the `unbegun`, which have no mail yet. Not
-/// always, so that one the server keeps failing on doesn't hold up the rest.
+/// Half of the time it is one of the `unbegun`, which have no page of their
+/// listing yet. Not always, so that one the server keeps failing on doesn't
+/// hold up the rest.
 fn first_to_list(unbegun: &[usize], listed: &[usize], random: u32) -> Option<usize> {
     let from = if unbegun.is_empty() || random % 2 == 1 {
         listed
