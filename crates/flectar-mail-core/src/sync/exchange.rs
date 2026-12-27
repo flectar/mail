@@ -3192,7 +3192,7 @@ async fn open_mail(
                     }
                     error.to_string()
                 });
-                let _ = complete.send(result);
+                let _ = complete.send(result.map(Into::into));
             }
             PriorityFetchCmd::Search {
                 tree,

@@ -87,7 +87,7 @@ impl SystemProxies for Cached {
         }
         // Asked without the lock held, and without holding up the other
         // tasks of an async worker thread.
-        let proxies = blocking(|| self.source.lookup(url));
+        let proxies = crate::waiting::blocking(|| self.source.lookup(url));
         let mut entries = entries();
         if entries.len() >= Self::MOST {
             entries.clear();
@@ -101,19 +101,6 @@ impl SystemProxies for Cached {
             },
         );
         proxies
-    }
-}
-
-/// Run `work`, which may block for a while. On a worker thread of Tokio's
-/// multi-threaded runtime, the worker's other tasks move to another thread
-/// meanwhile. Elsewhere, as on a thread for blocking work, it just runs.
-fn blocking<T>(work: impl FnOnce() -> T) -> T {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(work)
-        }
-        _ => work(),
     }
 }
 
