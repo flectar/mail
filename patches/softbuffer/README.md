@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus two patches, which are ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus four patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -40,6 +40,27 @@ empties, which nobody does.
 `0042-dependency-scanner.patch` lists eight dependencies that `cargo machete`
 can't see used: `wayland-backend` and `wayland-sys`, which only the features
 name, and six for tests and examples that the published archive leaves out.
+
+`0043-x11-no-buffer-at-rest.patch` has `Surface::release_spare_memory` give back
+the whole buffer on X11, once the X server says that it has read the last frame.
+The server has a copy of its own, so nothing changes on screen. The next frame
+finds zeros in the buffer and presents only what it drew. Slint covers all it
+draws over first, so it never reads what was there. Without shared memory the
+buffer stays.
+
+`0044-x11-pages-back-after-the-first-frame.patch` has the first frame after that
+ask for all pages of the picture again, once it is on its way to the X server.
+That frame is a small one as a rule, such as what a pointer that starts to move
+changes. A click that follows draws much of the window, and would otherwise wait
+for each page it draws on.
+
+The copy asks for pages 256 KB at a time (`MADV_POPULATE_WRITE`, Linux 5.14) and
+fills them right away, and from 10 MB on a second thread takes half of it.
+
+The software renderer has to know the changes across both buffers, which patch
+0041 in `patches/slint-renderer-software` adds. The call goes through
+`WinitWindowAccessor::release_spare_frames`, patch 0041 in
+`patches/slint-winit`.
 
 ## Verification and removal
 

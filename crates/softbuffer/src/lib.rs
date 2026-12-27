@@ -128,8 +128,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     }
 
     /// Gives memory back to the system that only the next frames need. What the window shows
-    /// stays, and the next frame still finds the last one in its buffer. Call it when no frame
-    /// was drawn for a while.
+    /// stays. Call it when no frame was drawn for a while.
     ///
     /// Returns whether the next frame takes such memory again, which makes another call after it
     /// worthwhile.
@@ -137,7 +136,14 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// ## Platform Dependent Behavior
     ///
     /// On Wayland on Linux, this gives back the pages of the buffer that isn't shown, and those a
-    /// larger window left. Elsewhere it does nothing.
+    /// larger window left. The next frame still finds the last one in its buffer.
+    ///
+    /// On X11 on Linux with shared memory, it gives back the whole buffer, as the X server has a
+    /// copy of its own. The buffer then holds zeros except where the next frames draw, though
+    /// [`Buffer::age`] stays 1, so a frame may still draw and present its damage alone, as long as
+    /// it doesn't read what was there.
+    ///
+    /// Elsewhere it does nothing.
     pub fn release_spare_memory(&mut self) -> bool {
         self.surface_impl.release_spare_memory()
     }
