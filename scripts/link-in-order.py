@@ -14,6 +14,10 @@ The Linux packages link the app with this script:
 
     cargo rustc --release --bin flectar-mail -- -C linker=scripts/link-in-order.py
 
+So do the Android ones (`scripts/build-android-libraries.sh`), which name the
+NDK's compiler in FLECTAR_LINK_WITH. They use the same list, as most of the
+app's code is the same there.
+
 `packaging/linux/used-functions.txt` lists the functions. The names of Rust
 functions also hold hashes that change with the compiler and the crates'
 versions. The app is therefore linked twice, first to see the names of this
@@ -185,8 +189,18 @@ def list_named(path):
         file.write(struct.pack("<H", count))
 
 
+def compiler():
+    """The C compiler to link with: the system's, or the one of another
+    system's tools."""
+    return os.environ.get("FLECTAR_LINK_WITH") or "cc"
+
+
 def lld(arguments):
     """What makes the C compiler link with LLD, or None if there is none."""
+    if compiler() != "cc":
+        # The NDK's compiler does by itself.
+        said = subprocess.run([compiler(), "-Wl,--version"], capture_output=True, text=True).stdout
+        return [] if "LLD" in said else None
     # Rust asks for it on x86-64, and has it on the linker's path everywhere.
     if "-fuse-ld=lld" in arguments:
         return []
@@ -195,7 +209,7 @@ def lld(arguments):
 
 
 def link(arguments):
-    command = ["cc", *arguments]
+    command = [compiler(), *arguments]
     with_lld = lld(arguments)
     if with_lld is None:
         print("link-in-order: without an LLD, the functions keep their usual order", file=sys.stderr)
@@ -218,6 +232,9 @@ def link(arguments):
         listing.write_text("\n".join(front))
         count = f"this build has {found} of the {len(used)} listed functions"
         print(f"link-in-order: {count}", file=sys.stderr)
+        # The list is recorded on Linux, so other systems lack some of it.
+        if compiler() != "cc":
+            found = len(used)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary and found < len(used) * 0.85:
             with open(summary, "a", encoding="utf-8") as text:

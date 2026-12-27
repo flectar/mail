@@ -39,6 +39,14 @@ done
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 built="${CARGO_TARGET_DIR:-$project_dir/target}/$target/$profile/libflectar_mail_android.so"
 
+# The functions the app uses lie next to each other in a release, so that a
+# phone keeps less of the library in memory.
+if [[ "$profile" == release ]]; then
+  linker="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<< "$target")_LINKER"
+  export FLECTAR_LINK_WITH="${!linker:-$toolchain/${target}26-clang}"
+  export "$linker=$project_dir/scripts/link-in-order.py"
+fi
+
 build() {
   local arguments=(--locked --manifest-path "$project_dir/platform/android/Cargo.toml"
     --target "$target" --lib)

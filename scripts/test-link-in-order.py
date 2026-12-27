@@ -207,6 +207,29 @@ class LinkTests(unittest.TestCase):
         self.assertIn("usual order", said.getvalue())
         self.assertEqual(subprocess.run([program]).returncode, 7)
 
+    def test_another_compiler_links_in_the_same_order(self):
+        usual, names = self.build()
+        wanted = usual[::-1]
+        used = [link_in_order.stable_name(name) for word in wanted for name in names if name.endswith(word)]
+        # Most of what a list from another system names is missing.
+        self.used.write_text("\n".join([*used, *(f"gone{number}" for number in range(9))]))
+        # As the NDK's: it links with LLD without being asked.
+        compiler, asked = self.root / "clang", self.root / "asked"
+        gcc_ld = Path(shutil.which("rust-lld") or self.rust_lld()).with_name("gcc-ld")
+        compiler.write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\nexec cc "-B{gcc_ld}" -fuse-ld=lld "$@"\n')
+        compiler.chmod(0o755)
+        with mock.patch.dict(os.environ, {"FLECTAR_LINK_WITH": str(compiler), "GITHUB_ACTIONS": "true"}):
+            self.assertEqual(self.build("-C", f"linker={self.script}")[0], wanted)
+        self.assertIn("--symbol-ordering-file", asked.read_text())
+        # One that links with something else gets the usual order.
+        compiler.write_text('#!/bin/sh\n[ "$*" = -Wl,--version ] && echo "GNU ld" && exit\nexec cc "$@"\n')
+        with mock.patch.dict(os.environ, {"FLECTAR_LINK_WITH": str(compiler)}):
+            self.assertEqual(self.build("-C", f"linker={self.script}")[0], usual)
+
+    def rust_lld(self):
+        root = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip()
+        return next(Path(root).glob("lib/rustlib/*/bin/rust-lld"))
+
     def test_a_failed_link_stays_a_failure(self):
         options = ["-C", f"linker={self.script}", "-C", "link-arg=-lno_such_library"]
         failed = subprocess.run(
