@@ -992,11 +992,11 @@ impl Moment {
             let named = ComposeQuote {
                 forward: quote.forward,
                 plain: name("text"),
-                html: name("html"),
+                html: name("html").into(),
             };
             if !known.contains(&named.plain) {
                 parts.push((named.plain.clone(), self.quoted_text(&quote.plain)));
-                parts.push((named.html.clone(), quote.html.clone()));
+                parts.push((named.html.to_string(), quote.html.to_string()));
             }
             named
         });

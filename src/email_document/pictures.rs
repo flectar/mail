@@ -200,6 +200,26 @@ mod tests {
     }
 
     #[test]
+    fn a_page_around_a_text_reads_its_pictures_from_the_text() {
+        let a = picture("A");
+        for (part, shortened) in [
+            (format!(r#"<div><img src="{a}">Hello</div>"#), true),
+            (format!("<p>I wrote {a} there</p>"), false),
+            ("<p>Hello</p>".to_owned(), false),
+        ] {
+            let part: Arc<str> = part.into();
+            let (before, after) = ("<body style=\"margin:8px 0\">", "</body>");
+            let around = ScannedHtml::between(before, &part, after);
+            let whole = ScannedHtml::new(&format!("{before}{part}{after}"));
+            assert_eq!(around.bounded(), whole.bounded());
+            assert_eq!(around.text(), whole.text());
+            let pictures = around.pictures();
+            assert_eq!(pictures.is_some(), shortened);
+            assert!(pictures.is_none_or(|pictures| Arc::ptr_eq(&pictures.page, &part)));
+        }
+    }
+
+    #[test]
     fn a_text_keeps_the_address_in_it() {
         let a = picture("A");
         for page in [

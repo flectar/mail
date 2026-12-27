@@ -664,19 +664,8 @@ impl ScannedHtml {
 
     /// Reads a page that stays in memory for its pictures.
     pub fn of(html: Arc<str>) -> Self {
-        if html.len() <= MAX_HTML_BYTES
-            && let Some((short, pictures)) = EmbeddedPictures::shorten(&html)
-        {
-            let scan = Scan {
-                collect_text: true,
-                shortened: Some(Arc::new(pictures)),
-                ..Default::default()
-            };
-            let scan = scan_into(&short, scan);
-            if !scan.misplaced {
-                let short = Some(short);
-                return Self { html, short, scan };
-            }
+        if let Some(shortened) = Self::shortened(&html, ["", ""]) {
+            return shortened;
         }
         let read = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
         let scan = scan(read, false, true);
@@ -685,6 +674,35 @@ impl ScannedHtml {
             short: None,
             scan,
         }
+    }
+
+    /// Reads the page that `html` makes between `before` and `after`. For its
+    /// pictures only `html` stays in memory.
+    pub fn between(before: &str, html: &Arc<str>, after: &str) -> Self {
+        Self::shortened(html, [before, after])
+            .unwrap_or_else(|| Self::of(format!("{before}{html}{after}").into()))
+    }
+
+    /// `html` between the two parts of `around`, if it has pictures to give
+    /// short addresses.
+    fn shortened(html: &Arc<str>, around: [&str; 2]) -> Option<Self> {
+        let [before, after] = around;
+        if before.len() + html.len() + after.len() > MAX_HTML_BYTES {
+            return None;
+        }
+        let (short, pictures) = EmbeddedPictures::shorten(html)?;
+        let short = format!("{before}{short}{after}");
+        let scan = Scan {
+            collect_text: true,
+            shortened: Some(Arc::new(pictures)),
+            ..Default::default()
+        };
+        let scan = scan_into(&short, scan);
+        (!scan.misplaced).then(|| Self {
+            html: Arc::clone(html),
+            short: Some(short),
+            scan,
+        })
     }
 
     /// The pictures that [`Self::bounded`] has short addresses for.

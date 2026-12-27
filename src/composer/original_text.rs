@@ -447,7 +447,7 @@ impl ComposeSession {
                 .unwrap_or(ComposeQuote {
                     forward,
                     plain: String::new(),
-                    html: String::new(),
+                    html: "".into(),
                 });
             let written = {
                 let document = self.document.borrow();
