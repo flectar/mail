@@ -935,13 +935,15 @@ pub(crate) fn apply(
                     schema: next.schema,
                     body,
                 };
-                if let Err(error) = isolated(
+                match isolated(
                     conn,
                     &mut settings,
                     &mut applied,
                     |conn, settings, applied| apply_put(conn, settings, &id, &merged, applied),
                 ) {
-                    tracing::warn!(%error, "a synced item could not be applied");
+                    Ok(Outcome::Unreadable) => set_local_hash(conn, &id, Some(UNREADABLE))?,
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "a synced item could not be applied"),
                 }
             }
             continue;
@@ -1225,11 +1227,12 @@ fn apply_account(
         Ok(config) => config,
         Err(error) => {
             tracing::warn!(%error, "a synced account does not fit this version");
-            return Ok(Outcome::Ignored);
+            return Ok(Outcome::Unreadable);
         }
     };
+    // A newer version may allow what this one refuses.
     if crate::validate_portable_account(&config).is_err() {
-        return Ok(Outcome::Ignored);
+        return Ok(Outcome::Unreadable);
     }
     let mut name = config.name.as_deref().and_then(clean_account_name);
     let sync_id = sync_id_hex(id);
@@ -2737,6 +2740,22 @@ mod tests {
         super::super::store::track_only(&conn, &here, &clock).unwrap();
         let outbox = super::super::store::load_outbox(&conn).unwrap();
         assert_eq!(outbox[&id].content.entry(), Some(&waiting));
+    }
+
+    #[test]
+    fn an_account_record_this_version_refuses_is_left_alone() {
+        let conn = testutil::conn();
+        let (_, id, mut theirs) = updated_device(&conn);
+        theirs.body["username"] = json!("a".repeat(600));
+        assert!(readable(&theirs));
+        mirror_row(&conn, &id, &theirs);
+        let next = Some(theirs);
+        let previous = None;
+        let applied = apply_incoming(&conn, id, Incoming { previous, next });
+        assert!(applied.settled.is_empty());
+        conn.execute("UPDATE accounts SET name = 'Office'", [])
+            .unwrap();
+        assert_eq!(goes_up(&conn, id), (0, None));
     }
 
     /// The group's record lacks a setting that is new to this device, too:
