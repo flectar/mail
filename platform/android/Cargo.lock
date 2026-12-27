@@ -2177,6 +2177,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "cc",
  "flectar-mail",
  "jni 0.21.1",
  "serde_json",
