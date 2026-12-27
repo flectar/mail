@@ -1194,6 +1194,47 @@ async fn folders_with_slow_pages_take_turns() {
     assert_eq!(pages, [round, round].concat(), "one page for each pass");
 }
 
+/// One that is left out of the sync is read while somebody looks at it.
+#[tokio::test]
+async fn an_opened_folder_waits_for_no_turn() {
+    let (server, mut f) = Server::start(100).await;
+    server.with(|state| {
+        state.folders = vec!["bills", "trips"];
+        state.page_takes = Duration::from_secs(12);
+    });
+    for folder in ["archive", "bills", "trips"] {
+        for n in 0..5 * PAGE {
+            server.put(&format!("{folder}-{n}"), folder, now_ms() - HOUR);
+        }
+    }
+    f.config.settings.unsynced_folders.insert("trips".into());
+    tokio::time::pause();
+    at_this_moment(f.pass()).await;
+    let account_id = f.config.id;
+    let folders = f
+        .ctx
+        .db
+        .read(move |conn| repo::ews::synced_folders(conn, account_id));
+    let folders = at_this_moment(folders).await.unwrap();
+    let trips = folders.iter().find(|folder| folder.path == "trips");
+    let trips = trips.unwrap().id;
+    let checks = HashSet::from([trips]);
+    // In the last case the turn that is sure would be the opened folder's own.
+    // Another one has it then.
+    for (waited, expected) in [
+        (None, ["archive", "trips"]),
+        (None, ["bills", "trips"]),
+        (Some(trips), ["trips", "archive"]),
+    ] {
+        server.with(|state| state.pages.clear());
+        f.session.waited = waited.or(f.session.waited);
+        let pass = at_this_moment(f.pass_checking(&checks)).await;
+        let pages = server.with(|state| state.pages.clone());
+        assert_eq!(pages, expected, "the opened folder and one more");
+        assert_eq!(pass.unfinished_checks, [trips]);
+    }
+}
+
 /// Nothing keeps whose turn it was, so sessions of a single pass still bring
 /// all the mail.
 #[tokio::test]

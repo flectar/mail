@@ -871,9 +871,9 @@ struct Pass {
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
 /// first, and those left out that `checks` names (#253), then the unread
 /// counts of the folders that changed. If folders had to wait with their
-/// listings in the last pass, the first of them follows the Inbox. A pass of what the server's events
-/// named reads the tree only when they said it changed, and only the
-/// folders they named of those.
+/// listings in the last pass, the first of them follows the Inbox. A pass
+/// of what the server's events named reads the tree only when they said it
+/// changed, and only the folders they named of those.
 async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -910,13 +910,13 @@ async fn sync_mail(
                 || !config.settings.unsynced_folders.contains(&folder.path);
             let checked = checks.contains(&folder.id);
             ((synced || checked) && (checked || scope.covers(&folder.ews_id)))
-                .then_some((folder, synced))
+                .then_some((folder, synced, checked))
         })
         .collect::<Vec<_>>();
     let is_inbox = |folder: &SyncedFolder| folder.role.as_deref() == Some(roles::INBOX);
     let waited = session
         .waited
-        .and_then(|id| folders.iter().position(|(folder, _)| folder.id == id));
+        .and_then(|id| folders.iter().position(|(folder, ..)| folder.id == id));
     let mut inbox_turn = Turn::Sure;
     let mut first = None;
     if let Some(at) = waited {
@@ -928,7 +928,7 @@ async fn sync_mail(
         && session.rounds.is_empty()
         && folders
             .first()
-            .is_some_and(|(inbox, _)| is_inbox(inbox) && inbox.item_state.is_some())
+            .is_some_and(|(inbox, ..)| is_inbox(inbox) && inbox.item_state.is_some())
     {
         // Nothing tells which one waited before this session began. Any of
         // them gets a page, so none stays behind if sessions are short.
@@ -942,7 +942,7 @@ async fn sync_mail(
             first = Some(listed[rand::random::<u32>() as usize % listed.len()]);
         }
     }
-    let others = usize::from(folders.first().is_some_and(|(folder, _)| is_inbox(folder)));
+    let others = usize::from(folders.first().is_some_and(|(folder, ..)| is_inbox(folder)));
     let before = first.map_or(0, |at| at - others);
     folders[others..].rotate_left(before);
     // The Inbox's own turn comes between the last folder and the next one.
@@ -951,15 +951,19 @@ async fn sync_mail(
     let mut waits = None;
     let mut sure = true;
     let listing_until = tokio::time::Instant::now() + LISTING_TIME;
-    for (at, (folder, synced)) in folders.into_iter().enumerate() {
+    for (at, (folder, synced, checked)) in folders.into_iter().enumerate() {
         if at == inbox_place {
             waits = waits.or(inbox_waits);
         }
         let inbox = is_inbox(&folder);
-        let turn = match (inbox, sure) {
-            (true, _) => inbox_turn,
-            (false, true) => Turn::Sure,
-            (false, false) => Turn::IfTime,
+        // Somebody looks at a folder that is checked, so it doesn't wait. The
+        // sure turn is still there for the next one.
+        let turn = if inbox {
+            inbox_turn
+        } else if checked || sure {
+            Turn::Sure
+        } else {
+            Turn::IfTime
         };
         progress::at("reading the changes of a folder", Some(folder.id));
         let round = session.rounds.entry(folder.id).or_default();
@@ -976,7 +980,7 @@ async fn sync_mail(
             listing_until,
         )
         .await?;
-        if read.listed && !(inbox && first.is_some()) {
+        if read.listed && !checked && !(inbox && first.is_some()) {
             sure = false;
         }
         if read.waits {
