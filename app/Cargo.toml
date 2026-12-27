@@ -1,0 +1,33 @@
+[package]
+name = "probe-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "renderer-software",
+    "unstable-fontique-012",
+    "compat-1-2",
+    "backend-winit",
+    "unstable-winit-030",
+] }
+# As the app's builds have it.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false, features = ["renderer-software-transparency"] }
+
+[patch.crates-io]
+i-slint-backend-winit = { path = "../crates/i-slint-backend-winit" }
+i-slint-renderer-software = { path = "../crates/i-slint-renderer-software" }
+i-slint-core = { path = "../crates/i-slint-core" }
+i-slint-compiler = { path = "../crates/i-slint-compiler" }
+slint = { path = "../crates/slint" }
+vtable = { path = "../crates/vtable" }
+fontique = { path = "../crates/fontique" }
+winit = { path = "../crates/winit" }
+softbuffer = { path = "../crates/softbuffer" }
+
+[profile.release]
+debug = false

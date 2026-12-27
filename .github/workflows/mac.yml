@@ -1,0 +1,42 @@
+name: mac-rest
+on:
+  push:
+    branches: [tmp/mac-rest]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+jobs:
+  rest:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: probe, persist-credentials: false }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { repository: flectar/mail, ref: tmp/mac-rest-src, path: mail, fetch-depth: 2, persist-credentials: false }
+      - name: Build
+        working-directory: mail
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cp -R ../probe/app probe-app; cp Cargo.lock probe-app/Cargo.lock
+          for v in new old; do
+            [ $v = old ] && { rm -r crates/i-slint-backend-winit; git checkout HEAD~1 -- crates/i-slint-backend-winit; }
+            python3 ../probe/instrument.py . && touch crates/i-slint-backend-winit/lib.rs
+            (cd probe-app && cargo build --release --target-dir "$PWD/target") || exit 1
+            cp probe-app/target/release/probe-app ../probe/probe-$v
+          done
+          cmp ../probe/probe-new ../probe/probe-old && exit 1 || true
+      - name: Try
+        working-directory: probe
+        run: |
+          python3 -m venv venv && venv/bin/pip install --quiet pillow numpy
+          defaults write com.apple.dock autohide -bool true; killall Dock || true
+          sw_vers; sysctl -n machdep.cpu.brand_string
+          (venv/bin/python display.py mode 1920 1080 hold > mode.json 2>&1 &) ; sleep 5; cat mode.json
+          venv/bin/python drive.py out/small 900x560
+          venv/bin/python drive.py out/large 1800x900
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: mac-rest, path: probe/out, retention-days: 5 }
