@@ -1466,12 +1466,12 @@ fn a_build_without_google_translate_shows_the_other_services() {
             translation.set_service_index(index);
             draw();
             assert!(select_showing(&app, service).is_some(), "{service}");
-            let region = !fields(&app, "Region, if your resource is regional").is_empty();
+            let region = typed(&app, "Region, if your resource is regional").is_some();
             assert_eq!(region, service == "Microsoft Translator", "{service}");
-            let address = !fields(&app, "Server address").is_empty();
+            let address = typed(&app, "Server address").is_some();
             assert_eq!(address, service == "LibreTranslate", "{service}");
             assert_eq!(shown(&app, "AI settings"), service == "AI model");
-            let key = !fields(&app, "API key").is_empty();
+            let key = typed(&app, "API key").is_some();
             let takes_key = ["DeepL", "Microsoft Translator", "Google Translate"];
             assert_eq!(key, takes_key.contains(&service), "{service}");
         }
