@@ -2619,6 +2619,8 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// For a message one sent, the recipients that the server refused.
+    pub refused_recipients: Vec<RefusedRecipient>,
     /// Its body shows messages it carries below its own text, such as a
     /// forward sent as an attachment or the messages of a digest (#455,
     /// #257). Their senders wrote those, not its own.
@@ -2704,6 +2706,31 @@ pub struct ReturnedReceipt {
     pub disposition: Disposition,
     /// When the receipt was written, in milliseconds since the Unix epoch.
     pub reported_at: i64,
+}
+
+/// A recipient that the mail server refused, though it took the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedRecipient {
+    pub email: String,
+    /// The server's words.
+    pub reason: String,
+}
+
+/// A message that went out, or waits to, without some of its recipients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartlyRefused {
+    pub message_id: i64,
+    pub recipients: Vec<RefusedRecipient>,
+}
+
+/// The recipients that the server refused, in the fields of the message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefusedAsAddressed {
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
 }
 
 /// How a read receipt request is answered.

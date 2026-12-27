@@ -273,6 +273,16 @@ impl ConnectedClient {
         &self,
         request: Request<'_>,
     ) -> jmap_client::Result<T> {
+        Ok(self.send_with_more(request).await?.0)
+    }
+
+    /// [`Self::send_single`] for a request whose first call matters more than
+    /// those after it. Returns the later answers as they came: one that is an
+    /// error, or that can't be read, takes nothing from the first.
+    pub(super) async fn send_with_more<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> jmap_client::Result<(T, Vec<Box<RawValue>>)> {
         let api_url = self.client.session().api_url().to_owned();
         let response = self
             .http
@@ -290,13 +300,14 @@ impl ConnectedClient {
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
-        let answer = response
-            .unwrap_method_responses()
-            .into_iter()
+        let mut answers = response.unwrap_method_responses().into_iter();
+        let answer = answers
             .next()
             .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
         match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
-            SingleMethodResponse::Ok((_, response, _)) => Ok(response),
+            SingleMethodResponse::Ok((_, response, _)) => {
+                Ok((response, answers.map(ToOwned::to_owned).collect()))
+            }
             SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
         }
     }
