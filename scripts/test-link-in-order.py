@@ -8,6 +8,7 @@ import io
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,23 @@ fn main() {
     println!("{}", std::ptr::eq(first::table(), second::table()));
     println!("{}", first::named() == second::named());
     assert_eq!(first::unnamed(0) + second::unnamed(1), 9);
+}
+"""
+
+# It has 2 MiB of code between the marks, as much as a launch at least needs.
+MARKED = """
+std::arch::global_asm!(
+    ".pushsection .text.between,\\"ax\\",%progbits",
+    ".globl between", ".type between, %function",
+    "between:", ".fill 0x200000, 1, 0xa5", ".size between, 0x200000", ".popsection",
+);
+unsafe extern "C" { fn between(); }
+#[unsafe(no_mangle)]
+extern "C" fn flectar_launch_code_start() -> u8 { 1 }
+#[unsafe(no_mangle)]
+extern "C" fn flectar_launch_code_end() -> u8 { 2 }
+fn main() {
+    println!("{:?}", [flectar_launch_code_start as *const (), between as *const (), flectar_launch_code_end as *const ()]);
 }
 """
 
@@ -199,6 +217,39 @@ class LinkTests(unittest.TestCase):
         subprocess.run(["rustc", *options, *crates, *linker, "-o", program, self.source], check=True)
         said = subprocess.run([program], check=True, capture_output=True, text=True).stdout.split()
         self.assertEqual(said, ["true", "true", "false"])
+
+    def test_an_appimage_can_tell_where_the_code_of_a_launch_is(self):
+        spec = importlib.util.spec_from_file_location("linux_elf", SCRIPT.parent / "linux-elf.py")
+        linux_elf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(linux_elf)
+        self.source.write_text(MARKED)
+        program = self.output / "program"
+        options = ["rustc", "--edition=2024", "-O", "-C", "strip=symbols", "-C", f"linker={self.script}"]
+        for used, parts in ([link_in_order.START, "between", link_in_order.END], 3), ([link_in_order.END], 2):
+            self.used.write_text("\n".join(used))
+            subprocess.run([*options, "-o", program, self.source], check=True, capture_output=True)
+            subprocess.run([program], check=True, capture_output=True)
+            data, listed = program.read_bytes(), linux_elf.read_ahead(program)
+            self.assertEqual(len(listed), parts)
+            self.assertEqual(listed[0][0], 0)
+            self.assertLessEqual(listed[1][0] + listed[1][1], len(data))
+            if parts == 3:
+                start, length = listed[2]
+                self.assertIn(b"\xa5" * 0x200000, data[start : start + length])
+                self.assertLess(length, 0x200000 + 4096)
+
+        # In a build with symbols, what patchelf moves lands behind them.
+        subprocess.run([*options, "-C", "strip=none", "-o", program, self.source], check=True, capture_output=True)
+        data, listed = bytearray(program.read_bytes()), linux_elf.read_ahead(program)
+        table = struct.unpack_from("<Q", data, 40)[0]
+        size, count, names = struct.unpack_from("<HHH", data, 58)
+        headers = [table + size * number for number in range(count)]
+        names = struct.unpack_from("<Q", data, headers[names] + 24)[0]
+        moved = next(at for at in headers if data[names + struct.unpack_from("<I", data, at)[0] :].startswith(b".comment\0"))
+        struct.pack_into("<Q", data, moved + 8, linux_elf.SHF_ALLOC)
+        struct.pack_into("<QQ", data, moved + 24, len(data) + 100_000, 64)
+        program.write_bytes(data + bytes(100_064))
+        self.assertEqual(linux_elf.read_ahead(program), [*listed[:2], (len(data) + 100_000, 64), *listed[2:]])
 
     def test_ci_asks_for_a_new_list_and_fails_once_half_of_it_is_gone(self):
         words, names = self.build()

@@ -256,7 +256,10 @@ def link(arguments):
             return 1
         # It would warn of every function that is in the program twice.
         ordered = ["-Xlinker", f"--symbol-ordering-file={listing}", "-Wl,--no-warn-symbol-ordering"]
-        return subprocess.run([*command, *ordered]).returncode
+        # An AppImage reads the code between them ahead (scripts/linux-elf.py),
+        # and only names for the dynamic linker stay in a stripped program.
+        marks = [part for mark in (START, END) for part in ("-Xlinker", f"--export-dynamic-symbol={mark}")]
+        return subprocess.run([*command, *ordered, *marks]).returncode
 
 
 def recorded(paths):
