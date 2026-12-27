@@ -42,7 +42,7 @@ async fn with_mail(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConf
 }
 
 /// [`with_mail`] in a whole core, whose worker is the test.
-async fn core_with_mail(
+pub(super) async fn core_with_mail(
     server: MockJmap,
 ) -> (
     tempfile::TempDir,
@@ -69,7 +69,7 @@ async fn core_with_mail(
 
 /// The part of a pass that sends go out beside. Returns whether another one
 /// follows at once.
-async fn pass(
+pub(super) async fn pass(
     ctx: &SyncCtx,
     config: &AccountConfig,
     mock: &Mock,
@@ -124,7 +124,7 @@ async fn is_here(ctx: &SyncCtx, email: &'static str) -> bool {
 }
 
 /// The message is one that was sent, and shows as that.
-async fn shows_as_sent(ctx: &SyncCtx, message: i64) {
+pub(super) async fn shows_as_sent(ctx: &SyncCtx, message: i64) {
     assert!(!is_draft(ctx, message).await);
     let role = folder_role_of(ctx, message).await;
     assert_eq!(role.as_deref(), Some(roles::SENT));

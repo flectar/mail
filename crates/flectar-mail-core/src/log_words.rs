@@ -935,6 +935,7 @@ mod tests {
             CoreError::NotSent(crate::error::CHANGED_ELSEWHERE),
             CoreError::NotSent(crate::error::VERSION_NOT_KEPT),
             CoreError::Smtp(text()),
+            CoreError::RecipientsRefused(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
                 protocol: "IMAP",
@@ -1018,6 +1019,7 @@ mod tests {
             | CoreError::ScheduledElsewhere
             | CoreError::NotSent(_)
             | CoreError::Smtp(_)
+            | CoreError::RecipientsRefused(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_)
