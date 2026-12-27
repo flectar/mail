@@ -1351,9 +1351,10 @@ async fn a_message_of_one_part_reads_through_the_message() {
         .unwrap();
     let mut active = connect(&f.ctx, &f.config).await.unwrap();
     assert_eq!(
-        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+        fetch_attachment(&f.ctx, &mut active, attachment_id)
             .await
-            .unwrap(),
+            .unwrap()
+            .into_bytes(),
         [0, 1, 2, 255]
     );
     f.ctx
@@ -1377,9 +1378,10 @@ async fn a_message_of_one_part_reads_through_the_message() {
         .filter(|(_, line)| line.contains("BODYSTRUCTURE"))
         .count();
     assert_eq!(
-        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+        fetch_attachment(&f.ctx, &mut active, attachment_id)
             .await
-            .unwrap(),
+            .unwrap()
+            .into_bytes(),
         [0, 1, 2, 255]
     );
     let kept = f

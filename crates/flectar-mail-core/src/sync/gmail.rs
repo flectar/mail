@@ -6620,7 +6620,7 @@ async fn answer_reader_command(
             let result =
                 while_not_paused(ctx, config.id, || fetch_attachment(ctx, api, attachment_id))
                     .await;
-            let _ = complete.send(result);
+            let _ = complete.send(result.map(Into::into));
         }
         PriorityFetchCmd::Search {
             tree,
@@ -11165,7 +11165,7 @@ mod body_retry_tests {
             },
         )
         .await;
-        assert_eq!(att_rx.await.unwrap(), Err(pause.reason.clone()));
+        assert_eq!(att_rx.await.unwrap().unwrap_err(), pause.reason);
 
         let (search_tx, search_rx) = tokio::sync::oneshot::channel();
         let tree = crate::search::parse("invoice from:ana").tree.unwrap();
