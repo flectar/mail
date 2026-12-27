@@ -1818,6 +1818,7 @@ impl Cycle<'_> {
             }
             Session::Graph { token } => {
                 let mut recolored = false;
+                let mut listed = refresh_list;
                 if refresh_list {
                     match crate::graphcal::take_colors(self.db, token, cfg.account_id, cfg.id).await
                     {
@@ -1825,12 +1826,16 @@ impl Cycle<'_> {
                         Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => {
                             return Err(error);
                         }
-                        // The events sync without them.
-                        Err(error) => tracing::warn!(
-                            connection_id = cfg.id,
-                            %error,
-                            "could not list the colors of Outlook calendars"
-                        ),
+                        // The events sync without them, and the next check
+                        // asks again.
+                        Err(error) => {
+                            listed = false;
+                            tracing::warn!(
+                                connection_id = cfg.id,
+                                %error,
+                                "could not list the colors of Outlook calendars"
+                            );
+                        }
                     }
                 }
                 let mut synced = crate::graphcal::sync_connection(
@@ -1842,7 +1847,7 @@ impl Cycle<'_> {
                 )
                 .await?;
                 synced.changed |= recolored;
-                Ok((synced, refresh_list))
+                Ok((synced, listed))
             }
             Session::Jmap { client } => Ok((
                 crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
