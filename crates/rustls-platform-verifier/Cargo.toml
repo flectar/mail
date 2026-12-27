@@ -155,3 +155,11 @@ features = [
     "Win32_System_Threading",
 ]
 default-features = false
+
+[[example]]
+name = "time-check"
+path = "examples/time-check.rs"
+
+[[example]]
+name = "store-check"
+path = "examples/store-check.rs"
