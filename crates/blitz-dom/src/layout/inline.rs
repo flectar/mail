@@ -249,6 +249,7 @@ impl LayoutPassState<'_> {
             .unwrap()
             .take_inline_layout()
             .unwrap();
+        let previous_line_count = inline_layout.layout.len();
 
         let style = self.nodes[node_id].layout_style();
 
@@ -1289,6 +1290,12 @@ impl LayoutPassState<'_> {
             inline_layout.span_cb_flags = span_cb_flags;
         }
 
+        // Parley's lists grew with room to spare while the text was shaped, which leaves a layout
+        // without lines, and while its lines were broken. A clone has exactly the room it needs.
+        if inline_layout.layout.len() != previous_line_count {
+            inline_layout.layout = inline_layout.layout.clone();
+        }
+
         // Put layout back
         self.nodes[node_id]
             .data
@@ -1341,4 +1348,94 @@ impl LayoutPassState<'_> {
 #[inline(always)]
 fn f32_max(a: f32, b: f32) -> f32 {
     a.max(b)
+}
+
+#[cfg(test)]
+mod spare_room_tests {
+    use crate::node::ListItemLayoutPosition;
+    use crate::{BaseDocument, DocumentConfig, UserAgentStylesheet, qual_name};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    thread_local! {
+        /// The bytes in use, as far as this thread took and gave them back.
+        static LIVE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: the system's allocator does all the work.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            LIVE.set(LIVE.get().wrapping_add(layout.size()));
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            LIVE.set(LIVE.get().wrapping_sub(layout.size()));
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    /// The bytes that clones of all the document's layouts take less than the
+    /// layouts, since a clone has exactly the room it needs, and how many
+    /// layouts of text and markers outside it has.
+    fn spare_room(doc: &mut BaseDocument) -> (usize, usize, usize) {
+        let (mut layouts, mut markers) = (0, 0);
+        let before = LIVE.get();
+        for (_, node) in doc.nodes.iter_mut() {
+            let Some(element) = node.element_data_mut() else {
+                continue;
+            };
+            if let Some(text) = &mut element.inline_layout_data {
+                text.layout = text.layout.clone();
+                layouts += 1;
+            }
+            if let Some(item) = &mut element.list_item_data
+                && let ListItemLayoutPosition::Outside(marker) = &mut item.position
+            {
+                **marker = (**marker).clone();
+                markers += 1;
+            }
+        }
+        (before.wrapping_sub(LIVE.get()), layouts, markers)
+    }
+
+    #[test]
+    fn text_and_markers_keep_no_spare_room() {
+        let viewport = |width| Viewport::new(width, 300, 1.0, ColorScheme::Light);
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(viewport(400)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(UserAgentStylesheet::parse(
+            "li { display: list-item; list-style: decimal outside; }",
+        ));
+        let root_id = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html", html), vec![]);
+        let body = mutator.create_element(qual_name!("body", html), vec![]);
+        for text in [
+            "One",
+            "An item with a text that takes several lines where it is narrow",
+        ] {
+            let item = mutator.create_element(qual_name!("li", html), vec![]);
+            let text = mutator.create_text_node(text);
+            mutator.append_children(item, &[text]);
+            mutator.append_children(body, &[item]);
+        }
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+        // Also when the lines are broken again at another width, and back.
+        for width in [400, 120, 400] {
+            doc.set_viewport(viewport(width));
+            doc.resolve(0.0);
+            assert_eq!(spare_room(&mut doc), (0, 2, 2), "{width} pixels wide");
+        }
+    }
 }

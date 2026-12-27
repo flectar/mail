@@ -23,6 +23,9 @@ export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { CalendarsUi, CalendarRow } from "calendars.slint";
+import { CalendarSubscriptions } from "calendar-subscriptions.slint";
+import { CalendarSubscriptionDialog } from "dialogs/calendar-subscription-dialog.slint";
+export { CalendarSubscriptions, CalendarSubscriptionRow } from "calendar-subscriptions.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -60,7 +63,11 @@ import { FormFocus } from "form-focus.slint";
 export { FormFocus }
 import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
-export { TemplateForm } from "template-form.slint";
+import { TemplateForm } from "template-form.slint";
+export { TemplateForm }
+import { MessageTemplate } from "message-template.slint";
+export { MessageTemplate }
+import { EmailTemplates } from "components/email-templates.slint";
 export { ContactImport } from "contact-import.slint";
 export { CalendarFiles } from "calendar-files.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
@@ -78,6 +85,7 @@ import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
 import { StoreDamage } from "store-damage.slint";
 import { DialogBack } from "dialog-back.slint";
+export { CalendarColorChoice, CalendarColors } from "calendar-colors.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -141,6 +149,7 @@ export { FindInText } from "components/composer-find.slint";
 import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
+import { FavoriteKey, FavoritesUi } from "favorites.slint";
 import { SavedSearchUi } from "saved-searches.slint";
 import { MailboxWords } from "mailbox-words.slint";
 export { MailboxWords }
@@ -157,6 +166,7 @@ import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
 export { MailLimits, MailLimitsUi } from "mail-limits.slint";
 export { SyncUi, SyncDeviceRow } from "device-sync.slint";
+export { FavoriteKey, FavoritesUi } from "favorites.slint";
 export { SavedSearchUi } from "saved-searches.slint";
 export { SidebarViewsUi } from "sidebar-views.slint";
 export { ServerSearchUi } from "server-search.slint";
@@ -169,6 +179,7 @@ export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, Im
 export { AutoReplies } from "auto-replies.slint";
 export { FolderRefusals } from "folder-refusals.slint";
 export { WholeListUi } from "whole-list.slint";
+export { ListColumn, ListColumnsUi } from "list-columns.slint";
 import { AutoReplies } from "auto-replies.slint";
 import { WholeListUi } from "whole-list.slint";
 import { Numbers } from "numbers.slint";
@@ -625,6 +636,7 @@ export global I18n {
         if (key == "Message list preference saved.") { return @tr("Message list preference saved."); }
         if (key == "Could not save message list preference: {}") { return @tr("Could not save message list preference: {}", argument); }
         if (key == "Could not save the order of this list: {}") { return @tr("Could not save the order of this list: {}", argument); }
+        if (key == "Could not save the columns of this list: {}") { return @tr("Could not save the columns of this list: {}", argument); }
         if (key == "Profile changes require local mail data.") { return @tr("Profile changes require local mail data."); }
         if (key == "Profile saved.") { return @tr("Profile saved."); }
         if (key == "Could not save profile: {}") { return @tr("Could not save profile: {}", argument); }
@@ -1040,7 +1052,6 @@ export global I18n {
         if (key == "Text files") { return @tr("Text files"); }
         if (key == "No folder to copy this mail to.") { return @tr("No folder to copy this mail to."); }
         if (key == "Attaching the original's files…") { return @tr("Attaching the original's files…"); }
-        if (key == "Could not attach the original's files: {}") { return @tr("Could not attach the original's files: {}", argument); }
         if (key == "Some of the original's files are over the 25 MB limit for attachments.") { return @tr("Some of the original's files are over the 25 MB limit for attachments."); }
         if (key == "Could not copy mail: {}") { return @tr("Could not copy mail: {}", argument); }
         if (key == "Moving mail to the other account…") { return @tr("Moving mail to the other account…"); }
@@ -1160,7 +1171,6 @@ export global I18n {
         if (key == "Images") { return @tr("Images"); }
         if (key == "Could not add images: {}") { return @tr("Could not add images: {}", argument); }
         if (key == "Attaching {} messages…") { return @tr("Attaching the message…" | "Attaching {0} messages…" % round(argument.to-float()), argument); }
-        if (key == "Could not attach a forwarded message: {}") { return @tr("Could not attach a forwarded message: {}", argument); }
         if (key == "{} isn't a PNG, JPEG, GIF or WebP image.") { return @tr("{} isn't a PNG, JPEG, GIF or WebP image.", argument); }
         if (key == "Images and attachments can take up to 25 MB in all.") { return @tr("Images and attachments can take up to 25 MB in all."); }
         if (key == "At full size, the photos would take the message over 25 MB.") { return @tr("At full size, the photos would take the message over 25 MB."); }
@@ -1197,6 +1207,8 @@ export global I18n {
         if (key == "Could not load email templates: {}") { return @tr("Could not load email templates: {}", argument); }
         if (key == "Enter a template name.") { return @tr("Enter a template name."); }
         if (key == "Add a subject or message to the template.") { return @tr("Add a subject or message to the template."); }
+        if (key == "Save or close the template you're editing first.") { return @tr("Save or close the template you're editing first."); }
+        if (key == "An encrypted message can't be saved as a template, as templates are stored unencrypted.") { return @tr("An encrypted message can't be saved as a template, as templates are stored unencrypted."); }
         if (key == "Email template saved.") { return @tr("Email template saved."); }
         if (key == "Could not save email template: {}") { return @tr("Could not save email template: {}", argument); }
         if (key == "Email template deleted.") { return @tr("Email template deleted."); }
@@ -1212,7 +1224,6 @@ export global I18n {
         if (key == "{} files shared by link") { return @tr("1 file shared by link" | "{0} files shared by link" % round(argument.to-float()), argument); }
         if (key == "available until {}") { return @tr("available until {}", argument); }
         if (key == "password protected") { return @tr("password protected"); }
-        if (key == "Remove {} to send the message.") { return @tr("Remove {} to send the message.", argument); }
         if (key == "Files over the 25 MB limit go as links.") { return @tr("Files over the 25 MB limit go as links."); }
         if (key == "Large files preference saved.") { return @tr("Large files preference saved."); }
         if (key == "Could not save the large files preference: {}") { return @tr("Could not save the large files preference: {}", argument); }
@@ -1575,6 +1586,7 @@ export component AppWindow inherits Window {
     callback clear_contact_suggestions() -> bool;
     callback set_keep_running_on_close(bool);
     callback set_show_tray_icon(bool);
+    callback set_hide_dock_icon(bool);
     callback quit_app();
     callback set_start_in_background(bool);
     callback set_launch_at_login(bool);
@@ -1903,7 +1915,7 @@ export component AppWindow inherits Window {
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
     // These open from Settings and from elsewhere, and the focus goes back to
     // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0;
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -2021,6 +2033,7 @@ export component AppWindow inherits Window {
             root.select-contact(id);
         } else if exit == ContactExit.new {
             root.new-contact();
+            ContactNameForm.start();
         } else if exit == ContactExit.scope {
             root.select-contact-scope(scope);
         }
@@ -2138,6 +2151,9 @@ export component AppWindow inherits Window {
     // Settings, a restored backup or a reset.
     callback show_tray_icon_changed(bool);
     changed show_tray_icon => { root.show_tray_icon_changed(root.show_tray_icon); }
+    in-out property <bool> hide_dock_icon: false;
+    callback hide_dock_icon_changed(bool);
+    changed hide_dock_icon => { root.hide_dock_icon_changed(root.hide_dock_icon); }
     in-out property <bool> start_in_background: false;
     // While the desktop is asked to let the app run in the background (the
     // Flatpak), the switches wait for its answer.
@@ -2335,17 +2351,24 @@ export component AppWindow inherits Window {
         || UnsavedChanges.asking
         || root.contact-delete-open
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
-    private property <bool> form-open: Unsubscribe.stage != ""
+    // All of them but the editor of a template made from a message, over which
+    // the others lie.
+    private property <bool> other-form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || CalendarFiles.stage != ""
+        || CalendarSubscriptions.open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
         || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
+    private property <bool> form-open: root.other-form-open || TemplateForm.from-message;
     private property <bool> question-open: root.asking || root.form-open;
+    // On a phone the editor of a template made from a message is a full page
+    // too, which its question dims.
+    private property <bool> template-page: root.compact-layout && TemplateForm.from-message && !TemplateForm.asking;
     private property <bool> contact-delete-open;
     private property <int> contact-to-delete;
     // The app opens the damaged database dialog by itself, so it waits for
@@ -2363,7 +2386,7 @@ export component AppWindow inherits Window {
     // the tabs and the rail included. The dialogs placed here cover the
     // content area; on phones the composer, the event editor, the attachment
     // preview and the import are full pages instead.
-    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && AccountImport.open))
+    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && (AccountImport.open || root.template-page)))
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     private property <bool> window-dialog-open: root.window-form-open
         || root.asking
@@ -2413,6 +2436,7 @@ export component AppWindow inherits Window {
     private property <color> page-head: !root.compact-layout ? (root.top-bar ? root.tab-strip-bg : root.page-bg)
         : AccountMailPreferences.reader-open ? root.surface
         : AccountImport.open || MailAttachments.open ? DialogMetrics.page-ground
+        : TemplateForm.from-message ? root.surface-raised
         : root.view-dialog.ground.alpha > 0 ? root.view-dialog.ground
         : ComposerUi.open ? root.surface-raised
         : root.calendar-editor-shown ? DialogMetrics.page-ground
@@ -2425,7 +2449,7 @@ export component AppWindow inherits Window {
     // The pages that lie over a view end above the system's bar at the end of
     // the screen, and this is the ground they go on with there: a text's, a
     // form's or that of the composer's foot.
-    private property <bool> form-page: AccountImport.open || MailAttachments.open || root.view-dialog.ground.alpha > 0
+    private property <bool> form-page: AccountImport.open || MailAttachments.open || TemplateForm.from-message || root.view-dialog.ground.alpha > 0
         || (root.calendar-editor-shown && !ComposerUi.open);
     private property <bool> page-over: AccountMailPreferences.reader-open || (root.compact-layout && (root.form-page || ComposerUi.open));
     private property <color> page-foot: AccountMailPreferences.reader-open ? root.surface
@@ -2646,7 +2670,8 @@ export component AppWindow inherits Window {
         if root.welcome-join-shown { return "welcome-join"; }
         // A question or a picker over the content closes as Escape closes
         // it, and keeps back from what lies beneath it.
-        if root.question-open { return "question"; }
+        if root.asking || root.other-form-open { return "question"; }
+        if TemplateForm.from-message { return "template"; }
         // So does one over Settings, which the page closes itself.
         if root.settings-overlay { return "settings-overlay"; }
         if root.view-overlay { return "view-dialog"; }
@@ -2704,6 +2729,8 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "welcome-join" {
             root.close-welcome-join();
+        } else if step == "template" {
+            MessageTemplate.back-presses += 1;
         } else if step == "question" {
             DialogBack.presses += 1;
         } else if step == "settings-overlay" {
@@ -3163,7 +3190,6 @@ export component AppWindow inherits Window {
             height: parent.height;
             compact: root.compact-layout;
             sidebar-collapsed <=> root.calendar_sidebar_collapsed;
-            dark-mode: root.dark-mode;
             month-days: root.calendar_month_days;
             week-days: root.calendar_week_days;
             month-bars: root.calendar_month_bars;
@@ -3520,6 +3546,7 @@ export component AppWindow inherits Window {
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             keep_running_on_close <=> root.keep_running_on_close;
             show_tray_icon <=> root.show_tray_icon;
+            hide_dock_icon <=> root.hide_dock_icon;
             start_in_background <=> root.start_in_background;
             background_busy: root.background_busy;
             integrations_available: root.integrations_available;
@@ -3648,6 +3675,7 @@ export component AppWindow inherits Window {
             clear_contact_suggestions => { return root.clear_contact_suggestions(); }
             set_keep_running_on_close(enabled) => { root.set_keep_running_on_close(enabled); }
             set_show_tray_icon(enabled) => { root.set_show_tray_icon(enabled); }
+            set_hide_dock_icon(enabled) => { root.set_hide_dock_icon(enabled); }
             quit_app => { root.quit_app(); }
             set_start_in_background(enabled) => { root.set_start_in_background(enabled); }
             set_launch_at_login(enabled) => { root.set_launch_at_login(enabled); }
@@ -3954,6 +3982,15 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if CalendarSubscriptions.open : CalendarSubscriptionDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        compact: root.compact-layout;
+    }
+
     if CalendarFiles.stage != "" : CalendarFilesDialog {
         x: root.content-x;
         y: root.content-y;
@@ -4230,6 +4267,32 @@ export component AppWindow inherits Window {
             root.open-settings();
         }
         show-mail => { root.active_view = "mail"; }
+    }
+
+    if TemplateForm.from-message : EmailTemplates {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        private property <int> back-presses: MessageTemplate.back-presses;
+        changed back-presses => { self.step-back(); }
+        compact: root.compact-layout;
+        open <=> TemplateForm.from-message;
+        from-message: true;
+        left-out: MessageTemplate.leaves-out
+            ? @tr("A template keeps only text. The message's formatting, pictures and files aren't included.") : "";
+        notice: I18n.ui-message(MessageTemplate.error.key, MessageTemplate.error.argument, MessageTemplate.error.second_argument, MessageTemplate.error.third_argument);
+        notice-is-error: true;
+        raised-color: root.surface-raised;
+        ui-border-color: root.border;
+        hover-color: root.muted-control-bg;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        accent-color: root.accent;
+        save-template(id, name, shortcut, subject, body) => MessageTemplate.save(name, shortcut, subject, body);
+        splice-text(text, start, end, insert) => MessageTemplate.splice-text(text, start, end, insert);
     }
 
     if MovePickerUi.open : MoveDialog {

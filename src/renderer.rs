@@ -2974,7 +2974,7 @@ fn browser_url(href: &str) -> Option<String> {
     let (scheme, _) = href.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "http" | "https" | "mailto" | "tel" => url::Url::parse(href)
+        "http" | "https" | "mailto" | "tel" | "webcal" | "webcals" => url::Url::parse(href)
             .ok()
             .filter(|url| !hides_its_site(url))
             .map(|url| url.to_string()),

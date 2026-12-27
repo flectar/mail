@@ -99,6 +99,10 @@ pub(crate) fn system_language() -> Option<String> {
     sys_locale::get_locale()
 }
 
+/// Google's servers can be reached, which isn't so where HarmonyOS devices
+/// are sold.
+pub(crate) const REACHES_GOOGLE: bool = cfg!(not(target_env = "ohos"));
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).

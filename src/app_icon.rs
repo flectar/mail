@@ -204,12 +204,28 @@ mod dock {
         if SHOWN.get() == icon {
             return;
         }
+        if apply(main_thread, icon) {
+            SHOWN.set(icon);
+        }
+    }
+
+    /// Re-apply a non-default icon after the Dock tile is recreated (e.g.
+    /// when switching activation policy from `Accessory` back to `Regular`).
+    pub(super) fn restore(main_thread: MainThreadMarker) {
+        let icon = SHOWN.get();
+        if icon == AppIcon::Orange {
+            return;
+        }
+        apply(main_thread, icon);
+    }
+
+    fn apply(main_thread: MainThreadMarker, icon: AppIcon) -> bool {
         let image = match rendering(icon) {
             Some(png) => match NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) {
                 Some(image) => Some(image),
                 None => {
                     eprintln!("could not decode the {} Dock icon", icon.as_str());
-                    return;
+                    return false;
                 }
             },
             None => None,
@@ -218,8 +234,15 @@ mod dock {
         unsafe {
             NSApplication::sharedApplication(main_thread).setApplicationIconImage(image.as_deref());
         }
-        SHOWN.set(icon);
+        true
     }
+}
+
+/// Re-apply the chosen non-default app icon to the macOS Dock tile after it
+/// has been recreated.
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_dock_icon(main_thread: objc2::MainThreadMarker) {
+    dock::restore(main_thread);
 }
 
 /// Copies of the chosen icon in the user's hicolor icon theme, under the name

@@ -57,6 +57,15 @@ pub fn clear(conn: &Connection, thread_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// End a conversation's snooze as its time `at` has come, on every device, and
+/// bring it back.
+pub fn wake(conn: &Connection, thread_id: i64, at: i64) -> Result<()> {
+    let ended = "SELECT sync_id FROM synced_snoozes WHERE thread_id = ?1";
+    crate::device_sync::leave_unreadable(conn, ended, params![thread_id])?;
+    clear(conn, thread_id)?;
+    mark_woken(conn, thread_id, at)
+}
+
 /// End a conversation's snooze on this device only.
 pub fn clear_local(conn: &Connection, thread_id: i64) -> Result<()> {
     conn.execute(
@@ -108,6 +117,8 @@ pub fn any_expired(conn: &Connection, now_ms: i64) -> Result<bool> {
 /// Forget shared snoozes whose time has passed while their conversation
 /// never arrived here.
 pub fn drop_expired(conn: &Connection, now_ms: i64) -> Result<usize> {
+    let ended = "SELECT sync_id FROM synced_snoozes WHERE wake_at <= ?1";
+    crate::device_sync::leave_unreadable(conn, ended, params![now_ms])?;
     Ok(conn.execute(
         "DELETE FROM synced_snoozes WHERE wake_at <= ?1",
         params![now_ms],
