@@ -1840,8 +1840,7 @@ fn label_color(value: &str) -> slint::Color {
 pub(super) fn release_unselected_bodies(messages: &mut [MailMessage], selected: Option<i32>) {
     for message in messages {
         // A message written to is no longer shared with the list.
-        let holds_body = message.html.is_some() || message.text.is_some();
-        if Some(message.id) != selected && (holds_body || !message.body_pending) {
+        if Some(message.id) != selected && (message.has_body() || !message.body_pending) {
             message.html = None;
             message.text = None;
             message.body_pending = true;
