@@ -986,7 +986,7 @@ impl LaunchAtLogin {
 #[cfg(test)]
 mod tests {
     use super::BackgroundChoice::{HideDockIcon, Icon, KeepRunning, StartInBackground};
-    use super::{BackgroundSettings, should_hide_dock_icon, tray_click_counts};
+    use super::{BackgroundSettings, dock_icon_returns, should_hide_dock_icon, tray_click_counts};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
