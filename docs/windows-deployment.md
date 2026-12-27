@@ -12,7 +12,8 @@ Windows 10 version 2004 (build 19041) or later. Test on a standard user
 account with the same policies as the people receiving the app.
 
 - Check [Allow all trusted apps to install](https://learn.microsoft.com/en-us/windows/application-management/sideload-apps-in-windows-10).
-  Sideloading is on by default on these versions of Windows. For the logon
+  [Sideloading is on by default](https://learn.microsoft.com/en-us/windows/msix/supported-platforms)
+  on these versions of Windows. For the logon
   script, leave [BlockNonAdminUserInstall](https://learn.microsoft.com/en-us/windows/msix/group-policy-msix)
   disabled or unconfigured so a standard user can install the package.
 - A certificate that chains to a trusted public authority normally needs
@@ -26,7 +27,7 @@ Choose a publisher subject you can keep. The package name and publisher
 determine its [identity](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/package-identity-overview).
 Changing either, including switching to a Store package or a package signed
 by another publisher, normally installs a separate app with its own data.
-Preserve local mail and drafts before removing the old package. For a change
+[Back up local mail and drafts](#back-up-before-a-move) before removing the old package. For a change
 of certificate subject on Windows 11, plan [persistent identity](https://learn.microsoft.com/en-us/windows/msix/package/persistent-identity)
 before the old certificate expires. This build command doesn't create the
 required migration files.
@@ -98,6 +99,19 @@ architecture and version with `Get-AppxPackage -Name Flectar.FlectarMail.Managed
 Use one installation per user. The Store and managed packages register the
 same notification handler.
 
+## Back up before a move
+
+Save exports outside the app's folders before moving or uninstalling it.
+
+- In **Settings → Storage → Mail on this device**, choose **Export mail…**.
+  For each POP3 account, choose **Export mail…** in the account removal
+  dialog, then choose **Keep account**. Check for missing messages.
+  You can import the resulting mbox files again.
+- **Settings → Storage → Database snapshot → Export snapshot** keeps a
+  copy of the database, including drafts. Flectar Mail can't load a
+  snapshot. Send drafts or save them on the mail server and verify them
+  there before removing the app.
+
 ## Move from the setup or ZIP build
 
 Quit Flectar Mail, including the tray icon. Install the signed package,
@@ -105,13 +119,13 @@ uninstall the setup build or retire the ZIP copy, then start the package
 from Start. Check that the user's accounts, local mail and drafts are there
 before rolling this out. In the [migration test](../scripts/test-msix.ps1)
 the package opened the original database in `%APPDATA%\flectar-mail` after
-the setup build was uninstalled.
+the setup build was uninstalled. Choose the default mail app and whether
+to start Flectar Mail at sign-in again after the move.
 
 On a fresh installation the package keeps its database under
 `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Roaming\flectar-mail`.
 Even after a move, [Windows can redirect newly created files](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
-to the package's private folders. Back up local mail and drafts before
-removing a package. Uninstalling does not clear saved passwords from
+to the package's private folders. Uninstalling does not clear saved passwords from
 Windows Credential Manager. Remove accounts in the app first when retiring
 a PC and check Credential Manager for remaining entries.
 
@@ -127,22 +141,37 @@ a PC and check Credential Manager for remaining entries.
   Assign a Windows PowerShell logon script in the user's context. Put the
   signed bundle on a share users can read and only administrators can change.
   Deploy [install-managed-msix.ps1](../scripts/install-managed-msix.ps1)
-  with the following wrapper, saved as `update.ps1`. Restrict writes to
-  administrators. Start the wrapper in a separate Windows PowerShell process
+  with the following wrapper, saved as `update.ps1`. Only administrators
+  should be able to change the folder or any of the three scripts.
+  Start the wrapper in a separate Windows PowerShell process
   so that sign-in can finish while the app stays open.
 
 ```powershell
-$bundle = '\\files.example\software\flectar-mail-0.1.0-beta.2.msixbundle' # Signed file on your share
-$publisher = 'CN=Example' # Exact subject on the signing certificate
-$version = '1.100.1002.0' # Package version printed by the build command
-& "$PSScriptRoot\install-managed-msix.ps1" -Bundle $bundle -Publisher $publisher -Version $version
+$ErrorActionPreference = 'Stop'
+Start-Transcript -Path "$env:LOCALAPPDATA\flectar-mail-update.log"
+try {
+    $bundle = '\\files.example\software\flectar-mail-0.1.0-beta.2.msixbundle' # Signed file on your share
+    $publisher = 'CN=Example' # Exact subject on the signing certificate
+    $version = '1.100.1002.0' # Package version printed by the build command
+    & "$PSScriptRoot\install-managed-msix.ps1" -Bundle $bundle -Publisher $publisher -Version $version | Out-Host
+} catch {
+    Write-Host "Update failed: $_"
+    throw
+} finally {
+    Stop-Transcript
+}
 ```
 
-In the logon script, with both files in the same folder, use
+Save the logon script alongside both files.
 
 ```powershell
-Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -File `"$PSScriptRoot\update.ps1`""
+$wrapper = Join-Path $PSScriptRoot 'update.ps1'
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$wrapper`""
 ```
+
+The [execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
+option applies to the new process. Group Policy takes precedence. With
+`AllSigned`, sign all three scripts with a trusted publisher.
 
 The script uses [deferred registration](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.addpackageoptions.deferregistrationwhenpackagesareinuse)
 on Windows 10 version 2004 (build 19041) and later. Check that
@@ -152,8 +181,16 @@ returns `True` in Windows PowerShell. When the app is running,
 can stage an update without closing a draft. The script checks the registered
 version. If the old version is still active, it waits for the user to quit
 the app, including the tray icon, and retries the update. Leave the share
-available until the new version is registered. Check the version again
-after relaunch in your pilot.
+available until the new version is registered.
+
+Signing out or restarting doesn't count as quitting if the app starts
+at sign-in. Ask people to quit it from the tray after an update, and
+check the installed versions afterwards.
+
+For a failed update, check `%LOCALAPPDATA%\flectar-mail-update.log` in
+the user's session and run [`Get-AppxLog`](https://learn.microsoft.com/en-us/powershell/module/appx/get-appxlog?view=windowsserver2022-ps)
+in Windows PowerShell for the latest deployment. If the wrapper couldn't
+start, check the script policy and access to the share.
 
 For each update, sign a higher version with the same publisher subject and
 deploy it over the existing package. The build command prints the version

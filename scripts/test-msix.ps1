@@ -240,13 +240,61 @@ try {
     if ($Earlier) {
         if ([version] $identity.Version -le [version] $installed.Version) { throw 'Expected an upgrade' }
         $appId = "$($installed.PackageFamilyName)!FlectarMail"
-        $script = Join-Path $PSScriptRoot 'install-managed-msix.ps1'
-        $update = Start-Job -FilePath $script -ArgumentList $signed, $identity.Publisher, $identity.Version
+        if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw 'Test the logon policy with Windows PowerShell 5.1'
+        }
+        # Use the same wrapper and launch command as the deployment guide,
+        # with the trial's signed bundle and a path containing a space.
+        $folder = New-Item -ItemType Directory -Path (Join-Path $work 'logon scripts')
+        Copy-Item "$PSScriptRoot\install-managed-msix.ps1" $folder.FullName
+        $wrapper = Join-Path $folder.FullName 'update.ps1'
+        $log = Join-Path $env:LOCALAPPDATA 'flectar-mail-update.log'
+        $refusal = Join-Path $work 'restricted.txt'
+        if (Test-Path $log) { throw "Expected a clean test machine without $log" }
+        $env:FLECTAR_TEST_BUNDLE = $signed
+        $env:FLECTAR_TEST_PUBLISHER = $identity.Publisher
+        $env:FLECTAR_TEST_VERSION = $identity.Version
+        @'
+$ErrorActionPreference = 'Stop'
+Start-Transcript -Path "$env:LOCALAPPDATA\flectar-mail-update.log"
+try {
+    $bundle = $env:FLECTAR_TEST_BUNDLE
+    $publisher = $env:FLECTAR_TEST_PUBLISHER
+    $version = $env:FLECTAR_TEST_VERSION
+    & "$PSScriptRoot\install-managed-msix.ps1" -Bundle $bundle -Publisher $publisher -Version $version | Out-Host
+} catch {
+    Write-Host "Update failed: $_"
+    throw
+} finally {
+    Stop-Transcript
+}
+'@ | Set-Content -Encoding UTF8 -LiteralPath $wrapper
+        $policy = Get-ExecutionPolicy -Scope CurrentUser
+        $inherited = $env:PSExecutionPolicyPreference
+        $update = $null
         try {
+            # GitHub's shell can pass its own process policy down to children.
+            Remove-Item Env:PSExecutionPolicyPreference -ErrorAction SilentlyContinue
+            Set-ExecutionPolicy Restricted -Scope CurrentUser -Force
+            if ((Get-ExecutionPolicy) -ne 'Restricted' -or $env:PSExecutionPolicyPreference) {
+                throw 'Expected the default Windows client policy with no inherited override'
+            }
+            $control = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -File `"$wrapper`"" -PassThru -RedirectStandardError $refusal
+            if (-not $control.WaitForExit(30000)) {
+                $control.Kill()
+                throw 'The control did not stop under Restricted'
+            }
+            $control.WaitForExit()
+            if ($control.ExitCode -eq 0 -or (Get-Content -Raw $refusal) -notmatch 'PSSecurityException|running scripts is disabled') {
+                throw "The control did not report a policy refusal: $(Get-Content -Raw $refusal)"
+            }
+            Write-Host 'Restricted refused the same command without the process option'
+            $update = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$wrapper`"" -PassThru
             $deadline = (Get-Date).AddSeconds(90)
-            while (-not (Receive-Job $update -Keep | Select-String -SimpleMatch 'Waiting for Flectar Mail')) {
-                if ($update.State -ne 'Running' -or (Get-Date) -gt $deadline) {
-                    throw 'The installer did not defer the update'
+            while (-not ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch 'Waiting for Flectar Mail' -Quiet))) {
+                if ($update.HasExited -or (Get-Date) -gt $deadline) {
+                    if (Test-Path $log) { Get-Content $log }
+                    throw 'The logon script did not defer the update'
                 }
                 Start-Sleep -Milliseconds 500
             }
@@ -254,11 +302,15 @@ try {
             Write-Host "The app stayed open during the update to $($identity.Version)"
             Stop-TestApp $processId
             $processId = $null
-            if (-not (Wait-Job $update -Timeout 90)) { throw 'The update timed out after app exit' }
-            Receive-Job $update
-            if ($update.State -ne 'Completed') { throw 'The update failed' }
+            if (-not $update.WaitForExit(90000)) { throw 'The update timed out after app exit' }
+            Get-Content $log
+            if ($update.ExitCode -ne 0) { throw 'The logon update failed' }
         } finally {
-            Remove-Job $update -Force
+            if ($update -and -not $update.HasExited) { $update.Kill() }
+            Set-ExecutionPolicy $policy -Scope CurrentUser -Force
+            $env:PSExecutionPolicyPreference = $inherited
+            Remove-Item Env:FLECTAR_TEST_BUNDLE, Env:FLECTAR_TEST_PUBLISHER, Env:FLECTAR_TEST_VERSION
+            Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
         }
         $processId = [PackagedApp]::Start($appId)
         Start-Sleep -Seconds 5
