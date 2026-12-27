@@ -423,6 +423,13 @@ takes 10 to 20 ms for a few hundred fonts, and creating the event loop a tenth
 of that. The application starts the thread at the very beginning instead, and
 lets it look up the fonts that text falls back to as well.
 
+`0053-no-animation-to-the-same-value.patch` is
+[Slint #14823](https://github.com/slint-ui/slint/pull/14823), merged upstream
+after 1.19 was branched off, without its test case. The first time something an
+animated value depends on changed, it was animated even if it stayed the same.
+So a window that opened, or a reply in it, drew the same picture again for as
+long as its longest animation takes.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -439,8 +446,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-ones for text without spare room and for fonts on the font thread only save
-memory and time, and don't have to outlive the others. When a Slint release
+ones for text without spare room, for fonts on the font thread and for
+animations to the same value only save memory and time, and don't have to outlive
+the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
