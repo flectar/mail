@@ -514,6 +514,9 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <[CalendarSourceRow]> sources: [];
     in property <string> month-title;
     in property <string> period-title;
+    // Dates as the Day view's title writes them, one a line: every weekday in
+    // every month. The toolbar leaves room for the widest.
+    in property <string> date-samples: "Wed, May 20, 2026";
     in property <string> week-label;
     in property <string> selected-date;
     in property <string> selected-date-label;
@@ -907,24 +910,26 @@ export component FunctionalCalendarView inherits Rectangle {
             background: TabStripMetrics.layered ? transparent : root.surface-color;
             z: 20;
             // Integrated window controls can cover the trailing corner. Where
-            // the period's title would be cut, the week's number gives way
-            // first, and then a menu button takes the place of the tabs.
+            // the tabs leave too little for a day's date, a menu button takes
+            // their place. A week's title can be longer, and is cut there.
             private property <length> title-room: self.width
                 - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading)
                 - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.trailing)
                 - 5 * LayoutMetrics.desktop-icon-button-size - 8 * ToolbarMetrics.spacing
                 - view-tabs.preferred-width - today-button.width;
-            private property <bool> tabs-now: self.title-room >= date-width.preferred-width;
-            private property <bool> roomy-now: self.title-room >= date-width.preferred-width + max(42px, week-text.preferred-width);
+            // The dates are of one year. Another's digits can be a little wider.
+            private property <length> date-room: 1.02 * date-width.preferred-width;
+            private property <bool> tabs-now: self.title-room >= self.date-room;
+            private property <bool> roomy-now: self.title-room >= self.date-room + max(42px, week-text.preferred-width);
             changed tabs-now => { root.toolbar-tabs = self.tabs-now; }
             changed roomy-now => { root.toolbar-roomy = self.roomy-now; }
             init => {
                 root.toolbar-tabs = self.tabs-now;
                 root.toolbar-roomy = self.roomy-now;
             }
-            // As wide as a date with its weekday. The title itself changes
-            // from one period to the next, and the tabs stay as they are.
-            date-width := Text { visible: false; text: "Wed, 30 Sep 2026"; font-size: TypeScale.heading-small; font-weight: 600; }
+            // As wide as the widest date with its weekday, so that the tabs
+            // stay as they are from one day to the next.
+            date-width := Text { visible: false; text: root.date-samples; font-size: TypeScale.heading-small; font-weight: 600; }
             toolbar-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
             HorizontalBox {
                 padding-left: max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading);

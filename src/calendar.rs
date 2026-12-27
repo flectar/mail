@@ -701,6 +701,18 @@ fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> S
     formats.date_range(start, start + ChronoDuration::days(6))
 }
 
+/// Dates as the Day view's title writes them, one a line, for the toolbar to
+/// measure the widest: every weekday in every month, on days of two digits.
+fn date_samples(formats: &DateFormats) -> String {
+    (1..=12)
+        .flat_map(|month| {
+            (20..=28).filter_map(move |day| NaiveDate::from_ymd_opt(2026, month, day))
+        })
+        .map(|date| formats.date(DateStyle::WeekdayMedium, date))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct AgendaOccurrence {
     event_index: usize,
@@ -1353,6 +1365,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     app.set_calendar_period_title(calendar_period_title(&formats, state).into());
+    app.set_calendar_date_samples(date_samples(&formats).into());
     app.set_calendar_week_label(format!("W{:02}", week_number(week_start)).into());
     app.set_calendar_selected_date(state.selected_date.format("%Y-%m-%d").to_string().into());
     app.set_calendar_selected_date_label(
@@ -2383,6 +2396,12 @@ mod tests {
         assert_eq!(
             app.get_calendar_period_title(),
             date_format::current().date(DateStyle::WeekdayMedium, date(14))
+        );
+        let samples = app.get_calendar_date_samples();
+        assert!(
+            samples
+                .lines()
+                .any(|line| line == date_format::current().date(DateStyle::WeekdayMedium, date(21)))
         );
         assert!(app.get_calendar_now_minutes() >= 0);
         apply_calendar(&app, &state, date(15));
