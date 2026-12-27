@@ -1,0 +1,274 @@
+diff --git a/crates/i-slint-core/textlayout/sharedparley/draw.rs b/crates/i-slint-core/textlayout/sharedparley/draw.rs
+index 815d9f45e..68757d471 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/draw.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/draw.rs
+@@ -4,7 +4,7 @@
+ //! Painting a [`Layout`] through a [`GlyphRenderer`]: glyph runs, decorations, inline-code
+ //! capsules, and the clip-based recoloring of selected glyphs.
+ 
+-use super::layout::ElisionCut;
++use super::layout::{ElisionCut, glyph_runs};
+ use super::selection::{RunCoverage, SelectionSpan, run_coverage};
+ use super::shaping::{Brush, TextParagraph};
+ use super::*;
+@@ -218,84 +218,76 @@ impl TextParagraph {
+                 .then(|| layout.line_elision(&line, self.layout.is_rtl(), vertically_truncated))
+                 .flatten();
+             let mut glyph_index = 0;
+-            let mut run_index = 0;
+-            for item in line.items() {
+-                match item {
+-                    parley::PositionedLayoutItem::GlyphRun(glyph_run) => {
+-                        let this_run = run_index;
+-                        run_index += 1;
+-                        let run_control_glyphs: &[bool] = if control_glyphs.is_empty() {
+-                            &[]
+-                        } else {
+-                            let start = glyph_index;
+-                            glyph_index += glyph_run.glyphs().count();
+-                            &control_glyphs[start..glyph_index]
+-                        };
+-                        let mut run_control_glyphs = run_control_glyphs.iter();
+-                        let mut is_printable = move |_: &parley::layout::Glyph| {
+-                            run_control_glyphs.next() != Some(&true)
+-                        };
+-                        let mut glyph_x_range = None;
+-                        if let Some(x_range) = &padded_x_range {
+-                            let run_start = PhysicalLength::new(glyph_run.offset());
+-                            let run_end =
+-                                PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
+-                            if run_end < x_range.start || run_start > x_range.end {
+-                                continue;
+-                            }
+-                            if run_start < x_range.start || run_end > x_range.end {
+-                                glyph_x_range = Some(x_range);
+-                            }
+-                        }
+-                        let ellipsis = if let Some(elision) = &elision {
+-                            Self::draw_glyph_run_with_selection(
+-                                &glyph_run,
+-                                item_renderer,
+-                                default_fill_brush,
+-                                default_stroke_brush,
+-                                para_y,
+-                                glyph_x_range,
+-                                &mut elision.glyphs(&glyph_run).filter(&mut is_printable),
+-                                selection.map(|selection| &selection.foreground),
+-                                line_spans.unwrap_or_default(),
+-                            );
+-                            elision.ellipsis_for_run(this_run)
+-                        } else {
+-                            Self::draw_glyph_run_with_selection(
+-                                &glyph_run,
+-                                item_renderer,
+-                                default_fill_brush,
+-                                default_stroke_brush,
+-                                para_y,
+-                                glyph_x_range,
+-                                &mut glyph_run.positioned_glyphs().filter(&mut is_printable),
+-                                selection.map(|selection| &selection.foreground),
+-                                line_spans.unwrap_or_default(),
+-                            );
+-                            None
+-                        };
+-
+-                        if let Some((ellipsis_glyph, ellipsis_font, font_size)) = ellipsis {
+-                            let run = glyph_run.run();
+-                            item_renderer.draw_glyph_run(
+-                                &ellipsis_font,
+-                                font_size,
+-                                bytemuck::cast_slice(run.normalized_coords()),
+-                                // Never synthesize italic for the ellipsis itself: it's a
+-                                // narrow, low-value case (a punctuation-like glyph, not a
+-                                // language's own text) not worth the complexity of tracking a
+-                                // separate font/synthesis for the ellipsis's own standalone
+-                                // "…" layout, so it always renders upright regardless of the
+-                                // elided run's style.
+-                                &fontique::Synthesis::default(),
+-                                default_fill_brush.clone(),
+-                                para_y,
+-                                &mut core::iter::once(ellipsis_glyph),
+-                            );
+-                        }
++            let elided_runs = elision.iter().flat_map(|elision| elision.runs.iter().cloned());
++            let whole_runs = elision.is_none().then(|| glyph_runs(&line)).into_iter().flatten();
++            for (run_index, glyph_run) in elided_runs.chain(whole_runs).enumerate() {
++                let run_control_glyphs: &[bool] = if control_glyphs.is_empty() {
++                    &[]
++                } else {
++                    let start = glyph_index;
++                    glyph_index += glyph_run.glyphs().count();
++                    &control_glyphs[start..glyph_index]
++                };
++                let mut run_control_glyphs = run_control_glyphs.iter();
++                let mut is_printable =
++                    move |_: &parley::layout::Glyph| run_control_glyphs.next() != Some(&true);
++                let mut glyph_x_range = None;
++                if let Some(x_range) = &padded_x_range {
++                    let run_start = PhysicalLength::new(glyph_run.offset());
++                    let run_end = PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
++                    if run_end < x_range.start || run_start > x_range.end {
++                        continue;
++                    }
++                    if run_start < x_range.start || run_end > x_range.end {
++                        glyph_x_range = Some(x_range);
+                     }
+-                    parley::PositionedLayoutItem::InlineBox(_inline_box) => {}
++                }
++                let ellipsis = if let Some(elision) = &elision {
++                    Self::draw_glyph_run_with_selection(
++                        &glyph_run,
++                        item_renderer,
++                        default_fill_brush,
++                        default_stroke_brush,
++                        para_y,
++                        glyph_x_range,
++                        &mut elision.glyphs(&glyph_run).filter(&mut is_printable),
++                        selection.map(|selection| &selection.foreground),
++                        line_spans.unwrap_or_default(),
++                    );
++                    elision.ellipsis_for_run(run_index)
++                } else {
++                    Self::draw_glyph_run_with_selection(
++                        &glyph_run,
++                        item_renderer,
++                        default_fill_brush,
++                        default_stroke_brush,
++                        para_y,
++                        glyph_x_range,
++                        &mut glyph_run.positioned_glyphs().filter(&mut is_printable),
++                        selection.map(|selection| &selection.foreground),
++                        line_spans.unwrap_or_default(),
++                    );
++                    None
+                 };
++
++                if let Some((ellipsis_glyph, ellipsis_font, font_size)) = ellipsis {
++                    let run = glyph_run.run();
++                    item_renderer.draw_glyph_run(
++                        &ellipsis_font,
++                        font_size,
++                        bytemuck::cast_slice(run.normalized_coords()),
++                        // Never synthesize italic for the ellipsis itself: it's a
++                        // narrow, low-value case (a punctuation-like glyph, not a
++                        // language's own text) not worth the complexity of tracking a
++                        // separate font/synthesis for the ellipsis's own standalone
++                        // "…" layout, so it always renders upright regardless of the
++                        // elided run's style.
++                        &fontique::Synthesis::default(),
++                        default_fill_brush.clone(),
++                        para_y,
++                        &mut core::iter::once(ellipsis_glyph),
++                    );
++                }
+             }
+         }
+     }
+diff --git a/crates/i-slint-core/textlayout/sharedparley/layout.rs b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+index b6047ab3f..198e2dab5 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/layout.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+@@ -550,16 +550,16 @@ impl Layout {
+ 
+     /// Decides where `line`, the last line drawn, is cut and where its ellipsis goes.
+     /// Returns `None` when the line is drawn whole.
+-    pub(super) fn line_elision(
++    pub(super) fn line_elision<'a>(
+         &self,
+-        line: &parley::layout::Line<Brush>,
++        line: &parley::layout::Line<'a, Brush>,
+         // parley right-aligns an overflowing right-to-left line whatever the alignment,
+         // so it overflows on the left.
+         is_rtl: bool,
+         // When set, place an ellipsis even if the line fits the width. Used when lines below were
+         // dropped for the height, so the last visible line signals the vertical truncation.
+         force_elision: bool,
+-    ) -> Option<LineElision> {
++    ) -> Option<LineElision<'a>> {
+         let info = self.elision_info.as_ref()?;
+         let ellipsis_advance = info.ellipsis_glyph.advance;
+         let max_width = info.max_physical_width.get();
+@@ -584,32 +584,31 @@ impl Layout {
+         }
+ 
+         let cut = GlyphCut { is_rtl, ellipsis_advance, max_width };
+-        let runs = || {
+-            line.items().filter_map(|item| match item {
+-                parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+-                parley::PositionedLayoutItem::InlineBox(_) => None,
+-            })
+-        };
++        // Going through a line's runs measures all their letters, so it's done once, also for
++        // drawing them.
++        let runs = glyph_runs(line).collect::<alloc::vec::Vec<_>>();
+         // positioned_glyphs() yields a run's glyphs in visual order, left to right, and the runs
+         // come in visual order too, so the first kept (or cut) glyph decides where the ellipsis
+         // goes. The ellipsis belongs to the run of the text it follows: right of it for
+         // right-to-left text, left of it otherwise.
+         let (ellipsis_x, ellipsis_run) = if is_rtl {
+-            let ellipsis_end = runs()
++            let ellipsis_end = runs
++                .iter()
+                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
+                 .map_or(content_right, |glyph| glyph.x)
+                 .max(content_left);
+-            let run = runs().position(|run| run.offset() + run.advance() > ellipsis_end);
+-            (ellipsis_end - ellipsis_advance, run.unwrap_or(runs().count().saturating_sub(1)))
++            let run = runs.iter().position(|run| run.offset() + run.advance() > ellipsis_end);
++            (ellipsis_end - ellipsis_advance, run.unwrap_or(runs.len().saturating_sub(1)))
+         } else {
+-            let ellipsis_start = runs()
++            let ellipsis_start = runs
++                .iter()
+                 .find_map(|run| run.positioned_glyphs().find(|glyph| !cut.keeps(glyph)))
+                 .map_or(content_right, |glyph| glyph.x)
+                 .min(content_right);
+-            let run = runs().take_while(|run| run.offset() < ellipsis_start).count();
++            let run = runs.iter().take_while(|run| run.offset() < ellipsis_start).count();
+             (ellipsis_start, run.saturating_sub(1))
+         };
+-        let run = runs().nth(ellipsis_run)?;
++        let run = runs.get(ellipsis_run)?;
+ 
+         let mut ellipsis_glyph = info.ellipsis_glyph;
+         ellipsis_glyph.x = ellipsis_x;
+@@ -621,16 +620,29 @@ impl Layout {
+             cut,
+             ellipsis_run,
+             ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
++            runs,
+         })
+     }
+ }
+ 
++/// The glyph runs of `line`, in visual order.
++pub(super) fn glyph_runs<'a>(
++    line: &parley::layout::Line<'a, Brush>,
++) -> impl Iterator<Item = parley::layout::GlyphRun<'a, Brush>> + use<'a> {
++    line.items().filter_map(|item| match item {
++        parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
++        parley::PositionedLayoutItem::InlineBox(_) => None,
++    })
++}
++
+ /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
+-pub(super) struct LineElision {
++pub(super) struct LineElision<'a> {
+     cut: GlyphCut,
+     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
+     ellipsis_run: usize,
+     ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
++    /// The line's glyph runs.
++    pub(super) runs: alloc::vec::Vec<parley::layout::GlyphRun<'a, Brush>>,
+ }
+ 
+ struct GlyphCut {
+@@ -650,7 +662,7 @@ impl GlyphCut {
+     }
+ }
+ 
+-impl LineElision {
++impl LineElision<'_> {
+     /// Returns the glyphs of `glyph_run` that aren't cut off.
+     pub(super) fn glyphs<'a>(
+         &'a self,

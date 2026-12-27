@@ -4,7 +4,7 @@
 //! Painting a [`Layout`] through a [`GlyphRenderer`]: glyph runs, decorations, inline-code
 //! capsules, and the clip-based recoloring of selected glyphs.
 
-use super::layout::ElisionCut;
+use super::layout::{ElisionCut, glyph_runs};
 use super::selection::{RunCoverage, SelectionSpan, run_coverage};
 use super::shaping::{Brush, TextParagraph};
 use super::*;
@@ -218,84 +218,76 @@ impl TextParagraph {
                 .then(|| layout.line_elision(&line, self.layout.is_rtl(), vertically_truncated))
                 .flatten();
             let mut glyph_index = 0;
-            let mut run_index = 0;
-            for item in line.items() {
-                match item {
-                    parley::PositionedLayoutItem::GlyphRun(glyph_run) => {
-                        let this_run = run_index;
-                        run_index += 1;
-                        let run_control_glyphs: &[bool] = if control_glyphs.is_empty() {
-                            &[]
-                        } else {
-                            let start = glyph_index;
-                            glyph_index += glyph_run.glyphs().count();
-                            &control_glyphs[start..glyph_index]
-                        };
-                        let mut run_control_glyphs = run_control_glyphs.iter();
-                        let mut is_printable = move |_: &parley::layout::Glyph| {
-                            run_control_glyphs.next() != Some(&true)
-                        };
-                        let mut glyph_x_range = None;
-                        if let Some(x_range) = &padded_x_range {
-                            let run_start = PhysicalLength::new(glyph_run.offset());
-                            let run_end =
-                                PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
-                            if run_end < x_range.start || run_start > x_range.end {
-                                continue;
-                            }
-                            if run_start < x_range.start || run_end > x_range.end {
-                                glyph_x_range = Some(x_range);
-                            }
-                        }
-                        let ellipsis = if let Some(elision) = &elision {
-                            Self::draw_glyph_run_with_selection(
-                                &glyph_run,
-                                item_renderer,
-                                default_fill_brush,
-                                default_stroke_brush,
-                                para_y,
-                                glyph_x_range,
-                                &mut elision.glyphs(&glyph_run).filter(&mut is_printable),
-                                selection.map(|selection| &selection.foreground),
-                                line_spans.unwrap_or_default(),
-                            );
-                            elision.ellipsis_for_run(this_run)
-                        } else {
-                            Self::draw_glyph_run_with_selection(
-                                &glyph_run,
-                                item_renderer,
-                                default_fill_brush,
-                                default_stroke_brush,
-                                para_y,
-                                glyph_x_range,
-                                &mut glyph_run.positioned_glyphs().filter(&mut is_printable),
-                                selection.map(|selection| &selection.foreground),
-                                line_spans.unwrap_or_default(),
-                            );
-                            None
-                        };
-
-                        if let Some((ellipsis_glyph, ellipsis_font, font_size)) = ellipsis {
-                            let run = glyph_run.run();
-                            item_renderer.draw_glyph_run(
-                                &ellipsis_font,
-                                font_size,
-                                bytemuck::cast_slice(run.normalized_coords()),
-                                // Never synthesize italic for the ellipsis itself: it's a
-                                // narrow, low-value case (a punctuation-like glyph, not a
-                                // language's own text) not worth the complexity of tracking a
-                                // separate font/synthesis for the ellipsis's own standalone
-                                // "…" layout, so it always renders upright regardless of the
-                                // elided run's style.
-                                &fontique::Synthesis::default(),
-                                default_fill_brush.clone(),
-                                para_y,
-                                &mut core::iter::once(ellipsis_glyph),
-                            );
-                        }
-                    }
-                    parley::PositionedLayoutItem::InlineBox(_inline_box) => {}
+            let elided_runs = elision.iter().flat_map(|elision| elision.runs.iter().cloned());
+            let whole_runs = elision.is_none().then(|| glyph_runs(&line)).into_iter().flatten();
+            for (run_index, glyph_run) in elided_runs.chain(whole_runs).enumerate() {
+                let run_control_glyphs: &[bool] = if control_glyphs.is_empty() {
+                    &[]
+                } else {
+                    let start = glyph_index;
+                    glyph_index += glyph_run.glyphs().count();
+                    &control_glyphs[start..glyph_index]
                 };
+                let mut run_control_glyphs = run_control_glyphs.iter();
+                let mut is_printable =
+                    move |_: &parley::layout::Glyph| run_control_glyphs.next() != Some(&true);
+                let mut glyph_x_range = None;
+                if let Some(x_range) = &padded_x_range {
+                    let run_start = PhysicalLength::new(glyph_run.offset());
+                    let run_end = PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
+                    if run_end < x_range.start || run_start > x_range.end {
+                        continue;
+                    }
+                    if run_start < x_range.start || run_end > x_range.end {
+                        glyph_x_range = Some(x_range);
+                    }
+                }
+                let ellipsis = if let Some(elision) = &elision {
+                    Self::draw_glyph_run_with_selection(
+                        &glyph_run,
+                        item_renderer,
+                        default_fill_brush,
+                        default_stroke_brush,
+                        para_y,
+                        glyph_x_range,
+                        &mut elision.glyphs(&glyph_run).filter(&mut is_printable),
+                        selection.map(|selection| &selection.foreground),
+                        line_spans.unwrap_or_default(),
+                    );
+                    elision.ellipsis_for_run(run_index)
+                } else {
+                    Self::draw_glyph_run_with_selection(
+                        &glyph_run,
+                        item_renderer,
+                        default_fill_brush,
+                        default_stroke_brush,
+                        para_y,
+                        glyph_x_range,
+                        &mut glyph_run.positioned_glyphs().filter(&mut is_printable),
+                        selection.map(|selection| &selection.foreground),
+                        line_spans.unwrap_or_default(),
+                    );
+                    None
+                };
+
+                if let Some((ellipsis_glyph, ellipsis_font, font_size)) = ellipsis {
+                    let run = glyph_run.run();
+                    item_renderer.draw_glyph_run(
+                        &ellipsis_font,
+                        font_size,
+                        bytemuck::cast_slice(run.normalized_coords()),
+                        // Never synthesize italic for the ellipsis itself: it's a
+                        // narrow, low-value case (a punctuation-like glyph, not a
+                        // language's own text) not worth the complexity of tracking a
+                        // separate font/synthesis for the ellipsis's own standalone
+                        // "…" layout, so it always renders upright regardless of the
+                        // elided run's style.
+                        &fontique::Synthesis::default(),
+                        default_fill_brush.clone(),
+                        para_y,
+                        &mut core::iter::once(ellipsis_glyph),
+                    );
+                }
             }
         }
     }
