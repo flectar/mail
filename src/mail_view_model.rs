@@ -1325,7 +1325,7 @@ fn show_selected(
         });
     if reload
         || (using_core || display_email.body_pending)
-            && (!conversation_ready || display_email.html.is_none())
+            && (!conversation_ready || !display_email.has_body())
     {
         app.global::<EmailReader>()
             .invoke_ensure_body(if conversation_ready {
