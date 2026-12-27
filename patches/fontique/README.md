@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus four patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus five patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -76,6 +76,41 @@ laid out is caught, so the shared fonts stay usable after one.
 
 Fontique 0.14 has nothing like it. Keep the
 `message_text_shares_only_the_system_fonts_of_the_ui` test.
+
+## The fonts of a Mac by name first
+
+Fontique opened every font file of a Mac to learn which families there are,
+85 ms at each start, which the first window waited for.
+
+`0005-apple-fonts-by-the-names-coretext-has.patch` takes the names from
+CoreText and opens a family's files once the family is asked for, as fontique
+does on Windows. Four things stay as they were.
+
+- A font counts under every name in its file, also those in other languages.
+  CoreText has one name for each family, so a thread reads all files after the
+  list is handed over, and only whoever asks for a name CoreText doesn't have
+  waits for it.
+- A family that can't be drawn, such as PingFang, isn't found. Its files tell
+  once it is asked for.
+- Fonts CoreText hides, such as the system's own, are read from the
+  Library/Fonts directories, now only the files that aren't on its list.
+- The fallback for a script comes from CoreText. It never waits for the other
+  files.
+
+The test in `src/backend/coretext.rs` compares every name, family and fallback
+with a scan of all files. It needs a Mac. The crate's own tests use two fonts
+of Parley's repository that the published archive leaves out. Remove them
+afterwards.
+
+```sh
+for font in Roboto-Regular RobotoFlex-VariableFont; do
+  curl --fail --create-dirs --output crates/parley_dev/assets/fonts/roboto_fonts/$font.ttf \
+    https://raw.githubusercontent.com/linebender/parley/6e1143dda817360dd3a2a64f9133c6e5dfabd881/parley_dev/assets/fonts/roboto_fonts/$font.ttf
+done
+cargo test --manifest-path crates/fontique/Cargo.toml --lib
+```
+
+Fontique 0.14 still opens every file.
 
 ## Verification and removal
 
