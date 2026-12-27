@@ -2591,8 +2591,9 @@ fn every_reader_tells_how_a_send_went() {
         send_at: None,
         remind_at: None,
     };
-    let queued = inbox.core.file_core().queue_send(send);
-    let send = inbox.runtime.block_on(queued).unwrap().action_id;
+    let core = inbox.core.file_core();
+    let queued = inbox.runtime.block_on(core.queue_send(send));
+    let send = queued.unwrap().action_id;
     let marked = || {
         let drafts = |messages: &mut Vec<MailMessage>| {
             let drafts = messages.iter().filter(|message| message.is_unsent_draft());
