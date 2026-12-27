@@ -1980,18 +1980,21 @@ impl Composers {
             .borrow_mut()
             .take_if(|(id, _)| Some(*id) == draft_id)
             .filter(|(_, above)| document.text().starts_with(above));
+        let end = document.text().len();
+        let only_the_original =
+            left.is_none() && answers && draft_text::has_only_the_original(document.text());
+        let below = only_the_original && self.answers_below(account_id);
         let at = if let Some((_, above)) = left {
             above.len()
         } else if !answers {
             return;
-        } else if draft_text::has_only_the_original(document.text())
-            && !self.answers_below(account_id)
-        {
-            // Room to write above it, as every other reply has.
-            document.replace_unformatted(0..0, "\n\n", 0);
+        } else if only_the_original && !(below && document.text().ends_with('\n')) {
+            // Room to write beside it, as every other reply has.
+            let (place, at) = if below { (end, end + 2) } else { (0, 0) };
+            document.replace_unformatted(place..place, "\n\n", at);
             document.forget_history();
             document.mark_saved();
-            0
+            at
         } else {
             let at = draft_text::end_of_own_text(document.text());
             session.reopened_at.set(Some(at));
@@ -2005,10 +2008,20 @@ impl Composers {
     fn keep_cursor(&self, session: &ComposeSession, draft_id: i64) {
         session.take_field_selection();
         let document = session.document.borrow();
-        let above = usize::try_from(document.selection().end)
+        let place = usize::try_from(document.selection().end)
             .ok()
-            .and_then(|at| document.text().get(..at));
-        *self.left_at.borrow_mut() = above.map(|above| (draft_id, above.to_owned()));
+            .and_then(|at| document.text().split_at_checked(at))
+            .filter(|_| !document.text().trim().is_empty());
+        *self.left_at.borrow_mut() = place.map(|(above, below)| {
+            // Line breaks at the end give way to the original below them.
+            let ends = session.quote.borrow().is_some() && below.trim_matches('\n').is_empty();
+            let above = if ends {
+                above.trim_end_matches('\n')
+            } else {
+                above
+            };
+            (draft_id, above.to_owned())
+        });
     }
 
     /// Whether replies from the account start below the original.

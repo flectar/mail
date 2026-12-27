@@ -80,12 +80,12 @@ pub(super) fn open(document: &mut RichComposeDocument, html: &str, text: &str) -
 }
 
 /// Where writing goes on in a reply that opens again with `text`: after the person's own text,
-/// above the original and the `-- ` line of a signature. Once they wrote below the original or
-/// between its lines, that is the end.
+/// above the original and the `-- ` line of a signature. Once they wrote below the original, that
+/// is the end, and between quoted lines the last line of their own.
 pub(super) fn end_of_own_text(text: &str) -> usize {
     let (above, original) = text.split_at(insertion_point(text));
     let own = if above.lines().any(is_quoted) || !is_only_quoted(original) {
-        text
+        &text[..end_of_last_answer(text).unwrap_or(text.len())]
     } else {
         above
     };
@@ -94,6 +94,27 @@ pub(super) fn end_of_own_text(text: &str) -> usize {
         .map_or(own.len(), |line| {
             own[..line].strip_suffix('\n').map_or(line, str::len)
         })
+}
+
+/// Where the last line of the person's own ends in a `text` that quoted lines end. A line that
+/// says whose words follow isn't one.
+fn end_of_last_answer(text: &str) -> Option<usize> {
+    let mut below = text.trim_end().rsplit('\n').peekable();
+    let mut end = text.trim_end().len();
+    let mut under = below.next().filter(|line| is_quoted(line))?;
+    end -= under.len();
+    while let Some(line) = below.next() {
+        // The line break under it.
+        end -= 1;
+        let starts = below.peek().is_none_or(|above| above.trim().is_empty());
+        let introduces = starts && is_quoted(under);
+        if !line.trim().is_empty() && !is_quoted(line) && !introduces {
+            return Some(end);
+        }
+        end -= line.len();
+        under = line;
+    }
+    None
 }
 
 /// Whether a reply was saved with nothing but the original in its text.

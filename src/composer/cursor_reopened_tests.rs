@@ -92,6 +92,22 @@ fn typing_in_a_reopened_plain_reply_goes_on_above_the_original() {
 }
 
 #[test]
+fn typing_in_a_reopened_reply_goes_on_right_above_the_signature() {
+    let (setup, core) = setup_with_core();
+    on_screen(&setup.app);
+    let session = reply(&setup, true, "Yes");
+    session.choose_signature(1);
+    let session = reopened(&setup, &core, session);
+    let host = session.host().unwrap();
+    settle(host.window());
+    preferences_arrive(&session, true);
+    settle(host.window());
+    press_key(host.window(), "!");
+    settle(host.window());
+    assert_eq!(with_cursor(&session), format!("Yes!|\n\nAlex\n\n{QUOTED}"));
+}
+
+#[test]
 fn a_reopened_reply_has_its_cursor_after_the_own_text() {
     let (setup, core) = setup_with_core();
     let marked = QUOTED.replace("\n>\n", "\n> \n").replace("\n>", "\n│");
@@ -107,17 +123,22 @@ fn a_reopened_reply_has_its_cursor_after_the_own_text() {
             with_cursor(&reopened(&setup, &core, by_hand)),
             format!("Yes|\n\n{quoted}")
         );
-        // Below it or between its lines, no other place is right for sure.
-        for text in [
-            format!("Yes\n\n{quoted}\n\nMore"),
-            format!("{quoted}\n\nYes"),
-            format!("{quoted}\nYes\n{}", quoted.lines().last().unwrap()),
+        let line = quoted.lines().last().unwrap();
+        for expected in [
+            // Below the original.
+            format!("Yes\n\n{quoted}\n\nMore|"),
+            format!("{quoted}\n\nYes|"),
+            // Between its lines, and under a line quoted by hand, with or without a word on
+            // whose it is.
+            format!("{quoted}\nYes|\n{line}"),
+            format!("{line}\nYes|\n\n{quoted}"),
+            format!("You said:\n{line}\n\nYes|\n\n{quoted}"),
+            // Nothing in it is the person's own for sure.
+            format!("You said:\n{line}\n\n{quoted}|"),
         ] {
-            let between = message(&setup, "reply", plain, &text);
-            assert_eq!(
-                with_cursor(&reopened(&setup, &core, between)),
-                format!("{text}|")
-            );
+            let text = expected.replace('|', "");
+            let answer = message(&setup, "reply", plain, &text);
+            assert_eq!(with_cursor(&reopened(&setup, &core, answer)), expected);
         }
     }
 }
@@ -172,6 +193,10 @@ fn a_reply_saved_without_a_word_opens_where_the_account_answers() {
     assert!(session.start_below_quote());
     let session = reopened(&setup, &core, session);
     assert_eq!(with_cursor(&session), format!("{QUOTED}\n\n|"));
+    // One saved before the account answered there gets the room below, too.
+    let session = reopened(&setup, &core, reply(&setup, true, ""));
+    assert_eq!(with_cursor(&session), format!("{QUOTED}\n\n|"));
+    assert_eq!(session.is_as_opened(&session.host().unwrap()), Some(true));
 }
 
 #[test]
@@ -212,22 +237,23 @@ fn a_message_taken_back_has_its_cursor_where_it_was() {
             Ok(())
         }))
         .unwrap();
-    let send = |session: &Rc<ComposeSession>, at: Option<chrono::DateTime<chrono::Local>>| {
-        session.edit(|document| document.update_selection(4, 4));
-        let host = session.host().unwrap();
-        let preferences = host.preferences();
-        preferences.set_composer_preferences_ready(true);
-        preferences.set_composer_sender_email("me@example.test".into());
-        host.ui().set_subject("Plans".into());
-        let body = host.ui().get_body();
-        match at {
-            Some(at) => session.time_picked(TimeFor::Send, Some(at)),
-            None => session.save(1, "ben@example.test", "", "", "Plans", &body, true),
-        }
-        assert!(session.disposed.get(), "{}", host.ui().get_message().key);
-    };
+    let send =
+        |session: &Rc<ComposeSession>, cursor: i32, at: Option<chrono::DateTime<chrono::Local>>| {
+            session.edit(|document| document.update_selection(cursor, cursor));
+            let host = session.host().unwrap();
+            let preferences = host.preferences();
+            preferences.set_composer_preferences_ready(true);
+            preferences.set_composer_sender_email("me@example.test".into());
+            host.ui().set_subject("Plans".into());
+            let body = host.ui().get_body();
+            match at {
+                Some(at) => session.time_picked(TimeFor::Send, Some(at)),
+                None => session.save(1, "ben@example.test", "", "", "Plans", &body, true),
+            }
+            assert!(session.disposed.get(), "{}", host.ui().get_message().key);
+        };
     for plain in [true, false] {
-        send(&reply(&setup, plain, "Yes, on Monday"), None);
+        send(&reply(&setup, plain, "Yes, on Monday"), 4, None);
         setup.app.global::<Notice>().invoke_act();
         let session = setup.composers.in_app().unwrap();
         assert!(with_cursor(&session).starts_with("Yes,| on Monday"));
@@ -238,9 +264,17 @@ fn a_message_taken_back_has_its_cursor_where_it_was() {
         let session = reply(&setup, plain, "Yes, on Monday");
         send(
             &session,
+            4,
             Some(chrono::Local::now() + chrono::Duration::days(1)),
         );
         let session = open_last(&setup, &core);
         assert!(with_cursor(&session).starts_with("Yes,| on Monday"));
+    }
+    // Saving drops the line breaks at the end, and there is room above the original anyway.
+    for (text, expected) in [("Yes\n", "Yes|"), ("Yes\n\n", "Yes|"), ("", "|")] {
+        send(&reply(&setup, true, text), text.len() as i32, None);
+        setup.app.global::<Notice>().invoke_act();
+        let session = setup.composers.in_app().unwrap();
+        assert_eq!(with_cursor(&session), format!("{expected}\n\n{QUOTED}"));
     }
 }
