@@ -967,6 +967,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         }
                     }
                     if !root.toolbar-tabs : MenuButton {
+                        toolbar: true;
                         width: self.content-width;
                         height: LayoutMetrics.sidebar-action-height;
                         label: @tr("Calendar");

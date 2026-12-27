@@ -119,8 +119,9 @@ anything. Finding a value by typing its first letters isn't there yet.
 menu: the choice's name, its dot where it has one, and a chevron. The menu is
 the app's own and takes its entries as that one does. `on-bar` is for a button
 on a bar, such as the one at the window's top, where a look draws it as that
-bar's own buttons, and `selected` is for a choice that narrows what the view
-shows, which a look may mark. The keys follow the
+bar's own buttons, `toolbar` is for one beside a toolbar's icon buttons, as a
+button's is, and `selected` is for a choice that narrows what the view shows,
+which a look may mark. The keys follow the
 [WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
 Return, Space and Down open the menu on its first entry, and a press on the
 button of an open menu closes it. The profile switcher is one
