@@ -11,8 +11,8 @@
 use super::body_failures::BodyFailure;
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-    check_interval, current_settings, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    check_interval, current_settings, note_limit, set_state, set_state_error, showing_checks,
+    wait_for_turn, wait_out_pause,
 };
 use super::fetched_attachment::FetchedAttachment;
 use super::{drop_agent_save, pacing};
@@ -6423,14 +6423,16 @@ pub(super) fn spawn(
                 signal_tx,
             )
         }),
-        crate::net::timeouts::spawn_with(|| async move {
-            let wakes = Wakes {
-                prefetch: prefetch_tx,
-                signed_in: signed_in_tx,
-                signal: signal_rx,
-                send: send_rx,
-            };
-            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
+        crate::net::timeouts::spawn_with(|| {
+            showing_checks(ctx.clone(), config.id, async move {
+                let wakes = Wakes {
+                    prefetch: prefetch_tx,
+                    signed_in: signed_in_tx,
+                    signal: signal_rx,
+                    send: send_rx,
+                };
+                run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
+            })
         }),
         crate::net::timeouts::spawn_with(|| async move { run_reader(ctx, config, body_rx).await }),
     ]

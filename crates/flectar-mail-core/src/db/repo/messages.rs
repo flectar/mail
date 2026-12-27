@@ -1825,13 +1825,14 @@ pub fn fetch_body_again(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// Whether live mail, the user's actions or message bodies are under way: an
-/// account syncing, a mail action the server gets now, an IMAP message someone
+/// account syncing, shown or not, a mail action the server gets now, an IMAP message someone
 /// opened, or IMAP bodies downloading ahead. Background work waits for them,
 /// and for nothing that can last for days: not for an action that comes due
 /// later, nor for bodies no one downloads now, as in an account that is
 /// offline or downloads only headers.
 pub(crate) fn foreground_busy(conn: &Connection, pace: &crate::sync::pacing::Pace) -> Result<bool> {
-    if pace.bodies_download() || super::actions::any_under_way(conn, now_ms())? {
+    if pace.checks_run() || pace.bodies_download() || super::actions::any_under_way(conn, now_ms())?
+    {
         return Ok(true);
     }
     Ok(conn.query_row(

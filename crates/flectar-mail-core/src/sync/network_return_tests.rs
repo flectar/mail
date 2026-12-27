@@ -135,11 +135,12 @@ async fn started(
     let (tx, actor) = spawn_actor(&ctx, &config);
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
-                && sync_state == "idle"
-            {
-                return;
+            if let Ok(CoreEvent::AccountCaughtUp { .. }) = events.recv().await {
+                break;
             }
+        }
+        while ctx.pace.checks_run() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
