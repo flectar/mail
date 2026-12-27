@@ -2137,6 +2137,35 @@ fn a_date_shows_whole_where_the_columns_give_way() {
 }
 
 #[test]
+fn a_label_without_room_in_its_column_is_counted() {
+    let list = desktop_list(EmailRow {
+        id: 7,
+        subject: "Plans".into(),
+        labels: ModelRc::new(VecModel::from(vec![
+            label(1, "Travel"),
+            label(2, "Receipts"),
+        ])),
+        ..Default::default()
+    });
+    let window = list.ui.window();
+    window.set_size(slint::PhysicalSize::new(900, 640));
+    let ui = list.ui.global::<ListColumnsUi>();
+    let shown = |width| {
+        let columns = [("subject", 0.0), ("labels", width)].map(|(key, width)| ListColumn {
+            key: key.into(),
+            width,
+            trailing: key == "labels",
+        });
+        ui.set_columns(ModelRc::new(VecModel::from(columns.to_vec())));
+        settle(&list.window, Duration::ZERO);
+        ["Travel", "Receipts", "+1", "+2"].map(|text| shown_text(window, text).is_some())
+    };
+    assert_eq!(shown(300.0), [true, true, false, false]);
+    assert_eq!(shown(100.0), [true, false, true, false]);
+    assert_eq!(shown(32.0), [false, false, false, true]);
+}
+
+#[test]
 fn the_filter_menu_offers_columns_where_they_fit() {
     let (list, asked) = table();
     let window = list.ui.window();

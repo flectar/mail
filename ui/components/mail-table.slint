@@ -374,6 +374,10 @@ export component MailTableHead inherits FocusVisibleScope {
 // (ListColumnsUi.spoken).
 export component MailTableRow inherits HorizontalLayout {
     in property <ColumnRoom> room;
+    // What a label that shows takes at least, with the gap after it, and what
+    // "+N" takes, which counts those that don't show.
+    in property <length> label-room;
+    in property <length> count-width;
     in property <EmailRow> mail;
     in property <string> account;
     // The look fills the row with the accent.
@@ -429,19 +433,42 @@ export component MailTableRow inherits HorizontalLayout {
             image-fit: contain;
             accessible-role: none;
         }
-        if entry.key == "labels" : HorizontalLayout {
-            spacing: 4px;
+        if entry.key == "labels" : labels := HorizontalLayout {
+            // As many labels as the column has room for, each with the start
+            // of its name.
+            private property <int> fitting: floor((cell.width + 4px) / root.label-room);
+            private property <int> shown: root.mail.labels.length <= labels.fitting ? root.mail.labels.length
+                : max(0, floor((cell.width - root.count-width) / root.label-room));
+
+            // With a place of its own it says nothing of how wide the cell is.
+            x: 0px;
+            y: 0px;
+            width: cell.width;
+            height: cell.height;
             alignment: start;
             cross-axis-alignment: center;
 
-            for label in root.mail.labels : LabelChip {
-                compact: true;
-                min-width: self.least-width;
-                name: MailboxWords.label-name(label);
-                use-label-icon: root.mail.account_uses_labels;
-                label-color: root.on-accent ? root.ink : label.color;
-                text-color: root.ink;
-                chip-border-color: AppTheme.border;
+            for label[index] in root.mail.labels : HorizontalLayout {
+                padding-right: index < labels.shown && index < root.mail.labels.length - 1 ? 4px : 0px;
+                cross-axis-alignment: center;
+
+                if index < labels.shown : LabelChip {
+                    compact: true;
+                    min-width: self.least-width;
+                    name: MailboxWords.label-name(label);
+                    use-label-icon: root.mail.account_uses_labels;
+                    label-color: root.on-accent ? root.ink : label.color;
+                    text-color: root.ink;
+                    chip-border-color: AppTheme.border;
+                }
+            }
+            if root.mail.labels.length > labels.shown : Text {
+                width: min(self.preferred-width, root.count-width);
+                text: "+" + (root.mail.labels.length - labels.shown);
+                color: root.soft-ink;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                accessible-role: none;
             }
         }
         // Marks that no column has stand at the end of the subject.
