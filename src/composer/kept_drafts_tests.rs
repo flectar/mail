@@ -482,6 +482,31 @@ fn nothing_goes_out_without_a_file_unless_the_user_says_so() {
     assert_eq!(sends(), 1);
 }
 
+/// Asking for a file again, or taking one out, takes back that the message may go without
+/// (#1608).
+#[test]
+fn trying_again_takes_back_that_a_message_may_go_without_a_file() {
+    use WhyMissing::*;
+    let (setup, core, _events) = setup_that_downloads();
+    let ui = setup.app.global::<ComposerUi>();
+    let (session, files) = forward_without(&setup, &core, &[Failed, Gone]);
+    let may_go = || *session.sent_without.borrow_mut() = session.absent_files();
+    may_go();
+    ui.invoke_retry_files();
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(Failed))], true);
+    session.save(1, "ben@example.test", "", "", "Fwd: Report", "Here", true);
+    assert!(ui.get_send_check_open());
+    ui.set_send_check_open(false);
+    session.answer_send_check("cancel");
+
+    may_go();
+    session.remove_link(0);
+    session.remove_link(0);
+    assert!(session.missing_files().is_empty());
+    assert!(session.sent_without.borrow().is_empty());
+}
+
 /// "Try again" in the question asks for the files, and nothing is sent.
 #[test]
 fn the_question_before_sending_can_ask_for_the_files_again() {

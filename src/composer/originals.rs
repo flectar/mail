@@ -120,8 +120,10 @@ impl ComposeSession {
         }
     }
 
-    /// Tries again to get the files that couldn't be fetched, unless they're gone.
+    /// Tries again to get the files that couldn't be fetched, unless they're gone. Sending asks
+    /// again about those that still don't come.
     pub(super) fn retry_originals(self: &Rc<Self>) {
+        self.sent_without.borrow_mut().clear();
         if let Some(core) = self.composers().and_then(|composers| composers.core()) {
             core.file_core().ask_for_credentials_again();
         }

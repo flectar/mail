@@ -277,6 +277,7 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
+        self.sent_without.borrow_mut().clear();
         let (removed, links) = {
             let mut links = self.links.borrow_mut();
             let removed = (index < links.len()).then(|| links.remove(index));
