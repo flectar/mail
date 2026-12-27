@@ -1,0 +1,57 @@
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+// Recipients that the mail server refused for the same reason.
+export struct RefusedForReason {
+    // Their addresses, with commas between them.
+    names: string,
+    // The server's words, or "" when it gave none.
+    reason: string,
+}
+
+// Whom the server refused of the open message, which went out to the others
+// (src/refused_recipients.rs).
+export global RefusedRecipients {
+    in property <[RefusedForReason]> groups;
+}
+
+// At the end of a message the user sent, after its attachments: one block for
+// each reason, with everyone it holds for.
+export component RefusedRecipientList inherits VerticalLayout {
+    in property <color> text-color;
+
+    padding-top: 8px;
+    spacing: 8px;
+
+    for group in RefusedRecipients.groups : HorizontalLayout {
+        private property <string> label: group.reason == ""
+            ? @tr("Not delivered to {}", group.names)
+            : @tr("Not delivered to {}: {}", group.names, group.reason);
+        spacing: 8px;
+        accessible-role: text;
+        accessible-label: self.label;
+
+        VerticalLayout {
+            alignment: start;
+            Image {
+                width: LayoutMetrics.icon-size;
+                height: LayoutMetrics.icon-size;
+                source: Icons.alert-circle;
+                colorize: AppTheme.destructive-text;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+        // Eliding lets the text be narrower than a long address.
+        Text {
+            horizontal-stretch: 1;
+            text: parent.label;
+            color: root.text-color;
+            font-size: TypeScale.body;
+            wrap: word-wrap;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
