@@ -993,6 +993,8 @@ output.write_text(json.dumps({
                         ["verify", str(root / "target/deb/debian/flectar-mail")],
                         ["arch", executable],
                         ["verify", str(root / "target/appimage/flectar-mail.AppDir")],
+                        ["read-ahead", str(root / "target/appimage/flectar-mail.AppDir/usr/bin/flectar-mail"),
+                         "usr/bin/flectar-mail"],
                         ["verify", str(root / "target/appimage/.flectar-mail.AppImage.new")],
                     ])
 
