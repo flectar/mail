@@ -2,6 +2,7 @@ import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel } from "sidebar-controls.slint";
 import { CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay } from "../models.slint";
 import { Button } from "button.slint";
+import { MenuButton } from "menu-button.slint";
 import { Tabs } from "tabs.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { CalendarFiles } from "../calendar-files.slint";
@@ -473,6 +474,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
 
 export component FunctionalCalendarView inherits Rectangle {
     private property <bool> toolbar-roomy: true;
+    private property <bool> toolbar-tabs: true;
     // From Monday, as DateTimeFields.first-weekday counts.
     private property <[string]> weekday-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
     private property <[string]> weekday-initials: [
@@ -904,15 +906,25 @@ export component FunctionalCalendarView inherits Rectangle {
             height: LayoutMetrics.desktop-mail-toolbar-height;
             background: TabStripMetrics.layered ? transparent : root.surface-color;
             z: 20;
-            // Integrated window controls can cover the trailing corner; the
-            // period title and week number give way before the view buttons.
-            private property <bool> roomy-now: self.width
-                - max(LayoutMetrics.content-inset, toolbar-clearance.leading)
-                - max(LayoutMetrics.content-inset, toolbar-clearance.trailing)
-                >= max(640px, 120px + week-text.preferred-width + 5 * LayoutMetrics.desktop-icon-button-size
-                    + view-tabs.preferred-width + today-button.width + 8 * ToolbarMetrics.spacing + 16px);
+            // Integrated window controls can cover the trailing corner. Where
+            // the period's title would be cut, the week's number gives way
+            // first, and then a menu button takes the place of the tabs.
+            private property <length> title-room: self.width
+                - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading)
+                - max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.trailing)
+                - 5 * LayoutMetrics.desktop-icon-button-size - 8 * ToolbarMetrics.spacing
+                - view-tabs.preferred-width - today-button.width;
+            private property <bool> tabs-now: self.title-room >= date-width.preferred-width;
+            private property <bool> roomy-now: self.title-room >= date-width.preferred-width + max(42px, week-text.preferred-width);
+            changed tabs-now => { root.toolbar-tabs = self.tabs-now; }
             changed roomy-now => { root.toolbar-roomy = self.roomy-now; }
-            init => { root.toolbar-roomy = self.roomy-now; }
+            init => {
+                root.toolbar-tabs = self.tabs-now;
+                root.toolbar-roomy = self.roomy-now;
+            }
+            // As wide as a date with its weekday. The title itself changes
+            // from one period to the next, and the tabs stay as they are.
+            date-width := Text { visible: false; text: "Wed, 30 Sep 2026"; font-size: TypeScale.heading-small; font-weight: 600; }
             toolbar-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
             HorizontalBox {
                 padding-left: max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading);
@@ -930,19 +942,38 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-id: "calendar-sidebar-button";
                     clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 }
-                // Left with room for little more than a “…”, it isn't shown.
-                Text { visible: self.width >= 48px; horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                Text { horizontal-stretch: 1; min-width: 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 week-text := Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
                 ToolbarIconButton { grouped: true; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { grouped: true; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
-                view-tabs := Tabs {
-                    accessible-label: @tr("Calendar");
-                    labels: [@tr("Day"), @tr("Week"), @tr("Month"), @tr("Agenda")];
-                    current: root.view-mode == "day" ? 0 : root.view-mode == "month" ? 2 : root.view-mode == "agenda" ? 3 : 1;
-                    view-switch: true;
-                    stack-when-narrow: false;
-                    row-height: LayoutMetrics.sidebar-action-height;
-                    chosen(index) => { root.set-view(index == 0 ? "day" : index == 2 ? "month" : index == 3 ? "agenda" : "week"); }
+                HorizontalLayout {
+                    Rectangle {
+                        width: root.toolbar-tabs ? view-tabs.preferred-width : 0px;
+                        view-tabs := Tabs {
+                            visible: root.toolbar-tabs;
+                            width: self.preferred-width;
+                            accessible-label: @tr("Calendar");
+                            labels: [@tr("Day"), @tr("Week"), @tr("Month"), @tr("Agenda")];
+                            current: root.view-mode == "day" ? 0 : root.view-mode == "month" ? 2 : root.view-mode == "agenda" ? 3 : 1;
+                            view-switch: true;
+                            stack-when-narrow: false;
+                            row-height: LayoutMetrics.sidebar-action-height;
+                            chosen(index) => { root.set-view(index == 0 ? "day" : index == 2 ? "month" : index == 3 ? "agenda" : "week"); }
+                        }
+                    }
+                    if !root.toolbar-tabs : MenuButton {
+                        width: self.content-width;
+                        height: LayoutMetrics.sidebar-action-height;
+                        label: @tr("Calendar");
+                        text: view-tabs.labels[view-tabs.current];
+                        entries: [
+                            { id: "day", title: view-tabs.labels[0], checkable: true, checked: view-tabs.current == 0 },
+                            { id: "week", title: view-tabs.labels[1], checkable: true, checked: view-tabs.current == 1 },
+                            { id: "month", title: view-tabs.labels[2], checkable: true, checked: view-tabs.current == 2 },
+                            { id: "agenda", title: view-tabs.labels[3], checkable: true, checked: view-tabs.current == 3 },
+                        ];
+                        activated(view, _) => { root.set-view(view); }
+                    }
                 }
                 today-button := Button { toolbar: true; width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
                 CalendarAgendaFilter {
