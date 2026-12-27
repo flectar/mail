@@ -3018,14 +3018,52 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 )
                 .round()
                 .cast();
-                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size) {
-                    let buf_size = buffer.size().cast::<f32>();
+                let in_one_color = colorize.alpha() > 0;
+                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size, in_one_color)
+                {
+                    let buffer_rect = PhysicalRect::from_size(euclid::size2(
+                        buffer.width() as i16,
+                        buffer.height() as i16,
+                    ));
 
-                    let alpha = if colorize.alpha() > 0 {
+                    let alpha = if in_one_color {
                         colorize.alpha() as u16 * global_alpha_u16 / 255
                     } else {
                         global_alpha_u16
                     } as u8;
+
+                    let source_rect = PhysicalRect::from_untyped(
+                        &source_rect
+                            .cast::<f32>()
+                            .scale(
+                                buffer.width() as f32 / orig.width,
+                                buffer.height() as f32 / orig.height,
+                            )
+                            .round()
+                            .cast(),
+                    );
+
+                    // An icon in its own size is drawn as a letter is.
+                    #[cfg(feature = "systemfonts")]
+                    if let SharedBufferData::AlphaMap { data, sdf: false, .. } = &buffer
+                        && tiled.is_none()
+                        && self.rotation.orientation == RenderingRotation::NoRotation
+                        && source_rect == buffer_rect
+                        && target_rect.size == buffer_rect.size.cast()
+                        && self.processor.begin_letters(clipped_target.cast(), &self.rounded_clips)
+                        && self.processor.process_letter(
+                            target_rect.cast(),
+                            data.as_slice(),
+                            Color::from_argb_u8(
+                                alpha,
+                                colorize.red(),
+                                colorize.green(),
+                                colorize.blue(),
+                            ),
+                        )
+                    {
+                        return;
+                    }
 
                     let tiling = tiled.map(|tile_o| target_pixel_buffer::TilingInfo {
                         offset_x: (tile_o.x as f32 * -source_to_target_x).round() as _,
@@ -3038,19 +3076,10 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
 
                     let t = target_pixel_buffer::DrawTextureArgs {
                         data: target_pixel_buffer::TextureDataContainer::Shared {
-                            buffer: SharedBufferData::SharedImage(buffer),
-                            source_rect: PhysicalRect::from_untyped(
-                                &source_rect
-                                    .cast::<f32>()
-                                    .scale(
-                                        buf_size.width / orig.width,
-                                        buf_size.height / orig.height,
-                                    )
-                                    .round()
-                                    .cast(),
-                            ),
+                            buffer,
+                            source_rect,
                         },
-                        colorize: (colorize.alpha() > 0).then_some(colorize),
+                        colorize: in_one_color.then_some(colorize),
                         alpha,
                         dst_x: target_rect.origin.x as _,
                         dst_y: target_rect.origin.y as _,
@@ -4604,6 +4633,72 @@ fn kept_fills_leave_the_same_picture() {
     }
 }
 
+/// A picture drawn in one color looks the same when only its coverage was kept.
+#[test]
+fn coverage_draws_what_its_picture_does() {
+    let screen = PhysicalSize::new(60, 50);
+    let mut numbers = TestNumbers(5);
+    let mut drawn = 0;
+    for round in 0..1500 {
+        let size = euclid::size2(numbers.within(1..24), numbers.within(1..24));
+        let bytes: Vec<u8> = (0..size.width as u32 * size.height as u32 * 4)
+            .map(|_| [0, 255, numbers.within(0..256) as u8][numbers.within(0..3) as usize])
+            .collect();
+        let (width, height) = (size.width as u32, size.height as u32);
+        let picture = if round % 2 == 0 {
+            SharedImageBuffer::RGBA8(SharedPixelBuffer::clone_from_slice(&bytes, width, height))
+        } else {
+            SharedImageBuffer::RGBA8Premultiplied(SharedPixelBuffer::clone_from_slice(
+                &bytes, width, height,
+            ))
+        };
+        let coverage = svg_cache::coverage(&picture).unwrap();
+        assert_eq!((coverage.width(), coverage.height()), (width as usize, height as usize));
+        let as_it_is = numbers.within(0..2) == 0;
+        let mut length = |own| if as_it_is { own } else { numbers.within(1..40) } as usize;
+        let (dst_width, dst_height) = (length(size.width), length(size.height));
+        let source_rect = if as_it_is { PhysicalRect::from_size(size) } else { numbers.rect(size) };
+        let texture = |buffer| target_pixel_buffer::DrawTextureArgs {
+            data: target_pixel_buffer::TextureDataContainer::Shared { buffer, source_rect },
+            colorize: Some(Color::from_argb_u8(200, 30, 160, 250)),
+            alpha: [255, 200, 3][round % 3],
+            dst_x: 7,
+            dst_y: 5,
+            dst_width,
+            dst_height,
+            rotation: [
+                RenderingRotation::NoRotation,
+                RenderingRotation::Rotate90,
+                RenderingRotation::Rotate180,
+                RenderingRotation::Rotate270,
+            ][round / 2 % 4],
+            tiling: (round % 5 == 0).then_some(target_pixel_buffer::TilingInfo {
+                offset_x: 2,
+                offset_y: 1,
+                scale_x: 1.,
+                scale_y: 1.,
+                gap_x: 0,
+                gap_y: 0,
+            }),
+        };
+        let clip = numbers.rect(screen);
+        let [found, expected] = [coverage, SharedBufferData::SharedImage(picture)].map(|buffer| {
+            let whole = [PhysicalRect::from_size(screen)];
+            render_region(screen, &whole, ScaleFactor::new(1.), |processor| {
+                let ground = Color::from_rgb_u8(240, 100, 9).into();
+                processor.process_simple_rectangle(whole[0], ground, &[]);
+                processor.process_target_texture(&texture(buffer), clip, &[]);
+            })
+        });
+        assert!(
+            bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+            "round {round}"
+        );
+        drawn += expected.iter().filter(|pixel| pixel.red != 240).count();
+    }
+    assert!(drawn > 10000, "{drawn}");
+}
+
 #[test]
 fn a_picture_hides_only_what_its_corners_leave() {
     let screen = PhysicalSize::new(100, 90);
@@ -4769,10 +4864,11 @@ mod svg_cache {
     /// A larger rendering isn't kept, so one picture can't push out the icons.
     const LARGEST: usize = BUDGET / 4;
 
-    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>);
+    /// The picture, its size, and whether only its coverage is kept.
+    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>, bool);
 
     struct Entry {
-        buffer: SharedImageBuffer,
+        buffer: SharedBufferData,
         bytes: usize,
         last_use: u64,
     }
@@ -4791,26 +4887,33 @@ mod svg_cache {
         CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
     }
 
+    /// The image in `size`, or how much it covers of each pixel when it is drawn `in_one_color`.
     pub(super) fn render(
         image: &ImageInner,
         size: euclid::Size2D<u32, PhysicalPx>,
-    ) -> Option<SharedImageBuffer> {
+        in_one_color: bool,
+    ) -> Option<SharedBufferData> {
         // A picture made at run time has no source to tell it apart by.
         let source = ImageCacheKey::new(image).filter(|_| image.is_svg());
         let Some(source) = source else {
-            return image.render_to_buffer(Some(size));
+            return image.render_to_buffer(Some(size)).map(SharedBufferData::SharedImage);
         };
         CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             cache.uses += 1;
             let last_use = cache.uses;
-            let key = (source, size);
+            let key = (source, size, in_one_color);
             if let Some(entry) = cache.entries.get_mut(&key) {
                 entry.last_use = last_use;
                 return Some(entry.buffer.clone());
             }
-            let buffer = image.render_to_buffer(Some(size))?;
-            let bytes = buffer.width() as usize * buffer.height() as usize * 4;
+            let image = image.render_to_buffer(Some(size))?;
+            let pixels = image.width() as usize * image.height() as usize;
+            let coverage = if in_one_color { coverage(&image) } else { None };
+            let (buffer, bytes) = match coverage {
+                Some(coverage) => (coverage, pixels),
+                None => (SharedBufferData::SharedImage(image), pixels * 4),
+            };
             if bytes <= LARGEST {
                 cache.bytes += bytes;
                 cache.entries.insert(key, Entry { buffer: buffer.clone(), bytes, last_use });
@@ -4831,6 +4934,20 @@ mod svg_cache {
             Some(buffer)
         })
     }
+
+    /// The alpha of each pixel, which is all of them that a drawing in one color uses.
+    pub(super) fn coverage(image: &SharedImageBuffer) -> Option<SharedBufferData> {
+        let pixels: &[[u8; 4]] = match image {
+            SharedImageBuffer::RGBA8(pixels) => bytemuck::cast_slice(pixels.as_slice()),
+            SharedImageBuffer::RGBA8Premultiplied(pixels) => {
+                bytemuck::cast_slice(pixels.as_slice())
+            }
+            _ => return None,
+        };
+        let width = i16::try_from(image.width()).ok().filter(|width| *width > 0)? as u16;
+        let data: Rc<[u8]> = pixels.iter().map(|[.., alpha]| *alpha).collect();
+        Some(SharedBufferData::AlphaMap { data: data.into(), width, sdf: false })
+    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -4840,7 +4957,8 @@ mod svg_cache {
     pub(super) fn render(
         image: &ImageInner,
         size: euclid::Size2D<u32, PhysicalPx>,
-    ) -> Option<SharedImageBuffer> {
-        image.render_to_buffer(Some(size))
+        _in_one_color: bool,
+    ) -> Option<SharedBufferData> {
+        image.render_to_buffer(Some(size)).map(SharedBufferData::SharedImage)
     }
 }
