@@ -180,13 +180,25 @@ fn put_listing(
     // its former parent, while deleted/revoked subtrees must leave search
     // and the offline cache immediately after a complete folder refresh.
     let mut changed = false;
+    let mut files = Vec::new();
     for node in nodes {
-        changed |= upsert(c, space, node)?;
+        if upsert(c, space, node)? {
+            changed = true;
+            if !node.is_directory() {
+                files.push(&node.id);
+            }
+        }
     }
+    // One of them may have been a folder until now.
+    let files = serde_json::to_string(&files)?;
+    c.execute("DELETE FROM collections WHERE space_id=?1 AND parent_id IN (SELECT value FROM json_each(?2))", params![space,files])?;
     let ids = serde_json::to_string(&nodes.iter().map(|n| &n.id).collect::<Vec<_>>())?;
     let removed = "WITH RECURSIVE removed(remote_id) AS (
         SELECT remote_id FROM nodes WHERE space_id=?1 AND parent_id IS ?2
           AND remote_id NOT IN (SELECT value FROM json_each(?3))
+        UNION
+        SELECT remote_id FROM nodes WHERE space_id=?1
+          AND parent_id IN (SELECT value FROM json_each(?4))
         UNION
         SELECT n.remote_id FROM nodes n JOIN removed r ON n.parent_id=r.remote_id WHERE n.space_id=?1
     )";
@@ -195,10 +207,23 @@ fn put_listing(
         ("collections", "parent_id"),
         ("nodes", "remote_id"),
     ] {
-        let gone = c.execute(&format!("{removed} DELETE FROM {table} WHERE space_id=?1 AND {key} IN (SELECT remote_id FROM removed)"), params![space,parent,ids])?;
+        let gone = c.execute(&format!("{removed} DELETE FROM {table} WHERE space_id=?1 AND {key} IN (SELECT remote_id FROM removed)"), params![space,parent,ids,files])?;
         changed |= gone > 0;
     }
     c.execute("INSERT INTO collections(space_id,parent_id,sync_token,query_state,complete,synced_at) VALUES(?1,?2,?3,?4,1,?5) ON CONFLICT(space_id,parent_id) DO UPDATE SET sync_token=excluded.sync_token,query_state=excluded.query_state,complete=1,synced_at=excluded.synced_at WHERE (sync_token,query_state,complete) IS NOT (excluded.sync_token,excluded.query_state,1)",params![space,parent.unwrap_or_default(),token,query,chrono::Utc::now().timestamp_millis()])?;
+    if changed {
+        // Nobody looked yet at what is below, so the next check goes there.
+        c.execute(
+            "WITH RECURSIVE above(id) AS (
+                SELECT ?2
+                UNION
+                SELECT n.parent_id FROM above a JOIN nodes n ON n.space_id=?1 AND n.remote_id=a.id
+            )
+            UPDATE collections SET etag=NULL WHERE space_id=?1 AND etag IS NOT NULL
+              AND parent_id IN (SELECT ifnull(id,'') FROM above)",
+            params![space, parent],
+        )?;
+    }
     Ok(changed)
 }
 /// Puts in what the view read of a folder. Returns whether anything in it
@@ -225,6 +250,135 @@ pub async fn replace_collection(
         )?;
         tx.commit()?;
         Ok(changed)
+    })
+    .await
+}
+/// What became of a listing that a check read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Changed,
+    Same,
+    /// The folder isn't here any more.
+    NoFolder,
+    /// The storage isn't.
+    NoStorage,
+}
+/// Puts in what a check read of a WebDAV folder. `tag` is the folder's own when
+/// nothing is left to look at below it.
+pub(super) async fn keep_listing(
+    db: &Db,
+    space: i64,
+    parent: Option<String>,
+    nodes: Vec<FileNode>,
+    token: Option<String>,
+    tag: Option<String>,
+) -> Result<Kept> {
+    db.write(move |c| {
+        let tx = c.transaction()?;
+        let (storage, folder) = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM spaces WHERE id=?1),
+                    ?2 IS NULL OR EXISTS(SELECT 1 FROM nodes WHERE space_id=?1 AND remote_id=?2)",
+            params![space, parent],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+        )?;
+        if !storage {
+            return Ok(Kept::NoStorage);
+        }
+        if !folder {
+            return Ok(Kept::NoFolder);
+        }
+        let folder = parent.as_deref();
+        let changed = put_listing(&tx, space, folder, &nodes, None, token.as_deref())?;
+        if let Some(tag) = tag {
+            put_tag(&tx, space, folder.unwrap_or_default(), &tag)?;
+        }
+        tx.commit()?;
+        Ok(if changed { Kept::Changed } else { Kept::Same })
+    })
+    .await
+}
+fn put_tag(c: &rusqlite::Connection, space: i64, folder: &str, tag: &str) -> Result<()> {
+    c.execute(
+        "UPDATE collections SET etag=?3 WHERE space_id=?1 AND parent_id=?2 AND etag IS NOT ?3",
+        params![space, folder, tag],
+    )?;
+    Ok(())
+}
+/// All that is below `folder` was looked at since it had `tag`.
+pub(super) async fn know_by_tag(db: &Db, space: i64, folder: String, tag: String) -> Result<()> {
+    db.write(move |c| put_tag(c, space, &folder, &tag)).await
+}
+/// What was kept with the listing of `folder`: its sync token, and the tag that
+/// it had when all below it was known.
+pub(super) async fn known_as(
+    db: &Db,
+    space: i64,
+    folder: String,
+) -> Result<(Option<String>, Option<String>)> {
+    db.read(move |c| {
+        let sql = "SELECT sync_token,etag FROM collections WHERE space_id=?1 AND parent_id=?2";
+        let known = c.query_row(sql, params![space, folder], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(known.optional()?.unwrap_or_default())
+    })
+    .await
+}
+/// Those of `folders` that don't have the tag any more that they had when all
+/// below them was known.
+pub(super) async fn changed_by_tag(
+    db: &Db,
+    space: i64,
+    folders: Vec<(String, Option<String>)>,
+) -> Result<Vec<String>> {
+    db.read(move |c| {
+        let mut known = c.prepare(
+            "SELECT 1 FROM collections WHERE space_id=?1 AND parent_id=?2 AND complete=1 AND etag=?3",
+        )?;
+        let mut changed = Vec::new();
+        for (folder, tag) in folders {
+            if !known.exists(params![space, folder, tag])? {
+                changed.push(folder);
+            }
+        }
+        Ok(changed)
+    })
+    .await
+}
+/// The folders that are known to be in `parent`.
+pub(super) async fn folders_in(db: &Db, space: i64, parent: Option<String>) -> Result<Vec<String>> {
+    db.read(move |c| {
+        let mut rows = c.prepare(
+            "SELECT remote_id FROM nodes WHERE space_id=?1 AND parent_id IS ?2 AND json_extract(node_json,'$.nodeType')='directory'",
+        )?;
+        let rows = rows.query_map(params![space, parent], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+    .await
+}
+/// Whether any folder was looked at with all that is below it, and had a tag.
+pub(super) async fn has_tags(db: &Db, space: i64) -> Result<bool> {
+    db.read(move |c| {
+        let sql = "SELECT EXISTS(SELECT 1 FROM collections WHERE space_id=?1 AND etag IS NOT NULL)";
+        Ok(c.query_row(sql, [space], |r| r.get(0))?)
+    })
+    .await
+}
+/// When every folder of `space` was looked into last.
+pub(super) async fn looked_through(db: &Db, space: i64) -> Result<Option<i64>> {
+    db.read(move |c| {
+        let sql = "SELECT last_synced_at FROM spaces WHERE id=?1";
+        Ok(c.query_row(sql, [space], |r| r.get(0))
+            .optional()?
+            .flatten())
+    })
+    .await
+}
+pub(super) async fn note_looked_through(db: &Db, space: i64) -> Result<()> {
+    db.write(move |c| {
+        c.execute(
+            "UPDATE spaces SET last_synced_at=?2 WHERE id=?1",
+            params![space, chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
     })
     .await
 }
