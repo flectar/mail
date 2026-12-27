@@ -1607,6 +1607,22 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
     }
 }
 
+/// The painter leaves some pixels a little short of opaque. Those kept for
+/// Skia show the same colors as the ones without alpha.
+#[test]
+fn kept_pixels_are_opaque_in_either_format() {
+    let painted = [10, 20, 30, 255, 40, 50, 60, 254, 0, 0, 0, 0, 7, 8, 9, 128];
+    let rgba = opaque_rgba(&painted, 2, 2);
+    let rgb = opaque_pixels(&painted, 2, 2);
+    assert!(rgba.as_slice().iter().all(|pixel| pixel.a == 255));
+    let colors = rgba.as_slice().iter().map(|pixel| slint::Rgb8Pixel {
+        r: pixel.r,
+        g: pixel.g,
+        b: pixel.b,
+    });
+    assert!(colors.eq(rgb.as_slice().iter().copied()));
+}
+
 #[test]
 fn culled_text_tiles_match_a_full_surface() {
     for (name, style) in [
