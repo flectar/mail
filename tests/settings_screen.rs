@@ -857,23 +857,43 @@ fn phones_choose_what_each_swipe_does() {
     app.hide().unwrap();
 }
 
+/// The text fields labelled exactly `label`, the hidden ones too: a form that
+/// is closed may only be hidden. The hint in a field may have the same label,
+/// but no value.
+fn fields(app: &AppWindow, label: &str) -> Vec<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut fields = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let labelled = item.accessible_string_property(AccessibleStringProperty::Label);
+        let is_field = item
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .is_some();
+        if is_field && labelled.as_deref() == Some(label) {
+            fields.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    fields
+}
+
+/// What the text field labelled `label` holds, if one shows.
+fn typed(app: &AppWindow, label: &str) -> Option<slint::SharedString> {
+    let field = fields(app, label).into_iter().find(ItemRc::is_visible)?;
+    field.accessible_string_property(AccessibleStringProperty::Value)
+}
+
+/// Types `text` into the first field labelled `label`, in place of what it
+/// held.
+fn type_into(app: &AppWindow, label: &str, text: &str) {
+    fields(app, label)
+        .first()
+        .unwrap_or_else(|| panic!("no field labelled {label:?}"))
+        .accessible_action(&AccessibilityAction::SetValue(text.into()));
+}
+
 /// Types `query` into Settings' search, in place of what it held.
 fn search_settings(app: &AppWindow, query: &str) {
-    let inner = WindowInner::from_pub(app.window());
-    ItemRc::new_root(inner.component())
-        .visit_descendants(|item| {
-            let label = item.accessible_string_property(AccessibleStringProperty::Label);
-            let is_input = item
-                .accessible_string_property(AccessibleStringProperty::Value)
-                .is_some();
-            if is_input && label.as_deref() == Some("Search settings") {
-                ControlFlow::Break(item.clone())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .expect("no settings search field")
-        .accessible_action(&AccessibilityAction::SetValue(query.into()));
+    type_into(app, "Search settings", query);
 }
 
 /// Whether the tab named `label` is the one showing, or `None` without
@@ -997,9 +1017,7 @@ fn settings_subscribe_to_calendars() {
 
     // Another address is not that country's any more.
     let address = "Address, such as webcal://… or https://…";
-    labelled(&app, address).accessible_action(&AccessibilityAction::SetValue(
-        "webcal://calendar.example.com/games.ics".into(),
-    ));
+    type_into(&app, address, "webcal://calendar.example.com/games.ics");
     draw();
     assert_eq!(ui.get_address(), "webcal://calendar.example.com/games.ics");
     assert_eq!(ui.get_holidays_in(), -1);
@@ -1013,11 +1031,11 @@ fn settings_subscribe_to_calendars() {
 
     // The server asks who reads it, and what is typed goes to the first of
     // the two fields.
-    assert!(!shown(&app, "Username"));
+    assert_eq!(typed(&app, "Username"), None);
     ui.set_asks_login(true);
     ui.set_form_error("asks_login".into());
     draw();
-    assert!(shown(&app, "Username") && shown(&app, "Password"));
+    assert!(typed(&app, "Username").is_some() && typed(&app, "Password").is_some());
     assert!(shown(&app, "Sign-in required"));
     key(&app, "a");
     draw();
@@ -1064,9 +1082,11 @@ fn settings_subscribe_to_calendars() {
     draw();
     press("Sign in again");
     draw();
-    assert!(shown(&app, "Username") && shown(&app, "Password"));
+    assert!(typed(&app, "Username").is_some() && typed(&app, "Password").is_some());
     assert!(!shown(&app, "Name (optional)") && !shown(&app, "Public holidays in…"));
-    assert!(!shown(&app, address), "the name stands in its place");
+    assert_eq!(typed(&app, address), None);
+    let name = typed(&app, "Calendar");
+    assert_eq!(name.as_deref(), Some("Home games"));
     key(&app, "b");
     draw();
     assert_eq!(ui.get_username(), "b");
