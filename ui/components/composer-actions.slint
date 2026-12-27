@@ -1173,10 +1173,9 @@ export component ComposerMissing inherits Rectangle {
         : @tr("One file is no longer available and can't be added." | "{n} files are no longer available and can't be added." % root.missing.count);
 
     height: root.shown ? max(root.compact ? 52px : 40px, words-text.preferred-height + 12px) : 0px;
-    background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
-    clip: true;
 
-    // What came says so to a screen reader alone, as the files show.
+    // What came says so to a screen reader alone, as the files show. It is
+    // beside the strip, whose clip hides what's in it once nothing is missing.
     Rectangle {
         width: 1px;
         height: 1px;
@@ -1185,27 +1184,32 @@ export component ComposerMissing inherits Rectangle {
         accessible-live-region: polite;
     }
 
-    words-text := Text {
-        x: 14px;
-        width: parent.width - 28px - (root.offers ? again.width + 10px : 0px);
-        height: parent.height;
-        text: root.words;
-        color: root.missing.trying ? AppTheme.accent-text : AppTheme.destructive-text;
-        font-size: TypeScale.caption;
-        font-weight: 600;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        accessible-live-region: polite;
-    }
+    Rectangle {
+        background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
+        clip: true;
 
-    again := Button {
-        visible: root.offers;
-        x: parent.width - self.width - 10px;
-        y: (parent.height - self.height) / 2;
-        width: self.min-width;
-        height: root.compact ? 44px : 28px;
-        text: @tr("Try again");
-        clicked => { root.retry(); }
+        words-text := Text {
+            x: 14px;
+            width: parent.width - 28px - (root.offers ? again.width + 10px : 0px);
+            height: parent.height;
+            text: root.words;
+            color: root.missing.trying ? AppTheme.accent-text : AppTheme.destructive-text;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        again := Button {
+            visible: root.offers;
+            x: parent.width - self.width - 10px;
+            y: (parent.height - self.height) / 2;
+            width: self.min-width;
+            height: root.compact ? 44px : 28px;
+            text: @tr("Try again");
+            clicked => { root.retry(); }
+        }
     }
 }
 
