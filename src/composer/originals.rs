@@ -1,20 +1,41 @@
 //! The files of the message a forward carries, and messages forwarded as attachments. They
 //! go in as they're fetched, and the message isn't sent before they are here or taken out. A
-//! draft saved until then remembers which it lacks and gets them when it opens again.
+//! draft saved until then remembers which it lacks and gets them when it opens again. Those
+//! that couldn't be had are asked for again when the user says so, and once whenever the
+//! device's network comes back.
 
 use super::*;
-use flectar_mail_core::missing_files::FetchedFile;
+use crate::email_document::take_pictures;
+use flectar_mail_core::mime::referenced_cids;
+use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
 use flectar_mail_core::models::MissingFile;
 
 /// A file of the forwarded message that isn't here yet.
 pub(super) struct Original {
     file: MissingFile,
     /// Why it couldn't be fetched, once that was tried.
-    error: Option<String>,
+    why: Option<WhyMissing>,
+    /// It couldn't, and is on its way once more.
+    again: bool,
+}
+
+#[cfg(test)]
+impl Original {
+    pub(super) fn is_asked_again(&self) -> bool {
+        self.again
+    }
+}
+
+/// Whether asking again may bring a file, without anything else done first.
+fn may_come(why: WhyMissing) -> bool {
+    matches!(why, WhyMissing::Unreachable | WhyMissing::Failed)
 }
 
 /// The files `attachments` of message `message_id`, as a forward of it starts out without them.
-pub(super) fn files_of(message_id: i64, attachments: Vec<AttachmentMeta>) -> Vec<MissingFile> {
+pub(super) fn files_of(
+    message_id: i64,
+    attachments: impl IntoIterator<Item = AttachmentMeta>,
+) -> Vec<MissingFile> {
     attachments
         .into_iter()
         .map(|attachment| MissingFile {
@@ -25,6 +46,60 @@ pub(super) fn files_of(message_id: i64, attachments: Vec<AttachmentMeta>) -> Vec
             size: attachment.size,
         })
         .collect()
+}
+
+/// The reason as the composer's texts tell it.
+pub(super) fn why_word(why: WhyMissing) -> &'static str {
+    match why {
+        WhyMissing::SignIn => "sign-in",
+        WhyMissing::Unreachable => "unreachable",
+        WhyMissing::Failed => "failed",
+        WhyMissing::Gone => "gone",
+    }
+}
+
+/// Those of `pictures`, which the original's `html` shows, that neither `document`, a copy of
+/// it to edit, nor the `quote` below that could take: of a type or size the composer can't
+/// show, or in HTML that it couldn't read. The local copy of a sent message holds its pictures
+/// in its HTML, and their files may not be here to compare. There, their number tells.
+pub(super) async fn pictures_left_out(
+    core: &CoreMailSource,
+    pictures: &[AttachmentMeta],
+    html: &str,
+    document: &RichComposeDocument,
+    quote: Option<&ComposeQuote>,
+) -> Vec<AttachmentMeta> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    // A layout block and the quote hold theirs in their HTML.
+    let kept_html = || {
+        let blocks = document.layouts().map(|block| &*block.html);
+        blocks.chain(quote.map(|quote| quote.html.as_str()))
+    };
+    let drawn_in = |html: &str| take_pictures(html).1.addresses().count();
+    let shown = document.images().count() + kept_html().map(drawn_in).sum::<usize>();
+    if referenced_cids(html).is_empty() && shown == drawn_in(html) {
+        return Vec::new();
+    }
+    let held = document
+        .images()
+        .map(|image| Arc::clone(&image.data))
+        .chain(kept_html().flat_map(crate::compose_paste::picture_files))
+        .collect();
+    core.file_core()
+        .pictures_left_out(pictures.to_vec(), held)
+        .await
+}
+
+impl Composers {
+    /// The device's network came back.
+    pub(crate) fn network_back(&self) {
+        let sessions = self.sessions.borrow().clone();
+        for session in sessions {
+            session.network_back();
+        }
+    }
 }
 
 impl ComposeSession {
@@ -38,11 +113,11 @@ impl ComposeSession {
     }
 
     /// The files that couldn't be fetched, with why.
-    pub(super) fn failed_originals(&self) -> Vec<(String, String)> {
+    pub(super) fn failed_originals(&self) -> Vec<(String, WhyMissing)> {
         self.originals
             .borrow()
             .iter()
-            .filter_map(|original| Some((original.file.name(), original.error.clone()?)))
+            .filter_map(|original| Some((original.file.name(), original.why?)))
             .collect()
     }
 
@@ -52,7 +127,7 @@ impl ComposeSession {
         let at = originals
             .iter()
             .enumerate()
-            .filter(|(_, original)| original.error.is_some())
+            .filter(|(_, original)| original.why.is_some())
             .nth(index)
             .map(|(at, _)| at);
         if let Some(at) = at {
@@ -60,18 +135,86 @@ impl ComposeSession {
         }
     }
 
-    /// Tries again to get the files that couldn't be fetched.
-    pub(super) fn retry_originals(self: &Rc<Self>) {
-        let Some(core) = self.composers().and_then(|composers| composers.core()) else {
-            return;
+    /// What the composer says of the files that couldn't be fetched, in one line for all: of
+    /// those the user can do most about, as each file says its own.
+    pub(super) fn missing_summary(&self) -> ComposeMissing {
+        let originals = self.originals.borrow();
+        let failed = || originals.iter().filter_map(|original| original.why);
+        let first = [
+            WhyMissing::SignIn,
+            WhyMissing::Unreachable,
+            WhyMissing::Failed,
+            WhyMissing::Gone,
+        ]
+        .into_iter()
+        .find(|why| failed().any(|other| other == *why));
+        let Some(first) = first else {
+            return ComposeMissing::default();
         };
-        let files = self
+        ComposeMissing {
+            why: why_word(first).into(),
+            count: i32::try_from(failed().filter(|why| *why == first).count()).unwrap_or(i32::MAX),
+            retry: failed().any(|why| why != WhyMissing::Gone),
+            trying: originals.iter().any(|original| original.again),
+        }
+    }
+
+    /// Tries again to get the files that couldn't be fetched, unless they're gone. Sending asks
+    /// again about those that still don't come.
+    pub(super) fn retry_originals(self: &Rc<Self>) {
+        self.sent_without.borrow_mut().clear();
+        if let Some(core) = self.composers().and_then(|composers| composers.core()) {
+            core.file_core().ask_for_credentials_again();
+        }
+        self.fetch_again(|why| why != WhyMissing::Gone);
+    }
+
+    /// The network came back: asks once more for the files that didn't come. One on its way
+    /// now may fail for having left before, and is asked for again then. A keyring the user
+    /// left locked stays so, as nobody asked for anything. While sending asks something,
+    /// or when, the files wait: the answer would find them on their way and send nothing.
+    pub(super) fn network_back(self: &Rc<Self>) {
+        if self.asks_to_send() {
+            self.network_came_back.set(true);
+            return;
+        }
+        let on_the_way = self
             .originals
             .borrow()
             .iter()
-            .filter(|original| original.error.is_some())
-            .map(|original| original.file.clone())
+            .any(|original| original.why.is_none() || original.again);
+        self.network_came_back.set(on_the_way);
+        self.fetch_again(may_come);
+    }
+
+    /// What sending asked was answered or left: asks for the files if the network came back
+    /// meanwhile, unless the message is out or something else is asked.
+    pub(super) fn heed_network_back(self: &Rc<Self>) {
+        let waits =
+            self.asks_to_send() || self.send_action.get().is_some() || self.attaching.get() > 0;
+        if !waits && self.network_came_back.take() {
+            self.fetch_again(may_come);
+        }
+    }
+
+    fn fetch_again(self: &Rc<Self>, wanted: impl Fn(WhyMissing) -> bool) {
+        let Some(core) = self.composers().and_then(|composers| composers.core()) else {
+            return;
+        };
+        let files: Vec<_> = self
+            .originals
+            .borrow_mut()
+            .iter_mut()
+            .filter(|original| !original.again && original.why.is_some_and(&wanted))
+            .map(|original| {
+                original.again = true;
+                original.file.clone()
+            })
             .collect();
+        if files.is_empty() {
+            return;
+        }
+        self.refresh_links();
         self.fetch_originals(&core, files, true);
     }
 
@@ -98,8 +241,10 @@ impl ComposeSession {
             .borrow_mut()
             .extend(files.iter().map(|file| Original {
                 file: file.clone(),
-                error: None,
+                why: None,
+                again: false,
             }));
+        core.file_core().ask_for_credentials_again();
         self.fetch_originals(core, files, false);
     }
 
@@ -112,9 +257,12 @@ impl ComposeSession {
         let Some(composers) = self.composers().filter(|_| !files.is_empty()) else {
             return;
         };
+        if let Some(host) = self.host() {
+            host.ui().set_files_added(0);
+        }
         self.count_attaching(true);
-        core.file_core().ask_for_credentials_again();
         let core = core.clone();
+        let asked = files.clone();
         let request: documents::DocumentFuture<_> =
             Box::pin(async move { Ok(core.fetch_missing_files(files).await) });
         let weak = Rc::downgrade(self);
@@ -128,20 +276,26 @@ impl ComposeSession {
                 return;
             }
             session.count_attaching(false);
-            session.originals_fetched(fetched.unwrap_or_default(), again);
+            let fetched = fetched.unwrap_or_else(|_| {
+                let failed = |file| (file, Err(WhyMissing::Failed));
+                asked.into_iter().map(failed).collect()
+            });
+            session.originals_fetched(fetched, again);
+            if session.network_came_back.take() {
+                session.fetch_again(may_come);
+            }
         });
     }
 
     /// Puts the files that came into the message, and shows those that couldn't.
     pub(super) fn originals_fetched(
         self: &Rc<Self>,
-        fetched: Vec<(MissingFile, Result<Vec<FetchedFile>, String>)>,
+        fetched: Vec<(MissingFile, Result<Vec<FetchedFile>, WhyMissing>)>,
         again: bool,
     ) {
         let Some(host) = self.host() else {
             return;
         };
-        let mut failure = None;
         let mut parts = Vec::new();
         let mut messages = Vec::new();
         let mut arrived = Vec::new();
@@ -172,24 +326,16 @@ impl ComposeSession {
                         }
                     }
                 }
-                Err(error) => {
-                    originals[at].error = Some(error.clone());
-                    failure.get_or_insert_with(|| match file.attachment_id {
-                        Some(_) => UiMessage::detail(
-                            "Could not attach the original's files: {}",
-                            format!("{}: {error}", file.name()),
-                        ),
-                        None => {
-                            UiMessage::detail("Could not attach a forwarded message: {}", error)
-                        }
-                    });
+                Err(why) => {
+                    originals[at].why = Some(why);
+                    originals[at].again = false;
                 }
             }
         }
         let ui = host.ui();
         let before = self.files.borrow().len();
-        // What Send said about them stays until they are here.
-        if !again || self.failed_originals().is_empty() {
+        // That they're being attached is over. Another notice stays.
+        if !again {
             ui.set_notice(UiMessage::EMPTY, false);
         }
         self.attach(messages);
@@ -210,9 +356,9 @@ impl ComposeSession {
                 .collect();
             self.opened_with_files(&arrived, added);
         }
-        if let Some(failure) = failure.filter(|_| !again) {
-            ui.set_notice(failure, true);
-        } else if too_large {
+        let added = self.files.borrow().len() - before;
+        ui.set_files_added(i32::try_from(added).unwrap_or(i32::MAX));
+        if too_large {
             ui.set_notice(
                 UiMessage::plain(
                     "Some of the original's files are over the 25 MB limit for attachments.",

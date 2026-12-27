@@ -213,6 +213,7 @@ pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
         crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
+        crate::mail::Acted::Gone => warn(app, crate::mail_work::gone()),
     }
 }
 

@@ -6,6 +6,8 @@ export global FormFocus {
     in property <bool> on-screen-keyboard;
     // Moves the focus to the control before the one that has it, as Shift+Tab.
     callback step-back();
+    // Moves it to the control after that one, as Tab.
+    callback step-on();
     // Ends a word an input method hasn't finished, and says whether there was
     // one.
     callback finish-word() -> bool;

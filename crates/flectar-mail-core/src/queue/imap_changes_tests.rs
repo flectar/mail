@@ -13,6 +13,7 @@ const INBOX: i64 = 1;
 const ARCHIVE: i64 = 2;
 const TRASH: i64 = 3;
 const PROJECTS: i64 = 4;
+const JUNK: i64 = 5;
 
 /// The Message-ID of the message that had `uid` in the Inbox at first.
 fn name(uid: u32) -> String {
@@ -23,6 +24,8 @@ fn name(uid: u32) -> String {
 struct World {
     _temp: tempfile::TempDir,
     core: Core,
+    /// One for all turns, as the account's worker has.
+    ctx: SyncCtx,
     config: AccountConfig,
     server: Server,
     session: Session,
@@ -80,6 +83,7 @@ impl World {
         let session = server.connect().await;
         Self {
             _temp: temp,
+            ctx: core.sync_ctx(),
             core,
             config,
             server,
@@ -108,8 +112,40 @@ impl World {
         self.core.perform_action(args).await.unwrap().action_ids
     }
 
+    /// An account whose Junk has all its mail, for a long time.
+    async fn with_junk(uids: impl IntoIterator<Item = u32>) -> Self {
+        let ways = Ways {
+            tells_uids: true,
+            ..Default::default()
+        };
+        let mut world = Self::new(uids, ways).await;
+        world.server.change(|mailboxes| {
+            mailboxes.insert("Junk".into(), (400, Vec::new()));
+        });
+        let junk = world.core.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                 VALUES (?1, 1, 'Junk', 'spam', 7)",
+                [JUNK],
+            )?;
+            Ok(())
+        });
+        junk.await.unwrap();
+        let all = world.mail.keys().copied().collect::<Vec<_>>();
+        world.perform(ActionKind::Spam, all.clone()).await;
+        world.run().await;
+        assert_eq!(world.mail_in("Junk"), all);
+        let long_ago = world.core.db.write(|conn| {
+            conn.execute("UPDATE messages SET folder_since = 1", [])?;
+            Ok(())
+        });
+        long_ago.await.unwrap();
+        world.server.commands();
+        world
+    }
+
     async fn turn(&mut self) -> Result<ActionSliceResult> {
-        execute(&self.core.sync_ctx(), &self.config, &mut self.session).await
+        execute(&self.ctx, &self.config, &mut self.session).await
     }
 
     /// Takes turns until nothing is due.
@@ -602,6 +638,98 @@ async fn mail_in_trash_is_deleted_at_once() {
     );
     assert_eq!(world.server.mailbox("Trash"), [marked]);
     assert!(world.here().await.is_empty());
+}
+
+/// Junk that empties itself of old mail does so on the server too, but for
+/// what somebody took out before the server heard of it.
+#[tokio::test]
+async fn old_mail_in_junk_is_deleted_on_the_server() {
+    let mut world = World::with_junk(1..=4).await;
+    world.core.set_folder_cleanup(0, 30).await.unwrap();
+    world.perform(ActionKind::NotSpam, 3..=3).await;
+    world.perform(ActionKind::Trash, 4..=4).await;
+    world.run().await;
+    let deleted = "UID EXPUNGE 400:401".to_owned();
+    assert!(world.server.commands().contains(&deleted));
+    assert!(world.mail_in("Junk").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [3]);
+    assert_eq!(world.mail_in("Trash"), [4]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(here.collect::<Vec<_>>(), [(3, INBOX), (4, TRASH)]);
+    let outcomes = world.outcomes().await;
+    let deletions = outcome("delete_permanently", "done", 4);
+    assert!(outcomes.contains(&deletions), "{outcomes:?}");
+}
+
+/// The same for a message whose turn comes by itself.
+#[tokio::test]
+async fn a_message_in_junk_is_deleted_by_itself() {
+    let mut world = World::with_junk(1..=2).await;
+    world.perform(ActionKind::DeletePermanently, 1..=1).await;
+    let ctx = world.core.sync_ctx();
+    let due = ctx
+        .db
+        .read(|conn| repo::actions::due_except_send(conn, 1, now_ms(), 10));
+    let due = due.await.unwrap();
+    assert_eq!(due.len(), 1);
+    let target = super::super::ActionTarget::Imap(&world.config, &mut world.session);
+    let mut turn = batch::Turn::begin(&ctx, &world.config);
+    turn.one_by_one(target, due).await.unwrap();
+    assert_eq!(world.mail_in("Junk"), [2]);
+    let here = world.here().await;
+    assert_eq!(here.keys().copied().collect::<Vec<_>>(), [2]);
+}
+
+/// Mail that somebody takes out of Trash before the server hears of its
+/// deletion is back where they put it, and nobody is told of a failure.
+#[tokio::test]
+async fn a_deletion_of_mail_taken_out_since_ends_quietly() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Trash, 1..=2).await;
+    world.run().await;
+    let mut events = world.core.bus.subscribe();
+    world.perform(ActionKind::DeletePermanently, 1..=2).await;
+    let to_inbox = ActionParams {
+        target_folder_id: Some(INBOX),
+        ..Default::default()
+    };
+    world.perform_with(ActionKind::Move, 2..=2, to_inbox).await;
+    world.run().await;
+    assert!(world.mail_in("Trash").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [2]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(here.collect::<Vec<_>>(), [(2, INBOX)]);
+    let deletions = outcome("delete_permanently", "done", 2);
+    assert!(world.outcomes().await.contains(&deletions));
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, crate::events::CoreEvent::ChangeFailed { .. }),
+            "{event:?}"
+        );
+    }
+}
+
+/// A deletion of a whole conversation can have waited since a version that
+/// queued one for its mail in Junk too (#1793).
+#[tokio::test]
+async fn a_conversation_deleted_before_an_update_keeps_its_mail_in_junk() {
+    let mut world = World::with_junk(1..=1).await;
+    let message = world.mail[&1];
+    let waiting = world.core.db.write(move |conn| {
+        let payload = serde_json::json!({"folderId": JUNK, "uid": 400});
+        let kind = "delete_permanently";
+        repo::actions::enqueue(conn, 1, kind, Some(message), None, &payload, None)
+    });
+    waiting.await.unwrap();
+    world.run().await;
+    assert_eq!(world.mail_in("Junk"), [1]);
+    assert_eq!(world.here().await[&1], (JUNK, Some(400)));
 }
 
 /// A server can be so slow that the turn is over while what it refused is
@@ -1410,4 +1538,130 @@ async fn a_server_that_makes_no_folder_is_not_asked_for_each() {
     world.run().await;
     assert_eq!(world.server.mailbox("Archive").len(), 1);
     assert_eq!(world.server.mailbox("Archive.2026.2026-05").len(), 1);
+}
+
+/// Undo brings mail back at once from a folder by date that was made for it.
+/// The folder was never read, so what the server says of the move, if it says
+/// anything, is all that is known of its mail.
+#[tokio::test]
+async fn undo_brings_mail_back_from_a_folder_made_for_it() {
+    for tells_uids in [true, false] {
+        let mut world = by_month().await;
+        world.server.now(|ways| {
+            ways.tells_uids = tells_uids;
+            // One of the two has to do.
+            ways.searches_headers = !tells_uids;
+        });
+        let archived = world.perform(ActionKind::Archive, [1, 2]).await;
+        world.run().await;
+        assert_eq!(world.mail_in("INBOX"), [3]);
+        let here = world.here().await;
+        for uid in [1, 2] {
+            assert_eq!(here[&uid].1, tells_uids.then_some(1), "{uid}");
+        }
+        // The first sync of the folders still has all else to do.
+        let states = world.core.db.read(|conn| {
+            let folders = repo::folders::list(conn, Some(1))?.into_iter();
+            Ok(folders
+                .filter(|folder| folder.path.contains("2026-"))
+                .map(|folder| {
+                    let read = (folder.uidnext, folder.last_seen_uid, folder.backfill_cursor);
+                    (folder.uidvalidity, read, folder.backfill_done)
+                })
+                .collect::<Vec<_>>())
+        });
+        let state = (tells_uids.then_some(7), (None, 0, None), false);
+        assert_eq!(states.await.unwrap(), [state, state]);
+
+        assert!(world.core.undo_actions(archived).await.unwrap());
+        world.run().await;
+        let mut inbox = world.mail_in("INBOX");
+        inbox.sort_unstable();
+        assert_eq!(inbox, [1, 2, 3], "{tells_uids}");
+        let outcomes = world.outcomes().await;
+        assert!(
+            outcomes.iter().all(|(_, state, _)| state == "done"),
+            "{outcomes:?}"
+        );
+    }
+}
+
+/// Mail that another device archived already is known by its UID in the
+/// folder it is in, also when that was never read here.
+#[tokio::test]
+async fn mail_that_is_there_already_has_its_uid_in_an_unread_folder() {
+    let mut world = World::new(1..=2, Ways::default()).await;
+    let unknown = world.core.db.write(|conn| {
+        conn.execute_batch(
+            "UPDATE messages SET uid = NULL WHERE uid = 1;
+             UPDATE folders SET uidvalidity = NULL WHERE id = 2;",
+        )?;
+        Ok(())
+    });
+    unknown.await.unwrap();
+    world.server.change(|mailboxes| {
+        let message = mailboxes.get_mut("INBOX").unwrap().1.remove(0);
+        *mailboxes.get_mut("Archive").unwrap() = (
+            101,
+            vec![Stored {
+                uid: 100,
+                ..message
+            }],
+        );
+    });
+    world.perform(ActionKind::Archive, [1]).await;
+    world.run().await;
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 1)]);
+    assert_eq!(world.here().await[&1], (ARCHIVE, Some(100)));
+    let archive = world.core.db.read(|conn| repo::folders::get(conn, ARCHIVE));
+    assert_eq!(archive.await.unwrap().unwrap().uidvalidity, Some(7));
+}
+
+/// Mail is found again on a server that neither says where it moved mail to
+/// nor looks at Message-IDs when it searches. The newest mail of the folder is
+/// read for that, once for all that is looked for until new mail comes there.
+#[tokio::test]
+async fn mail_is_found_where_the_search_skips_message_ids() {
+    let ways = Ways {
+        searches_headers: false,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    world.server.change(|mailboxes| {
+        let older = (2001..=3200).map(|uid| stored(uid, &format!("older-{uid}@test.dev"), &[]));
+        *mailboxes.get_mut("Archive").unwrap() = (3201, older.collect());
+    });
+    let archived = world.perform(ActionKind::Archive, 1..=3).await;
+    world.run().await;
+    assert!(world.mail_in("INBOX").is_empty());
+    assert_eq!(world.here().await[&1], (ARCHIVE, None));
+
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.server.commands();
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3]);
+    assert_eq!(world.server.mailbox("Archive").len(), 1200);
+    let read = |world: &World| {
+        let commands = world.server.commands().into_iter();
+        let read = commands.filter_map(|command| {
+            let rest = command.strip_prefix("UID FETCH ")?;
+            let (set, _) = rest.split_once(" (UID FLAGS RFC822.SIZE BODY")?;
+            Some(set.to_owned())
+        });
+        read.collect::<Vec<_>>()
+    };
+    // The newest thousand of 1,203 messages.
+    assert_eq!(read(&world), ["2204:*"]);
+
+    let archived = world.perform(ActionKind::Archive, [1]).await;
+    world.run().await;
+    assert_eq!(read(&world), ["1:*"], "the Inbox");
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.run().await;
+    let mut inbox = world.mail_in("INBOX");
+    inbox.sort_unstable();
+    assert_eq!(inbox, [1, 2, 3], "after new mail came to the archive");
+    assert_eq!(read(&world), ["2202:*"]);
 }

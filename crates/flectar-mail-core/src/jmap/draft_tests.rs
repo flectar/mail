@@ -1160,6 +1160,54 @@ async fn in_doubt(ctx: &SyncCtx, draft: i64) -> bool {
     newer.await.unwrap()
 }
 
+/// While a save of the draft runs, the record of its schedule says that the
+/// message went out from another device. The person is asked once, and the text
+/// here is saved again with a Message-ID of its own.
+#[tokio::test]
+async fn a_schedule_that_ends_during_a_save_has_the_draft_saved_again() {
+    let (_dir, ctx, config, mock, draft, saves) = with_save(MockJmap {
+        // Long enough to end the schedule before the answer.
+        delay: Some(|method, _| (method == "Email/import").then_some(Duration::from_secs(1))),
+        ..MockJmap::default()
+    })
+    .await;
+    written_since(&ctx, draft).await;
+    let send = send_of(&ctx, draft, json!({"scheduled": true})).await;
+    let later = "UPDATE pending_actions SET not_before = 99999999999999 WHERE id = ?1";
+    run_sql(&ctx, later, send).await;
+    let ends = async {
+        while mock.calls("Email/import").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(action(&ctx, saves).await.0, "inflight");
+        let ended = ctx
+            .db
+            .write(move |conn| crate::device_sync::end_newer(conn, send));
+        assert!(ended.await.unwrap());
+        message_id_of(&ctx, draft).await
+    };
+    let (ran, own) = tokio::join!(execute_actions(&ctx, &config, &mock.connected), ends);
+    ran.unwrap();
+    assert_ne!(own.as_deref(), Some("plans@mail.example"));
+    run_due(&ctx, &config, &mock).await;
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(
+        (state.as_str(), &payload["uncertain"]),
+        ("failed", &json!(true))
+    );
+    assert_eq!(mock.calls("Email/import").len(), 2);
+    assert_eq!(there(&mock), ["E-uploaded-2"]);
+    assert_eq!(here(&ctx).await, emails(&["E-uploaded-2"]));
+    assert_eq!(message_id_of(&ctx, draft).await, own);
+    assert!(!in_doubt(&ctx, draft).await);
+
+    let again = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, again).await.0, "done");
+    assert_eq!(submitted(&mock).len(), 1);
+    mock.task.abort();
+}
+
 /// Another app replaces the Email of a scheduled draft with one of its own and
 /// sends that, with the same Message-ID, before the newer text here goes up.
 /// Whether a sync tells of it after that, or the send that checks first, it
@@ -1338,6 +1386,63 @@ async fn a_version_of_an_interrupted_save_sent_elsewhere_is_asked_about() {
                 mock.task.abort();
             }
         }
+    }
+}
+
+/// The same before the draft is scheduled. The sent message shows here once the
+/// save is done, so scheduling asks at once. One that goes out only later is
+/// asked about when it shows. Where the version that this device knows is gone as
+/// well, the save already gives the draft a Message-ID of its own.
+#[tokio::test]
+async fn a_version_of_an_interrupted_save_sent_elsewhere_is_known_to_a_later_schedule() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for (replaced, known) in [(false, true), (true, true), (true, false)] {
+        let case = format!("replaced: {replaced}, known: {known}");
+        let out = if replaced { "E3" } else { "E-uploaded-1" };
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1"), plans_draft("E3")],
+            places: draft_e1(),
+            imported: Some(Arc::default()),
+            lose_import: Arc::new(AtomicBool::new(true)),
+            ..MockJmap::default()
+        })
+        .await;
+        put(&mock, "E3", Value::Null);
+        written_since(&ctx, draft).await;
+        let saves = save(&ctx, draft).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "pending", "{case}");
+
+        if replaced {
+            put(&mock, "E-uploaded-1", Value::Null);
+            put(&mock, "E3", draft_in("drafts-remote"));
+        } else {
+            put(&mock, "E-uploaded-1", sent.clone());
+        }
+        if !known {
+            put(&mock, "E1", Value::Null);
+        }
+        let now = "UPDATE pending_actions SET not_before = 0 WHERE id = ?1";
+        run_sql(&ctx, now, saves).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "done", "{case}");
+        assert_eq!(
+            here(&ctx).await.contains(&Some(out.to_owned())),
+            !replaced,
+            "only what went out shows as a message of its own, {case}"
+        );
+        let parted = ctx
+            .db
+            .write(move |conn| repo::draft_versions::part_if_out(conn, draft));
+        assert_eq!(parted.await.unwrap().is_some(), !replaced, "{case}");
+        let id = message_id_of(&ctx, draft).await;
+        let keeps = replaced && known;
+        assert_eq!(id.as_deref() == Some("plans@mail.example"), keeps, "{case}");
+        send_of(&ctx, draft, json!({"scheduled": true})).await;
+        if replaced {
+            assert_eq!(in_doubt(&ctx, draft).await, keeps, "in_doubt, {case}");
+        }
+        mock.task.abort();
     }
 }
 

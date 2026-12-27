@@ -1667,6 +1667,7 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
             // An edit made here that hasn't reached Gmail yet wins over what
             // Gmail lists until it has, as labels list on every pass (#253).
             let pending = repo::gmail::pending_label_edits(&tx, account_id)?;
+            let favorites = repo::favorite_folders::of_account(&tx, account_id)?;
 
             // Archive is a Gmail state (absence of INBOX), not a provider
             // label. All Mail is similarly synthetic for the existing folder
@@ -1888,6 +1889,7 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                     )?;
                 }
             }
+            repo::favorite_folders::follow(&tx, account_id, &favorites)?;
             tx.commit()?;
             Ok(())
         })
@@ -10604,6 +10606,7 @@ mod label_list_tests {
     use super::search_tests::stand_in_answering;
     use super::tests::gmail_account;
     use super::*;
+    use crate::models::Favorite;
 
     /// A Gmail account signed in, as the stand-in needs no more.
     pub(super) async fn signed_in() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
@@ -10685,6 +10688,54 @@ mod label_list_tests {
                 .await
                 .contains(&("Work".to_owned(), LabelListVisibility::Hide))
         );
+    }
+
+    /// A label renamed in Gmail stays a favorite. One deleted there isn't
+    /// shown any more.
+    #[tokio::test]
+    async fn a_favorite_label_follows_its_name_in_gmail() {
+        let (_dir, ctx, config) = signed_in().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'gmail' WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let listed = |names: &[(&str, &str)]| {
+            let labels = names
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name, "type": "user"}))
+                .collect::<Vec<_>>();
+            json!({ "labels": labels }).to_string()
+        };
+        let both = listed(&[("Label_1", "Work"), ("Label_2", "Notes")]);
+        store_listed(&ctx, &config, both).await;
+        let label = async |name: &str| {
+            let labels = ctx.db.read(|conn| repo::labels::list(conn)).await.unwrap();
+            let label = labels.into_iter().find(|label| label.name == name);
+            Favorite::Label(label.unwrap().id)
+        };
+        let (work, notes) = (label("Work").await, label("Notes").await);
+        ctx.db
+            .write(move |conn| {
+                repo::favorite_folders::add(conn, work)?;
+                repo::favorite_folders::add(conn, notes)
+            })
+            .await
+            .unwrap();
+        let favorites = async || {
+            let list = ctx.db.read(|conn| repo::favorite_folders::list(conn));
+            list.await.unwrap()
+        };
+        let renamed = listed(&[("Label_1", "Jobs"), ("Label_2", "Notes")]);
+        store_listed(&ctx, &config, renamed).await;
+        assert_eq!(favorites().await, [work, notes]);
+        store_listed(&ctx, &config, listed(&[("Label_2", "Notes")])).await;
+        assert_eq!(favorites().await, [notes]);
     }
 
     #[tokio::test]
@@ -11027,7 +11078,9 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
+            .passes(&ctx, 9_501, || {
+                commands.try_send(SyncCmd::RunActions).unwrap()
+            })
             .await;
         worker.abort();
     }

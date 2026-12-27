@@ -306,7 +306,9 @@ async fn a_change_wakes_only_accounts_that_are_offline() {
     let mut offline = core.pace.returned(ids[1]);
     let mut idle = core.pace.returned(ids[0]);
     let mut any = core.pace.network_returned();
+    let mut events = core.bus.subscribe();
     core.wake_accounts(false, false).await;
+    assert!(matches!(events.try_recv(), Ok(CoreEvent::NetworkBack)));
     until(|| !heard.is_empty()).await;
     settle().await;
     let woken = drained(&mut heard);
@@ -316,6 +318,28 @@ async fn a_change_wakes_only_accounts_that_are_offline() {
     );
     assert!(offline.take() && !offline.take());
     assert!(!idle.take() && !any.take());
+}
+
+/// The calendars this device subscribed to belong to no account.
+#[tokio::test]
+async fn a_return_wakes_the_calendars_published_on_the_web() {
+    let (_directory, core, _ids, _heard) = core(&[]).await;
+    let mut nudges = core.cal_tasks.watch(THIS_DEVICE).await;
+    core.wake_accounts(true, false).await;
+    assert!(nudges.try_recv().is_err(), "it subscribes to none");
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO calendar_connections (account_id, kind, base_url, last_error)
+                 VALUES (0, 'subscription', '', 'offline')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.wake_accounts(false, false).await;
+    assert!(nudges.try_recv().is_ok());
 }
 
 /// Many accounts don't connect in the same second, and those that are
@@ -359,6 +383,68 @@ async fn a_return_wakes_many_accounts_in_turns() {
     }
     assert_eq!(woken.len(), ids.len());
     waking.await.unwrap();
+}
+
+/// A device that slept can have missed mail without being offline for the
+/// app. Agents hear so at once of each account that then checks, and not of
+/// the others, which would stay at catching up.
+#[tokio::test]
+async fn once_the_network_is_back_no_sync_from_before_counts() {
+    let (_directory, core, ids, mut heard) = core(&[
+        "idle",
+        "idle",
+        "idle",
+        "idle",
+        "idle",
+        "syncing",
+        "offline",
+        "needs_reauth",
+        "idle",
+    ])
+    .await;
+    let (last, refused, manual) = (ids[5], ids[7], ids[8]);
+    core.db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, manual)?.unwrap().settings;
+            settings.check_interval = CheckInterval::Manual;
+            repo::accounts::set_settings(conn, manual, &settings)
+        })
+        .await
+        .unwrap();
+    let moments = || {
+        ids.iter()
+            .map(|id| core.sync_baseline.of(*id))
+            .collect::<Vec<_>>()
+    };
+    let before = moments();
+    std::thread::sleep(Duration::from_millis(5));
+    // Another network wakes only the account that is offline.
+    core.wake_accounts(false, false).await;
+    until(|| !heard.is_empty()).await;
+    assert_eq!(moments(), before);
+
+    let mut its_turn = core.pace.returned(last);
+    tokio::time::pause();
+    let waking = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_accounts(true, false).await }
+    });
+    until(|| core.sync_baseline.of(last) > before[5]).await;
+    assert!(!its_turn.take());
+    for (at, id) in ids.iter().enumerate() {
+        let noted = core.sync_baseline.of(*id) > before[at];
+        assert_eq!(noted, ![refused, manual].contains(id), "account {at}");
+    }
+    let noted = moments();
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        settle_with(&core.db).await;
+    }
+    waking.await.unwrap();
+    assert!(its_turn.take());
+    drained(&mut heard);
+    // Its turn doesn't move the moment, as its check may be through by then.
+    assert_eq!(moments(), noted);
 }
 
 /// From mobile data every pass must know already that it costs.
