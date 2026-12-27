@@ -655,9 +655,60 @@ async fn old_mail_in_junk_is_deleted_on_the_server() {
     let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
     assert_eq!(here.collect::<Vec<_>>(), [(3, INBOX), (4, TRASH)]);
     let outcomes = world.outcomes().await;
-    for (state, count) in [("done", 2), ("failed", 2)] {
-        let deletions = outcome("delete_permanently", state, count);
-        assert!(outcomes.contains(&deletions), "{outcomes:?}");
+    let deletions = outcome("delete_permanently", "done", 4);
+    assert!(outcomes.contains(&deletions), "{outcomes:?}");
+}
+
+/// The same for a message whose turn comes by itself.
+#[tokio::test]
+async fn a_message_in_junk_is_deleted_by_itself() {
+    let mut world = World::with_junk(1..=2).await;
+    world.perform(ActionKind::DeletePermanently, 1..=1).await;
+    let ctx = world.core.sync_ctx();
+    let due = ctx
+        .db
+        .read(|conn| repo::actions::due_except_send(conn, 1, now_ms(), 10));
+    let due = due.await.unwrap();
+    assert_eq!(due.len(), 1);
+    let target = super::super::ActionTarget::Imap(&world.config, &mut world.session);
+    let mut turn = batch::Turn::begin(&ctx, &world.config);
+    turn.one_by_one(target, due).await.unwrap();
+    assert_eq!(world.mail_in("Junk"), [2]);
+    let here = world.here().await;
+    assert_eq!(here.keys().copied().collect::<Vec<_>>(), [2]);
+}
+
+/// Mail that somebody takes out of Trash before the server hears of its
+/// deletion is back where they put it, and nobody is told of a failure.
+#[tokio::test]
+async fn a_deletion_of_mail_taken_out_since_ends_quietly() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Trash, 1..=2).await;
+    world.run().await;
+    let mut events = world.core.bus.subscribe();
+    world.perform(ActionKind::DeletePermanently, 1..=2).await;
+    let to_inbox = ActionParams {
+        target_folder_id: Some(INBOX),
+        ..Default::default()
+    };
+    world.perform_with(ActionKind::Move, 2..=2, to_inbox).await;
+    world.run().await;
+    assert!(world.mail_in("Trash").is_empty());
+    assert_eq!(world.mail_in("INBOX"), [2]);
+    let here = world.here().await;
+    let here = here.iter().map(|(uid, (folder, _))| (*uid, *folder));
+    assert_eq!(here.collect::<Vec<_>>(), [(2, INBOX)]);
+    let deletions = outcome("delete_permanently", "done", 2);
+    assert!(world.outcomes().await.contains(&deletions));
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, crate::events::CoreEvent::ChangeFailed { .. }),
+            "{event:?}"
+        );
     }
 }
 
