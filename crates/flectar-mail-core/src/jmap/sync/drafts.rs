@@ -448,18 +448,21 @@ pub(super) async fn take_users(
             return Ok::<(), CoreError>(());
         }
         let account_id = config.id;
+        let open_drafts = ctx.open_drafts.clone();
         let gone = ctx.db.write(move |conn| {
             let tx = conn.transaction()?;
             let (mut threads, mut originals) = (HashSet::new(), Vec::new());
             match version {
                 Some(id) => {
-                    delete_destroyed(&tx, account_id, vec![id], &mut threads, &mut originals)?;
+                    let gone = vec![id];
+                    let (threads, originals) = (&mut threads, &mut originals);
+                    delete_destroyed(&tx, &open_drafts, account_id, gone, threads, originals)?;
                 }
                 // Another message here has what the server has of it.
                 None if !repo::actions::has_pending_remote_creation(&tx, draft_id)? => {
                     let row = repo::messages::get_row(&tx, draft_id)?;
                     threads.extend(row.and_then(|row| row.thread_id));
-                    if !kept_as_draft(&tx, draft_id)? {
+                    if !kept_as_draft(&tx, &open_drafts, draft_id)? {
                         repo::messages::delete(&tx, draft_id)?;
                     }
                 }
@@ -589,9 +592,18 @@ async fn import(
     })
 }
 
+/// What became of an uploaded version of a draft.
+pub(super) enum Added {
+    Version(NewVersion),
+    /// The save was cancelled.
+    Cancelled,
+    /// The server takes no second Email with the Message-ID of the message that
+    /// went out. The draft has another one now, and has to be saved with that.
+    Apart,
+}
+
 /// Make the uploaded message a version of the draft on the server. `replaces`
-/// is the version there to remove, if it's one. `None` when the save `action`
-/// was cancelled.
+/// is the version there to remove, if it's one.
 pub(super) async fn add_version(
     ctx: &SyncCtx,
     account_id: i64,
@@ -599,19 +611,19 @@ pub(super) async fn add_version(
     (action_id, draft_id): (i64, i64),
     upload: &Upload<'_>,
     replaces: Option<&str>,
-) -> Result<Option<NewVersion>> {
+) -> Result<Added> {
     let date = now_ms() / 1000;
     let noted = ctx
         .db
         .write_durable(move |tx| draft_versions::note_import(tx, action_id, date));
     if !noted.await? {
-        return Ok(None);
+        return Ok(Added::Cancelled);
     }
     let mut state = upload.if_in_state.clone();
     let mut tries = 0;
     let refused = loop {
         match import(c, upload, date, state.as_deref()).await {
-            Ok(new) => return Ok(Some(new)),
+            Ok(new) => return Ok(Added::Version(new)),
             Err(jmap_client::Error::Set(refused)) => break refused,
             // Mail changed since the look at Drafts, maybe by the import that
             // stopped: what that added is older than the draft is now.
@@ -646,9 +658,17 @@ pub(super) async fn add_version(
             && refused.existing_id().is_none_or(|id| id == *before)
     };
     let Some(before) = replaces.filter(in_the_way) else {
-        ctx.db
-            .write(move |conn| draft_versions::forget_import(conn, draft_id))
-            .await?;
+        let exists = refused.type_ == SetErrorType::AlreadyExists;
+        let apart = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let apart = exists && draft_versions::part_from_sent(&tx, draft_id)?;
+            draft_versions::forget_import(&tx, draft_id)?;
+            tx.commit()?;
+            Ok(apart)
+        });
+        if apart.await? {
+            return Ok(Added::Apart);
+        }
         return Err(client::map_error(jmap_client::Error::Set(refused)));
     };
     // A server may allow only one Email with a Message-ID (RFC 8621 section
@@ -672,7 +692,7 @@ pub(super) async fn add_version(
         .await?;
     // Refused again, the note stays with the draft for the next try.
     let new = import(c, upload, date, None).await;
-    new.map(Some).map_err(client::map_error)
+    new.map(Added::Version).map_err(client::map_error)
 }
 
 /// An Email that the version just added takes the place of.
