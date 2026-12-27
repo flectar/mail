@@ -37,6 +37,16 @@ pub fn clear_rendering_caches() {
     crate::fonts::vectorfont::clear_glyph_cache();
     #[cfg(feature = "std")]
     crate::svg_cache::clear();
+    clear_shape_cache();
+}
+
+/// Frees the small gradients and shadows that the renderer keeps for the frames that follow, and
+/// leaves the glyphs and SVG renderings.
+///
+/// Call it on the thread that draws, once its windows rest.
+pub fn clear_shape_cache() {
+    #[cfg(feature = "std")]
+    crate::kept_shapes::clear();
 }
 
 /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.

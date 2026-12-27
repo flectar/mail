@@ -842,7 +842,7 @@ impl_line_command!(super::ConicGradientCommand, |g, rect, line, buffer, left, ri
     draw_conic_gradient(rect, line, g, buffer, left, right)
 });
 impl_line_command!(super::BoxShadowCommand, |shadow, rect, line, buffer, left, _right| {
-    super::box_shadow::draw_box_shadow_line(rect, line, shadow, buffer, left)
+    super::box_shadow::draw_box_shadow_line(rect, line, shadow, shadow.color(), buffer, left)
 });
 
 /// Where the arcs of one [`super::ShapeClip`] cross a line.
@@ -1519,11 +1519,16 @@ fn dither_rgb565(color: PremultipliedRgbaColor, noise: u8) -> PremultipliedRgbaC
     }
 }
 
-fn blend_gradient_slice(
-    slice: &mut [impl TargetPixel],
+/// Every pixel gets the same color, except for the noise of formats that dither.
+fn blend_gradient_slice<T: TargetPixel>(
+    slice: &mut [T],
     color: PremultipliedRgbaColor,
     mut noise: GradientNoise,
 ) {
+    if !T::DITHERS {
+        T::blend_slice(slice, color);
+        return;
+    }
     for pix in slice {
         pix.blend_dithered(color, noise.next(), InternalToken);
     }
@@ -1614,8 +1619,12 @@ pub trait TargetPixel: Sized + Copy {
         Self::from_rgb(0, 0, 0)
     }
 
+    /// Whether `blend_dithered` uses its noise.
+    #[doc(hidden)]
+    const DITHERS: bool = false;
+
     /// Like `blend`, with `noise` in 0..=255 (a fraction of one quantization step).
-    /// Formats with less than 8 bits per channel can use it to dither.
+    /// Formats with less than 8 bits per channel can use it to dither, and set `DITHERS`.
     #[doc(hidden)]
     #[inline]
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, _noise: u8, _: InternalToken) {
@@ -1686,6 +1695,8 @@ impl TargetPixel for Rgb565Pixel {
         Rgb565Pixel::from_rgb(r, g, b)
     }
 
+    const DITHERS: bool = true;
+
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
         self.blend(dither_rgb565(color, noise))
     }
@@ -1737,6 +1748,8 @@ impl TargetPixel for Rgb565BigEndianPixel {
         native.blend(color);
         self.0 = native.0.to_be();
     }
+
+    const DITHERS: bool = true;
 
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
         self.blend(dither_rgb565(color, noise))
@@ -1943,6 +1956,41 @@ fn linear_gradient<const N: usize>(
 ) -> super::LinearGradientCommand {
     let stops = super::LinearGradientStop::collect(stops.into_iter(), dx);
     super::LinearGradientCommand { stops, position, dx, dy }
+}
+
+#[test]
+fn rows_of_one_color_match_single_pixels() {
+    let rect = PhysicalRect::from_size(super::PhysicalSize::new(40, 64));
+    let one = LinearGradientPosition::from_integer(1);
+    for (first, last) in [(255, 255), (180, 180), (128, 0), (0, 90), (255, 0)] {
+        let color = |alpha: u8, red: u8| {
+            PremultipliedRgbaColor::from(Color::from_argb_u8(alpha, red, 200, 30))
+        };
+        let (first, last) = (color(first, 255), color(last, 3));
+        let g = linear_gradient([(first, 0.1), (last, 0.9)], Fixed(0), Fixed(0), one / 64);
+        for line in 0..64 {
+            // The color of the row, as a gradient draws it on nothing.
+            let line = PhysicalLength::new(line);
+            let mut on_nothing = [PremultipliedRgbaColor::default()];
+            draw_linear_gradient(&rect, line, &g, &mut on_nothing, 0);
+            fn check<T: TargetPixel + PartialEq + core::fmt::Debug>(
+                ground: impl Fn(u8) -> T,
+                draw: impl Fn(&mut [T]),
+                color: PremultipliedRgbaColor,
+            ) {
+                let mut row: [T; 40] = core::array::from_fn(|x| ground(x as u8 * 6));
+                let mut expected = row;
+                draw(&mut row);
+                expected.iter_mut().for_each(|pixel| pixel.blend(color));
+                assert_eq!(row, expected);
+            }
+            check(
+                |x| Rgb8Pixel::new(x, 255 - x, 77),
+                |row| draw_linear_gradient(&rect, line, &g, row, 0),
+                on_nothing[0],
+            );
+        }
+    }
 }
 
 #[test]

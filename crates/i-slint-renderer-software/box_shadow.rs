@@ -130,9 +130,8 @@ pub(super) fn process_drop_shadow(
     else {
         return;
     };
-    let Some(geometry) =
-        support.round_out().intersection(&clip.cast()).and_then(|r| r.try_cast::<i16>())
-    else {
+    let whole = support.round_out();
+    let Some(geometry) = whole.intersection(&clip.cast()).and_then(|r| r.try_cast::<i16>()) else {
         return;
     };
     // The shadow is point sampled at pixel centers, which aliases once σ nears a pixel.
@@ -141,11 +140,9 @@ pub(super) fn process_drop_shadow(
     for (rect, ..) in shapes.iter_mut() {
         *rect = rect.translate(-geometry.origin.cast::<f32>().to_vector());
     }
-    processor.process_box_shadow(
-        geometry,
-        BoxShadowCommand::new(geometry.size, shapes, sigma, color.into()),
-        rounded_clips,
-    );
+    let mut shadow = BoxShadowCommand::new(geometry.size, shapes, sigma, color.into());
+    shadow.is_whole = geometry.cast() == whole;
+    processor.process_box_shadow(geometry, shadow, rounded_clips);
 }
 
 const GAUSSIAN_TAIL_STEPS: usize = 64;
@@ -277,7 +274,7 @@ impl StraightRowProfile {
 }
 
 /// A rounded rectangle whose blur adds `weight` times its coverage to a [`BoxShadowCommand`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ShadowShape {
     left: Fixed<i32, 8>,
     top: Fixed<i32, 8>,
@@ -328,6 +325,8 @@ pub struct BoxShadowCommand {
     color: PremultipliedRgbaColor,
     /// Only for a single shape.
     profile: Option<StraightRowProfile>,
+    /// Whether the clip leaves the shadow whole.
+    pub(super) is_whole: bool,
 }
 
 impl BoxShadowCommand {
@@ -359,6 +358,7 @@ impl BoxShadowCommand {
             sigma,
             color,
             profile: None,
+            is_whole: false,
         };
         for (shape, &(rect, radius, weight)) in command.shapes.iter_mut().zip(shapes) {
             let radius = BorderRadius::new(
@@ -401,6 +401,38 @@ impl BoxShadowCommand {
     }
 }
 
+/// What a [`BoxShadowCommand`] draws, without its color and place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowOutline {
+    shapes: [ShadowShape; MAX_SHADOW_SHAPES],
+    shape_count: u8,
+    sigma: Fixed<i32, 8>,
+    /// The part of the place that the coverage depends on.
+    column: i32,
+}
+
+impl BoxShadowCommand {
+    pub(super) fn color(&self) -> PremultipliedRgbaColor {
+        self.color
+    }
+
+    /// Every how many pixels [`draw_box_shadow_line`] may evaluate the coverage, counted from the
+    /// left edge of the target buffer.
+    fn interpolation_step(&self) -> i32 {
+        self.sigma.truncate() / 4
+    }
+
+    /// `x` is the left edge of the geometry the shadow is drawn in.
+    pub(super) fn outline(&self, x: i16) -> ShadowOutline {
+        ShadowOutline {
+            shapes: self.shapes,
+            shape_count: self.shape_count,
+            sigma: self.sigma,
+            column: (x as i32).rem_euclid(self.interpolation_step().max(1)),
+        }
+    }
+}
+
 /// `color` scaled by a Q16 `coverage`, or `None` when it rounds to transparent.
 #[inline(always)]
 fn scale_color(color: PremultipliedRgbaColor, coverage: u32) -> Option<PremultipliedRgbaColor> {
@@ -416,15 +448,62 @@ fn scale_color(color: PremultipliedRgbaColor, coverage: u32) -> Option<Premultip
     })
 }
 
+/// What the pixels of a shadow's line become, given the shadow's coverage there in Q16.
+pub(super) trait ShadowInk<Pixel>: Copy {
+    fn draw(self, pixel: &mut Pixel, coverage: u32);
+    fn fill(self, pixels: &mut [Pixel], coverage: u32);
+}
+
+/// Blends the shadow's color.
+impl<T: TargetPixel> ShadowInk<T> for PremultipliedRgbaColor {
+    #[inline(always)]
+    fn draw(self, pixel: &mut T, coverage: u32) {
+        if let Some(c) = scale_color(self, coverage) {
+            pixel.blend(c);
+        }
+    }
+    #[inline(always)]
+    fn fill(self, pixels: &mut [T], coverage: u32) {
+        if let Some(c) = scale_color(self, coverage) {
+            T::blend_slice(pixels, c);
+        }
+    }
+}
+
+/// Keeps the coverage. Full coverage, 2^16, becomes 2^16 - 1, from which [`scale_color`] makes the
+/// same color: `255 * (2^16 - 1)` rounds to `255 * 2^16`.
+#[derive(Clone, Copy)]
+pub(super) struct KeepCoverage;
+
+impl ShadowInk<u16> for KeepCoverage {
+    fn draw(self, pixel: &mut u16, coverage: u32) {
+        *pixel = coverage.min(u16::MAX as u32) as u16;
+    }
+    fn fill(self, pixels: &mut [u16], coverage: u32) {
+        pixels.fill(coverage.min(u16::MAX as u32) as u16);
+    }
+}
+
+/// Blends a line of a shadow whose coverage was kept.
+pub(super) fn draw_kept_shadow_line(
+    coverage: &[u16],
+    color: PremultipliedRgbaColor,
+    line_buffer: &mut [impl TargetPixel],
+) {
+    for (pixel, coverage) in line_buffer.iter_mut().zip(coverage) {
+        color.draw(pixel, *coverage as u32);
+    }
+}
+
 /// Draws one line of a shadow row that only reaches the shape's straight sides,
 /// with `weight` its vertical Gaussian weight in Q15.
 // Kept out of line, to leave `draw_box_shadow_line` within LLVM's inlining budget.
 #[inline(never)]
-fn draw_straight_box_shadow_line(
+fn draw_straight_box_shadow_line<Pixel>(
     profile: &StraightRowProfile,
     weight: u32,
-    color: PremultipliedRgbaColor,
-    line_buffer: &mut [impl TargetPixel],
+    ink: impl ShadowInk<Pixel>,
+    line_buffer: &mut [Pixel],
     extra_left_clip: i16,
 ) {
     let first_x = extra_left_clip as i32;
@@ -432,9 +511,7 @@ fn draw_straight_box_shadow_line(
     let inner = &profile.inner;
     let index = |x: i32| (x - first_x).clamp(0, len) as usize;
     let (inner_start, inner_end) = (index(inner.start), index(inner.end));
-    if let Some(c) = scale_color(color, 2 * weight) {
-        TargetPixel::blend_slice(&mut line_buffer[inner_start..inner_end], c);
-    }
+    ink.fill(&mut line_buffer[inner_start..inner_end], 2 * weight);
     let (before, after) = profile.ramps.split_at(inner.start as usize);
     let before = &before[(first_x as usize).min(before.len())..];
     let after = &after[(first_x - inner.end).max(0) as usize..];
@@ -442,9 +519,7 @@ fn draw_straight_box_shadow_line(
     let ramps = head[..inner_start].iter_mut().zip(before).chain(tail.iter_mut().zip(after));
     for (pixel, &coverage) in ramps {
         // 257 widens the 1/255 coverage to Q16; `weight` is Q15.
-        if let Some(c) = scale_color(color, (weight * (coverage as u32 * 257) + (1 << 14)) >> 15) {
-            pixel.blend(c);
-        }
+        ink.draw(pixel, (weight * (coverage as u32 * 257) + (1 << 14)) >> 15);
     }
 }
 
@@ -588,17 +663,18 @@ fn shape_bands(
 /// both exact.
 /// Rows of a single shape out of reach of the corner curves are a single band, drawn from the
 /// precomputed [`StraightRowProfile`].
-pub(super) fn draw_box_shadow_line(
+pub(super) fn draw_box_shadow_line<Pixel>(
     span: &PhysicalRect,
     line: PhysicalLength,
     shadow: &BoxShadowCommand,
-    line_buffer: &mut [impl TargetPixel],
+    ink: impl ShadowInk<Pixel>,
+    line_buffer: &mut [Pixel],
     extra_left_clip: i16,
 ) {
     /// The cost of interpolating a pixel, in quarters of a band loop.
     const INTERPOLATION_COST: i32 = 3;
 
-    let BoxShadowCommand { sigma, color, ref profile, .. } = *shadow;
+    let BoxShadowCommand { sigma, ref profile, .. } = *shadow;
     let gaussian = Gaussian::new(sigma);
     let cutoff = gaussian.cutoff();
 
@@ -614,7 +690,7 @@ pub(super) fn draw_box_shadow_line(
         {
             let weight =
                 gaussian.cdf(y_center - window_top) - gaussian.cdf(y_center - window_bottom);
-            draw_straight_box_shadow_line(profile, weight, color, line_buffer, extra_left_clip);
+            draw_straight_box_shadow_line(profile, weight, ink, line_buffer, extra_left_clip);
             return;
         }
     }
@@ -635,8 +711,7 @@ pub(super) fn draw_box_shadow_line(
 
     // Coverage is in Q30: weights and horizontal coverages are both Q15, and the weights sum to
     // at most 1. Negative weights can round it below zero.
-    let scaled_color =
-        |coverage: i32| scale_color(color, (coverage.max(0) as u32 + (1 << 13)) >> 14);
+    let q16 = |coverage: i32| (coverage.max(0) as u32 + (1 << 13)) >> 14;
 
     let first_x = extra_left_clip as i32;
     let len = line_buffer.len() as i32;
@@ -647,10 +722,8 @@ pub(super) fn draw_box_shadow_line(
         0..0
     };
 
-    if let Some(c) = scaled_color(bands.iter().map(|b| b.weight).sum::<i32>() * GAUSSIAN_ONE as i32)
-    {
-        TargetPixel::blend_slice(&mut line_buffer[inner.clone()], c);
-    }
+    let inner_weight = bands.iter().map(|b| b.weight).sum::<i32>();
+    ink.fill(&mut line_buffer[inner.clone()], q16(inner_weight * GAUSSIAN_ONE as i32));
     // Forced inline, and a loop rather than `Iterator::sum`:
     // LLVM outlines either on thumbv6m, which costs a call per pixel.
     #[inline(always)]
@@ -668,7 +741,7 @@ pub(super) fn draw_box_shadow_line(
     // Interpolating skips the band loop for all but one pixel in `step`,
     // but costs more per pixel than a single band's loop.
     // The samples are anchored to the target buffer's origin, so they don't depend on the clip.
-    let step = sigma.truncate() / 4;
+    let step = shadow.interpolation_step();
     let step = if step >= 2 && 4 * band_count as i32 * (step - 1) >= INTERPOLATION_COST * step {
         step
     } else {
@@ -680,9 +753,8 @@ pub(super) fn draw_box_shadow_line(
     for range in [0..inner.start, inner.end..len as usize] {
         if step == 1 {
             for i in range {
-                if let Some(c) = scaled_color(band_coverage(bands, gaussian, first_x + i as i32)) {
-                    line_buffer[i].blend(c);
-                }
+                let coverage = band_coverage(bands, gaussian, first_x + i as i32);
+                ink.draw(&mut line_buffer[i], q16(coverage));
             }
             continue;
         }
@@ -699,9 +771,7 @@ pub(super) fn draw_box_shadow_line(
             let segment_end = ((sample_x + step - first_x) as usize).min(range.end);
             for pixel in &mut line_buffer[i..segment_end] {
                 // The slope is rounded down, so a falling segment can undershoot zero.
-                if let Some(c) = scaled_color(value.max(0) << 6) {
-                    pixel.blend(c);
-                }
+                ink.draw(pixel, q16(value.max(0) << 6));
                 value += slope;
             }
             i = segment_end;
@@ -755,6 +825,7 @@ impl BoxShadowCommand {
             sigma,
             color,
             profile,
+            is_whole: true,
         }
     }
 }
@@ -793,6 +864,7 @@ fn box_shadow_straight_row_is_separable() {
             &span,
             PhysicalLength::new(line as i16),
             &shadow,
+            shadow.color,
             buffer,
             extra_left_clip,
         );
@@ -867,7 +939,14 @@ fn box_shadow_bands_stay_close_to_the_exact_blur() {
         // The rows within reach of the corners.
         for line in (20..80).chain(130..190) {
             let mut buffer = [PremultipliedRgbaColor::default(); 240];
-            draw_box_shadow_line(&span, PhysicalLength::new(line), &shadow, &mut buffer, 0);
+            draw_box_shadow_line(
+                &span,
+                PhysicalLength::new(line),
+                &shadow,
+                shadow.color,
+                &mut buffer,
+                0,
+            );
             let y_center = line as f64 + 0.5;
             // Rows of 1/16 px, each close to a rectangle.
             let rows = ((top.max(y_center - 4. * sigma) * 16.).floor() as i32)
@@ -942,7 +1021,7 @@ fn box_shadow_has_straight_rows_matches_a_row_scan() {
 
 /// `options` with the opaque source of a plain `Rectangle` of its size and radius.
 #[cfg(test)]
-fn with_opaque_source(options: BoxShadowOptions) -> BoxShadowOptions {
+pub(super) fn with_opaque_source(options: BoxShadowOptions) -> BoxShadowOptions {
     let size = euclid::size2(options.width.get(), options.height.get());
     let rect = euclid::Rect::from_size(size);
     let layout = i_slint_core::item_rendering::BorderRectLayout {
