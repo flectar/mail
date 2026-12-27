@@ -1360,6 +1360,50 @@ fn a_move_unchecks_the_row_that_was_there_already() {
     mail.app.hide().unwrap();
 }
 
+/// A list can be older than the mail. What went elsewhere stays there, and its
+/// row goes with a word why.
+#[test]
+fn a_move_out_of_an_old_list_leaves_what_went_elsewhere() {
+    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let handle = mail.runtime.handle();
+    crate::undo::install(&mail.app, &mail.state, handle, ExternalUrlOpener::default());
+    mail.write(
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (3,1,'Projects',NULL), (4,1,'Receipts',NULL)",
+    );
+    mail.write("UPDATE messages SET folder_id = 3 WHERE id IN (29,30)");
+    let projects = Scope::Folder(3);
+    mail.choose(projects);
+    mail.settle();
+    assert_eq!(row_ids(&mail.state), [30, 29]);
+    mail.write("UPDATE messages SET folder_id = 2 WHERE id = 30");
+
+    let receipts = Scope::Folder(4);
+    let rows = {
+        let mut state = mail.state.borrow_mut();
+        state.mailboxes = vec![crate::mail_drop_tests::mailbox(receipts, 4, "Receipts")];
+        state.checked_ids = [30].into();
+        let rows = state.messages.iter().filter(|row| row.id == 30);
+        rows.cloned().collect::<Vec<_>>()
+    };
+    let target = MailTarget::of(&rows[0]).unwrap();
+    let filed = Filed::of([(target, vec![3])].into_iter());
+    perform_mail_move(&mail.state, &rows, Some(projects), &filed, (receipts, 1, 4)).unwrap();
+    mail.until_unchecked(30);
+    mail.settle();
+    assert_eq!(row_ids(&mail.state), [29]);
+    let message = mail.app.global::<Notice>().get_message();
+    assert_eq!(message.key, "Message action failed: {}");
+    assert_eq!(message.argument, "message is no longer available");
+    let db = &mail.core.file_core().db;
+    let home = db.read(|conn| {
+        let sql = "SELECT folder_id FROM messages WHERE id=30";
+        Ok(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?)
+    });
+    assert_eq!(mail.runtime.block_on(home).unwrap(), 2);
+    mail.app.hide().unwrap();
+}
+
 /// The first words of a message that is still loading would pass for all of it on paper.
 #[test]
 fn a_message_prints_once_its_body_is_here() {
