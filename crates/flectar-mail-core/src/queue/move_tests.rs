@@ -1872,6 +1872,7 @@ async fn a_conversation_leaves_trash_and_spam_with_the_folders_inside() {
         &[&[3], &[11]],
         &[&[1], &[11]],
         &[&[10], &[12], &[13], &[11]],
+        &[&[3], &[11]],
     ];
     let seeded = seed_places(&core, places).await;
     for (at, from, to, after) in [
@@ -1902,20 +1903,24 @@ async fn a_conversation_leaves_trash_and_spam_with_the_folders_inside() {
     .unwrap();
     assert_eq!(homes_of(&core, ids).await, [10, 1, 1, 11]);
 
-    // A deleted reply that nobody sent goes back into Drafts.
-    let (thread, ids) = &seeded[4];
-    let reply = ids[1];
-    core.db
-        .write(move |conn| {
-            conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [reply])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let whole = ActionTarget::Threads(vec![*thread]);
-    assert!(core.all_drafts(vec![(whole, Some(3))]).await.unwrap());
-    move_out(&core, *thread, Some(3), 2).await;
-    assert_eq!(homes_of(&core, ids).await, [1, 2]);
+    // A deleted reply that nobody sent goes back into Drafts, also beside
+    // other deleted mail that only a search in Trash has.
+    for (at, after) in [(4, vec![1, 2]), (6, vec![2, 11])] {
+        let (thread, ids) = &seeded[at];
+        let reply = if at == 4 { ids[1] } else { ids[0] };
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [reply])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let whole = ActionTarget::Threads(vec![*thread]);
+        let drafts = core.all_drafts(vec![(whole, Some(3))]).await.unwrap();
+        assert!(drafts, "only the draft of {after:?}");
+        move_out(&core, *thread, Some(3), 2).await;
+        assert_eq!(homes_of(&core, ids).await, after);
+    }
 }
 
 /// Out of a search or another list of no folder, sent replies and deleted
