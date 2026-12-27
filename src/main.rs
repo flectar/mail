@@ -5713,6 +5713,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if pending.server_only_changed || pending.folder_refusals_changed {
             mail_metadata_refresh_requested_for_core.set(true);
         }
+        if pending.network_back {
+            composer::with_composers(|composers| composers.network_back());
+        }
         let mail_active = mail_update_app
             .upgrade()
             .is_some_and(|app| app.get_active_view() == "mail");

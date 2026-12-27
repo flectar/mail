@@ -728,6 +728,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A sync changed which folders the server turns down, or what it said
     /// of one (#979).
     pub(crate) folder_refusals_changed: bool,
+    /// The device's network came back, or changed for the better.
+    pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
@@ -1099,6 +1101,13 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .folder_refusals_changed = true;
+                    true
+                }
+                Ok(CoreEvent::NetworkBack) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .network_back = true;
                     true
                 }
                 Ok(CoreEvent::DeviceSync(status)) => {

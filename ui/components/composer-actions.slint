@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { ComposeAttachment, ComposeLink } from "../models.slint";
+import { ComposeAttachment, ComposeLink, ComposeMissing } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
@@ -1093,7 +1093,8 @@ export component ComposerAttachments inherits Rectangle {
                     }
 
                     for link[index] in root.links : Rectangle {
-                        width: 194px;
+                        // A file that's missing shows its whole reason, also in large text.
+                        width: link.why == "" ? 194px : max(194px, min(link-detail.preferred-width + 64px, 300px));
                         height: 36px + root.chip-growth;
                         border-radius: LayoutMetrics.corner-base * 0.7;
                         border-width: 1px;
@@ -1123,12 +1124,15 @@ export component ComposerAttachments inherits Rectangle {
                             overflow: elide;
                         }
 
-                        Text {
+                        link-detail := Text {
                             x: 32px;
                             y: link-name.y + link-name.height - 1px;
                             width: parent.width - 64px;
                             height: max(13px, self.preferred-height);
-                            text: link.detail;
+                            text: link.why == "" ? link.detail
+                                : link.why == "gone" ? @tr("No longer available")
+                                : link.why == "sign-in" ? @tr("Sign in again")
+                                : @tr("Not downloaded");
                             color: link.failed ? AppTheme.destructive-text : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
@@ -1148,6 +1152,61 @@ export component ComposerAttachments inherits Rectangle {
                     }
                 }
             }
+}
+
+// What became of a forwarded message's files that couldn't be fetched, for all
+// of them, with the way to ask again.
+export component ComposerMissing inherits Rectangle {
+    in property <bool> compact: false;
+    in property <ComposeMissing> missing;
+    // How many files the last download brought, 0 while one is on its way.
+    in property <int> files-added: 0;
+    callback retry;
+
+    private property <bool> shown: root.missing.why != "";
+    private property <bool> offers: root.missing.retry && !root.missing.trying;
+    private property <string> words: !root.shown ? ""
+        : root.missing.trying ? @tr("Attaching the original's files…")
+        : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+        : root.missing.why == "unreachable" ? @tr("One file couldn't be downloaded. Check the connection and try again." | "{n} files couldn't be downloaded. Check the connection and try again." % root.missing.count)
+        : root.missing.why == "failed" ? @tr("One file couldn't be downloaded. Try again later." | "{n} files couldn't be downloaded. Try again later." % root.missing.count)
+        : @tr("One file is no longer available and can't be added." | "{n} files are no longer available and can't be added." % root.missing.count);
+
+    height: root.shown ? max(root.compact ? 52px : 40px, words-text.preferred-height + 12px) : 0px;
+    background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
+    clip: true;
+
+    // What came says so to a screen reader alone, as the files show.
+    Rectangle {
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-label: root.files-added == 0 ? "" : @tr("One file was added." | "{n} files were added." % root.files-added);
+        accessible-live-region: polite;
+    }
+
+    words-text := Text {
+        x: 14px;
+        width: parent.width - 28px - (root.offers ? again.width + 10px : 0px);
+        height: parent.height;
+        text: root.words;
+        color: root.missing.trying ? AppTheme.accent-text : AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+
+    again := Button {
+        visible: root.offers;
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: self.min-width;
+        height: root.compact ? 44px : 28px;
+        text: @tr("Try again");
+        clicked => { root.retry(); }
+    }
 }
 
 export component ComposerNotice inherits Rectangle {
@@ -1172,6 +1231,7 @@ export component ComposerNotice inherits Rectangle {
                 width: parent.width - 28px;
                 height: parent.height;
                 text: root.notice;
+                accessible-live-region: polite;
                 color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
                 font-size: TypeScale.caption;
                 font-weight: 600;

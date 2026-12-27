@@ -124,6 +124,9 @@ pub enum CoreEvent {
     NetworkState {
         online: bool,
     },
+    /// The device's network came back, or changed so that what couldn't be
+    /// reached may be now (see [`crate::connectivity`]).
+    NetworkBack,
     AccountState {
         account_id: i64,
         sync_state: String,
