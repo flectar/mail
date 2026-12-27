@@ -1645,6 +1645,9 @@ fn a_new_contact_shows_its_top_without_a_keyboard() {
             delta_y: -300.0,
         });
     app.settle();
+    // The wheel's glide ends first.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.settle();
     assert_ne!(top(), first, "it is scrolled");
     app.press("New contact").unwrap();
     assert_eq!(top(), first, "the top shows");
