@@ -139,6 +139,15 @@ fn main() {
             .expect("failed to embed the Windows icons and manifest");
         println!("cargo:rerun-if-changed=resources/app-icon/flectar-mail.ico");
         println!("cargo:rerun-if-changed=platform/windows/flectar-mail.manifest.xml");
+        // Only the GPU renderer calls OpenGL's library, which brings another
+        // one along. So Windows loads it at the first call instead of at each
+        // start, in the program and in the look's library.
+        if std::env::var_os("CARGO_FEATURE_GPU_RENDERER").is_some()
+            && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:opengl32.dll");
+            println!("cargo:rustc-link-arg=delayimp.lib");
+        }
     }
 }
 
