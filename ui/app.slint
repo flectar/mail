@@ -1744,6 +1744,7 @@ export component AppWindow inherits Window {
     callback drain-sync-updates();
     callback drain-data-reset-updates();
     callback drain-contact-load-updates();
+    callback refresh-contact-photos();
     callback drain-compose-send-updates();
     // A quoted message in a composer finished loading an image.
     callback refresh-composer-quotes();
@@ -3434,6 +3435,8 @@ export component AppWindow inherits Window {
             sync: root.contact-sync;
             sync-detail: root.contact-sync-detail;
             photo: root.contact-photo;
+            show-avatars: root.show_avatars;
+            photos-outdated => { root.refresh-contact-photos(); }
             has-photo: root.contact-has-photo;
             resolve-conflict(keep-local) => { root.resolve-contact-conflict(keep-local); }
             interaction-label: root.contact_interactions + (root.contact_last_interacted != "" ? " · " + root.contact_last_interacted : "");

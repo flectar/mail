@@ -556,17 +556,25 @@ struct ContactLoadUpdate {
     cursor: Option<ContactRecordCursor>,
     generation: u64,
     result: Result<ContactRecordPage, String>,
-    photos: HashMap<String, ProfileAvatarImages>,
+    photo_side: Option<u32>,
+    photos: HashMap<String, FaviconImage>,
 }
 
+enum ContactUpdate {
+    Page(ContactLoadUpdate),
+    Photos(contacts::photos::PhotoUpdate),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_contact_page(
     runtime: &tokio::runtime::Handle,
     core: CoreMailSource,
-    updates: UiSender<ContactLoadUpdate>,
+    updates: UiSender<ContactUpdate>,
     scope: String,
     query: String,
     cursor: Option<ContactRecordCursor>,
     generation: u64,
+    photo_side: Option<u32>,
 ) {
     runtime.spawn_task(async move {
         let result = core
@@ -577,30 +585,29 @@ fn spawn_contact_page(
                 PAGE_SIZE as i64,
             )
             .await;
-        let mut photos = HashMap::new();
-        if let Ok(page) = &result {
-            for record in &page.records {
-                if let Some(hash) = &record.details.photo_hash {
-                    if photos.contains_key(hash) {
-                        continue;
-                    }
-                    if let Ok(Some(bytes)) = core.contact_photo(hash.clone()).await
-                        && let Ok(images) = favicon::decode_profile_avatars(bytes, 88, 104).await
-                    {
-                        photos.insert(hash.clone(), images);
-                    }
-                }
+        // The page waits for its photos, so no row changes once it shows.
+        let photos = match (&result, photo_side) {
+            (Ok(page), Some(side)) => {
+                // Collected, as a boxed task can't hold the closure while it waits.
+                let hashes: Vec<_> = page
+                    .records
+                    .iter()
+                    .filter_map(|record| record.details.photo_hash.clone())
+                    .collect();
+                contacts::photos::make_photos(&core, hashes, side).await
             }
-        }
+            _ => HashMap::new(),
+        };
         let _ = updates
-            .send(ContactLoadUpdate {
+            .send(ContactUpdate::Page(ContactLoadUpdate {
                 scope,
                 query,
                 cursor,
                 generation,
                 result,
+                photo_side,
                 photos,
-            })
+            }))
             .await;
     });
 }
@@ -3413,11 +3420,41 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // generation discards a stale search/scope result without ever replacing
     // the retained Slint model.
     let contact_load_generation = Rc::new(Cell::new(0_u64));
-    let (contact_load_raw_tx, contact_load_rx) = bounded_ui_channel::<ContactLoadUpdate>();
+    let (contact_load_raw_tx, contact_load_rx) = bounded_ui_channel::<ContactUpdate>();
     let contact_load_tx = UiSender::new(
         contact_load_raw_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_contact_load_updates()),
     );
+    let inbox_for_photos = Rc::clone(&state);
+    let runtime_for_photos = runtime.clone();
+    let photo_tx = contact_load_tx.clone();
+    contact_state.borrow_mut().photos.maker = Some(Rc::new(move |request| {
+        let Some(core) = inbox_for_photos
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.core.clone())
+        else {
+            return;
+        };
+        let updates = photo_tx.clone();
+        runtime_for_photos.spawn(async move {
+            let pictures =
+                contacts::photos::make_photos(&core, request.hashes.clone(), request.side).await;
+            let _ = updates
+                .send(ContactUpdate::Photos(contacts::photos::PhotoUpdate {
+                    request,
+                    pictures,
+                }))
+                .await;
+        });
+    }));
+    let photos_app = app.as_weak();
+    let contacts_for_photos = Rc::clone(&contact_state);
+    app.on_refresh_contact_photos(move || {
+        if let Some(app) = photos_app.upgrade() {
+            contacts::photos::refresh_photos(&app, &contacts_for_photos);
+        }
+    });
     let contact_load_rx = Rc::new(RefCell::new(contact_load_rx));
     let contact_load_app = app.as_weak();
     let contact_load_state = Rc::clone(&contact_state);
@@ -3426,6 +3463,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_generation_for_result = Rc::clone(&contact_load_generation);
     app.on_drain_contact_load_updates(move || {
         while let Ok(update) = contact_load_rx.borrow_mut().try_recv() {
+            let update = match update {
+                ContactUpdate::Page(update) => update,
+                ContactUpdate::Photos(update) => {
+                    if let Some(app) = contact_load_app.upgrade() {
+                        contacts::photos::photos_arrived(&app, &contact_load_state, update);
+                    }
+                    continue;
+                }
+            };
             if update.generation != contact_load_generation_for_result.get() {
                 continue;
             }
@@ -3447,26 +3493,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_contact_loading_more(false);
             match update.result {
                 Ok(page) => {
-                    {
-                        let mut directory = contact_load_state.borrow_mut();
-                        if update.cursor.is_none() {
-                            directory.photos.clear();
-                        }
-                        for (hash, images) in update.photos {
-                            let image = |data: FaviconImage| {
-                                Image::from_rgba8(
-                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                        &data.pixels,
-                                        data.width,
-                                        data.height,
-                                    ),
-                                )
-                            };
-                            directory
-                                .photos
-                                .insert(hash, (image(images.small), image(images.regular)));
-                        }
-                    }
+                    contact_load_state.borrow_mut().photos.take_page(
+                        update.cursor.is_none(),
+                        update.photo_side,
+                        update.photos,
+                    );
                     if contact_load_state
                         .borrow_mut()
                         .apply_core_page(update.cursor.as_ref(), page)
@@ -3476,6 +3507,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             &contact_load_state.borrow(),
                         ));
                         apply_contact_directory(&app, &contact_load_state);
+                        // The screen or the setting may have changed while
+                        // the page loaded.
+                        contacts::photos::refresh_photos(&app, &contact_load_state);
                         app.set_contact_list_revision(
                             app.get_contact_list_revision().wrapping_add(1),
                         );
@@ -3583,6 +3617,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             // On phones it opens on the contact rather than the list.
             app.invoke_show_contact_editor();
@@ -3643,6 +3678,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -3696,6 +3732,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -3746,6 +3783,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             Some(cursor),
             contact_load_generation_for_more.get(),
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -3957,6 +3995,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             return;
         }
@@ -4031,6 +4070,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             return;
         }
@@ -4056,13 +4096,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_tx_for_load = contact_load_tx.clone();
     let contact_load_generation_for_load = Rc::clone(&contact_load_generation);
     app.on_load_contacts(move || {
-        if contacts_loaded_for_load.get() || contacts_loading_for_load.replace(true) {
-            return;
-        }
         let Some(app) = app_weak.upgrade() else {
-            contacts_loading_for_load.set(false);
             return;
         };
+        if contacts_loaded_for_load.get() {
+            // Kept for unsaved changes while another view was open.
+            contacts::photos::refresh_photos(&app, &contacts_for_load);
+            return;
+        }
+        if contacts_loading_for_load.replace(true) {
+            return;
+        }
         let Some(core) = inbox_for_contact_load.borrow().core.clone() else {
             contacts_loading_for_load.set(false);
             app.set_contact_save_status(UiMessage::plain(
@@ -4088,6 +4132,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
