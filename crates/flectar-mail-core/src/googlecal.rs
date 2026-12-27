@@ -52,6 +52,13 @@ pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<Goog
             "invalid built-in Google Calendar list URL: {error}"
         ))
     })?;
+    #[cfg(test)]
+    let base_url = match crate::graph::test_server::endpoint(access_token) {
+        Some(origin) => url::Url::parse(&origin)
+            .and_then(|origin| origin.join(base_url.path()))
+            .expect("mock origin"),
+        None => base_url,
+    };
 
     for _ in 0..MAX_CALENDAR_LIST_PAGES {
         let mut url = base_url.clone();
