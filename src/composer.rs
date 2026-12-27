@@ -1603,7 +1603,7 @@ impl Composers {
                     .html_body
                     .as_deref()
                     .filter(|_| host.email().get_html_part())
-                    .and_then(crate::renderer::text_shown)
+                    .and_then(|html| text_shown(&host, html))
                     .unwrap_or_default()
             })
             .unwrap_or_default();

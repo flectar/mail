@@ -159,6 +159,34 @@ fn a_translated_message_is_quoted_as_it_was_written() {
             session.dispose();
         }
     }
+
+    // A message with words of its own for narrow windows is read as wide as
+    // the reader is.
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "UPDATE message_bodies SET html_body =
+                   '<style>.narrow { display: none }
+                    @media (max-width: 600px) {
+                      .wide { display: none } .narrow { display: block } }</style>
+                    <p class=\"wide\">For a computer</p><p class=\"narrow\">For a phone</p>'
+                 WHERE message_id = 50",
+            )?)
+        }))
+        .unwrap();
+    reader.set_html_part(true);
+    app.global::<ReaderUi>().set_email_viewport_height(900.0);
+    for (width, words) in [(1000.0, "> For a computer"), (360.0, "> For a phone")] {
+        app.global::<ReaderUi>().set_email_viewport_width(width);
+        let session = setup
+            .composers
+            .open_from_message(app, ReaderKey::Main, "reply", None)
+            .unwrap();
+        let plain = session.quote.borrow().as_ref().unwrap().plain.clone();
+        assert!(plain.ends_with(words), "{width}: {plain}");
+        session.dispose();
+    }
 }
 
 /// The composer of a draft that may have been sent says so, where it can be
