@@ -1950,6 +1950,8 @@ fn a_refresh_draws_only_the_rows_that_changed() {
             });
             row.attachment_total = 1;
         }
+        // The row is found by this below, and the others all have one subject.
+        state.messages[2].subject = "Third message".into();
     }
     // Draws what is due, and says between which heights, in pixels.
     let drawn = || {
@@ -1979,6 +1981,7 @@ fn a_refresh_draws_only_the_rows_that_changed() {
     let rows = mailbox.app.get_mail_list_entries();
     let third = rows.iter().filter(|row| !row.is_header).nth(2).unwrap();
     assert_eq!(third.email.labels.row_count(), 2);
+    assert_eq!(third.email.subject, "Third message");
     assert!(third.email.has_favicon && !third.email.selected);
 
     refresh();
