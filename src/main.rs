@@ -10632,6 +10632,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         );
     }
 
+    #[cfg(desktop)]
+    if !start_hidden {
+        window_chrome::opening(&app);
+    }
+
     // iOS may keep the app waiting here before it runs it, with nothing
     // guarded meanwhile (src/system_look.rs).
     system_look::entering_event_loop();
