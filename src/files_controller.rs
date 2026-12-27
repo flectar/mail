@@ -67,7 +67,6 @@ pub(crate) fn register(
         },
     )));
     let pdf_document = Arc::new(std::sync::Mutex::new(None::<Arc<Vec<u8>>>));
-    let profile_pdf = pdf_document.clone();
     let weak = app.as_weak();
     let inbox = Rc::clone(state);
     let handle = runtime.clone();
@@ -106,57 +105,9 @@ pub(crate) fn register(
             reset_profile(&app);
         }
     });
-    let profile_pending = pending.clone();
-    let profile_generation = generation.clone();
-    let profile_ui = weak.clone();
-    let worker_state = inbox.clone();
-    let worker_slot = worker.clone();
-    let worker_runtime = handle.clone();
-    // The view asks for the next two on its own timers, which run only while
-    // it is shown. This one keeps the sync worker on the profile in use.
-    let keep_worker = move || {
-        if profile_ui
-            .upgrade()
-            .is_none_or(|app| app.get_active_view() != "files")
-        {
-            return;
-        }
-        let core = worker_state.borrow().core.as_ref().map(|c| c.file_core());
-        if let Some(core) = core {
-            if worker_slot
-                .borrow()
-                .as_ref()
-                .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &core))
-            {
-                if worker_slot.borrow().is_some() {
-                    profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if let Some(task) = profile_pending.borrow_mut().take() {
-                        task.abort();
-                    }
-                    if let Some(app) = profile_ui.upgrade() {
-                        reset_profile(&app);
-                        *profile_pdf.lock().unwrap() = None;
-                    }
-                }
-                *worker_slot.borrow_mut() = Some((
-                    core.clone(),
-                    SyncWorker(worker_runtime.spawn(files::sync::run((*core).clone()))),
-                ));
-            }
-        } else if worker_slot.borrow_mut().take().is_some() {
-            profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Some(task) = profile_pending.borrow_mut().take() {
-                task.abort();
-            }
-            if let Some(app) = profile_ui.upgrade() {
-                reset_profile(&app);
-                *profile_pdf.lock().unwrap() = None;
-            }
-        }
-    };
     let progress = Arc::new(files::progress::Progress::default());
     let observed = progress.clone();
-    // And this one says how far a transfer has come.
+    // The view asks for this on a timer, which runs only during a transfer.
     let show_progress = move |app: &AppWindow| {
         let ui = app.global::<FilesUi>();
         if ui.get_busy() {
@@ -170,15 +121,27 @@ pub(crate) fn register(
             return;
         };
         let ui = app.global::<FilesUi>();
-        if action.as_str() == "worker" {
-            keep_worker();
-            return;
-        }
         if action.as_str() == "progress" {
             show_progress(&app);
             return;
         }
-        if action.as_str() == "load" { view_active.store(true, std::sync::atomic::Ordering::SeqCst); }
+        let start_worker = |core: &Arc<flectar_mail_core::Core>| {
+            let mut worker = worker.borrow_mut();
+            if worker.as_ref().is_none_or(|(prior, _)| !Arc::ptr_eq(prior, core)) {
+                *worker = Some((
+                    core.clone(),
+                    SyncWorker(handle.spawn(files::sync::run((**core).clone()))),
+                ));
+            }
+        };
+        if action.as_str() == "load" {
+            view_active.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Leaving the view stopped it, and a transfer that still runs
+            // stops the rest of this.
+            if let Some(core) = inbox.borrow().core.as_ref() {
+                start_worker(&core.file_core());
+            }
+        }
         if action.as_str() == "release-view" {
             view_active.store(false, std::sync::atomic::Ordering::SeqCst);
             // The sync worker only refreshes rebuildable projections. A user
@@ -281,16 +244,7 @@ pub(crate) fn register(
             return;
         };
         let identity = (Arc::as_ptr(&core) as usize, account_epoch.get());
-        if worker
-            .borrow()
-            .as_ref()
-            .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &core))
-        {
-            *worker.borrow_mut() = Some((
-                core.clone(),
-                SyncWorker(handle.spawn(files::sync::run((*core).clone()))),
-            ));
-        }
+        start_worker(&core);
         if lists_anew(&action) {
             ui.set_dialog("".into());
             ui.set_preview_open(false);
