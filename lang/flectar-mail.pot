@@ -5740,6 +5740,14 @@ msgid "Sign-in required"
 msgstr ""
 
 #: ui/components/account-calendars.slint
+msgid "The server refused the request."
+msgstr ""
+
+#: ui/components/account-calendars.slint
+msgid "Events are too large for the server to send."
+msgstr ""
+
+#: ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Switch to JMAP"
 msgstr ""
