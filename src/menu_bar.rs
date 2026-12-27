@@ -4,6 +4,9 @@
 //! in AppKit. An item does what a button or a key of the app does already, in
 //! the window in front. One that can't do anything now is gray and never
 //! missing, as Apple's guidelines ask, so people learn where it is.
+//!
+//! The command palette of every computer (command_palette.rs) runs the same
+//! commands.
 
 use super::*;
 use crate::composer::HostRef;
@@ -18,11 +21,13 @@ mod native;
 pub(crate) use native::{connect, install, reload};
 
 /// The app's window in front, which the menus act on.
-enum Front {
+pub(crate) enum Front {
     Main(AppWindow),
     /// A conversation's own window.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     Conversation(ReaderRef),
     /// A message's own window, while it is written.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     Message(ComposerWindow),
 }
 
@@ -115,7 +120,7 @@ impl Front {
 }
 
 /// Whether nothing in the main window waits for an answer.
-fn free(app: &AppWindow) -> bool {
+pub(crate) fn free(app: &AppWindow) -> bool {
     app.get_startup_ready()
         && !app.get_dialog_open()
         && !app.global::<ComposerUi>().get_modal()
@@ -130,14 +135,14 @@ fn ask(commands: &MenuCommands<'_>, command: &str, argument: &str) {
 }
 
 /// What an item does now, and how it shows.
-struct Command {
-    run: Box<dyn FnOnce()>,
+pub(crate) struct Command {
+    pub(crate) run: Box<dyn FnOnce()>,
     /// It has a check mark.
-    checked: bool,
+    pub(crate) checked: bool,
     /// It has its other title, as it takes back what it did.
-    opposite: bool,
+    pub(crate) opposite: bool,
     /// The title it has for this mail, in place of its own.
-    title: Option<slint::SharedString>,
+    pub(crate) title: Option<slint::SharedString>,
 }
 
 /// `run` for an item that `can` run now.
@@ -274,13 +279,13 @@ impl Target {
 }
 
 /// What the menus act on: the app, and its mail once that is there.
-struct Menus {
+pub(crate) struct Menus {
     app: slint::Weak<AppWindow>,
-    mail: RefCell<Weak<RefCell<InboxState>>>,
+    pub(crate) mail: RefCell<Weak<RefCell<InboxState>>>,
 }
 
 impl Menus {
-    fn new(app: &AppWindow) -> Self {
+    pub(crate) fn new(app: &AppWindow) -> Self {
         Self {
             app: app.as_weak(),
             mail: RefCell::default(),
@@ -289,7 +294,7 @@ impl Menus {
 
     /// What the item `id` does now with this window in front, or `None` while
     /// it can't do anything.
-    fn command(&self, front: Option<&Rc<Front>>, id: &str) -> Option<Command> {
+    pub(crate) fn command(&self, front: Option<&Rc<Front>>, id: &str) -> Option<Command> {
         let app = self.app.upgrade()?;
         let (name, argument) = id.split_once(':').unwrap_or((id, ""));
         match name {
@@ -695,6 +700,7 @@ const LIST_ROOM: i32 = 95;
 /// The items the app's icon in the Dock has too. Apple's guidelines give a
 /// mail app these two
 /// (<https://developer.apple.com/design/human-interface-guidelines/dock-menus>).
+#[cfg(any(target_os = "macos", test))]
 const DOCK_ITEMS: &[&str] = &["compose", "check-all-mail"];
 
 /// AppKit's own action for an item, which macOS also turns on and off.
@@ -717,6 +723,7 @@ fn system_action(id: &str) -> Option<&'static str> {
 /// The action every Mac app has for an Edit item. AppKit knows the menu by
 /// them and adds Start Dictation and Emoji & Symbols to it (#899), and a file
 /// dialog or another panel of the system acts on them itself.
+#[cfg(any(target_os = "macos", test))]
 fn edit_action(id: &str) -> Option<&'static str> {
     Some(match id {
         "undo" => "undo:",
@@ -733,6 +740,7 @@ fn edit_action(id: &str) -> Option<&'static str> {
 // ---- Keys -------------------------------------------------------------------
 
 /// The keys of the composer's toolbar, in the parts `Keys::to_parts` gives.
+#[cfg(any(target_os = "macos", test))]
 const FORMAT_KEYS: &[(&str, &str)] = &[
     ("format:bold", "Control b"),
     ("format:italic", "Control i"),
@@ -753,6 +761,7 @@ const FORMAT_KEYS: &[(&str, &str)] = &[
 ];
 
 /// The items people choose keys for, in Settings > Keyboard shortcuts.
+#[cfg(any(target_os = "macos", test))]
 const CHOSEN_KEYS: &[&str] = &[
     "compose",
     "new-tab",
@@ -784,6 +793,7 @@ const CHOSEN_KEYS: &[&str] = &[
 
 /// The keys these items have in every Mac app. Without tabs Command-W closes
 /// the window, as in Safari with one tab.
+#[cfg(any(target_os = "macos", test))]
 const STANDARD_KEYS: &[(&str, &str)] = &[
     ("settings", "Control Shift? ,"),
     ("hide", "Control h"),
@@ -807,6 +817,7 @@ const STANDARD_KEYS: &[(&str, &str)] = &[
 /// Every item's keys now, the one it shows first. Where two items have the
 /// same key, the first of them here keeps it: the composer's tools while a
 /// message is written, then the keys people chose, then the standard ones.
+#[cfg(any(target_os = "macos", test))]
 fn keys(writing: bool, tabs: bool) -> Vec<(&'static str, Chord)> {
     let listed = |table: &'static [(&'static str, &'static str)]| {
         table
@@ -838,6 +849,7 @@ fn keys(writing: bool, tabs: bool) -> Vec<(&'static str, Chord)> {
 
 /// Whether an item's key works on text while the cursor is in some. The
 /// window then has it in order with what is typed, through the input method.
+#[cfg(any(target_os = "macos", test))]
 fn works_on_text(id: &str) -> bool {
     // Paste without formatting has these two items' first keys by default.
     let mail_key = matches!(id, "move-to" | "copy-to");
@@ -849,6 +861,7 @@ fn works_on_text(id: &str) -> bool {
 /// it types without any modifier but Shift, and what it types with them. With
 /// Command held, a layout without Latin letters types the letter a command is
 /// named for, and so does one that turns into QWERTY.
+#[cfg(any(target_os = "macos", test))]
 fn command_text<'a>(plain: &'a str, typed: &'a str, option: bool) -> &'a str {
     let letter = typed.len() == 1 && typed.as_bytes()[0].is_ascii_alphabetic();
     let other = !typed.eq_ignore_ascii_case(plain);
@@ -861,6 +874,7 @@ fn command_text<'a>(plain: &'a str, typed: &'a str, option: bool) -> &'a str {
 
 /// The text Slint has for a key whose press AppKit reports as `text`. The
 /// named keys that aren't here have the same codes in both.
+#[cfg(any(target_os = "macos", test))]
 fn pressed_key(text: &str) -> &str {
     match text {
         // The key a Mac's keyboard labels delete, and forward delete.
@@ -872,6 +886,7 @@ fn pressed_key(text: &str) -> &str {
 
 /// The text Slint has for a key that a menu item has as `text`. Menu items
 /// have codes of their own for the two delete keys, which are Slint's.
+#[cfg(any(target_os = "macos", test))]
 fn shown_key(text: &str) -> &str {
     match text {
         // Return, and Enter on the number pad.
@@ -883,6 +898,7 @@ fn shown_key(text: &str) -> &str {
 }
 
 /// The text a menu item has for a key Slint has as `key`.
+#[cfg(any(target_os = "macos", test))]
 fn item_key(key: &str) -> &str {
     if key == "\n" { "\r" } else { key }
 }

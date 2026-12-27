@@ -289,6 +289,20 @@ pub(crate) fn undo_key(
             .is_some_and(|press| crate::undo::key_pressed(app, window, &press))
 }
 
+/// The command palette's key, pressed in the main window (see
+/// [`crate::command_palette::key_pressed`]). Returns whether it was that key.
+#[cfg(desktop)]
+fn palette_key(
+    app: &AppWindow,
+    event: &winit::event::KeyEvent,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    event.state.is_pressed()
+        && !event.repeat
+        && crate::shortcuts::winit_press(&event.logical_key, modifiers)
+            .is_some_and(|press| crate::command_palette::key_pressed(app, &press))
+}
+
 #[cfg(desktop)]
 fn register_desktop_events(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
@@ -338,6 +352,11 @@ fn register_desktop_events(app: &AppWindow) {
         }
         if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
             && undo_key(&app, app.window(), event, modifiers.get())
+        {
+            return EventResult::PreventDefault;
+        }
+        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
+            && palette_key(&app, event, modifiers.get())
         {
             return EventResult::PreventDefault;
         }

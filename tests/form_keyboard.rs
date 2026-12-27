@@ -10,11 +10,11 @@ use flectar_mail::{
     AccountDiscovery, AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
     CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
-    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
-    EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow,
-    MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi,
-    SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe,
-    WhenUi,
+    CalendarSourceRow, CalendarsUi, CommandPaletteUi, CompanyDirectory, ComposerUi, ContactEditor,
+    ContactImport, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments,
+    MailRules, MailboxRow, MenuCommands, MotionSettings, MovePickerUi, MoveTargetRow,
+    ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges,
+    UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -447,7 +447,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 55] = [
+const FORMS: [Form; 56] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -462,6 +462,14 @@ const FORMS: [Form; 55] = [
         "Move to",
         |app| {
             app.app.global::<MovePickerUi>().set_open(true);
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Command palette",
+        |app| {
+            app.app.global::<CommandPaletteUi>().set_open(true);
             Ok(())
         },
         false,

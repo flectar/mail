@@ -106,6 +106,14 @@ list, and the app asks first. The number pad works too, and on a computer so
 does the row above the letters where it types digits only with **Shift**, as on
 French keyboards.
 
+On a computer **Ctrl+Shift+P**, or **Shift-Command-P** on a Mac, opens the
+command palette. It finds commands, folders, labels, accounts and settings by
+their names, or by a part of them, and shows the key of each command that has
+one. **Enter** runs the command for the message that is open or the ones that
+are checked, shows the folder, label or account, or opens Settings on the
+setting. The palette lists only commands that can do something now, the same as
+the menu bar of a Mac.
+
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
 for each action, and **Reset to default** brings back the ones it came with. A

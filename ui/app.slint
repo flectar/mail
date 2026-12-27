@@ -157,6 +157,8 @@ import { MailboxRole, MailboxTitle } from "models.slint";
 export { MailboxRole, MailboxTitle } from "models.slint";
 export { MovePickerUi, MoveTargetRow } from "dialogs/move-dialog.slint";
 import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
+export { CommandPaletteKind, CommandPaletteRow, CommandPaletteSetting, CommandPaletteUi } from "dialogs/command-palette.slint";
+import { CommandPalette, CommandPaletteUi } from "dialogs/command-palette.slint";
 export { ReminderUi, SendLaterUi, SnoozeUi, WhenChoice, WhenUi } from "dialogs/when-dialog.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
@@ -1912,7 +1914,8 @@ export component AppWindow inherits Window {
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
     // These open from Settings and from elsewhere, and the focus goes back to
     // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message
+        || CommandPaletteUi.open;
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -1987,6 +1990,12 @@ export component AppWindow inherits Window {
     callback product-changed(string);
     out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
+    // For a mailbox opened from any view.
+    public function show-mail-list() {
+        root.active_view = "mail";
+        root.mail-compact-page = "list";
+        root.mail-folders-open = false;
+    }
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
     // Leaves the contact in the form for contact `id`, a new one, the list
@@ -2049,6 +2058,10 @@ export component AppWindow inherits Window {
         TabsUi.navigated();
     }
     in-out property <string> settings_tab: "General";
+    // What Settings is to search for as it shows, and nothing to end a search
+    // that is left there. Settings takes the request back.
+    in property <string> settings_search;
+    in-out property <bool> settings_search_requested: false;
     // The tab of Settings' General page, kept while Settings is closed.
     in-out property <int> settings-general-tab: 0;
     // Set by the host when first-use consent can be withdrawn from About.
@@ -2357,6 +2370,7 @@ export component AppWindow inherits Window {
         || CalendarSubscriptions.open
         || AccountImport.open
         || MovePickerUi.open
+        || CommandPaletteUi.open
         || WhenUi.open
         || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
@@ -3451,6 +3465,8 @@ export component AppWindow inherits Window {
             mail_profiles: root.mail_profiles;
             profile_members: root.profile_members;
             new-profile-requested <=> root.new_profile_requested;
+            requested-search: root.settings_search;
+            search-requested <=> root.settings_search_requested;
             custom_oauth_configured: root.custom_oauth_configured;
             google_oauth_available: root.google_oauth_available;
             microsoft_oauth_available: root.microsoft_oauth_available;
@@ -4264,6 +4280,15 @@ export component AppWindow inherits Window {
             root.open-settings();
         }
         show-mail => { root.active_view = "mail"; }
+    }
+
+    if CommandPaletteUi.open : CommandPalette {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        compact: root.compact-layout;
     }
 
     if TemplateForm.from-message : EmailTemplates {

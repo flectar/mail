@@ -139,6 +139,9 @@ export global Shortcuts {
     in property <[Shortcut]> open-message-in-window: [{ keys: @keys(Shift + Return) }];
     in property <[Shortcut]> select-message: [{ keys: @keys(Space) }];
     in property <[Shortcut]> switch-pane: [{ keys: @keys(F6) }];
+    // The command palette's key in editors such as VS Code. It works while
+    // typing, so src/window_chrome.rs handles it before Slint sees the event.
+    in property <[Shortcut]> command-palette: [{ keys: @keys(Control + Shift + P) }];
 
     in property <[Shortcut]> find: [{ keys: @keys(Control + F) }];
     // Plus is Shift+= on many layouts; browsers zoom on Control+= as well.
@@ -256,6 +259,7 @@ export global Shortcuts {
         if action == "open-message-in-window" { return open-message-in-window; }
         if action == "select-message" { return select-message; }
         if action == "switch-pane" { return switch-pane; }
+        if action == "command-palette" { return command-palette; }
         if action == "find" { return find; }
         if action == "zoom-in" { return zoom-in; }
         if action == "zoom-out" { return zoom-out; }
@@ -308,6 +312,7 @@ export global Shortcuts {
         if action == "open-message-in-window" { return @tr("Open message in a new window"); }
         if action == "select-message" { return @tr("Select message"); }
         if action == "switch-pane" { return @tr("Switch between list and message"); }
+        if action == "command-palette" { return @tr("Open the command palette"); }
         if action == "find" { return @tr("Find in message"); }
         if action == "zoom-in" { return @tr("Zoom in"); }
         if action == "zoom-out" { return @tr("Zoom out"); }

@@ -3774,6 +3774,13 @@ mod tests {
         assert_eq!(handled(&listed.get_first_tab()), Some(Command::Select(0)));
         assert_eq!(handled(&listed.get_eighth_tab()), Some(Command::Select(7)));
         assert_eq!(handled(&listed.get_last_tab()), Some(Command::Last));
+        let palette = every(listed.get_command_palette());
+        assert!(!palette.is_empty());
+        for key in &palette {
+            let (key, modifiers) = chord(key);
+            let press = crate::shortcuts::winit_press(&key, modifiers).unwrap();
+            assert!(crate::shortcuts::pressed(&press, &["command-palette"]).is_some());
+        }
         #[cfg(linux_desktop)]
         for key in every(listed.get_quit()) {
             let (key, modifiers) = chord(&key);
