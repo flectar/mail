@@ -22,7 +22,6 @@ export component EmailTemplates inherits Rectangle {
     in property <bool> compact: false;
     in property <[EmailTemplateRow]> templates: [];
     in property <string> draft-subject: "";
-    in property <string> draft-body: "";
     in property <string> notice: "";
     in property <bool> notice-is-error: false;
     // For a template made from a message: only its editor, which closes once
@@ -41,6 +40,8 @@ export component EmailTemplates inherits Rectangle {
     callback use-template(int) -> bool;
     callback save-template(int, string, string, string, string) -> bool;
     callback delete-template(int) -> bool;
+    // What a new template starts with: the text of the message, without its signature.
+    callback draft-body() -> string;
     // `text` with the last string in place of the bytes between the two offsets.
     pure callback splice-text(string, int, int, string) -> string;
 
@@ -102,7 +103,7 @@ export component EmailTemplates inherits Rectangle {
     }
 
     function new-template() {
-        TemplateForm.start(-1, "", "", root.draft-subject, root.draft-body);
+        TemplateForm.start(-1, "", "", root.draft-subject, root.draft-body());
     }
 
     function edit-template(index: int) {
