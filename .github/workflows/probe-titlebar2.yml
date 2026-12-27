@@ -1,0 +1,26 @@
+name: What moves a window's buttons to the right
+
+# Temporary, on a throwaway branch: only asks AppKit.
+on:
+  push:
+    branches: [tmp/probe-mac-buttons]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  titlebar:
+    name: Levers on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - run: bash .probe/titlebar2.sh
