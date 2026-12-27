@@ -27,6 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 pub(crate) use collections::FollowUp;
 use collections::Names;
+pub(crate) use collections::take_on_new_settings;
 use flectar_mail_sync_client::{
     Billing, BillingStatus, Claim, Clock, Entry, Error as SyncError, Event, Http, Invitation,
     JoinAttempt, Joining, Plan, Secrets, SyncClient,
@@ -38,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::RecordId;
-pub(crate) use store::forget_sends_of_others;
+pub(crate) use store::{forget_sends_of_others, leave_unreadable};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
@@ -1109,6 +1110,9 @@ impl Core {
         let Some(row) = self.db.read(|conn| store::load_row(conn)).await? else {
             return Ok(());
         };
+        // Once more, for a start that couldn't, such as with a full disk.
+        // Until it can, this device sends nothing.
+        self.db.write(take_on_new_settings).await?;
         let secrets = match credentials::load_async(self.credentials.clone(), 0, Slot::DeviceSync)
             .await
         {
@@ -1431,7 +1435,7 @@ impl Core {
                         .mirror
                         .iter()
                         .filter(|(id, _)| {
-                            !hashes.contains_key(*id) && !run.outbox.contains_key(*id)
+                            !store::taken_on(&hashes, id) && !run.outbox.contains_key(*id)
                         })
                         .filter_map(|(id, mirrored)| Some((*id, mirrored.content.entry()?.clone())))
                         .collect();
