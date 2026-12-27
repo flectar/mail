@@ -73,7 +73,10 @@ impl ImageDecodeLimits {
             drop(decoder);
             self.decode_png_rows(bytes, source, target, stopped)?
         } else {
+            let mut decoder = Some(decoder);
             let scaled_jpeg = if is_jpeg && target != source {
+                // It holds a copy of the whole file.
+                decoder = None;
                 self.decode_scaled_jpeg(bytes, width, height, target)?
             } else {
                 None
@@ -81,7 +84,10 @@ impl ImageDecodeLimits {
             match scaled_jpeg {
                 Some(image) => image,
                 None => {
-                    let mut decoder = decoder;
+                    let mut decoder = match decoder {
+                        Some(decoder) => decoder,
+                        None => self.open(bytes)?.decoder,
+                    };
                     let mut limits = image::Limits::default();
                     limits.max_image_width = Some(width);
                     limits.max_image_height = Some(height);
@@ -540,9 +546,10 @@ fn downscale(image: DynamicImage, target: (u32, u32)) -> DynamicImage {
 #[cfg(test)]
 mod tests {
     use super::{ImageDecodeLimits, cmyk_to_rgb, downscale};
-    use image::DynamicImage;
+    use image::{DynamicImage, ImageFormat};
     use png::{BitDepth, ColorType};
     use std::cell::Cell;
+    use std::io::Cursor;
 
     const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
         max_source_dimension: 4096,
@@ -647,6 +654,31 @@ mod tests {
             }
         }
         pixels
+    }
+
+    #[test]
+    fn a_photo_that_ends_early_is_made_smaller_all_the_same() {
+        let mut photo = Cursor::new(Vec::new());
+        image::RgbImage::from_fn(400, 300, |x, y| {
+            image::Rgb([(x * y % 251) as u8, (x % 256) as u8, (y % 256) as u8])
+        })
+        .write_to(&mut photo, ImageFormat::Jpeg)
+        .unwrap();
+        let limits = ImageDecodeLimits {
+            target_dimension: 100,
+            ..LIMITS
+        };
+        let whole = photo.get_ref().as_slice();
+        let cut = &whole[..whole.len() / 2];
+        // The decoder that reduces it gives up, so the general one reads it.
+        let reduced = |bytes| limits.decode_scaled_jpeg(bytes, 400, 300, (100, 75));
+        assert!(reduced(whole).unwrap().is_some());
+        assert!(reduced(cut).unwrap().is_none());
+        for bytes in [whole, cut] {
+            let image = limits.decode(bytes).unwrap();
+            assert_eq!((image.width, image.height), (400, 300));
+            assert_eq!((image.pixel_width, image.pixel_height), (100, 75));
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 diff --git a/crates/blitz-dom/src/net/image_decode.rs b/crates/blitz-dom/src/net/image_decode.rs
-index 3a83d3f688..253355e91b 100644
+index 3932fb8f5c..4c99fc7c97 100644
 --- a/crates/blitz-dom/src/net/image_decode.rs
 +++ b/crates/blitz-dom/src/net/image_decode.rs
 @@ -9,9 +9,10 @@ pub struct ImageDecodeLimits {
@@ -16,7 +16,7 @@ index 3a83d3f688..253355e91b 100644
      pub max_reduced_source_dimension: u32,
      pub max_reduced_source_pixels: u64,
      /// The largest pixel buffer a decode of such an image may allocate.
-@@ -165,7 +166,7 @@ impl ImageDecodeLimits {
+@@ -171,7 +172,7 @@ impl ImageDecodeLimits {
              if decoder.read_info().is_ok()
                  && let Some(info) = decoder.info()
              {
@@ -25,7 +25,7 @@ index 3a83d3f688..253355e91b 100644
              }
          }
          Ok(Some(RasterImageData::of_size(width, height)))
-@@ -173,18 +174,24 @@ impl ImageDecodeLimits {
+@@ -179,18 +180,24 @@ impl ImageDecodeLimits {
  
      /// Progressive and lossless scans keep every full-resolution coefficient
      /// until the last scan, whatever the output scale. The general decoder
@@ -56,7 +56,7 @@ index 3a83d3f688..253355e91b 100644
      }
  
      /// The size an image stored as `source` is decoded to before `orientation`
-@@ -281,7 +288,7 @@ impl ImageDecodeLimits {
+@@ -287,7 +294,7 @@ impl ImageDecodeLimits {
          let Some(info) = decoder.info() else {
              return Ok(None);
          };
@@ -65,7 +65,7 @@ index 3a83d3f688..253355e91b 100644
          let channels: u64 = match info.pixel_format {
              jpeg_decoder::PixelFormat::RGB24 => 3,
              jpeg_decoder::PixelFormat::L8 => 1,
-@@ -306,8 +313,10 @@ impl ImageDecodeLimits {
+@@ -312,8 +319,10 @@ impl ImageDecodeLimits {
          ) else {
              return Ok(None);
          };
@@ -78,7 +78,7 @@ index 3a83d3f688..253355e91b 100644
          };
          let (w, h) = (u32::from(w), u32::from(h));
          Ok(match info.pixel_format {
-@@ -322,6 +331,41 @@ impl ImageDecodeLimits {
+@@ -328,6 +337,41 @@ impl ImageDecodeLimits {
      }
  }
  
@@ -120,7 +120,7 @@ index 3a83d3f688..253355e91b 100644
  /// How many rows of a PNG are read before asking again whether to stop.
  const ROWS_BETWEEN_STOPS: u32 = 64;
  
-@@ -914,4 +958,116 @@ mod tests {
+@@ -946,4 +990,116 @@ mod tests {
          assert!(error.contains("no longer wanted"), "{error}");
          assert_eq!(asked.get(), 3);
      }
