@@ -5863,6 +5863,46 @@ async fn mail_another_device_moved_back_shows_with_the_same_check() {
     assert!(notified_messages(&account.ctx).await.is_empty());
 }
 
+/// What follows the writes to the store, such as the workers that download
+/// older mail, rests through a check that finds nothing new. New mail wakes
+/// it, and so does an account that has to sign in again or did.
+#[tokio::test]
+async fn a_check_without_news_leaves_what_follows_the_writes_at_rest() {
+    let mut account = ShelvedAccount::new(&[TRASH]).await;
+    account.server().put("INBOX", "first", "\\Seen");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let (ctx, id) = (account.ctx.clone(), account.config.id);
+    let mut writes = ctx.db.writes();
+    let mut events = ctx.bus.subscribe();
+
+    set_state(&ctx, id, "syncing").await;
+    account.check().await.unwrap();
+    set_state(&ctx, id, "idle").await;
+    assert!(!writes.has_changed().unwrap());
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        told.push(match event {
+            CoreEvent::AccountState { sync_state, .. } => sync_state,
+            CoreEvent::AccountCaughtUp { .. } => "caught up".into(),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(told, ["syncing", "caught up", "idle"]);
+
+    account.server().put("INBOX", "second", "");
+    account.check().await.unwrap();
+    assert!(writes.has_changed().unwrap());
+    for state in ["needs_reauth", "syncing"] {
+        writes.mark_unchanged();
+        set_state(&ctx, id, state).await;
+        assert!(writes.has_changed().unwrap(), "{state}");
+    }
+    writes.mark_unchanged();
+    set_state(&ctx, id, "idle").await;
+    assert!(!writes.has_changed().unwrap());
+}
+
 /// Three messages leave the Inbox and come back under new UIDs, as after a
 /// delete and Undo on a phone, once while the app watches and once while it
 /// is closed. They stay, with their read state, star and label, and an

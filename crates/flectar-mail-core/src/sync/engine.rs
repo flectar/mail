@@ -2313,9 +2313,12 @@ pub(crate) fn note_limit(ctx: &SyncCtx, account_id: i64, error: &CoreError) -> O
 pub(crate) async fn settle_waiting_rules(ctx: &SyncCtx, account_id: i64) {
     let settled = ctx
         .db
-        .write(move |conn| {
+        .write_telling(move |conn| {
             let ids =
                 crate::rules::overdue(conn, account_id, now_ms() - crate::rules::WAIT_LIMIT_MS)?;
+            if ids.is_empty() {
+                return Ok(((Vec::new(), Vec::new()), false));
+            }
             let tx = conn.transaction()?;
             let (mut touched, mut fresh) = (Vec::new(), Vec::new());
             for id in ids {
@@ -2327,7 +2330,7 @@ pub(crate) async fn settle_waiting_rules(ctx: &SyncCtx, account_id: i64) {
                 }
             }
             tx.commit()?;
-            Ok((touched, fresh))
+            Ok(((touched, fresh), true))
         })
         .await;
     match settled {
@@ -2351,7 +2354,11 @@ pub(crate) async fn settle_waiting_rules(ctx: &SyncCtx, account_id: i64) {
 pub(crate) async fn caught_up(ctx: &SyncCtx, account_id: i64, started: i64) {
     let noted = ctx
         .db
-        .write(move |conn| repo::accounts::set_caught_up(conn, account_id, started))
+        .write_telling(move |conn| {
+            repo::accounts::set_caught_up(conn, account_id, started)?;
+            // The event tells of it. Nothing that follows the writes reads it.
+            Ok(((), false))
+        })
         .await;
     match noted {
         Ok(()) => ctx.bus.emit(CoreEvent::AccountCaughtUp {
@@ -2376,14 +2383,20 @@ async fn set_state_inner(
     let event_error = error.clone();
     let changed = ctx
         .db
-        .write(move |conn| {
-            repo::accounts::update_sync_state_with_error(
+        .write_telling(move |conn| {
+            let before = repo::accounts::sync_state(conn, account_id)?;
+            let changed = repo::accounts::update_sync_state_with_error(
                 conn,
                 account_id,
                 &st,
                 error.as_deref(),
                 retry_at,
-            )
+            )?;
+            // A check that begins or ends leaves what follows the writes at
+            // rest. An account that signs in again, or has to, doesn't.
+            let checks = |state: &str| matches!(state, "syncing" | "idle");
+            let only_checks = checks(&st) && before.as_deref().is_some_and(checks);
+            Ok((changed, changed && !only_checks))
         })
         .await
         .unwrap_or(false);
@@ -3028,13 +3041,14 @@ async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Re
     }
     let changed = ctx
         .db
-        .write(move |conn| {
-            repo::folders::set_server_counts(
+        .write_telling(move |conn| {
+            let changed = repo::folders::set_server_counts(
                 conn,
                 id,
                 Some(i64::from(status.messages)),
                 status.unseen.map(i64::from),
-            )
+            )?;
+            Ok((changed, changed))
         })
         .await?;
     if changed {
@@ -3388,7 +3402,10 @@ async fn sync_folder(
     {
         let (fid, uv, un) = (folder.id, selected.uid_validity, selected.uid_next);
         ctx.db
-            .write(move |conn| repo::folders::set_uid_state(conn, fid, uv, un, None))
+            .write_telling(move |conn| {
+                let changed = repo::folders::set_uid_state(conn, fid, uv, un, None)?;
+                Ok(((), changed))
+            })
             .await?;
     }
 
@@ -3599,13 +3616,14 @@ async fn sync_folder(
         let fid = folder.id;
         let changed = ctx
             .db
-            .write(move |conn| {
-                repo::folders::set_server_counts(
+            .write_telling(move |conn| {
+                let changed = repo::folders::set_server_counts(
                     conn,
                     fid,
                     Some(i64::from(now.messages)),
                     now.unseen.map(i64::from),
-                )
+                )?;
+                Ok((changed, changed))
             })
             .await?;
         if changed {
