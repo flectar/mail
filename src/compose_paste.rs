@@ -11,7 +11,7 @@
 #[path = "compose_paste/draft.rs"]
 pub(crate) mod draft;
 
-use crate::email_document::take_pictures;
+use crate::email_document::{inline_style_sheets, take_pictures};
 use crate::rich_compose::paragraph::HtmlParagraph;
 use crate::rich_compose::{
     BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
@@ -63,7 +63,8 @@ pub(crate) fn picture_files(html: &str) -> Vec<Arc<[u8]>> {
 }
 
 fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
-    let parts = parts(html);
+    let mut parts = parts(html);
+    take_sheet_margins_off(&mut parts, html);
     let marked = is_marked(&parts);
     // Mail written in Outlook spaces its paragraphs with empty ones, in a style sheet that takes
     // their margins off, which a copy can leave out: there, each paragraph is a line.
@@ -421,7 +422,48 @@ fn is_marked(parts: &[Part]) -> bool {
         .any(|part| matches!(part, Part::Comment(text) if text.trim() == "StartFragment"))
 }
 
-/// Whether a paragraph holds no text, only spaces.
+/// Writes on each paragraph of `parts` that the style sheets of `html` leave without margins
+/// that it has none.
+fn take_sheet_margins_off(parts: &mut [Part], html: &str) {
+    fn paragraphs(parts: &mut [Part]) -> Vec<&mut Vec<(String, String)>> {
+        parts
+            .iter_mut()
+            .filter_map(|part| match part {
+                Part::Start {
+                    name, attributes, ..
+                } if name == "p" => Some(attributes),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut written = paragraphs(parts);
+    if written.is_empty() {
+        return;
+    }
+    let Some(inlined) = inline_style_sheets(html) else {
+        return;
+    };
+    let mut inlined = self::parts(&inlined);
+    let styled = paragraphs(&mut inlined);
+    // Markup that was mended on the way can have other paragraphs.
+    if styled.len() != written.len() {
+        return;
+    }
+    for (attributes, styled) in written.iter_mut().zip(styled) {
+        let margins_off = styled.iter().any(|(name, value)| {
+            name == "style" && apply_css(value, &mut Look::default(), NORMAL_PX, &mut false)
+        });
+        if !margins_off {
+            continue;
+        }
+        match attributes.iter_mut().find(|(name, _)| name == "style") {
+            Some((_, style)) => style.push_str(";margin:0"),
+            None => attributes.push(("style".into(), "margin:0".into())),
+        }
+    }
+}
+
+/// Whether a paragraph holds neither text nor a picture, only spaces.
 fn has_empty_paragraph(parts: &[Part]) -> bool {
     let mut paragraph_has_text = None;
     for part in parts {
@@ -437,6 +479,9 @@ fn has_empty_paragraph(parts: &[Part]) -> bool {
                     return true;
                 }
                 paragraph_has_text = None;
+            }
+            Part::Start { name, .. } if name == "img" && paragraph_has_text.is_some() => {
+                paragraph_has_text = Some(true);
             }
             Part::Text(text)
                 if paragraph_has_text.is_some()
@@ -1308,12 +1353,12 @@ fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool)
                 );
             }
             "margin" => {
-                let zero = value.split_whitespace().all(is_zero_length);
+                let zero = value.split_whitespace().all(is_no_margin);
                 margin_top = Some(zero);
                 margin_bottom = Some(zero);
             }
-            "margin-top" => margin_top = Some(is_zero_length(&value)),
-            "margin-bottom" => margin_bottom = Some(is_zero_length(&value)),
+            "margin-top" => margin_top = Some(is_no_margin(&value)),
+            "margin-bottom" => margin_bottom = Some(is_no_margin(&value)),
             _ => {}
         }
     }
@@ -1330,10 +1375,20 @@ fn set_mark(look: &mut Look, mark: u8, on: bool) {
 }
 
 fn is_zero_length(value: &str) -> bool {
+    length_number(value) == Some(0.0)
+}
+
+/// Whether a margin is too small to see, such as the .0001pt Word writes for none.
+fn is_no_margin(value: &str) -> bool {
+    length_number(value).is_some_and(|number| number.abs() < 0.01)
+}
+
+/// The number of a CSS length, whatever its unit.
+fn length_number(value: &str) -> Option<f32> {
     value
         .trim_end_matches(|character: char| character.is_ascii_alphabetic() || character == '%')
-        .parse::<f32>()
-        .is_ok_and(|number| number == 0.0)
+        .parse()
+        .ok()
 }
 
 /// A CSS color, a translucent one as it shows on a white page: `Some(None)` for a transparent
@@ -1722,6 +1777,51 @@ mod tests {
         assert_eq!(paste(&html).0, "Hi Jamie,\n\nThe venue is booked.\nThanks,");
     }
 
+    /// A picture in a paragraph of its own changes nothing about the lines around it (#1844).
+    #[test]
+    fn paragraphs_beside_a_picture_keep_their_space() {
+        for (html, expected) in [
+            ("<p>Hi Ben,</p><p>{}</p><p>Bye</p>", "Hi Ben,\n\n{}\n\nBye"),
+            (
+                "<div>Hi Ben,</div><div>{}</div><div><br></div><div>Bye</div>",
+                "Hi Ben,\n{}\n\nBye",
+            ),
+            ("Hi Ben,<br><br>{}<br>Bye", "Hi Ben,\n\n{}\nBye"),
+            (
+                "<p>Hi Ben,</p><p>&nbsp;</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\nBye",
+            ),
+            (
+                "<h2>Plan</h2><p>{}</p><ul><li>One</li></ul><p>Bye</p>",
+                "Plan\n\n{}\n\n• One\n\nBye",
+            ),
+            (
+                "<ul><li><p>One</p></li><li><p>{}</p></li></ul><p>Bye</p>",
+                "• One\n• {}\n\nBye",
+            ),
+            (
+                "<style>p { margin: 0 }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\nBye",
+            ),
+            (
+                "<style>p { margin: 0 0 1em }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            // The margins of each paragraph are its own.
+            (
+                "<style><!-- p.MsoNormal, div.MsoNormal {margin:0cm; margin-bottom:.0001pt;} --></style>\
+                 <p class=MsoNormal>Hi Ben,</p><p class=MsoNormal style='color:red'>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\n\nBye",
+            ),
+        ] {
+            let (text, _) = paste(&html.replace("{}", "Photo"));
+            assert_eq!(text, expected.replace("{}", "Photo"), "{html}");
+            let picture = format!("<img src=\"{}\">", picture_address());
+            let (text, _) = paste(&html.replace("{}", &picture));
+            assert_eq!(text, expected.replace("{}", "\u{fffc}"), "{html}");
+        }
+    }
+
     #[test]
     fn sizes_go_by_the_usual_text_and_the_message_default() {
         let html = concat!(
@@ -1877,16 +1977,22 @@ mod tests {
         assert_eq!(style(&pasted, "card").highlight, None);
     }
 
-    #[test]
-    fn images_whose_file_the_html_holds_come_along() {
+    /// The address of a picture of 8 by 6 pixels that holds its file.
+    fn picture_address() -> String {
         use base64::Engine;
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 6))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        format!("data:image/png;base64,{data}")
+    }
+
+    #[test]
+    fn images_whose_file_the_html_holds_come_along() {
+        let address = picture_address();
         let pasted = paste(&format!(
-            "<p>See <img src=\"data:image/png;base64,{data}\" alt=\"Chart\" width=\"4\"> \
+            "<p>See <img src=\"{address}\" alt=\"Chart\" width=\"4\"> \
              and <img src=\"https://example.com/remote.png\" alt=\"Remote\">.</p>"
         ));
         assert_eq!(pasted.0, "See \u{fffc} and .");
