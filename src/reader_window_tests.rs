@@ -1767,6 +1767,21 @@ fn a_draft_that_goes_out_is_no_longer_marked() {
         .block_on(inbox.core.file_core().queue_send(send))
         .unwrap();
     assert_eq!(marked(), [3]);
+    // One that is tried again by itself is a draft until it is out.
+    write(
+        &inbox,
+        "UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=4",
+    );
+    assert_eq!(marked(), [3, 4]);
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='failed' WHERE message_id=4",
+    );
+    assert_eq!(marked(), [3, 4]);
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='pending', last_error=NULL WHERE message_id=4",
+    );
     schedule(&inbox, 3, 2);
     assert_eq!(marked(), [0; 0]);
 }
@@ -1868,6 +1883,45 @@ fn a_scheduled_reply_opens_from_the_inbox() {
     assert_eq!(
         opened_from(&inbox, Scope::UNIFIED_INBOX),
         [scheduled.clone(), scheduled.clone(), scheduled]
+    );
+}
+
+/// A reply sent at once that may have gone out opens as before too, so that it
+/// says so before someone answers twice. Its card isn't marked as a draft, and
+/// Reply answers the mail.
+#[test]
+fn a_reply_that_may_be_out_opens_from_the_inbox() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+         VALUES (21,1,'send',3,'{\"uncertain\":true}','failed',1)",
+    );
+    let uncertain = (3, true, String::new());
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [uncertain.clone(), uncertain.clone(), uncertain]
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let load = inbox.core.load_conversation(&row, None);
+    let messages = inbox.runtime.block_on(load).unwrap().messages;
+    let marked = messages.iter().filter(|message| message.is_unsent_draft());
+    assert!(marked.map(|message| message.id).eq([4]));
+    let source = inbox.core.load_compose_source(&row, None);
+    let source = inbox.runtime.block_on(source).unwrap();
+    assert_eq!(source.message_id, 1);
+
+    // Thrown away, it leaves the conversation to the mail.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash');
+         UPDATE messages SET folder_id=4 WHERE id=3;",
+    );
+    let mail = (1, false, String::new());
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [mail.clone(), mail.clone(), mail]
     );
 }
 
@@ -2674,6 +2728,59 @@ fn every_reader_tells_how_a_send_went() {
     let other = other.iter().find(|row| row.thread_id == Some(2)).unwrap();
     show_in_main(&inbox, other, 2);
     assert_eq!(changed(true), (Some(2), false));
+
+    // A reply sent at once has no mark while it goes out. When a try fails, the
+    // app takes it back, and it is a draft to go on with again.
+    write(&inbox, "DELETE FROM pending_actions");
+    let send = flectar_mail_core::models::QueueSendArgs {
+        draft_id: 4,
+        send_at: None,
+        remind_at: None,
+    };
+    let core = inbox.core.file_core();
+    let queued = inbox.runtime.block_on(core.queue_send(send));
+    let send = queued.unwrap().action_id;
+    let marked = || {
+        let drafts = |messages: &mut Vec<MailMessage>| {
+            let drafts = messages.iter().filter(|message| message.is_unsent_draft());
+            drafts.map(|message| message.id).collect::<Vec<_>>()
+        };
+        reader_window::with_messages(1, drafts).unwrap()
+    };
+    show_in_window(&inbox, 1);
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(marked(), [3]);
+    write(
+        &inbox,
+        "UPDATE pending_actions SET last_error='refused', attempts=1 WHERE message_id=4",
+    );
+    assert_eq!(changed(true), (Some(1), true));
+    until(&inbox, &events, || marked() == [3, 4]);
+    assert_eq!(reader_window::draft_beside(1), Some(3));
+    // It is read again when the next try has ended.
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(changed(true), (Some(1), true));
+
+    let mut told = inbox.core.subscribe_events();
+    let taken_back = inbox.core.cancel_send(send);
+    assert!(inbox.runtime.block_on(taken_back).unwrap());
+    let mut threads = HashSet::new();
+    while let Ok(event) = told.try_recv() {
+        if let flectar_mail_core::events::CoreEvent::MailUpdated { thread_ids } = event {
+            threads.extend(thread_ids);
+        }
+    }
+    assert_eq!(threads, HashSet::from([1]));
+    let changed = ChangedMail {
+        threads: &threads,
+        all: false,
+        send_tried: false,
+    };
+    let reached = reader_host::mail_changed(&inbox.state, &changed);
+    assert_eq!(reached, (Some(1), true));
+    until(&inbox, &events, || {
+        reader_window::draft_beside(1) == Some(4)
+    });
     reader_window::close_all();
 }
 

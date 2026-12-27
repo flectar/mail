@@ -51,7 +51,12 @@ impl ChangedMail<'_> {
     /// Whether it reaches the conversation of `row`, of which a reader has
     /// loaded `messages`.
     pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
-        let waits = |message: &MailMessage| message.send_at.is_some() || message.send_uncertain;
+        let waits = |message: &MailMessage| {
+            message.send_at.is_some()
+                || message.send_uncertain
+                || message.send_waiting
+                || message.being_sent
+        };
         self.all
             || row
                 .thread_id

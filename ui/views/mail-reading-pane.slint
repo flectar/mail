@@ -1339,11 +1339,15 @@ export component MailReadingPane inherits FocusScope {
     // Integrated caption buttons can leave room for only Close, Reply and
     // More at the minimum window width. Keep all other actions in the menu.
     // Continue editing comes beside Reply next, and has Star's place where
-    // there is no room for both.
-    private property <bool> continue-button: root.draft_beside && root.toolbar-room >= 4 * root.toolbar-slot;
+    // there is no room for both. A phone too narrow for Archive and Delete has
+    // room for Star again. A pane that can be resized doesn't show it there, as
+    // it would come and go while its edge is dragged.
+    // The labels' place stays in the row at no width, which takes one more gap.
+    private property <bool> continue-button: root.draft_beside
+        && root.toolbar-room >= 4 * root.toolbar-slot + root.toolbar-gap;
     private property <bool> show-label-action: root.toolbar-room >= (root.continue-button ? 5 : 4) * root.toolbar-slot;
-    private property <bool> show-star-action: root.toolbar-room
-        >= (root.continue-button ? 6 + root.compose-button-count : 5) * root.toolbar-slot;
+    private property <bool> show-star-action: root.toolbar-room >= (!root.continue-button ? 5
+        : (root.compact && !root.show-primary-actions ? 4 : 6) + root.compose-button-count) * root.toolbar-slot;
     // Reply stays available even in compact panes. Reserve space for the
     // other compose actions before adding message management or navigation.
     // Each count includes one gap per button (there is also a stretch spacer).

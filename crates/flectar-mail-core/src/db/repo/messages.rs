@@ -2575,8 +2575,8 @@ fn drop_unanswerable_receipt_requests(
 const SEND_STATE_COLS: &str = "
     (SELECT CASE WHEN pa.state = 'failed' AND json_extract(pa.payload, '$.uncertain') = 1
                  THEN 'uncertain'
-                 WHEN pa.state = 'failed' OR pa.last_error IS NOT NULL
-                 THEN 'failed' ELSE 'queued' END
+                 WHEN pa.state = 'failed' THEN 'failed'
+                 WHEN pa.last_error IS NOT NULL THEN 'retrying' ELSE 'queued' END
      FROM pending_actions pa
      WHERE pa.message_id = m.id AND pa.kind = 'send'
        AND pa.state IN ('pending', 'inflight', 'failed')

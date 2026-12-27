@@ -28,6 +28,8 @@ slint::slint! {
 
     export component OpenMessagesHarness inherits Window {
         in property <bool> mail: true;
+        // How wide the list beside the message is, if more than its least.
+        in property <length> list: 0px;
         callback composed(string);
         preferred-width: 1200px;
         preferred-height: 600px;
@@ -38,6 +40,7 @@ slint::slint! {
             height: parent.height;
             available-width: parent.width;
             mail-sidebar-collapsed: true;
+            list-pane-width: root.list;
             has-selected: true;
             // The same width at which the app turns to one pane.
             compact: root.width < 980px;
@@ -424,6 +427,39 @@ fn continue_editing_takes_the_place_of_star_on_a_phone() {
     assert!(!names().any(|name| name == CONTINUE || name == "Reply"));
 }
 
+/// At the usual width of an Android phone there is no room for Archive and
+/// Delete, but for Star beside Continue editing.
+#[test]
+fn star_stays_beside_continue_editing_on_a_narrow_phone() {
+    let h = Harness::new((360, 800), 1.0, 0);
+    let names = || h.buttons(&TOOLBAR).into_iter().map(|(name, ..)| name);
+    let rest = ["Reply", "Star message", "Manage labels", MORE];
+    assert!(names().eq(rest));
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    h.settle();
+    let shown = names().collect::<Vec<_>>();
+    assert!(
+        shown.iter().copied().eq([CONTINUE].into_iter().chain(rest)),
+        "{shown:?}"
+    );
+}
+
+/// Beside the list Star comes once as the message gets wider, and stays.
+#[test]
+fn star_comes_once_as_the_pane_gets_wider() {
+    let h = Harness::new((1200, 600), 1.0, 0);
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    let mut shown = Vec::new();
+    for list in (590..=900).rev().step_by(10) {
+        h.ui.set_list(list as f32);
+        h.settle();
+        assert_eq!(h.buttons(&[CONTINUE]).len(), 1, "list at {list}");
+        shown.push(!h.buttons(&["Star message"]).is_empty());
+    }
+    shown.dedup();
+    assert_eq!(shown, [false, true]);
+}
+
 /// The More menu has it beside Reply, whatever the toolbar has room for.
 #[test]
 fn the_menu_offers_continue_editing() {
@@ -462,4 +498,20 @@ fn the_toolbar_has_room_for_continue_editing() {
         let end = buttons.last().unwrap().2;
         assert!(end <= width as f32, "{end} at {width}");
     }
+}
+
+/// Window buttons can leave the toolbar as little room as a window this narrow
+/// does. The buttons stay clear of its edge there too.
+#[test]
+fn the_narrowest_toolbar_keeps_its_buttons_inside() {
+    let h = Harness::new((216, 600), 1.0, 0);
+    h.ui.global::<ReaderUi>().set_draft_beside(true);
+    for width in 216..=232 {
+        h.resize((width, 600));
+        let buttons = h.buttons(&TOOLBAR);
+        assert_eq!(buttons.last().unwrap().0, MORE, "at {width}");
+        let end = buttons.last().unwrap().2;
+        assert!(end <= width as f32 - 7.5, "{end} at {width}");
+    }
+    assert!(!h.buttons(&[CONTINUE]).is_empty());
 }
