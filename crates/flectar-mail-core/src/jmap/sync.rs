@@ -5173,12 +5173,16 @@ async fn save_draft_action(
     // can search for it, or replaced it with one that can still go out.
     let mut left_drafts = false;
     if saving && !agents && found.missing {
-        left_drafts = match sent_with(c, &draft_mailbox, &message_id).await {
-            Ok(sent) => sent.is_some(),
-            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => false,
-            Err(error) => return Err(client::map_error(error)),
+        let sent = match sent_with(c, &draft_mailbox, &message_id).await {
+            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => None,
+            sent => sent.map_err(client::map_error)?,
         };
-        if !left_drafts && found.anothers {
+        left_drafts = sent.is_some();
+        if let Some(sent) = sent {
+            // Once the save is done, only the sent message here tells a send
+            // that is queued later.
+            drafts::store_sent(ctx, config, drafts::read_sent(c, &sent).await?).await?;
+        } else if found.anothers {
             note_made_anew(ctx, draft_id).await?;
         }
     }
@@ -5433,7 +5437,7 @@ async fn end_waiting_send(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     Ok(ended.is_some())
 }
 
-/// Note for a send of the draft that waits what
+/// Note for the save of the draft that runs, and a send of it that waits, what
 /// [`repo::actions::note_made_anew`] says. Returns whether that is new.
 async fn note_made_anew(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     ctx.db

@@ -1481,8 +1481,13 @@ async fn remove_transferred(
 
 /// Where the IMAP server may have a copy of the draft about to be sent, for
 /// [`delete_sent_draft`]. None for a draft that was only ever here, or that
-/// stands for its copy in Sent since an earlier try.
-fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<serde_json::Value>> {
+/// stands for its copy in Sent since an earlier try. The copy keeps its
+/// Message-ID when the text here gets one of its own, as the send notes.
+fn draft_on_imap(
+    conn: &rusqlite::Connection,
+    draft_id: i64,
+    action_id: i64,
+) -> Result<Option<serde_json::Value>> {
     let Some(row) = repo::messages::get_row(conn, draft_id)? else {
         return Ok(None);
     };
@@ -1506,9 +1511,10 @@ fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<se
             }));
         }
     }
+    let message_id = repo::sent_drafts::imap_version_id(conn, action_id)?.or(row.message_id);
     Ok(Some(serde_json::json!({
         "places": places,
-        "messageId": row.message_id,
+        "messageId": message_id,
         "size": row.size,
     })))
 }
@@ -2172,7 +2178,7 @@ async fn send_action(
     let imap_draft = if config.mail_protocol == MailProtocol::Imap {
         ctx.db
             .write(move |conn| {
-                let draft = draft_on_imap(conn, draft_id)?;
+                let draft = draft_on_imap(conn, draft_id, action_id)?;
                 repo::sent_drafts::note_imap_draft(conn, action_id, draft)
             })
             .await?

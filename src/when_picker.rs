@@ -8,6 +8,7 @@
 //! scheduled message.
 
 use super::*;
+use crate::mail::NotSent;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Weekday};
 
 fn at_hour(date: NaiveDate, hour: u32) -> Option<chrono::DateTime<Local>> {
@@ -602,15 +603,17 @@ fn picked_for(
                 &app.as_weak(),
                 state,
                 runtime,
-                Box::pin(async move { core.reschedule_row(&row, at.timestamp_millis()).await }),
+                // A schedule that ended with a question changed too, so the list is read again.
+                Box::pin(async move { Ok(core.reschedule_row(&row, at.timestamp_millis()).await) }),
                 move |app, moved| {
+                    let moved = moved.unwrap_or_else(|error| Err(NotSent::Failed(error)));
                     app.set_render_status(match moved {
                         Ok(()) => {
                             UiMessage::detail("Scheduled to send {}", when_label(at, Local::now()))
                         }
-                        Err(error) => {
+                        Err(error) => error.not_queued(|error| {
                             UiMessage::detail("Could not schedule the message: {}", error)
-                        }
+                        }),
                     })
                 },
             );

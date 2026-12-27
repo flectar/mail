@@ -1,7 +1,7 @@
 //! What a message being written keeps when it's saved half done.
 
 use super::kept::Upload;
-use super::tests::{Setup, setup, setup_on};
+use super::tests::{Setup, plain_draft, setup, setup_on};
 use super::*;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::models::MissingFile;
@@ -127,6 +127,145 @@ fn a_draft_that_may_be_out_says_so_when_it_opens() {
     let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
     assert_eq!(opened(true), (asks.to_owned(), true));
     assert_ne!(opened(false).0, asks);
+}
+
+/// Scheduling a draft that another device sent asks as sending it does. The
+/// draft stays open, and is scheduled when it's asked for again.
+#[test]
+fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
+    let (setup, core) = setup_with_core();
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    session.host().unwrap().ui().set_subject("Plans".into());
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
+    let draft_id = drafts(&setup, &core)[0];
+    session.dispose();
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_url = 'https://mail.example.test';
+                 INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
+                 VALUES (1, 'me@example.test', 1, 1);
+                 UPDATE messages SET message_id = 'plans@example.test';
+                 INSERT INTO messages (account_id, message_id, subject, from_addr, date, is_draft)
+                 VALUES (1, 'plans@example.test', 'Plans', 'me@example.test', 1, 0);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let (draft, _hold) = setup
+        ._runtime
+        .block_on(core.draft_to_edit(draft_id))
+        .unwrap();
+    setup.composers.show_draft(&setup.app, draft);
+    let session = setup.composers.in_app().unwrap();
+    let host = session.host().unwrap();
+    let preferences = host.preferences();
+    preferences.set_composer_preferences_ready(true);
+    preferences.set_composer_sender_email("me@example.test".into());
+    let ui = host.ui();
+    let schedule = || {
+        let send_at = chrono::Local::now().timestamp_millis() + 3_600_000;
+        session.send_at.set(Some(send_at));
+        session.save(1, "ben@example.test", "", "", "Plans", "Lunch?", true);
+    };
+    schedule();
+    let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    assert_eq!(ui.get_message().key, asks);
+    assert!(ui.get_notice_is_error() && !session.disposed.get());
+    schedule();
+    assert!(session.disposed.get(), "{}", ui.get_message().key);
+    let sends = setup
+        ._runtime
+        .block_on(core.file_core().scheduled_sends())
+        .unwrap();
+    assert_eq!(sends.len(), 1);
+
+    // Its copy shows in Sent only now. Another time from the Scheduled list has
+    // the same words.
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET message_id = (SELECT message_id FROM messages WHERE id = ?1)
+                 WHERE is_draft = 0",
+                [draft_id],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let row = crate::mail::MailMessage {
+        message_id: Some(draft_id),
+        ..Default::default()
+    };
+    let later = chrono::Local::now().timestamp_millis() + 7_200_000;
+    let moved = setup._runtime.block_on(core.reschedule_row(&row, later));
+    let words = moved.unwrap_err().not_queued(|error| panic!("{error}"));
+    assert_eq!(words.key(), asks);
+}
+
+/// The IMAP server has a draft of another app. Scheduled as it is, it keeps its Message-ID,
+/// by which a copy that the other app sends is known. Changed, it is a message of its own.
+#[test]
+fn an_imap_draft_keeps_its_message_id_until_it_changes() {
+    for changes_first in [false, true] {
+        let (setup, core) = setup_with_core();
+        let mut draft = plain_draft(0, "Lunch?", None);
+        draft.draft_id = None;
+        let id = setup
+            ._runtime
+            .block_on(core.file_core().save_draft(draft))
+            .unwrap();
+        setup
+            ._runtime
+            .block_on(core.file_core().db.write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
+                     VALUES (1, 'me@example.test', 1, 1);
+                     UPDATE messages SET message_id = 'plans@example.test', uid = 5, size = 100;
+                     DELETE FROM drafts_meta;",
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let store = core.file_core();
+        let schedule = |changes: bool| {
+            let (draft, _hold) = setup._runtime.block_on(core.draft_to_edit(id)).unwrap();
+            setup.composers.show_draft(&setup.app, draft);
+            let session = setup.composers.in_app().unwrap();
+            let host = session.host().unwrap();
+            let preferences = host.preferences();
+            preferences.set_composer_preferences_ready(true);
+            preferences.set_composer_sender_email("me@example.test".into());
+            session.opened_with_sender("me@example.test");
+            let ui = host.ui();
+            if changes {
+                let body = format!("{} Or dinner?", ui.get_body());
+                let end = body.len() as i32;
+                ui.invoke_edit_body(body.into(), end, end, "".into());
+            }
+            let send_at = chrono::Local::now().timestamp_millis() + 3_600_000;
+            session.send_at.set(Some(send_at));
+            session.save(1, "ben@example.test", "", "", "Notes", &ui.get_body(), true);
+            assert!(session.disposed.get(), "{}", ui.get_message().key);
+            let row = store.db.read(move |conn| {
+                let sql = "SELECT message_id FROM messages WHERE id = ?1";
+                Ok(conn.query_row(sql, [id], |row| row.get::<_, Option<String>>(0))?)
+            });
+            setup._runtime.block_on(row).unwrap()
+        };
+        let theirs = Some("plans@example.test".to_owned());
+        let first = schedule(changes_first);
+        assert_eq!(first == theirs, !changes_first);
+        let stopped = store.cancel_scheduled_send(id);
+        setup._runtime.block_on(stopped).unwrap();
+        // Opened and scheduled again as it is, it is still the same version.
+        assert_eq!(schedule(false), first);
+        let stopped = store.cancel_scheduled_send(id);
+        setup._runtime.block_on(stopped).unwrap();
+        assert_ne!(schedule(true), theirs);
+    }
 }
 
 /// The notice of a message that may have been sent ends once its draft is
