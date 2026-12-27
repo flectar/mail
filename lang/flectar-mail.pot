@@ -9553,6 +9553,14 @@ msgid ""
 msgstr ""
 
 #: ui/components/settings-components.slint
+msgid "Your organization's settings couldn't be read."
+msgstr ""
+
+#: ui/components/settings-components.slint
+msgid "Managed by your organization"
+msgstr ""
+
+#: ui/components/settings-components.slint
 #: ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Always"
@@ -14661,6 +14669,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Flectar Mail won't check for new versions."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

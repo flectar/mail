@@ -111,6 +111,10 @@ Install updates manually. On macOS, move Flectar Mail to the Applications
 folder and open it from there: macOS may not show notifications from a copy
 anywhere else, such as one in a temporary folder.
 
+On Windows, administrators can [manage update checks](managed-settings.md)
+for the setup and ZIP downloads. MSIX installations use their deployment
+channel for updates.
+
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
 [Microsoft Store package](microsoft-store.md) is built with every release and

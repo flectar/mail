@@ -660,9 +660,9 @@ pub(super) fn register_window_preference_callbacks(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
-    // Spelling languages, the startup entry and the default email app can also
-    // change in the system's own settings, so read them again whenever
-    // Settings appears: from the rail, a tab or a shortcut into a settings page.
+    // Spelling languages, update policy, the startup entry and the default
+    // email app can change outside the app. Refresh them whenever Settings
+    // appears, from the rail, a tab or a shortcut into a settings page.
     #[cfg(desktop)]
     let launch_at_login = LaunchAtLogin::register(app, runtime);
     #[cfg(desktop)]
@@ -670,6 +670,7 @@ pub(super) fn register_window_preference_callbacks(
     let app_weak = app.as_weak();
     app.on_settings_shown(move || {
         if let Some(app) = app_weak.upgrade() {
+            crate::updates::refresh_policy();
             let window = app.as_weak();
             crate::spelling::settings_shown(move |installed| {
                 let _ =
