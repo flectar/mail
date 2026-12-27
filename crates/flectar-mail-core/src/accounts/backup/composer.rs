@@ -265,7 +265,7 @@ impl Composer {
         for template in &mut self.templates {
             template.prepare().map_err(|error| {
                 let name = template.name.chars().take(80).collect::<String>();
-                CoreError::Other(format!("Email template “{name}” — {error}"))
+                CoreError::Other(format!("Email template “{name}”: {error}"))
             })?;
         }
         Ok(())
@@ -306,7 +306,9 @@ impl AccountComposer {
             || self.signatures.iter().filter(|s| s.for_new_mail).count() > 1
             || self.signatures.iter().filter(|s| s.for_replies).count() > 1
         {
-            return Err(CoreError::Other("invalid signature list in backup".into()));
+            return Err(CoreError::Other(format!(
+                "Account {email}: invalid signature list in backup"
+            )));
         }
         for signature in &mut self.signatures {
             (signature.name, signature.html) = signatures::checked_signature(
@@ -316,13 +318,13 @@ impl AccountComposer {
             )
             .map_err(|error| {
                 let name = signature.name.chars().take(80).collect::<String>();
-                CoreError::Other(format!("Signature “{name}” of {email} — {error}"))
+                CoreError::Other(format!("Signature “{name}” of {email}: {error}"))
             })?;
         }
         if self.manual_senders.len() >= MAX_IDENTITIES {
-            return Err(CoreError::Other(
-                "too many sender addresses in backup".into(),
-            ));
+            return Err(CoreError::Other(format!(
+                "Account {email}: too many sender addresses in backup"
+            )));
         }
         for sender in &mut self.manual_senders {
             (sender.email, sender.display_name, sender.reply_to_email) = manual_identity_fields(
@@ -330,7 +332,9 @@ impl AccountComposer {
                 sender.display_name.take(),
                 sender.reply_to_email.take(),
             )
-            .map_err(|_| CoreError::Other("invalid sender address in backup".into()))?;
+            .map_err(|_| {
+                CoreError::Other(format!("Account {email}: invalid sender address in backup"))
+            })?;
         }
         Ok(())
     }

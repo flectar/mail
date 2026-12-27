@@ -620,7 +620,12 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
-pub(super) type RestoredBackup = (BackupRestore, Settings, Vec<Account>, Vec<AccountConfig>);
+/// Once the account transaction commits, a preference or refresh error
+/// must not be reported as a failed account import.
+pub(super) struct RestoredBackup {
+    outcome: Result<BackupRestore, String>,
+    snapshot: Result<(Settings, mail::AccountSnapshot), String>,
+}
 
 /// The entire database part runs on the runtime, including waits for a
 /// busy writer. No window state is held during the restore.
@@ -635,20 +640,37 @@ pub(super) async fn restore_account_backup(
         profiles,
         colors,
     } = source;
-    let has_portable_profiles = profiles.is_some();
-    let portable_profiles = profiles.unwrap_or_default();
-    let has_portable_colors = colors.is_some();
-    let portable_colors = colors.unwrap_or_default();
-    let has_preferences = preferences.is_some();
-
     let backup_accounts = restore.accounts().len();
     let report = core.import_account_backup(restore).await?;
+    let outcome = BackupRestore {
+        already_present: backup_accounts.saturating_sub(report.accounts),
+        report,
+        preferences: preferences.is_some(),
+    };
+    let outcome = apply_backup_preferences(core, imported_emails, preferences, profiles, colors)
+        .await
+        .map(|()| outcome);
+    // Refresh even on a partial restore. An account may have changed
+    // while the window was available during the preference writes.
+    let snapshot = tokio::try_join!(core.load_settings(), core.load_account_snapshot());
+    Ok(RestoredBackup { outcome, snapshot })
+}
+
+async fn apply_backup_preferences(
+    core: &CoreMailSource,
+    imported_emails: HashSet<String>,
+    preferences: Option<serde_json::Value>,
+    profiles: Option<Vec<PortableMailProfile>>,
+    colors: Option<HashMap<String, String>>,
+) -> Result<(), String> {
     if let Some(preferences) = preferences {
         core.update_settings(move |settings| restore_preferences(settings, &preferences))
             .await?;
     }
+    if colors.is_none() && profiles.is_none() {
+        return Ok(());
+    }
     let accounts = core.load_accounts().await?;
-    let configs = core.load_account_configs().await?;
     // A backup address can be another spelling of an account's Gmail
     // address, which the restore kept instead of adding it again. As
     // there, the account stored with the exact address comes first.
@@ -669,7 +691,7 @@ pub(super) async fn restore_account_backup(
             .or_else(|| mailbox_ids.get(&mailbox_key(email)))
             .copied()
     };
-    if has_portable_colors {
+    if let Some(portable_colors) = colors {
         for email in &imported_emails {
             if let Some(account_id) = account_for(email) {
                 core.set_account_color(account_id, None).await?;
@@ -681,14 +703,14 @@ pub(super) async fn restore_account_backup(
             }
         }
     }
-    if has_portable_profiles {
+    if profiles.is_some() {
         for email in &imported_emails {
             if let Some(account_id) = account_for(email) {
                 core.assign_account_profile(account_id, None).await?;
             }
         }
     }
-    for profile in portable_profiles {
+    for profile in profiles.unwrap_or_default() {
         let current = core.load_settings().await?;
         let existing_id = current
             .mail_profiles
@@ -705,30 +727,25 @@ pub(super) async fn restore_account_backup(
             }
         }
     }
-    let settings = core.load_settings().await?;
-    let restore = BackupRestore {
-        already_present: backup_accounts.saturating_sub(report.accounts),
-        report,
-        preferences: has_preferences,
-    };
-    Ok((restore, settings, accounts, configs))
+    Ok(())
 }
 
 pub(super) fn show_restored_backup(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    (restore, settings, accounts, configs): RestoredBackup,
-) -> BackupRestore {
+    restored: RestoredBackup,
+) -> Result<BackupRestore, String> {
+    let (settings, snapshot) = restored.snapshot?;
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
     // Showing accounts can make a phone ask about notifications.
     app.set_notifications_enabled(settings.notifications_enabled);
-    update_connected_accounts(app, state, runtime, accounts, configs);
+    update_connected_accounts(app, state, runtime, snapshot.accounts, snapshot.configs);
     refresh_rows_only(app, state, runtime);
     apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
-    restore
+    restored.outcome
 }
 
 fn backup_dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog {

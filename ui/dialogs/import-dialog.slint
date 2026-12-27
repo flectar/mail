@@ -132,7 +132,7 @@ export global AccountImport {
     in property <bool> stopping;
     // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
     // | no-accounts | no-mail | multiple-profiles | not-a-profile
-    // | network-profile | restore-failed | failed | mail-failed
+    // | network-profile | restore-failed | restore-incomplete | failed | mail-failed
     in property <string> error-code;
     in property <string> error-detail;
     in property <int> imported;
@@ -216,7 +216,7 @@ global ImportText {
     public pure function error(code: string, detail: string) -> string {
         if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
-        if code == "too-large" { return @tr("The settings file is too large. For backups, reduce the size of signature pictures or email templates to fit the {} MB limit.", detail); }
+        if code == "too-large" { return @tr("This file is larger than {} MB.", detail); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
@@ -225,6 +225,7 @@ global ImportText {
         if code == "multiple-profiles" { return @tr("This folder contains several Thunderbird profiles. Choose the profile folder inside it that you want to import."); }
         if code == "not-a-profile" { return @tr("This folder is not a Thunderbird profile. Choose the folder that contains prefs.js."); }
         if code == "network-profile" { return @tr("This Thunderbird profile is on a network location. Choose the profile folder itself to import it."); }
+        if code == "restore-incomplete" { return @tr("Accounts, signatures and templates were restored, but not all preferences: {}. Restore the same backup again to add the rest.", detail); }
         if code == "restore-failed" { return @tr("The backup could not be restored: {}", detail); }
         if code == "mail-failed" { return @tr("The import stopped: {}. The mail imported until then was kept, and importing the same mail again adds the rest.", detail); }
         return @tr("Import failed: {}", detail);
@@ -232,6 +233,7 @@ global ImportText {
 
     // Read problems concern the chosen source; others happen while writing.
     public pure function error-title(code: string) -> string {
+        if code == "restore-incomplete" { return @tr("Backup partly restored"); }
         if code == "restore-failed" || code == "failed" { return @tr("Could not import accounts"); }
         if code == "mail-failed" { return @tr("Could not import all the mail"); }
         if code == "no-mail" { return @tr("No mail found"); }
@@ -472,6 +474,7 @@ export component ImportDialog inherits Rectangle {
                     : AccountImport.stage == "backup" ? @tr("Review outgoing mail")
                     : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                     : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
+                    : AccountImport.stage == "done" && AccountImport.backup-report.restored ? @tr("Backup restored")
                     : AccountImport.stage == "done" ? @tr("Import complete")
                     : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
                     : @tr("Import accounts and mail");
@@ -644,7 +647,7 @@ export component ImportDialog inherits Rectangle {
                 spacing: 10px;
                 vertical-stretch: 1;
                 Text {
-                    text: @tr("Choose what to add automatically to mail you send. Leave an item unchecked to keep it off.");
+                    text: @tr("Choose what to add automatically to mail you send. Copies you leave unchecked aren't restored.");
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
@@ -739,7 +742,7 @@ export component ImportDialog inherits Rectangle {
                                     }
                                     Text {
                                         text: signature.for-new-mail && signature.for-replies ? @tr("All messages")
-                                            : signature.for-new-mail ? @tr("New messages") : @tr("Replies and forwards");
+                                            : signature.for-new-mail ? @tr("New messages") : @tr("Replies & forwards");
                                         color: AppTheme.secondary;
                                         font-size: TypeScale.secondary;
                                         wrap: word-wrap;
@@ -758,7 +761,7 @@ export component ImportDialog inherits Rectangle {
                                         wrap: word-wrap;
                                     }
                                     if signature.truncated : Text {
-                                        text: @tr("This preview is incomplete. Review the full signature in Settings before turning it on.");
+                                        text: @tr("This signature is too long to show in full. It will be saved, and you can turn it on in Settings → Accounts → Signatures.");
                                         color: AppTheme.secondary;
                                         font-size: TypeScale.secondary;
                                         wrap: word-wrap;
@@ -880,7 +883,8 @@ export component ImportDialog inherits Rectangle {
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
-                if AccountImport.account-results && AccountImport.imported == 0 : Text {
+                if AccountImport.account-results && AccountImport.imported == 0
+                    && !(AccountImport.backup-report.restored && AccountImport.already-present > 0) : Text {
                     text: @tr("No accounts were imported.");
                     color: AppTheme.body;
                     font-size: TypeScale.body;
@@ -956,13 +960,13 @@ export component ImportDialog inherits Rectangle {
                             wrap: word-wrap;
                         }
                         if AccountImport.backup-report.skipped-signatures > 0 : Text {
-                            text: @tr("Skipped one signature because the account was full." | "Skipped {n} signatures because their accounts were full." % AccountImport.backup-report.skipped-signatures);
+                            text: @tr("One signature wasn't added because its account has 20 already." | "{n} signatures weren't added because their accounts have 20 already." % AccountImport.backup-report.skipped-signatures);
                             color: AppTheme.body;
                             font-size: TypeScale.body;
                             wrap: word-wrap;
                         }
                         if AccountImport.backup-report.skipped-senders > 0 : Text {
-                            text: @tr("Skipped one sender address because the account was full." | "Skipped {n} sender addresses because their accounts were full." % AccountImport.backup-report.skipped-senders);
+                            text: @tr("One sender address wasn't added because its account has 1,000 already." | "{n} sender addresses weren't added because their accounts have 1,000 already." % AccountImport.backup-report.skipped-senders);
                             color: AppTheme.body;
                             font-size: TypeScale.body;
                             wrap: word-wrap;
@@ -1053,6 +1057,7 @@ export component ImportActivity inherits Rectangle {
         ? (AccountImport.mail-progress < 0 ? @tr("Importing accounts…") : @tr("Importing mail… {}%", Math.round(AccountImport.mail-progress * 100)))
         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
         : AccountImport.mail-stopped ? @tr("Import stopped")
+        : AccountImport.backup-report.restored ? @tr("Backup restored")
         : @tr("Import complete");
 
     height: root.shown ? 44px : 0px;

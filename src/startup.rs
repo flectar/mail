@@ -1933,7 +1933,8 @@ mod warm_start_tests {
             &harness.state,
             core_runtime.handle(),
             restored,
-        );
+        )
+        .unwrap();
         assert_eq!(app.get_connected_accounts().row_count(), 1);
         assert!(!app.get_notifications_enabled());
         assert_eq!(asked(), 0, "the backup has notifications off");
