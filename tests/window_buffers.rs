@@ -138,10 +138,10 @@ fn frames_in_either_buffer_show_the_same() {
 
     for scale_factor in [1.0, 1.25, 2.0] {
         for window in &windows {
-            window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
             window
                 .window()
                 .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
         }
         let new = || Buffer {
             pixels: vec![BLACK; (WIDTH * HEIGHT) as usize],
@@ -196,7 +196,7 @@ fn frames_in_either_buffer_show_the_same() {
 #[test]
 fn pages_go_and_come_back() {
     use rustix::{
-        fs::{MemfdFlags, memfd_create},
+        fs::{MemfdFlags, SeekFrom, memfd_create, seek},
         mm::{MapFlags, ProtFlags, mmap, munmap},
     };
     use std::{fs::File, os::unix::fs::MetadataExt as _};
@@ -221,6 +221,22 @@ fn pages_go_and_come_back() {
         (file, map)
     };
     let held = |file: &File| file.metadata().unwrap().blocks() * 512;
+    // What the system did, for a failure on one that isn't at hand.
+    let state = |file: &File| {
+        let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+        let mut parts = Vec::new();
+        let mut at = 0;
+        while let Ok(data) = seek(file, SeekFrom::Data(at)) {
+            at = seek(file, SeekFrom::Hole(data)).unwrap();
+            parts.push(data..at);
+        }
+        format!(
+            "{} bytes held, data at {parts:?}, Linux {} with shared memory in large pages: {}",
+            held(file),
+            read("/proc/sys/kernel/osrelease").trim(),
+            read("/sys/kernel/mm/transparent_hugepage/shmem_enabled").trim(),
+        )
+    };
     let (front_file, front) = make();
     let (back_file, back) = make();
     for (at, byte) in front.iter_mut().enumerate() {
@@ -232,19 +248,34 @@ fn pages_go_and_come_back() {
     for length in [4, 1320 * 800 * 4, 12 * 1024 * 1024 + 4] {
         pages::copy(&mut back[..length], &front[..length]);
         assert!(back[..length] == front[..length], "{length} bytes");
-        assert!(held(&back_file) < length as u64 + 8192, "no more than that");
+        assert!(
+            held(&back_file) < length as u64 + 8192,
+            "no more than {length} bytes: {}",
+            state(&back_file)
+        );
         pages::release(&back_file, 0, SIZE);
-        assert_eq!(held(&back_file), 0, "all pages of {length} bytes went");
+        assert_eq!(
+            held(&back_file),
+            0,
+            "all pages of {length} bytes went: {}",
+            state(&back_file)
+        );
         assert!(back.iter().all(|byte| *byte == 0), "and it reads as empty");
+        // Reading an empty page of shared memory makes one.
+        pages::release(&back_file, 0, SIZE);
     }
 
     // A picture that got smaller keeps all of itself.
     let picture = 1320 * 800 * 4;
     let shown = front[..picture].to_vec();
     pages::release(&front_file, picture, SIZE);
+    assert!(
+        held(&front_file) < picture as u64 + 4096,
+        "the rest went: {}",
+        state(&front_file)
+    );
     assert!(front[..picture] == shown);
     assert!(front[picture..].iter().all(|byte| *byte == 0));
-    assert!(held(&front_file) < picture as u64 + 4096);
     assert_eq!(front_file.metadata().unwrap().len(), SIZE as u64);
 
     for map in [front, back] {
