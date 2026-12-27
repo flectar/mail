@@ -13002,6 +13002,8 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
     };
     let error = change_calendars(&ctx, &mock, rename).await.unwrap_err();
     assert!(error.to_string().contains("Not yours to change"), "{error}");
+    // Settings tells a refusal apart, to say it plainly.
+    assert!(matches!(error, CoreError::JmapRefused(_)), "{error:?}");
     assert_eq!(
         calendars_here(&ctx, connection).await,
         [here("Clients", None, false), here("Personal", None, true)]
@@ -13043,6 +13045,7 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
         error.to_string().contains("refused the change: forbidden"),
         "{error}"
     );
+    assert!(matches!(error, CoreError::JmapRefused(_)), "{error:?}");
     // Cyrus keeps the user subscribed to their own calendars.
     calendars.lock().unwrap().refuse_calendars =
         Some(json!({"type": "invalidProperties", "properties": ["isSubscribed"]}));
@@ -13055,6 +13058,7 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
         error.to_string().contains("always keeps it synced"),
         "{error}"
     );
+    assert!(matches!(error, CoreError::Jmap(_)), "{error:?}");
     mock.task.abort();
 }
 
