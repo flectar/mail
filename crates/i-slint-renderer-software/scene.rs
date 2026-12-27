@@ -685,7 +685,7 @@ pub fn compute_range_in_buffer(
 }
 
 /// The outline of a rounded rectangle relative to the rectangle a command draws in.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct RoundedShape {
     pub radius: PhysicalBorderRadius,
     /// The clips is the amount of pixels of the rounded rectangle that is clipped away.
@@ -698,7 +698,7 @@ pub struct RoundedShape {
 }
 
 /// A rounded shape that clips a command.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ShapeClip {
     pub shape: RoundedShape,
     /// The width of an opaque border drawn over the command, or 0.
@@ -801,7 +801,7 @@ pub enum AnyGradientCommand {
 /// A linear gradient, as the gradient position at each pixel center.
 ///
 /// Positions are along the gradient line: 0 at its start, 1 at its end.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LinearGradientCommand {
     pub stops: i_slint_core::SharedVector<LinearGradientStop>,
     /// The position at the center of the rect's top-left pixel.
@@ -810,6 +810,18 @@ pub struct LinearGradientCommand {
     pub dx: LinearGradientPosition,
     /// The position's change per line down.
     pub dy: LinearGradientPosition,
+}
+
+impl LinearGradientCommand {
+    pub fn is_same(&self, other: &Self) -> bool {
+        // The rest of a stop comes from the stops' colors and positions, and from `dx`.
+        let is_same_stop = |(a, b): (&LinearGradientStop, &LinearGradientStop)| {
+            a.position == b.position && bytemuck::bytes_of(&a.color) == bytemuck::bytes_of(&b.color)
+        };
+        (self.position, self.dx, self.dy) == (other.position, other.dx, other.dy)
+            && self.stops.len() == other.stops.len()
+            && self.stops.iter().zip(other.stops.iter()).all(is_same_stop)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

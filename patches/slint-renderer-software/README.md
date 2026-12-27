@@ -152,6 +152,18 @@ frame ends. A later opaque fill or picture takes away what it covers. The pixels
 are the same, which the renderer's own tests check with random pictures. A
 buffer that can draw by itself gets every fill at once, as before.
 
+`0045-keep-small-gradients-and-shadows.patch` is ours. A row of a gradient that
+runs straight down has one color, which is now blended in one go where the pixels
+have eight bits per color. A small rounded gradient, such as the circle behind a
+person's initials, and a small shadow are kept finished, so that drawing them
+again only blends them: a gradient as its colors, a shadow as its coverage in
+sixteen bits, since its color changes while it fades. A shape that the edge of a
+list cuts or that is fading isn't kept. They take 64 KB at most at scale 1 and
+256 KB at scale 2, and `clear_shape_cache` frees them, which the app calls once
+its windows have been left alone for three seconds. A gradient's empty rounded
+rectangle isn't drawn over it any more. The pixels are the same, which the
+renderer's own tests check with random shapes.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

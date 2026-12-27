@@ -10511,6 +10511,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             renderer.release_paint_buffers();
         }
+        // The next picture works out again which avatars and shadows it shows.
+        slint::platform::software_renderer::clear_shape_cache();
         let core = idle_state
             .upgrade()
             .and_then(|state| state.try_borrow().ok()?.core.clone());
