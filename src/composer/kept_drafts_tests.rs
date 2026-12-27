@@ -202,7 +202,7 @@ fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
     let later = chrono::Local::now().timestamp_millis() + 7_200_000;
     let moved = setup._runtime.block_on(core.reschedule_row(&row, later));
     let words = moved.unwrap_err().not_queued(|error| panic!("{error}"));
-    assert_eq!(words.key, asks);
+    assert_eq!(words.key(), asks);
 }
 
 /// The IMAP server has a draft of another app. Scheduled as it is, it keeps its Message-ID,
@@ -229,6 +229,7 @@ fn an_imap_draft_keeps_its_message_id_until_it_changes() {
                 Ok(())
             }))
             .unwrap();
+        let store = core.file_core();
         let schedule = |changes: bool| {
             let (draft, _hold) = setup._runtime.block_on(core.draft_to_edit(id)).unwrap();
             setup.composers.show_draft(&setup.app, draft);
@@ -248,7 +249,7 @@ fn an_imap_draft_keeps_its_message_id_until_it_changes() {
             session.send_at.set(Some(send_at));
             session.save(1, "ben@example.test", "", "", "Notes", &ui.get_body(), true);
             assert!(session.disposed.get(), "{}", ui.get_message().key);
-            let row = core.file_core().db.read(move |conn| {
+            let row = store.db.read(move |conn| {
                 let sql = "SELECT message_id FROM messages WHERE id = ?1";
                 Ok(conn.query_row(sql, [id], |row| row.get::<_, Option<String>>(0))?)
             });
@@ -257,11 +258,11 @@ fn an_imap_draft_keeps_its_message_id_until_it_changes() {
         let theirs = Some("plans@example.test".to_owned());
         let first = schedule(changes_first);
         assert_eq!(first == theirs, !changes_first);
-        let stopped = core.file_core().cancel_scheduled_send(id);
+        let stopped = store.cancel_scheduled_send(id);
         setup._runtime.block_on(stopped).unwrap();
         // Opened and scheduled again as it is, it is still the same version.
         assert_eq!(schedule(false), first);
-        let stopped = core.file_core().cancel_scheduled_send(id);
+        let stopped = store.cancel_scheduled_send(id);
         setup._runtime.block_on(stopped).unwrap();
         assert_ne!(schedule(true), theirs);
     }
