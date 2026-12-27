@@ -22,7 +22,7 @@ void *__real_pthread_getspecific(pthread_key_t key);
     } while (0)
 
 enum { MANY = 1000, THREADS = 50 };
-static pthread_key_t many[MANY], one, two, plain, late, outer;
+static pthread_key_t many[MANY], one, two, plain, far, late, outer;
 static atomic_int freed, rounds, seen, late_freed;
 
 static void run(void *(*body)(void *), void *with) {
@@ -105,8 +105,8 @@ static void set_again(void *value) {
 
 static void sets_others(void *value) {
     CHECK(pthread_getspecific(two) == NULL);
-    // Moves the table while its destructors run.
-    CHECK(pthread_setspecific(many[MANY - 1], malloc(1)) == 0);
+    // Moves the table while its destructors run, as none was set this far up.
+    CHECK(pthread_setspecific(far, malloc(1)) == 0);
     CHECK(pthread_getspecific(plain) == value);
     atomic_fetch_add(&seen, 1);
 }
@@ -122,6 +122,11 @@ static void destructors_may_set_values(void) {
     CHECK(pthread_key_create(&one, set_again) == 0);
     CHECK(pthread_key_create(&two, sets_others) == 0);
     CHECK(pthread_key_create(&plain, NULL) == 0);
+    // Enough keys in between that the table for `plain` has no room for `far`.
+    pthread_key_t between[40];
+    for (int i = 0; i < 40; i++) CHECK(pthread_key_create(&between[i], NULL) == 0);
+    CHECK(pthread_key_create(&far, free_it) == 0);
+    CHECK(far > plain + 16);
     atomic_store(&freed, 0);
     run(ends_with_values, &one);
     CHECK(atomic_load(&rounds) == PTHREAD_DESTRUCTOR_ITERATIONS);

@@ -10,6 +10,10 @@
 // functions here (--wrap). This does what POSIX asks of them, for up to KEYS
 // keys. `__real_` is the system's own function. No code here may use a
 // thread_local of Rust.
+//
+// This can go once Rust keeps its variables behind one key itself
+// (https://github.com/rust-lang/rust/pull/156743), or once Android 10 is the
+// oldest version we support and Rust uses the system's storage there.
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>

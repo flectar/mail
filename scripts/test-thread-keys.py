@@ -36,6 +36,8 @@ class ThreadKeys(unittest.TestCase):
         self.run_test("-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover")
 
     def test_for_races(self):
+        # With clang 19 as cc, ThreadSanitizer itself crashes here. It does so in
+        # any program that sets a plain key again in all four rounds.
         self.run_test("-O1", "-fsanitize=thread")
 
     def test_the_build_wraps_what_the_file_replaces(self):
