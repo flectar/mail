@@ -65,6 +65,9 @@ thread_local! {
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
     static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
+    /// Counts the times the settings were asked for or changed. An answer to
+    /// an earlier time comes too late and changes nothing.
+    static ASKED: Cell<u64> = const { Cell::new(0) };
     /// The composer's Translate dialog's languages, as language tags.
     static DRAFT_TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -685,7 +688,14 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
 }
 
+/// A new time the settings are asked for or changed.
+fn ask() -> u64 {
+    ASKED.set(ASKED.get() + 1);
+    ASKED.get()
+}
+
 pub(super) fn refresh() {
+    let asked = ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -704,6 +714,9 @@ pub(super) fn refresh() {
             let service = settings.service.clone();
             // The service may take a while to answer, or not do so at all.
             let _ = weak.upgrade_in_event_loop(move |app| {
+                if ASKED.get() != asked {
+                    return;
+                }
                 SETTINGS.set(settings);
                 project_settings(&app);
                 app.global::<Translation>().set_key_saved(key_saved);
@@ -723,8 +736,7 @@ pub(super) fn refresh() {
                     .unwrap_or_default()
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                // Another service may be chosen by now, whose own list comes.
-                if SETTINGS.with_borrow(|settings| settings.service == service) {
+                if ASKED.get() == asked {
                     project_targets(&app, targets);
                 }
             });
@@ -750,6 +762,7 @@ fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
 
 /// The core is ready: the settings come in, without asking any service.
 pub(super) fn core_ready(core: Arc<Core>) {
+    ask();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let weak = env.app.clone();
@@ -768,6 +781,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
 
 /// Saves the settings as `change` leaves them, then shows them.
 fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
+    ask();
     let mut settings = SETTINGS.with_borrow(Clone::clone);
     change(&mut settings);
     SETTINGS.set(settings.clone());
@@ -793,6 +807,7 @@ fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
 /// Saves the service's address and a newly typed key, then asks the
 /// service for its languages, which tells whether it works.
 fn save_service(app: &AppWindow, key: String) {
+    ask();
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
     let region = ui.get_microsoft_region().trim().to_owned();
