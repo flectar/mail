@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
-index 1024dd297..843f4f869 100644
+index a1e8418..bcd0b94 100644
 --- a/crates/i-slint-backend-winit/lib.rs
 +++ b/crates/i-slint-backend-winit/lib.rs
-@@ -1300,7 +1300,8 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
+@@ -1304,7 +1304,8 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
      /// What the windows show stays. Call it when nothing was drawn for a while.
      ///
      /// Returns true if the next frame takes such memory again, so that another call after it is
@@ -13,7 +13,7 @@ index 1024dd297..843f4f869 100644
      /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
      fn release_spare_frames(&self) -> bool;
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 6faf1915c..455c020a1 100644
+index 95a2f82..adc7dac 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -17,6 +17,8 @@ use winit::event_loop::ActiveEventLoop;
@@ -25,7 +25,7 @@ index 6faf1915c..455c020a1 100644
  mod opaque_blend;
  mod opaque_copy;
  
-@@ -452,6 +454,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -458,6 +460,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
      }
  
      fn release_spare_frames(&self) -> bool {
@@ -38,7 +38,7 @@ index 6faf1915c..455c020a1 100644
          self.surface
              .try_borrow_mut()
              .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
-@@ -476,12 +484,11 @@ mod iosurface {
+@@ -482,12 +490,11 @@ mod iosurface {
      //!
      //! Softbuffer copies each frame into a new CGImage, which the window server uploads whole,
      //! and reports no buffer age, so Slint draws the whole window for every frame. Here Slint
@@ -54,7 +54,7 @@ index 6faf1915c..455c020a1 100644
      use i_slint_renderer_software::{RepaintBufferType, SoftwareRenderer};
      use objc2::msg_send;
      use objc2::rc::Retained;
-@@ -489,42 +496,30 @@ mod iosurface {
+@@ -495,42 +502,30 @@ mod iosurface {
      use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
      use objc2_core_graphics::kCGColorSpaceSRGB;
      use objc2_io_surface::{
@@ -104,7 +104,7 @@ index 6faf1915c..455c020a1 100644
      }
  
      impl LayerPresenter {
-@@ -550,9 +545,7 @@ mod iosurface {
+@@ -556,9 +551,7 @@ mod iosurface {
                  root_layer,
                  layer,
                  size: (0, 0),
@@ -115,7 +115,7 @@ index 6faf1915c..455c020a1 100644
                  opaque: 0xff00_0000,
              })
          }
-@@ -563,9 +556,8 @@ mod iosurface {
+@@ -568,9 +561,8 @@ mod iosurface {
          pub fn set_alpha(&mut self, alpha: bool) {
              let opaque = if alpha { 0 } else { 0xff00_0000 };
              if core::mem::replace(&mut self.opaque, opaque) != opaque {
@@ -127,7 +127,7 @@ index 6faf1915c..455c020a1 100644
              }
          }
  
-@@ -573,12 +565,21 @@ mod iosurface {
+@@ -578,12 +570,21 @@ mod iosurface {
              &self.window
          }
  
@@ -154,7 +154,7 @@ index 6faf1915c..455c020a1 100644
          }
  
          /// Returns false when the frame waits for the next redraw, because the window server
-@@ -592,37 +593,57 @@ mod iosurface {
+@@ -601,40 +602,70 @@ mod iosurface {
              let size = (width.get() as usize, height.get() as usize);
              if size != self.size {
                  self.size = size;
@@ -162,7 +162,7 @@ index 6faf1915c..455c020a1 100644
                  self.surfaces.clear();
 -                self.pending = false;
 +            }
-+            let whole = self.surfaces.is_empty();
++            let mut whole = self.surfaces.is_empty();
 +            // Nothing is drawn without a surface, so Slint keeps what changed.
 +            let Some(mut next) =
 +                self.surfaces.take(size, |s| s.surface.is_in_use(), || Surface::new(size))?
@@ -192,13 +192,26 @@ index 6faf1915c..455c020a1 100644
                  renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
              }
 -            let region = renderer.render(&mut self.frame, size.0);
--            let damage = damage(region.iter(), size);
--            if damage.is_empty() && !self.pending {
 +            let stride = target.stride;
-+            let region = renderer.render(
++            let mut region = renderer.render(
 +                bytemuck::cast_slice_mut::<u32, SoftBufferPixel>(target.pixels_mut()),
 +                stride,
 +            );
+             if cfg!(feature = "renderer-software-transparency") {
++                let opaque = self.opaque;
+                 self.set_alpha(keeps_alpha());
++                if self.opaque != opaque && !whole {
++                    // What was copied from the surface on screen lacks the alpha it was drawn with.
++                    renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
++                    region = renderer.render(
++                        bytemuck::cast_slice_mut::<u32, SoftBufferPixel>(target.pixels_mut()),
++                        stride,
++                    );
++                    whole = true;
++                }
+             }
+-            let damage = damage(region.iter(), size);
+-            if damage.is_empty() && !self.pending {
 +            let mut damage: Vec<Rect> =
 +                damage(region.iter().map(|(at, size)| (at.x, at.y, size.width, size.height)), size);
 +            if damage.is_empty() {
@@ -235,7 +248,7 @@ index 6faf1915c..455c020a1 100644
  
              self.window.pre_present_notify();
              // A change of the layer's contents or geometry fades in a quarter second by default.
-@@ -630,11 +651,11 @@ mod iosurface {
+@@ -642,11 +673,11 @@ mod iosurface {
              CATransaction::setDisableActions(true);
              self.layer.setFrame(self.root_layer.bounds());
              self.layer.setContentsScale(self.root_layer.contentsScale());
@@ -249,7 +262,7 @@ index 6faf1915c..455c020a1 100644
              Ok(true)
          }
      }
-@@ -670,101 +691,93 @@ mod iosurface {
+@@ -682,101 +713,93 @@ mod iosurface {
              // SAFETY: the key and the colour space name are constants of IOSurface and
              // Core Graphics.
              unsafe { surface.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
@@ -421,7 +434,7 @@ index 6faf1915c..455c020a1 100644
  }
 diff --git a/crates/i-slint-backend-winit/renderer/sw/kept_surfaces.rs b/crates/i-slint-backend-winit/renderer/sw/kept_surfaces.rs
 new file mode 100644
-index 000000000..77300be0d
+index 0000000..77300be
 --- /dev/null
 +++ b/crates/i-slint-backend-winit/renderer/sw/kept_surfaces.rs
 @@ -0,0 +1,141 @@

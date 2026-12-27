@@ -621,7 +621,7 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
 backend passes them, and the kind of glide goes with the core's 0032.
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0040 goes with
+Patch 0040 goes with
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
 Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
 patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with

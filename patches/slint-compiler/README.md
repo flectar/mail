@@ -127,14 +127,8 @@ one for the last reference is in `vtable` alone and keeps that crate here until
 a release of it has the change. The last three only save memory, and don't have
 to outlive the others. Once all are there, remove the vendored crates, this
 directory, `0011-translations-as-ranges.patch`,
-`0050-bindings-through-one-call.patch` and `0052-bindings-when-first-read.patch`
-of `patches/slint-core`, the three manifest patches, the root workspace
-Slint 1.20 has all of these changes but the ones for literals and for fingers.
-The one for literals isn't worth the vendored crates by itself. The one for
-fingers keeps `i-slint-compiler` here until Slint's own bar leaves them to the
-content. When Flectar Mail moves to a release that does, remove the vendored
-crates, this directory, `0011-translations-as-ranges.patch` and
-`0045-visit-items-without-cloning.patch` of `patches/slint-core`, the three
+`0045-visit-items-without-cloning.patch`, `0050-bindings-through-one-call.patch`
+and `0052-bindings-when-first-read.patch` of `patches/slint-core`, the three
 manifest patches, the root workspace exclusions, the `.gitignore` and
 `.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

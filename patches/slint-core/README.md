@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-six patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -416,21 +416,6 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
-`0040-visit-items-without-cloning.patch` backports the core's parts of Slint's
-`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
-`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
-each visit counted a reference to the item's component up and down again. Now
-it borrows the component. An item without children is told apart before its
-component is looked up, which goes together with
-`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
-
-`0041-join-the-nearest-changed-areas.patch` keeps the areas to draw again small.
-A frame holds up to three of them. A fourth was joined with whichever of the
-three grew least, however far away. When another message opened, the tab's new
-title was joined with a row of the list, and the sidebar between them was drawn
-again. Now the two areas are joined, whether old or new, that add the least
-between them. Slint's main branch still joins the new one only.
-
 `0041-large-thread-local-values-in-a-box.patch` puts the context that lays out
 text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
@@ -569,34 +554,29 @@ outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
+eighteenth and the twenty-second patch, and those of
+`0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
+0041, 0043, 0044, 0046, 0050, 0051 and 0052 only save memory and time, and don't
+have to outlive the others. 0042 only saves memory too, but
+`src/packed_tiles.rs` calls it. When a Slint release keeps flings with reduced
+motion, scrolls a `Flickable` for a drag near its edge, reports a reliable layer
+texture limit, places the Android text menu of read-only text, shows an image
+the application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
 an input of which nothing shows, gives a list's rows the swipes across them and
 a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
 leaves, lets the application ask for the keyboard, clicks nothing with two
-fingers, gives the hover to what is under the mouse after scrolling and keeps a
-step of the wheel in view, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth, the one
-for dependencies in one block and the two for bindings only save memory and
-time, and don't have to outlive the others. When a Slint release keeps flings
-with reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
-reliable layer texture limit, places the Android text menu of read-only text,
-shows an image the application draws at the size it takes, lets the application
-choose its own motion preference, stops blinking the text cursor after a while,
-doesn't repaint an input of which nothing shows, gives a list's rows the swipes
-across them and a list the quick drags over its scroll bar, keeps a touch when
-the mouse pointer leaves, lets the application ask for the keyboard, clicks
-nothing with two fingers, gives the hover to what is under the mouse after
-scrolling, keeps a step of the wheel in view, keeps the cursor's line of a tall
-text input in view, tells the backend when an input is pressed and which part of
-it shows, lets a list on iOS give at its top, taps nothing with a finger that
-stops a list, takes a swipe by the finger's own times, asks the application
-where the text is that it draws itself, places each end of a selection beside
-its own letter, pastes a line without its line break and asks the font for emoji
-first for an emoji, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+fingers, gives the hover to what is under the mouse after scrolling, keeps a
+step of the wheel in view, keeps the cursor's line of a tall text input in view,
+tells the backend when an input is pressed and which part of it shows, lets a
+list on iOS give at its top, taps nothing with a finger that stops a list, takes
+a swipe by the finger's own times, asks the application where the text is that
+it draws itself, places each end of a selection beside its own letter, pastes a
+line without its line break, asks the font for emoji first for an emoji and
+glides after a touchpad as other apps do (the times of patch 0032 can go before
+that, once a release has slint#15678 and its winit backend passes the time,
+which master doesn't yet, and GTK's measure and glide with slint#15680, though
+KDE's glide isn't in either), remove the vendored crate, this directory, the
+three manifest patches, the root workspace exclusion, the `.gitattributes`
+entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
+Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
