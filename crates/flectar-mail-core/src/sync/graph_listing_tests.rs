@@ -925,10 +925,6 @@ async fn a_message_moved_in_hides_no_new_mail() {
         server.take("moved", Some("inbox"));
         if restarted {
             f.restart();
-            // How far the listing got shows with its next page.
-            let pass = f.pass().await;
-            assert!(pass.more && !pass.inbox_current, "{pass:?}");
-            assert!(!f.has("new").await);
         }
         let pass = f.pass().await;
         assert!(pass.more && f.has("new").await, "{pass:?}");
@@ -1001,12 +997,80 @@ async fn a_message_dated_ahead_hides_no_new_mail() {
         server.arrive("new");
         if restarted {
             f.restart();
-            f.pass().await;
         }
         let pass = f.pass().await;
         assert!(pass.more && pass.inbox_current, "{pass:?}");
         assert!(f.has("new").await);
     }
+}
+
+/// What came in before the app started shows ahead of the large pages of older
+/// mail.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_before_the_older_mail() {
+    let (server, mut f) = Server::start(70).await;
+    let now = now_ms();
+    server.put("moved-high", "archive", now - 1_000);
+    server.put("moved-low", "archive", now - 60 * HOUR - HOUR / 2);
+    f.pass().await;
+    f.add_rule(crate::models::RuleField::Subject, "old-").await;
+    let names = (0..22).map(|n| format!("new-{n}")).collect::<Vec<_>>();
+    for (n, name) in names.iter().enumerate() {
+        server.arrive_at(name, now - 60_000 + n as i64);
+    }
+    server.take("moved-high", Some("inbox"));
+    server.take("moved-low", Some("inbox"));
+    f.restart();
+    // The first large page gets no answer.
+    server.with(|state| {
+        state.sizes.clear();
+        state.answered_pages = Some(1);
+    });
+    tokio::select! {
+        pass = f.try_pass() => panic!("{pass:?}"),
+        () = server.stuck() => {}
+    }
+    for name in &names {
+        assert!(f.has(name).await, "{name} isn't here yet");
+    }
+    assert_eq!(server.with(|state| state.sizes.clone()), [50, 200]);
+    let moved = kept("Inbox", "moved-high", false, false);
+    assert!(f.messages().await.contains(&moved));
+
+    server.with(|state| state.answered_pages = None);
+    f.session.rounds.clear();
+    f.until_the_end().await;
+    f.until_the_end().await;
+    let mail = f.messages().await;
+    assert_eq!(mail.len(), 70 + 22 + 2);
+    // No old mail went through the rules, and none is told as new.
+    assert!(
+        mail.iter()
+            .all(|(path, _, read, _)| path == "Inbox" && !read)
+    );
+    assert!(f.announced().is_empty());
+}
+
+/// The same when the listing had brought no mail before the start.
+#[tokio::test]
+async fn after_a_start_new_mail_comes_with_the_first_older_mail() {
+    let (server, mut f) = Server::start(30).await;
+    server.with(|state| state.empty = 2 * PAGES_PER_PASS);
+    f.pass().await;
+    server.arrive("new");
+    f.restart();
+    let pass = f.pass().await;
+    assert!(pass.more && !pass.inbox_current, "{pass:?}");
+    assert!(f.messages().await.is_empty(), "nothing tells what is new");
+    let pass = f.pass().await;
+    assert!(f.has("new").await, "it isn't here yet");
+    assert!(pass.more && pass.inbox_current, "{pass:?}");
+    let sizes = server.with(|state| state.sizes.clone());
+    assert_eq!(sizes, [[200; 4], [50; 4], [50, 200, 200, 200]].concat());
+    f.until_the_end().await;
+    f.until_the_end().await;
+    assert_eq!(f.messages().await.len(), 31);
+    assert!(f.announced().is_empty());
 }
 
 /// The user had it repaired, so its subject here isn't the server's.
