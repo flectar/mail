@@ -27,6 +27,14 @@ fn cases() -> Vec<(String, Look)> {
         .map(|i| format!("2026-12-26 21:00:{i:02} worker-{} INFO time={i}ms\n", i % 7))
         .collect();
     let wide = "word ".repeat(300);
+    // Paragraphs that go on in the direction they started in, and a quote from right to left with
+    // lines without a letter in it.
+    let filled = |start: &str| format!("{start}{}", ".".repeat(72 - start.chars().count()));
+    let (hebrew, english) = (filled("שלום"), filled("Hello"));
+    let directions = format!(
+        "{hebrew}\nOutlook 2026\n2026.\nAda\n\n{english}\nשלום\n12:30\n> שלום\n> 12:30 (2)\n> - 3\n> Ada\n\
+         > {hebrew}\n> 12:30\n12:30"
+    );
     let texts = [
         USUAL.to_owned(),
         SCRIPTS.to_owned(),
@@ -35,6 +43,7 @@ fn cases() -> Vec<(String, Look)> {
         "\n\nA\n\nB\n\n".to_owned(),
         "one".to_owned(),
         "carriage\rreturn\nnext\r\nlast".to_owned(),
+        directions,
     ];
     let mut cases = Vec::new();
     for text in texts {
@@ -51,73 +60,176 @@ fn cases() -> Vec<(String, Look)> {
     cases
 }
 
-/// Both forms of each text, the joined one first.
-fn both() -> impl Iterator<Item = (String, GpuEmailRenderer, GpuEmailRenderer)> {
-    cases().into_iter().map(|(text, look)| {
+/// `html` as the reader has it, in which a line is 25.6 pixels high.
+fn usual(html: String) -> String {
+    html
+}
+
+/// `html` with lines of 28 pixels, which are whole pixels of the screen at 1.25 as well, and as
+/// even gaps around the quotes.
+fn even(html: String) -> String {
+    let even = html
+        .replace("line-height:1.6;", "line-height:1.75;")
+        .replace("margin:.4em 0;", "margin:.5em 0;");
+    assert_eq!(even.len(), html.len() + 1);
+    even
+}
+
+/// Both forms of each text that has lines to join, the joined one first.
+fn both(
+    styled: fn(String) -> String,
+) -> impl Iterator<Item = (String, GpuEmailRenderer, GpuEmailRenderer)> {
+    let cases = cases().into_iter().filter_map(move |(text, look)| {
         let name = format!("{look:?} {:?}", text.chars().take(20).collect::<String>());
-        let joined = renderer(&document(&text, look));
-        (name, joined, renderer(&document_apart(&text, look)))
+        let (joined, apart) = (document(&text, look), document_apart(&text, look));
+        (joined != apart).then(|| (name, renderer(&styled(joined)), renderer(&styled(apart))))
+    });
+    let cases: Vec<_> = cases.collect();
+    assert!(cases.len() > 10, "{}", cases.len());
+    cases.into_iter()
+}
+
+/// Whether each block starts and ends at a whole pixel. Else a line can be a pixel higher or
+/// lower: each block is put on a whole pixel, and the lines in one add up from there.
+fn is_on_whole_pixels(renderer: &GpuEmailRenderer) -> bool {
+    let document = &renderer.email.as_ref().unwrap().document;
+    renderer.unit_order.iter().all(|&id| {
+        let above = |id: &NodeId| document.get_node(*id).unwrap().parent;
+        std::iter::successors(Some(id), above)
+            .filter_map(|id| document.get_node(id))
+            .filter(|node| node.is_element())
+            .all(|node| {
+                let layout = node.unrounded_layout();
+                [layout.location.y, layout.size.height]
+                    .into_iter()
+                    .all(|at| (at - at.round()).abs() < 0.001)
+            })
     })
 }
 
-fn pixels(renderer: &mut GpuEmailRenderer, width: u32, scale: f32) -> Vec<(String, Vec<u8>)> {
+/// The whole message as rows of pixels.
+fn rows(renderer: &mut GpuEmailRenderer, width: u32, scale: f32) -> Vec<Vec<u8>> {
     renderer.set_visible_region(0.0, 6000.0);
     renderer.render_cpu_if_needed(width, 6000, scale).unwrap();
-    let tiles = renderer.tiles.values().map(|tile| {
+    let mut rows = Vec::new();
+    for tile in renderer.tiles.values() {
         let image = tile.image.to_rgba8().unwrap();
-        let place = format!("{} {}x{}", tile.y, image.width(), image.height());
-        (place, image.as_bytes().to_vec())
-    });
-    tiles.collect()
+        let bytes = 4 * image.width() as usize;
+        rows.extend(image.as_bytes().chunks_exact(bytes).map(<[u8]>::to_vec));
+    }
+    assert!(!rows.is_empty());
+    rows
+}
+
+/// Asserts that both pictures have the same rows in the same order, and that they differ only in
+/// how many empty ones are between the lines, which leaves each line within `shift` of its place.
+fn assert_same_lines(name: &str, a: &[Vec<u8>], b: &[Vec<u8>], shift: usize) {
+    assert_eq!(a.len(), b.len(), "{name}: the height");
+    // Text is darker than the page and the bars beside a quote.
+    let has_text = |row: &[u8]| {
+        row.chunks_exact(4)
+            .any(|p| p[3] > 127 && p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() < 440)
+    };
+    let runs = |rows: &[Vec<u8>]| {
+        let mut at = 0;
+        let runs = rows.chunk_by(|a, b| a == b).map(|run| {
+            at += run.len();
+            (at - run.len(), run.len())
+        });
+        runs.collect::<Vec<_>>()
+    };
+    let (runs_a, runs_b) = (runs(a), runs(b));
+    for (&(at, count), &(other, other_count)) in runs_a.iter().zip(&runs_b) {
+        assert!(a[at] == b[other], "{name}: row {at} is not row {other}");
+        assert!(
+            at.abs_diff(other) <= shift,
+            "{name}: row {at} is at {other}"
+        );
+        if has_text(&a[at]) {
+            assert_eq!(count, other_count, "{name}: the height of row {at}");
+        }
+    }
+    assert_eq!(runs_a.len(), runs_b.len(), "{name}");
 }
 
 #[test]
 fn joined_lines_look_the_same() {
-    let mut joined_some = 0;
-    for (name, mut joined, mut apart) in both() {
-        let count = |renderer: &GpuEmailRenderer| renderer.unit_order.len();
-        joined_some += usize::from(count(&joined) < count(&apart));
+    let mut alike = 0;
+    for (name, mut joined, mut apart) in both(even) {
         for (width, scale) in [(520, 1.0), (520, 2.0), (300, 1.25)] {
             let (a, b) = (
-                pixels(&mut joined, width, scale),
-                pixels(&mut apart, width, scale),
+                rows(&mut joined, width, scale),
+                rows(&mut apart, width, scale),
             );
-            assert!(!a.is_empty());
-            assert_eq!(a.len(), b.len(), "{name} at {scale}");
-            for ((place, a), (other, b)) in a.iter().zip(&b) {
-                assert_eq!(place, other, "{name} at {scale}");
-                assert!(a == b, "{name} at {scale}: the tile {place} differs");
+            let name = format!("{name} at {scale}");
+            // A font that stands in for another can make a line higher, by half a pixel at 2.
+            if is_on_whole_pixels(&apart) {
+                assert!(a == b, "{name}");
+                alike += 1;
+            } else {
+                assert!(scale > 1.0, "{name}: not on whole pixels");
+                assert_same_lines(&name, &a, &b, 2);
             }
         }
     }
-    assert!(joined_some > 10, "{joined_some}");
+    assert!(alike > 30, "{alike}");
+}
+
+#[test]
+fn joined_lines_are_at_most_a_pixel_from_their_place() {
+    for (name, mut joined, mut apart) in both(usual) {
+        for scale in [1, 2] {
+            let (a, b) = (
+                rows(&mut joined, 520, scale as f32),
+                rows(&mut apart, 520, scale as f32),
+            );
+            assert_same_lines(&format!("{name} at {scale}"), &a, &b, scale);
+        }
+    }
 }
 
 #[test]
 fn joined_lines_read_and_copy_the_same() {
-    for (name, mut joined, mut apart) in both() {
+    read_and_copy_the_same(even, 0.01);
+    read_and_copy_the_same(usual, 1.01);
+}
+
+/// `shift` is how far a line may be from its place.
+fn read_and_copy_the_same(styled: fn(String) -> String, shift: f32) {
+    for (name, mut joined, mut apart) in both(styled) {
         assert_eq!(joined.plain_text(), apart.plain_text(), "{name}");
+        let near = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), b.len(), "{name}");
+            for (index, (a, b)) in a.iter().zip(b).enumerate() {
+                assert!((a - b).abs() <= shift, "{name}: {index} at {a} and {b}");
+            }
+        };
         // The place of a link counts from its block, which is the line now.
         let rows = |renderer: &GpuEmailRenderer| {
             let items = renderer.reader_items().into_iter();
-            items
-                .map(|item| {
-                    let y = if item.url.is_empty() { item.y } else { 0.0 };
-                    (item.name, item.kind, item.url, item.rtl, y.round() as i32)
-                })
-                .collect::<Vec<_>>()
+            let rows = items.map(|item| {
+                let y = if item.url.is_empty() { item.y } else { 0.0 };
+                ((item.name, item.kind, item.url, item.rtl), y)
+            });
+            rows.unzip::<_, _, Vec<_>, Vec<_>>()
         };
-        assert_eq!(rows(&joined), rows(&apart), "{name}");
+        let ((a, a_y), (b, b_y)) = (rows(&joined), rows(&apart));
+        assert_eq!(a, b, "{name}");
+        near(&a_y, &b_y);
         assert!(joined.select_all() && apart.select_all());
         assert_eq!(joined.selected_text(), apart.selected_text(), "{name}");
         assert_eq!(joined.selected_html(), apart.selected_html(), "{name}");
         let rects = |renderer: &GpuEmailRenderer| {
             let rects = renderer.selection_rects().into_iter();
-            rects
-                .map(|r| [r.x, r.y, r.width, r.height].map(|side| (side * 8.0).round() as i32))
-                .collect::<Vec<_>>()
+            let rects = rects.map(|r| {
+                let sides = [r.x, r.width].map(|side| (side * 8.0).round() as i32);
+                (sides, [r.y, r.y + r.height])
+            });
+            rects.unzip::<_, _, Vec<_>, Vec<_>>()
         };
-        assert_eq!(rects(&joined), rects(&apart), "{name}");
+        let ((a, a_y), (b, b_y)) = (rects(&joined), rects(&apart));
+        assert_eq!(a, b, "{name}");
+        near(a_y.as_flattened(), b_y.as_flattened());
         for words in ["a", "12", "e", "one", "worker-3", "word word", "漢字", "-"] {
             let (one, two) = (joined.find(words, 0), apart.find(words, 0));
             assert_eq!(one, two, "{name}: {words}");

@@ -517,8 +517,8 @@ mod tests {
         assert_eq!(
             body(&document(&text, Look::default())),
             format!(
-                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div><div>2026.</div><div>Ada</div>\
-                 <div><br></div><div>{english}</div><div dir=\"ltr\">שלום</div>\
+                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div>\
+                 <div data-lines>2026.\nAda\n\n{english}</div><div dir=\"ltr\">שלום</div>\
                  <blockquote dir=\"rtl\"><div>{hebrew}</div><div dir=\"rtl\">12:30</div></blockquote>\
                  <div>12:30</div>"
             )
