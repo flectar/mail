@@ -1,7 +1,9 @@
 //! Replies and forwards whose original comes after the composer opened (#1841).
 
 use super::kept_drafts_tests::{a_sent_message, drafts, setup_that_downloads, setup_with_core};
-use super::tests::{Event, Setup, on_screen, pick_time, press, settle};
+use super::tests::{
+    Event, Setup, config, identities, on_screen, pick_time, press, settle, signature,
+};
 use super::*;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
 use flectar_mail_core::models::{Address, AttachmentMeta};
@@ -773,6 +775,55 @@ fn a_kept_reply_gets_its_original_above_where_the_account_answers_below() {
         assert!(body().trim_end().ends_with("Yes, please"), "{}", body());
         assert!(session.quote.borrow().is_none());
     });
+}
+
+/// The account's settings arrive, with "Alex" as a signature without a `-- ` line.
+fn settings_arrive(session: &ComposeSession, answers_below: bool) {
+    let settings = Settings {
+        signature_list: vec![signature("<div>Alex</div>")],
+        ..Default::default()
+    };
+    let mut account = config(1, "me@example.test");
+    account.settings.signature_separator = false;
+    account.settings.reply_below_quote = answers_below;
+    let senders = identities(1, ["me@example.test", "team@example.test"]);
+    session.apply_preferences(1, Ok((settings, vec![account], senders)));
+}
+
+/// Writing goes on above the signature there too, as in a reply saved with its original (#1843).
+#[test]
+fn a_reply_kept_without_its_original_opens_above_its_signature() {
+    with_each([false, true], |answers_below| {
+        let late = Late::open("reply");
+        settings_arrive(&late.session, answers_below);
+        late.session.set_plain_text(true);
+        late.type_in("Yes");
+        late.session.choose_signature(1);
+        late.session.save_to_drafts();
+        let Late { setup, core, .. } = late;
+        let id = drafts(&setup, &core)[0];
+        // The text is here before the settings say that it goes above.
+        if answers_below {
+            store_the_text(&setup, &core);
+        }
+        let draft = setup._runtime.block_on(core.file_core().get_draft(id));
+        setup.composers.show_draft(&setup.app, draft.unwrap());
+        let session = setup.composers.holding_draft(id).unwrap();
+        assert_eq!(session.lacks_text(), !answers_below);
+        settings_arrive(&session, answers_below);
+
+        let document = session.document.borrow();
+        let selection = document.selection();
+        assert_eq!(selection.start, selection.end);
+        let (above, below) = document.text().split_at(offset_of(selection.end));
+        assert!(above.ends_with("Yes"), "{above}|{below}");
+        assert_eq!(below.trim_end(), "\n\nAlex", "{above}|{below}");
+        assert_eq!(above.contains(WHOLE), answers_below, "{above}|{below}");
+    });
+}
+
+fn offset_of(at: i32) -> usize {
+    usize::try_from(at).unwrap()
 }
 
 /// A draft whose format follows the original's takes that from the original once it's here.

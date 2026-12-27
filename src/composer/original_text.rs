@@ -319,6 +319,8 @@ impl ComposeSession {
         self.document.borrow_mut().forget_history();
         self.own_text_at
             .set(self.own_text_at.get() + inserted.len());
+        self.reopened_at
+            .set(self.reopened_at.get().map(|at| at + inserted.len()));
         if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
             opened.has_quote = false;
             quoted.trim().clone_into(&mut opened.body);
@@ -444,9 +446,13 @@ impl ComposeSession {
             };
             if let Some(range) = written.filter(|_| !header.plain.is_empty()) {
                 let mut document = self.document.borrow_mut();
-                let at = range.start;
-                document.replace_unformatted(range, "", at);
+                let start = range.start;
+                let caret = usize::try_from(document.selection().end).unwrap_or(start);
+                document.replace_unformatted(range, "", caret.min(start));
                 document.forget_history();
+                if self.reopened_at.get().is_some() {
+                    self.reopened_at.set(Some(start));
+                }
             }
             self.set_quote(&host.ui(), Some(header));
             self.apply_document(&host);
