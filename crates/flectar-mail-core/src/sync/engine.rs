@@ -5295,6 +5295,7 @@ async fn store_headers(
             let mut max_uid: i64 = 0;
             let mut inserted = 0u32;
             let mut moved_threads = Vec::new();
+            let mut stored = Vec::new();
 
             for fh in &headers {
                 max_uid = max_uid.max(fh.uid as i64);
@@ -5477,7 +5478,7 @@ async fn store_headers(
                 inserted += 1;
                 repo::labels::reconcile_keywords(&tx, msg_id, &fh.flags.keywords)?;
                 repo::threads::recompute(&tx, imported.thread_id)?;
-                repo::search::index_message(&tx, msg_id)?;
+                stored.push(msg_id);
                 // Mail from a blocked sender goes to Spam as it arrives.
                 if crate::turn_away(&tx, msg_id)? {
                     continue;
@@ -5531,6 +5532,7 @@ async fn store_headers(
                     thread_ids.push(thread_id);
                 }
             }
+            repo::search::index_messages(&tx, stored)?;
             tx.commit()?;
             if inserted > 0 {
                 tracing::info!(
@@ -7948,6 +7950,7 @@ async fn persist_selective_batch(
             let mut thread_ids = Vec::new();
             let mut fresh = Vec::new();
             let mut count = 0u64;
+            let mut stored = Vec::new();
             for content in contents {
                 let message_id = content.message_id;
                 let Some(current) = current_body_row(&tx, message_id)? else {
@@ -8007,7 +8010,7 @@ async fn persist_selective_batch(
                 if let Some(written) = &text.written {
                     repo::messages::store_written_body(&tx, message_id, written)?;
                 }
-                repo::search::index_message(&tx, message_id)?;
+                stored.push(message_id);
                 let _ = repo::sync_failures::clear_content(&tx, message_id);
                 // Rules that waited for this body go on (#238).
                 if let Some(resumed) = crate::rules::resume(&tx, message_id)?
@@ -8026,6 +8029,7 @@ async fn persist_selective_batch(
             for &thread_id in &thread_ids {
                 repo::threads::recompute(&tx, thread_id)?;
             }
+            repo::search::index_messages(&tx, stored)?;
             tx.commit()?;
             Ok((thread_ids, count, fresh))
         })
