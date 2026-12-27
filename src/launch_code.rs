@@ -10,9 +10,20 @@
 //! https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/android/library_loader/library_prefetcher.cc
 //!
 //! About half of that code never runs again. It comes first, up to a third
-//! mark, and leaves the app's memory at its first rest.
+//! mark, and leaves the app's memory at its first rest. An app that stays in
+//! the tray lets go of the whole program at each rest. When a window comes back,
+//! Linux reads what it needs again, mostly from its own cache.
 
-use std::{ops::Range, sync::Once};
+use std::{
+    ops::Range,
+    sync::{
+        Once,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+/// Whether the app has been in the tray for a while.
+static IN_TRAY: AtomicBool = AtomicBool::new(false);
 
 /// How far apart the marks can be, in bytes. In any other build they lie next
 /// to each other, or anywhere.
@@ -71,10 +82,33 @@ pub(crate) fn read_ahead() {
         });
 }
 
-/// Takes what only the launch needed out of the app's memory, once: its code,
-/// and the loader's table of the addresses to adjust. Call it when the app
-/// rests. Linux reads a page again if it is needed after all.
+/// The app stays in the tray: from now on [`let_go`] takes the whole program.
+/// Not from an AppImage, which would unpack each piece again, in one thread.
+pub(crate) fn stays_in_tray() {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return;
+    }
+    IN_TRAY.store(true, Ordering::Relaxed);
+}
+
+/// A window is about to show.
+pub(crate) fn leaves_tray() {
+    IN_TRAY.store(false, Ordering::Relaxed);
+}
+
+/// Takes what the app doesn't need out of its memory: in the tray the whole
+/// program but for what was written to, and else, once, what only the launch
+/// needed, which is its code and the loader's table of the addresses to adjust.
+/// Call it when the app rests. Linux reads a page again if it is needed after
+/// all, mostly from its own cache.
 pub(crate) fn let_go() {
+    if IN_TRAY.load(Ordering::Relaxed) {
+        for pages in unwritten() {
+            // SAFETY: the program can't write to these pages of its file.
+            unsafe { take_out(pages) };
+        }
+        return;
+    }
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let only = flectar_launch_only_end as *const () as usize;
@@ -115,6 +149,43 @@ fn whole_pages(part: Range<usize>, size: usize) -> Option<Range<usize>> {
     let start = part.start.checked_next_multiple_of(size)?;
     let end = part.end / size * size;
     (start < end).then_some(start..end)
+}
+
+/// The parts of the program that it can't write to: its code, its constants
+/// without an address in them, and the loader's tables.
+fn unwritten() -> Vec<Range<usize>> {
+    unsafe extern "C" fn program(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        found: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: the loader passes what describes a loaded object, whose
+        // segments stay mapped, and `found` is what `unwritten` passes.
+        let (base, segments, found) = unsafe {
+            let info = &*info;
+            (
+                info.dlpi_addr as usize,
+                std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into()),
+                &mut *found.cast::<Vec<Range<usize>>>(),
+            )
+        };
+        found.extend(
+            segments
+                .iter()
+                .filter(|part| part.p_type == libc::PT_LOAD && part.p_flags & libc::PF_W == 0)
+                .filter_map(|part| {
+                    let start = base + part.p_vaddr as usize;
+                    whole_pages(start..start + part.p_filesz as usize, page_size())
+                }),
+        );
+        // The program comes first, and its libraries keep theirs.
+        1
+    }
+
+    let mut found = Vec::new();
+    // SAFETY: `program` takes what is passed here, and only during the call.
+    unsafe { libc::dl_iterate_phdr(Some(program), (&raw mut found).cast()) };
+    found
 }
 
 /// The program's table of the places that hold an address, which the loader
@@ -183,8 +254,11 @@ fn relocations() -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_size, relocations, take_out, whole_pages};
-    use std::{fs::File, ops::Range, os::unix::fs::FileExt};
+    use super::{page_size, relocations, take_out, unwritten, whole_pages};
+    use std::{fs::File, ops::Range, os::unix::fs::FileExt, sync::Mutex};
+
+    /// The tests that look at which pages are in memory take turns.
+    static ALONE: Mutex<()> = Mutex::new(());
 
     #[test]
     fn only_whole_pages_are_let_go() {
@@ -210,7 +284,29 @@ mod tests {
     }
 
     #[test]
+    fn the_program_leaves_the_memory_and_runs_on() {
+        let _alone = ALONE.lock().unwrap_or_else(|error| error.into_inner());
+        let parts = unwritten();
+        let function = page_size as *const () as usize;
+        assert!(parts.iter().any(|part| part.contains(&function)));
+        // Not what the loader or the program writes to.
+        static WRITTEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+        let written = WRITTEN.as_ptr() as usize;
+        assert!(!parts.iter().any(|part| part.contains(&written)));
+        let held = || parts.iter().map(in_memory).sum::<usize>();
+        let before = held();
+        for part in &parts {
+            // SAFETY: nothing writes to them, and what runs is read again.
+            unsafe { take_out(part.clone()) };
+        }
+        // Other tests bring some of it back at once.
+        let after = held();
+        assert!(after < before, "{after} of {before} pages stayed");
+    }
+
+    #[test]
     fn the_loaders_table_leaves_the_memory_and_reads_the_same_again() {
+        let _alone = ALONE.lock().unwrap_or_else(|error| error.into_inner());
         let table = relocations().expect("the program has relocations");
         // A page read next to these brings up to 64 KB around it along, and other
         // tests may run at the same time.
