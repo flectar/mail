@@ -447,7 +447,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 54] = [
+const FORMS: [Form; 55] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -488,6 +488,14 @@ const FORMS: [Form; 54] = [
         "Import contacts",
         |app| {
             app.app.global::<ContactImport>().set_stage("review".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "New email template",
+        |app| {
+            template_from_message(app);
             Ok(())
         },
         false,
@@ -1150,6 +1158,40 @@ fn a_template_being_edited_holds_the_keyboard() {
     let forward = round(&app, Key::Tab).unwrap();
     let back = round(&app, Key::Backtab).unwrap();
     assert_eq!(forward.len(), back.len());
+    app.app.hide().unwrap();
+}
+
+/// The editor of a template made from a message, as its menu opens it.
+fn template_from_message(app: &App) {
+    let template = app.app.global::<TemplateForm>();
+    let text = |text: &str| text.into();
+    template.invoke_start(-1, text("Prices"), text(""), text("Prices"), text("100"));
+    template.set_from_message(true);
+}
+
+/// It gives the focus back to the control that opened it, also after the
+/// question about its changes.
+#[test]
+fn a_template_from_a_message_gives_the_focus_back() {
+    let app = App::new();
+    let template = app.app.global::<TemplateForm>();
+    for changed in [false, true] {
+        app.tab_to("Calendar");
+        let opener = app.focused();
+        template_from_message(&app);
+        app.settle();
+        assert_eq!(app.focused_label(), "Template name");
+        if changed {
+            template.set_body("120".into());
+        }
+        app.key(Key::Escape);
+        if changed {
+            assert!(template.get_from_message(), "its changes stay for now");
+            app.press("Discard changes").unwrap();
+        }
+        assert!(!template.get_from_message() && !template.get_editing());
+        assert!(app.focused() == opener, "with changes: {changed}");
+    }
     app.app.hide().unwrap();
 }
 

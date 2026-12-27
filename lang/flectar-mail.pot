@@ -4051,6 +4051,16 @@ msgid "Add a subject or message to the template."
 msgstr ""
 
 #: ui/app.slint
+msgid "Save or close the template you're editing first."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"An encrypted message can't be saved as a template, as templates are stored "
+"unencrypted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Email template saved."
 msgstr ""
 
@@ -5071,6 +5081,12 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Delete this contact?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
 msgstr ""
 
 #: ui/app.slint
@@ -18088,6 +18104,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create event…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Save as template…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
