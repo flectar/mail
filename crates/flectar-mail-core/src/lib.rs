@@ -5230,14 +5230,7 @@ impl Core {
                 .await?;
         }
         if respelled {
-            let email = outcome.email.clone();
-            self.db
-                .write(move |conn| {
-                    let transaction = conn.transaction()?;
-                    repo::accounts::set_signed_in_address(&transaction, account_id, &email)?;
-                    transaction.commit()?;
-                    Ok(())
-                })
+            self.take_signed_in_address(account_id, outcome.email.clone())
                 .await?;
         }
 
@@ -5279,6 +5272,20 @@ impl Core {
             self.share_fresh_sign_in(account_id).await;
         }
         stored
+    }
+
+    /// Keep `email`, as the provider spells it, as the account's address.
+    async fn take_signed_in_address(&self, account_id: i64, email: String) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let transaction = conn.transaction()?;
+                repo::accounts::set_signed_in_address(&transaction, account_id, &email)?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.bus.emit(CoreEvent::AutoReplyChanged { account_id });
+        Ok(())
     }
 
     async fn purge_calendar_account(&self, account_id: i64) -> Result<()> {
@@ -5433,7 +5440,9 @@ impl Core {
                 repo::notifications::forget_account(conn, account_id)?;
                 repo::accounts::delete(conn, account_id)
             })
-            .await
+            .await?;
+        self.bus.emit(CoreEvent::AutoReplyChanged { account_id });
+        Ok(())
     }
 
     /// Delete the files of a removed account, and the damaged stores kept
