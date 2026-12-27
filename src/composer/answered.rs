@@ -148,15 +148,15 @@ pub(crate) fn open_answer_archives(message: i64) -> Option<bool> {
     .flatten()
 }
 
-/// The message of `draft_id`, sent with `action_id`, went out. A conversation
-/// that waited for that, as for a permission, is gone only now.
-pub(crate) fn sent(draft_id: i64, action_id: i64) {
+/// The message of `draft_id`, sent with `action_id`, went out. Returns the
+/// conversation that waited for that, such as a snoozed one, and is gone only
+/// now.
+pub(crate) fn sent(draft_id: i64, action_id: i64) -> Option<Archived> {
     with_composers(|composers| {
-        let answered = composers.answered.borrow_mut().remove(&draft_id);
-        if let Some(answered) = answered {
-            composers.archived(&answered, action_id);
-        }
-    });
+        let answered = composers.answered.borrow_mut().remove(&draft_id)?;
+        composers.archived(&answered, action_id)
+    })
+    .flatten()
 }
 
 impl Composers {

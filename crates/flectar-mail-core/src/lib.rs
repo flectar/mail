@@ -11789,7 +11789,8 @@ impl Core {
 
     /// [`Self::queue_send_as_opened`], which also archives the conversation in
     /// `archive`: at once when there is time to undo the send, else once the
-    /// message is out. It comes back if the message doesn't go out, and
+    /// message is out, as also one that is snoozed or back for want of a
+    /// reply. It comes back if the message doesn't go out, and
     /// [`Self::archived_with`] tells what was archived. A message for later
     /// archives nothing.
     pub async fn queue_send_and_archive(

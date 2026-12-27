@@ -226,6 +226,32 @@ impl Reading {
     }
 }
 
+/// Archive ends a reminder for good, so a conversation that is back because
+/// nobody replied stays until the message is out.
+#[test]
+fn a_conversation_back_for_want_of_a_reply_goes_once_the_message_is_out() {
+    let reading = offered();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO reply_reminders (sync_id,account_id,message_id,remind_at,due_at,thread_id)
+         VALUES (lower(hex(randomblob(16))),1,'sent-before',1,1,1);",
+    );
+    reading.type_in("Did you see this?");
+    reading.session();
+    reading.field().invoke_send_and_archive();
+    reading.until(|| reading.sessions().is_empty());
+    let notice = reading.notice();
+    assert_eq!((reading.sends(), reading.folder().as_str()), (1, INBOX));
+    assert_eq!(notice.get_note_message().key, "");
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.folder() == ARCHIVE
+    });
+    assert_eq!(notice.get_message().key, "{} conversations archived.");
+    assert_eq!(notice.get_action(), "undo");
+    reading.until(|| !reading.listed());
+}
+
 /// Moved back by hand while the message waits, the conversation is left alone
 /// once that is out.
 #[test]

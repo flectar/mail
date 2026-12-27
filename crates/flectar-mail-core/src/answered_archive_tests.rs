@@ -582,36 +582,95 @@ async fn only_a_message_of_the_conversation_is_answered_there() {
     }
 }
 
-/// Archive is also done with a conversation that waits for a reply, though none
-/// of its mail is in the Inbox.
+/// Why a conversation is in the Inbox or out of it, though none of its mail is
+/// there: Archive ends that and moves nothing.
+#[derive(Debug, Clone, Copy)]
+enum Waits {
+    /// It is snoozed.
+    Snoozed,
+    /// It is back, as nobody replied.
+    Unanswered,
+}
+
+impl Answer {
+    async fn begin_waiting(waits: Waits) -> Self {
+        let answer = Self::begin().await;
+        let (thread, message) = (answer.thread, answer.message);
+        answer
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                    [message, PROJECTS],
+                )?;
+                match waits {
+                    Waits::Snoozed => {
+                        repo::snoozes::set(conn, thread, 1, now_ms() + 3_600_000, None)?;
+                    }
+                    Waits::Unanswered => {
+                        conn.execute(
+                            "INSERT INTO reply_reminders
+                               (sync_id, account_id, message_id, remind_at, due_at, thread_id)
+                             VALUES (lower(hex(randomblob(16))), 1, 'sent-before', 1, 1, ?1)",
+                            [thread],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await;
+        answer
+    }
+
+    /// Whether the conversation still waits.
+    async fn waits(&self) -> bool {
+        self.write(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM snoozes)
+                     OR EXISTS (SELECT 1 FROM reply_reminders WHERE due_at IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+}
+
 #[tokio::test]
-async fn a_snoozed_conversation_is_done_with_too() {
-    let answer = Answer::begin().await;
-    let (thread, message) = (answer.thread, answer.message);
-    answer
-        .write(move |conn| {
-            conn.execute(
-                "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
-                [message, PROJECTS],
-            )?;
-            conn.execute(
-                "INSERT INTO snoozes (thread_id, account_id, wake_at) VALUES (?1, 1, ?2)",
-                [thread, now_ms() + 3_600_000],
-            )?;
-            Ok(())
-        })
-        .await;
-    let sent = answer.send(answer.wish().await).await;
-    let archived = answer.core.archived_with(sent.action_id);
-    assert_eq!(archived.await.unwrap(), Some(Vec::new()));
-    let snoozed = answer
-        .write(|conn| {
-            Ok(conn.query_row("SELECT COUNT(*) FROM snoozes", [], |row| {
-                row.get::<_, i64>(0)
-            })?)
-        })
-        .await;
-    assert_eq!(snoozed, 0);
+async fn a_conversation_that_waits_goes_once_the_message_is_out() {
+    for waits in [Waits::Snoozed, Waits::Unanswered] {
+        let answer = Answer::begin_waiting(waits).await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        answer.core.settle_answered_archives().await;
+        assert!(answer.waits().await, "{waits:?}");
+        assert_eq!(answer.core.archived_with(send).await.unwrap(), None);
+
+        answer.state(send, "done").await;
+        answer.core.wait_for_send(send).await.unwrap();
+        assert!(!answer.waits().await, "{waits:?}");
+        let archived = answer.core.archived_with(send).await.unwrap();
+        assert_eq!(archived, Some(Vec::new()), "{waits:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_that_waits_stays_when_the_message_is_refused() {
+    for waits in [Waits::Snoozed, Waits::Unanswered] {
+        let answer = Answer::begin_waiting(waits).await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        answer.state(send, "failed").await;
+        assert!(answer.core.wait_for_send(send).await.is_err());
+        assert!(answer.waits().await, "{waits:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_that_waits_stays_when_the_message_is_taken_back() {
+    for waits in [Waits::Snoozed, Waits::Unanswered] {
+        let answer = Answer::begin_waiting(waits).await;
+        let send = answer.send(answer.wish().await).await.action_id;
+        assert!(answer.core.cancel_send(send).await.unwrap());
+        assert!(answer.waits().await, "{waits:?}");
+    }
 }
 
 #[tokio::test]

@@ -2,8 +2,10 @@
 //!
 //! The send carries the archive in its payload, so the two stay together when
 //! the app closes in between. With time to undo, the conversation goes at once,
-//! and without any it goes once the message is out. It comes back when the
-//! message doesn't go out, and while the message waits for the user.
+//! and without any it goes once the message is out. So does one that Archive
+//! would end a snooze or a reminder of, as nothing brings those back. It comes
+//! back when the message doesn't go out, and while the message waits for the
+//! user.
 
 use std::collections::BTreeSet;
 
@@ -158,16 +160,35 @@ fn make(tx: &Transaction, carried: &mut Carried) -> Result<Option<i64>> {
     Ok(thread)
 }
 
-fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Option<(i64, Vec<i64>)>> {
-    let thread: Option<i64> = tx
+/// The conversation the answered message is in now.
+fn thread_of(conn: &Connection, archive: &ArchiveAnswered) -> Result<Option<i64>> {
+    Ok(conn
         .query_row(
             "SELECT thread_id FROM messages WHERE id = ?1",
             [archive.message_id],
             |row| row.get(0),
         )
         .optional()?
-        .flatten();
-    let Some(thread) = thread else {
+        .flatten())
+}
+
+/// Whether the conversation is snoozed, or back because nobody replied.
+/// Archive ends both for good.
+fn ends_a_wait(conn: &Connection, archive: &ArchiveAnswered) -> Result<bool> {
+    let Some(thread) = thread_of(conn, archive)? else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM snoozes WHERE thread_id = ?1)
+             OR EXISTS (SELECT 1 FROM reply_reminders
+                        WHERE thread_id = ?1 AND due_at IS NOT NULL)",
+        [thread],
+        |row| row.get(0),
+    )?)
+}
+
+fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Option<(i64, Vec<i64>)>> {
+    let Some(thread) = thread_of(tx, archive)? else {
         return Ok(None);
     };
     if !archive.alone && has_mail_after(tx, thread, archive.newest)? {
@@ -240,7 +261,8 @@ fn bring_back(tx: &Transaction, actions: &[i64]) -> Result<Vec<i64>> {
 }
 
 /// Has the send `send`, which is due at `due`, carry `wish`. With `at_once` the
-/// conversation goes now. Returns that conversation.
+/// conversation goes now, unless that would end a snooze or a reminder. Returns
+/// that conversation.
 pub(crate) fn carry(
     tx: &Transaction,
     send: i64,
@@ -255,7 +277,7 @@ pub(crate) fn carry(
         stays: false,
         ended: false,
     };
-    let thread = if at_once {
+    let thread = if at_once && !ends_a_wait(tx, &carried.archive)? {
         make(tx, &mut carried)?
     } else {
         None
