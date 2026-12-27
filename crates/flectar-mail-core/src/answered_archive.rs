@@ -198,6 +198,21 @@ fn ends_a_wait(conn: &Connection, archive: &ArchiveAnswered) -> Result<bool> {
     )?)
 }
 
+/// Whether Gmail would archive mail along that comes in before it hears of the
+/// archive: it is asked for the whole conversation when some isn't here.
+fn takes_new_mail(conn: &Connection, archive: &ArchiveAnswered) -> Result<bool> {
+    let Some(thread) = thread_of(conn, archive)?.filter(|_| !archive.alone) else {
+        return Ok(false);
+    };
+    let on_gmail: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads t JOIN accounts a ON a.id = t.account_id
+                        WHERE t.id = ?1 AND a.mail_protocol = 'gmail')",
+        [thread],
+        |row| row.get(0),
+    )?;
+    Ok(on_gmail && !repo::gmail::conversation_is_here(conn, thread)?)
+}
+
 fn archive(tx: &Transaction, archive: &ArchiveAnswered) -> Result<Option<(i64, Vec<i64>)>> {
     let Some(thread) = thread_of(tx, archive)? else {
         return Ok(None);
@@ -276,8 +291,8 @@ fn bring_back(tx: &Transaction, actions: &[i64]) -> Result<Vec<i64>> {
 }
 
 /// Has the send `send`, which is due at `due`, carry `wish`. With `at_once` the
-/// conversation goes now, unless that would end a snooze or a reminder. Returns
-/// that conversation.
+/// conversation goes now, unless that would end a snooze or a reminder, or
+/// take new mail along. Returns that conversation.
 pub(crate) fn carry(
     tx: &Transaction,
     send: i64,
@@ -292,7 +307,8 @@ pub(crate) fn carry(
         stays: false,
         ended: false,
     };
-    let thread = if at_once && !ends_a_wait(tx, &carried.archive)? {
+    let later = ends_a_wait(tx, &carried.archive)? || takes_new_mail(tx, &carried.archive)?;
+    let thread = if at_once && !later {
         let thread = make(tx, &mut carried)?;
         due_at(tx, &carried, due)?;
         thread
