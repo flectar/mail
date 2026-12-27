@@ -868,9 +868,9 @@ mod dxgi {
         CreateDXGIFactory1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
         DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
-        IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
+        IDXGIDevice3, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
     };
-    use windows::core::{Error, Result};
+    use windows::core::{Error, Interface, Result};
 
     use super::SoftBufferPixel;
 
@@ -1112,8 +1112,12 @@ mod dxgi {
         pub fn release_staging(&mut self) {
             if self.staging.take().is_some() {
                 self.staging_is_whole = false;
-                // Direct3D frees it with the context's next work, which is far away now.
+                // Direct3D lets go of it with the context's next work, which is far away now, and
+                // WARP then keeps its memory for another texture until it is told not to.
                 unsafe { self.device.context.Flush() };
+                if let Ok(device) = self.device.device.cast::<IDXGIDevice3>() {
+                    unsafe { device.Trim() };
+                }
             }
         }
 

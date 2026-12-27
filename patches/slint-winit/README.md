@@ -528,10 +528,12 @@ everywhere.
 
 `0043-windows-no-staging-texture-at-rest.patch` has `release_spare_frames` free
 the staging texture of patch 0004, one picture of the window's size, as the swap
-chain holds what is shown. The next frame makes a new one, draws its damage into
-it and copies that into the back buffer. Slint covers what it draws over, so it
-needs nothing of the frame before. Only a present of the whole frame, as after a
-hidden window's, draws all of it again if the texture doesn't hold it.
+chain holds what is shown. WARP keeps the memory of a freed texture for the next
+one unless `IDXGIDevice3::Trim` is called too. The next frame makes a new one,
+draws its damage into it and copies that into the back buffer. Slint covers what
+it draws over, so it needs nothing of the frame before. Only a present of the
+whole frame, as after a hidden window's, draws all of it again if the texture
+doesn't hold it.
 
 `0044-macos-no-picture-of-a-hidden-window.patch` frees the last surface of patch
 0042 when the application hides the window, 17 MB at 1320 by 800 points on a

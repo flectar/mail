@@ -14,7 +14,7 @@ index 843f4f869..9f4c24c2b 100644
      /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
      fn release_spare_frames(&self) -> bool;
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 455c020a1..02439dd4a 100644
+index 455c020a1..a262de759 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -460,6 +460,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
@@ -31,6 +31,18 @@ index 455c020a1..02439dd4a 100644
          self.surface
              .try_borrow_mut()
              .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
+@@ -822,9 +829,9 @@ mod dxgi {
+         CreateDXGIFactory1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
+         DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
+-        IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
++        IDXGIDevice3, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
+     };
+-    use windows::core::{Error, Result};
++    use windows::core::{Error, Interface, Result};
+ 
+     use super::SoftBufferPixel;
+ 
 @@ -880,8 +887,11 @@ mod dxgi {
          device: Rc<Device>,
          swap_chain: IDXGISwapChain1,
@@ -60,7 +72,7 @@ index 455c020a1..02439dd4a 100644
                  present_whole_frame: true,
                  presented: false,
                  composition: Some(Composition {
-@@ -1056,6 +1068,16 @@ mod dxgi {
+@@ -1056,6 +1068,20 @@ mod dxgi {
              &self.window
          }
  
@@ -69,15 +81,19 @@ index 455c020a1..02439dd4a 100644
 +        pub fn release_staging(&mut self) {
 +            if self.staging.take().is_some() {
 +                self.staging_is_whole = false;
-+                // Direct3D frees it with the context's next work, which is far away now.
++                // Direct3D lets go of it with the context's next work, which is far away now, and
++                // WARP then keeps its memory for another texture until it is told not to.
 +                unsafe { self.device.context.Flush() };
++                if let Ok(device) = self.device.device.cast::<IDXGIDevice3>() {
++                    unsafe { device.Trim() };
++                }
 +            }
 +        }
 +
          /// Whether a frame was presented, after which GDI no longer draws into the window.
          pub fn presented(&self) -> bool {
              self.presented
-@@ -1070,6 +1092,7 @@ mod dxgi {
+@@ -1070,6 +1096,7 @@ mod dxgi {
              let size = (width.get(), height.get());
              if size != self.size {
                  self.staging = None;
@@ -85,7 +101,7 @@ index 455c020a1..02439dd4a 100644
                  unsafe {
                      self.swap_chain.ResizeBuffers(
                          0,
-@@ -1083,17 +1106,21 @@ mod dxgi {
+@@ -1083,17 +1110,21 @@ mod dxgi {
                  self.present_whole_frame = true;
              }
              let staging = match &self.staging {
@@ -112,7 +128,7 @@ index 455c020a1..02439dd4a 100644
  
              let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
              unsafe {
-@@ -1115,6 +1142,7 @@ mod dxgi {
+@@ -1115,6 +1146,7 @@ mod dxgi {
              };
              let region = renderer.render(pixels, stride);
              unsafe { self.device.context.Unmap(&staging, 0) };
