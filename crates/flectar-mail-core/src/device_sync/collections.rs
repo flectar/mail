@@ -164,6 +164,14 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "keyboardShortcuts",
 ];
 
+/// What a synced preference is until somebody chooses.
+pub(super) fn default_preference(key: &str) -> Option<Value> {
+    serde_json::to_value(Settings::default())
+        .ok()?
+        .get(key)
+        .cloned()
+}
+
 /// Settings that become records besides the synced preferences: signatures,
 /// profiles, and what each account carries.
 const SYNCED_SETTINGS: &[&str] = &[
