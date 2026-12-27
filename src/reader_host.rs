@@ -98,13 +98,14 @@ pub(crate) fn row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMes
 }
 
 /// The mailbox a reader's conversation is in, as moving it counts it: the
-/// list's, or the one a window's conversation was opened from.
-pub(crate) fn scope(state: &RefCell<InboxState>, key: ReaderKey) -> Scope {
+/// list's, or the one a window's conversation was opened from. A search that
+/// looks in every folder says of none.
+pub(crate) fn listed_in(state: &RefCell<InboxState>, key: ReaderKey) -> Option<Scope> {
     match key {
-        ReaderKey::Main => state.borrow().scope,
+        ReaderKey::Main => state.borrow().listed_in(),
         #[cfg(desktop)]
         ReaderKey::Window(id) => {
-            crate::reader_window::scope(id).unwrap_or_else(|| state.borrow().scope)
+            crate::reader_window::listed_in(id).unwrap_or_else(|| state.borrow().listed_in())
         }
     }
 }
