@@ -163,6 +163,7 @@ impl Phone {
         ])));
         when.set_date("2026-12-25".into());
         when.set_minutes(480);
+        when.set_open(true);
         let list = ui.global::<Unsubscribe>();
         list.set_kind("mailto".into());
         list.set_sender("Weekly News".into());

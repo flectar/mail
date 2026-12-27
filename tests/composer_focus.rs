@@ -1,7 +1,7 @@
 //! Where the keyboard goes in a message: from the subject to the text with Tab
 //! (#1807), through the toolbar, which is one stop with arrow keys inside, and
-//! back to where it was as the email templates or the addresses to send from
-//! close.
+//! back to where it was as the email templates, the addresses to send from or
+//! the times for sending and reminding (#1847) close.
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -12,7 +12,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[path = "../src/form_focus.rs"]
@@ -25,6 +25,8 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
+    import { WhenChoice, WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
+    export { WhenChoice, WhenUi }
     export { FindInText } from "../ui/components/composer-find.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountRow, EmailTemplateRow } from "../ui/models.slint";
@@ -32,6 +34,7 @@ slint::slint! {
     export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     export { SearchChoice } from "../ui/components/search-picker.slint";
     export { ComposerUi }
+    export { ComposeAttachment, ComposeLink, SendCheckFiles } from "../ui/models.slint";
 
     export component Message inherits Window {
         in property <bool> compact;
@@ -43,6 +46,11 @@ slint::slint! {
             height: parent.height;
             compact: root.compact;
             windowed: true;
+        }
+
+        if WhenUi.open : WhenDialog {
+            width: parent.width;
+            height: parent.height;
         }
     }
 }
@@ -412,4 +420,209 @@ fn the_focus_is_back_as_the_addresses_close() {
         }
     }
     assert_eq!(*chosen.borrow(), [3, 3]);
+}
+
+/// The cursor is back after Schedule send and Remind me if no reply, and a
+/// button that brings them up on a phone leaves its keyboard down.
+#[test]
+fn the_cursor_is_back_as_the_times_close() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let open = {
+        let ui = writing.ui.as_weak();
+        move || ui.unwrap().global::<WhenUi>().set_open(true)
+    };
+    // A message that can go out.
+    composer.set_account_id(1);
+    writing
+        .ui
+        .global::<AccountMailPreferences>()
+        .set_composer_preferences_ready(true);
+    composer.on_schedule_send(open.clone());
+    composer.on_remind(open);
+    for name in ["Schedule send", "Remind me if no reply"] {
+        composer.set_body("".into());
+        writing.settle();
+        writing.click(name);
+        assert!(writing.ui.global::<WhenUi>().get_open(), "{name}");
+        assert_ne!(writing.focused(), TEXT, "{name}");
+        writing.key(Key::Escape);
+        assert!(!writing.ui.global::<WhenUi>().get_open(), "{name}");
+        writing.key("a");
+        assert_eq!(composer.get_body(), "a", "{name}");
+    }
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(true);
+    writing.click("Schedule send");
+    writing.key(Key::Escape);
+    assert_ne!(writing.focused(), TEXT);
+    // Times for other mail leave the message alone.
+    writing
+        .ui
+        .global::<FormFocus>()
+        .set_on_screen_keyboard(false);
+    writing.click("Subject");
+    writing.ui.global::<WhenUi>().set_open(true);
+    writing.settle();
+    writing.key(Key::Escape);
+    assert_ne!(writing.focused(), TEXT);
+}
+
+/// A question that a chosen time brings up has the keyboard, and typing goes on
+/// in the text once it is called off.
+#[test]
+fn a_question_after_a_chosen_time_has_the_keyboard() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let times = writing.ui.global::<WhenUi>();
+    composer.set_account_id(1);
+    writing
+        .ui
+        .global::<AccountMailPreferences>()
+        .set_composer_preferences_ready(true);
+    times.set_choices(ModelRc::new(VecModel::from(vec![WhenChoice {
+        kind: "tomorrow-morning".into(),
+        when: "Mon, 8:00".into(),
+    }])));
+    let ui = writing.ui.as_weak();
+    composer.on_schedule_send(move || ui.unwrap().global::<WhenUi>().set_open(true));
+    let ui = writing.ui.as_weak();
+    times.on_choose(move |_| {
+        let ui = ui.unwrap();
+        ui.global::<ComposerUi>().set_send_check_open(true);
+    });
+    for (asks, goes_on) in [("attachment", "body"), ("subject", "subject")] {
+        composer.set_send_check(asks.into());
+        composer.set_body("".into());
+        composer.set_subject("".into());
+        writing.settle();
+        writing.click("Schedule send");
+        writing.key(Key::Return);
+        assert!(!times.get_open(), "{asks}");
+        assert!(composer.get_send_check_open(), "{asks}");
+        writing.key("x");
+        assert_eq!(composer.get_body(), "", "{asks}: typed behind the question");
+        writing.key(Key::Escape);
+        assert!(!composer.get_send_check_open(), "{asks}");
+        writing.key("a");
+        let typed = match goes_on {
+            "body" => composer.get_body(),
+            _ => composer.get_subject(),
+        };
+        assert_eq!(typed, "a", "{asks}");
+    }
+}
+
+/// Asking for a file or for the original again in the question before sending
+/// leaves the message open, and typing goes on in the text.
+#[test]
+fn the_text_has_the_cursor_once_a_file_is_asked_for_again() {
+    let writing = Writing::new("forward");
+    let composer = writing.ui.global::<ComposerUi>();
+    composer.set_send_check_files(SendCheckFiles {
+        count: 1,
+        names: "plan.pdf".into(),
+        retry: true,
+        ..Default::default()
+    });
+    for asks in ["files", "original"] {
+        composer.set_body("".into());
+        composer.set_send_check(asks.into());
+        composer.set_send_check_open(true);
+        writing.settle();
+        writing.click("Try again");
+        assert!(!composer.get_send_check_open(), "{asks}");
+        writing.key("a");
+        assert_eq!(composer.get_body(), "a", "{asks}");
+    }
+}
+
+/// The button that takes a file or a link out of the message goes away with it,
+/// and typing goes on in the text, also when others stay.
+#[test]
+fn the_text_has_the_cursor_once_a_file_is_removed() {
+    let writing = Writing::new("new");
+    let composer = writing.ui.global::<ComposerUi>();
+    let files = |count| {
+        ModelRc::new(VecModel::from(vec![
+            ComposeAttachment {
+                name: "plan.pdf".into(),
+                ..Default::default()
+            };
+            count
+        ]))
+    };
+    let links = |count| {
+        ModelRc::new(VecModel::from(vec![
+            ComposeLink {
+                name: "film.mp4".into(),
+                ..Default::default()
+            };
+            count
+        ]))
+    };
+    let ui = writing.ui.as_weak();
+    composer.on_remove_attachment(move |_| {
+        let ui = ui.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        let left = composer.get_attachments().row_count() - 1;
+        composer.set_attachments(files(left));
+    });
+    let ui = writing.ui.as_weak();
+    composer.on_remove_link(move |_| {
+        let ui = ui.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        let left = composer.get_links().row_count() - 1;
+        composer.set_links(links(left));
+    });
+    composer.set_attachments(files(2));
+    composer.set_links(links(2));
+    writing.settle();
+    for name in ["Remove attachment", "Remove link"] {
+        for left in [1, 0] {
+            composer.set_body("".into());
+            writing.settle();
+            writing.click(name);
+            let shown = if name == "Remove link" {
+                composer.get_links().row_count()
+            } else {
+                composer.get_attachments().row_count()
+            };
+            assert_eq!(shown, left, "{name}");
+            writing.key("a");
+            assert_eq!(composer.get_body(), "a", "{name}, {left} left");
+        }
+    }
+}
+
+/// The button to edit the quoted message goes away with it, and typing goes
+/// on in the text.
+#[test]
+fn the_text_has_the_cursor_once_the_quote_is_text() {
+    for name in [
+        "Edit the quoted message as text",
+        "Remove the quoted message",
+    ] {
+        // A window for each, as a thread has one platform.
+        std::thread::spawn(move || {
+            let writing = Writing::new("reply");
+            let composer = writing.ui.global::<ComposerUi>();
+            composer.set_quote("reply".into());
+            let gone = {
+                let ui = writing.ui.as_weak();
+                move || ui.unwrap().global::<ComposerUi>().set_quote("".into())
+            };
+            composer.on_edit_quote(gone.clone());
+            composer.on_remove_quote(gone);
+            writing.settle();
+            writing.click(name);
+            assert_eq!(composer.get_quote(), "", "{name}");
+            writing.key("a");
+            assert_eq!(composer.get_body(), "a", "{name}");
+        })
+        .join()
+        .unwrap();
+    }
 }
