@@ -4,7 +4,7 @@
 //! of the message. HTTP(S) loading is a separate, feature- and consent-gated
 //! capability with strict byte/pixel budgets and public-address pinning.
 
-use crate::email_document::EmbeddedPictures;
+use crate::email_document::{EmbeddedPictures, pictures::PictureFile};
 use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
@@ -138,8 +138,18 @@ pub fn email_image_provider_prioritized(
     }))
 }
 
+/// How the body of a request starts that tells of a file. No address does.
+const IN_FILE: &str = "file:";
+
+/// Tells [`load_embedded_image`] of `file`.
+fn file_reference(file: &PictureFile) -> String {
+    // The core stores the paths as text.
+    format!("{IN_FILE}{}:{}", file.len, file.path.display())
+}
+
 /// Hands a document's requests on, those for a picture that its page holds with
-/// the address it has there as their body. Their own is short.
+/// the address it has there as their body, and those for one in a file with where
+/// that is. Their own is short.
 struct EmbeddedImageProvider {
     pictures: Arc<EmbeddedPictures>,
     provider: Arc<dyn NetProvider>,
@@ -149,6 +159,8 @@ impl NetProvider for EmbeddedImageProvider {
     fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
         if let Some(address) = self.pictures.address(request.url.as_str()) {
             request.body = Body::Bytes(address);
+        } else if let Some(file) = self.pictures.file(request.url.as_str()) {
+            request.body = Body::Bytes(file_reference(file).into());
         }
         self.provider.fetch(document_id, request, handler);
     }
@@ -266,7 +278,7 @@ impl NetProvider for LimitedImageProvider {
                         return Ok(bytes);
                     }
                     match request.url.scheme() {
-                        "data" => load_data_image_checked(data_address(&request)).map(Bytes::from),
+                        "data" => load_embedded_image(&request).await.map(Bytes::from),
                         #[cfg(feature = "remote-content")]
                         "http" | "https" => load_http_image(&request).await.map(|mut bytes| {
                             // The document may keep them.
@@ -653,6 +665,44 @@ fn load_data_image_checked(url: &str) -> Result<Vec<u8>, ImageRejection> {
         return Err(ImageRejection::Limited);
     }
     Ok(bytes)
+}
+
+/// The picture that a `data:` request is for: from the address itself, or from
+/// the file that [`file_reference`] told of.
+async fn load_embedded_image(request: &Request) -> Result<Vec<u8>, ImageRejection> {
+    let address = data_address(request);
+    let Some((len, path)) = address
+        .strip_prefix(IN_FILE)
+        .and_then(|file| file.split_once(':'))
+    else {
+        return load_data_image_checked(address);
+    };
+    let len = len.parse().map_err(|_| ImageRejection::Failed)?;
+    if len > MAX_EMBEDDED_RESOURCE_BYTES {
+        return Err(ImageRejection::Limited);
+    }
+    if request.url.as_str().starts_with("data:image/svg+xml;") {
+        return Err(ImageRejection::Failed);
+    }
+    let path = std::path::PathBuf::from(path);
+    let read = tokio::task::spawn_blocking(move || read_picture_file(&path, len)).await;
+    read.ok()
+        .and_then(Result::ok)
+        .flatten()
+        .ok_or(ImageRejection::Failed)
+}
+
+/// The bytes of a picture's file. None for one with another length than `len`,
+/// which isn't that picture any more.
+fn read_picture_file(path: &std::path::Path, len: usize) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() != len as u64 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut bytes)?;
+    Ok((bytes.len() == len).then_some(bytes))
 }
 
 /// The embedded picture at `url`, for the composer.
@@ -1168,6 +1218,48 @@ mod tests {
             Err(ImageRejection::Failed)
         );
     }
+    #[tokio::test]
+    async fn a_picture_in_a_file_is_that_file_as_long_as_it_has_its_length() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("one: 2, é.png");
+        let bytes = load_data_image(PIXEL).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let load = async |kind: &str, len: usize| {
+            let address = format!("data:{kind};picture=1-2,");
+            let mut request = Request::get(url::Url::parse(&address).unwrap());
+            let file = PictureFile {
+                path: path.clone(),
+                len,
+                address_len: 0,
+            };
+            request.body = Body::Bytes(file_reference(&file).into());
+            load_embedded_image(&request).await
+        };
+        assert_eq!(load("image/png", bytes.len()).await, Ok(bytes.clone()));
+        for len in [0, bytes.len() - 1, bytes.len() + 1] {
+            let loaded = load("image/png", len).await;
+            assert_eq!(loaded, Err(ImageRejection::Failed), "{len}");
+        }
+        let loaded = load("image/png", MAX_EMBEDDED_RESOURCE_BYTES + 1).await;
+        assert_eq!(loaded, Err(ImageRejection::Limited));
+        let loaded = load("image/svg+xml", bytes.len()).await;
+        assert_eq!(loaded, Err(ImageRejection::Failed));
+        std::fs::remove_file(&path).unwrap();
+        let loaded = load("image/png", bytes.len()).await;
+        assert_eq!(loaded, Err(ImageRejection::Failed));
+    }
+
+    /// A message can write an address that looks like a short one.
+    #[tokio::test]
+    async fn an_address_of_the_senders_own_names_no_file() {
+        let page = "<img src=\"data:image/png;picture=1-2,\">";
+        let scanned = crate::email_document::ScannedHtml::new(page);
+        assert!(scanned.pictures().is_none());
+        let address = url::Url::parse("data:image/png;picture=1-2,").unwrap();
+        let loaded = load_embedded_image(&Request::get(address)).await;
+        assert_eq!(loaded, Err(ImageRejection::Failed));
+    }
+
     #[test]
     fn a_picture_in_the_page_takes_no_more_room_than_it_has_bytes() {
         use base64::Engine as _;

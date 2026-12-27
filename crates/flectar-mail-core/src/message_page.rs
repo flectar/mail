@@ -4,10 +4,13 @@
 //! In the page a short address stands for each of them. Whoever needs the page
 //! with its pictures in it asks [`Core::whole_page`], which reads the files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, BufRead, BufReader, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine;
 
@@ -17,6 +20,11 @@ use crate::{Core, MAX_INLINE_CID_BYTES_PER_IMAGE};
 const START: &str = "data:image/";
 /// No short address is longer than this, in bytes.
 const LONGEST: usize = 128;
+
+/// Makes the short addresses. A sender doesn't know it, so no message can hold
+/// one. An address stays the same as long as the app runs, by which the reader
+/// tells that a message that loads again is the same.
+static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 /// A picture that a page has a short address for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +41,19 @@ pub struct PictureFile {
 
 impl PictureFile {
     /// How long the address is that holds the picture itself.
-    fn whole_len(&self) -> usize {
+    pub fn whole_len(&self) -> usize {
         let encoded = base64::encoded_len(self.len, true).unwrap_or(usize::MAX);
         encoded.saturating_add("data:;base64,".len() + self.mime_type.len())
+    }
+
+    /// The address for it in a page. It is another one for another file, so that
+    /// the reader takes the page with a file that was fetched again for a new one.
+    fn short_address(&self) -> String {
+        let number = KEY.hash_one((self.attachment_id, &self.path, self.len, &self.mime_type));
+        format!(
+            "data:{};picture={number:016x}-{:x},",
+            self.mime_type, self.len
+        )
     }
 
     fn write_whole(&self, page: &mut String, bytes: &[u8]) {
@@ -147,6 +165,88 @@ fn places<'a>(
         let end = start + address.iter().position(|&byte| byte == b',')? + 1;
         Some((start..end, files.get(&page[start..end])?))
     })
+}
+
+/// The length of the file at `path`, and the type to show it with as an image,
+/// which a part of the generic type `mime_type` has in its first bytes. None for
+/// one that is no image.
+pub(crate) async fn look(
+    path: &str,
+    mime_type: Option<String>,
+) -> io::Result<(usize, Option<String>)> {
+    let path = PathBuf::from(path);
+    let look = move || {
+        let file = File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+        let mut start = Vec::with_capacity(16);
+        file.take(16).read_to_end(&mut start)?;
+        let shown = crate::mime::shown_image_type(mime_type.as_deref(), &start);
+        Ok((len, shown))
+    };
+    tokio::task::spawn_blocking(look).await?
+}
+
+/// `html` with short addresses for `files`, the attachments that its addresses
+/// stand for and the files by those. With `mark`, each image names its attachment.
+pub(crate) async fn with_files(
+    html: String,
+    files: Vec<PictureFile>,
+    mark: bool,
+) -> (String, HashSet<i64>, PictureFiles) {
+    let html = Arc::new(html);
+    let read = Arc::clone(&html);
+    let made = tokio::task::spawn_blocking(move || {
+        // Of files that share a Content-ID the last one is shown.
+        let mut by_id = HashMap::new();
+        for file in files {
+            by_id.insert(file.content_id.clone(), file);
+        }
+        let mut files: Vec<_> = by_id.into_values().collect();
+        files.sort_by_key(|file| file.attachment_id);
+        let mut addresses = HashMap::with_capacity(files.len());
+        let mut by_address: HashMap<String, PictureFile> = HashMap::with_capacity(files.len());
+        for file in files {
+            // A long conversation has the same logo many times, which the
+            // reader then decodes and holds once.
+            let same = by_address
+                .iter()
+                .find(|(_, other)| {
+                    (other.len, &other.mime_type) == (file.len, &file.mime_type)
+                        && same_bytes(&other.path, &file.path).unwrap_or(false)
+                })
+                .map(|(address, _)| address.clone());
+            let address = same.unwrap_or_else(|| file.short_address());
+            let named = (address.clone(), file.attachment_id);
+            addresses.insert(file.content_id.clone(), named);
+            by_address.entry(address).or_insert(file);
+        }
+        let (html, shown) = crate::mime::rewrite_cid_src_with_addresses(&read, &addresses, mark);
+        (html, shown, Arc::new(by_address))
+    });
+    made.await.unwrap_or_else(|_| {
+        let html = Arc::try_unwrap(html).unwrap_or_else(|html| (*html).clone());
+        (html, HashSet::new(), PictureFiles::default())
+    })
+}
+
+/// Whether two files hold the same.
+fn same_bytes(one: &Path, other: &Path) -> io::Result<bool> {
+    let (mut one, mut other) = (
+        BufReader::new(File::open(one)?),
+        BufReader::new(File::open(other)?),
+    );
+    loop {
+        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
+        let length = left.len().min(right.len());
+        if length == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        one.consume(length);
+        other.consume(length);
+    }
 }
 
 impl Core {

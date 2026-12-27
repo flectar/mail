@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     hash::{BuildHasher, RandomState},
     ops::Range,
+    path::PathBuf,
     sync::{Arc, LazyLock},
 };
 
@@ -31,10 +32,24 @@ fn random() -> u64 {
     RandomState::new().hash_one(0)
 }
 
+/// A picture that a page has a short address for from the start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PictureFile {
+    pub(crate) path: PathBuf,
+    /// How many bytes the file has. One with another length isn't it any more.
+    pub(crate) len: usize,
+    /// How long the address is that holds the picture itself.
+    pub(crate) address_len: usize,
+}
+
+/// Such pictures by their addresses in the page.
+pub(crate) type PictureFiles = Arc<HashMap<String, PictureFile>>;
+
 /// The long addresses of a page, by the short ones its document has for them.
 pub(crate) struct EmbeddedPictures {
     page: Arc<str>,
     places: HashMap<String, Range<usize>>,
+    files: PictureFiles,
 }
 
 /// An address within its page.
@@ -51,7 +66,8 @@ impl AsRef<[u8]> for Part {
 
 impl EmbeddedPictures {
     /// `page` with its long addresses replaced. None for one that has none.
-    pub(super) fn shorten(page: &Arc<str>) -> Option<(String, Self)> {
+    /// It has short ones for `files` already.
+    pub(super) fn shorten(page: &Arc<str>, files: &PictureFiles) -> Option<(String, Self)> {
         let mut places: HashMap<String, Range<usize>> = HashMap::new();
         let mut short = String::new();
         let (mut copied, mut read) = (0, 0);
@@ -85,7 +101,29 @@ impl EmbeddedPictures {
         }
         short.push_str(&page[copied..]);
         let page = Arc::clone(page);
-        Some((short, Self { page, places }))
+        let files = Arc::clone(files);
+        Some((
+            short,
+            Self {
+                page,
+                places,
+                files,
+            },
+        ))
+    }
+
+    /// The pictures of `page` that are in `files`, if there are any.
+    pub(super) fn in_files(page: &Arc<str>, files: PictureFiles) -> Option<Self> {
+        (!files.is_empty()).then(|| Self {
+            page: Arc::clone(page),
+            places: HashMap::new(),
+            files,
+        })
+    }
+
+    /// The file of the picture whose address is `short`.
+    pub(crate) fn file(&self, short: &str) -> Option<&PictureFile> {
+        self.files.get(short)
     }
 
     /// The address that the page has where its document has `short`.
@@ -101,7 +139,9 @@ impl EmbeddedPictures {
             .filter_map(|(start, _)| {
                 let address = &text[start..];
                 let address = &address[..=address.find(',')?];
-                Some(self.places.get(address)?.len() - address.len())
+                let place = self.places.get(address).map(Range::len);
+                let long = place.or_else(|| Some(self.files.get(address)?.address_len))?;
+                Some(long.saturating_sub(address.len()))
             })
             .sum()
     }
@@ -281,6 +321,43 @@ mod tests {
         ] {
             assert_eq!(short(&page), (page, Vec::new()));
         }
+    }
+
+    /// What is in a file counts as if it was in the page, too.
+    #[test]
+    fn a_page_reads_its_pictures_from_files_and_from_itself() {
+        let (own, file) = (picture("A"), "data:image/png;picture=1-2,");
+        let files = |address_len| {
+            let picture = PictureFile {
+                path: "picture".into(),
+                len: 9,
+                address_len,
+            };
+            Arc::new(HashMap::from([(file.to_owned(), picture)]))
+        };
+        for own in ["", own.as_str()] {
+            let page = format!(r#"<img src="{file}"><img src="{own}"><p>Hello</p>"#);
+            let scanned = ScannedHtml::with_files(page.as_str().into(), page.len(), files(99));
+            let (html, notice) = scanned.bounded();
+            assert_eq!(notice, None);
+            assert!(html.contains(file) && html.len() < 200);
+            let pictures = scanned.pictures().unwrap();
+            assert_eq!(pictures.file(file).unwrap().len, 9);
+            assert!(pictures.file("data:image/png;picture=1-3,").is_none());
+            assert!(pictures.address(file).is_none());
+            assert_eq!(pictures.places.len(), usize::from(!own.is_empty()));
+        }
+
+        let page: Arc<str> = format!("<style>p{{background:url({file})}}</style><p>x</p>").into();
+        let notice = |len, address_len| {
+            let scanned = ScannedHtml::with_files(Arc::clone(&page), len, files(address_len));
+            scanned.bounded().1
+        };
+        assert_eq!(notice(400_000, 400_000), None);
+        assert!(notice(1_200_000, 1_200_000).is_some());
+        let most = crate::email_document::MAX_HTML_BYTES;
+        assert_eq!(notice(most, 99), None);
+        assert!(notice(most + 1, 99).is_some());
     }
 
     #[test]

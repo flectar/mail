@@ -2247,6 +2247,16 @@ fn a_message_with_blocked_images_is_laid_out_once() {
 
 #[test]
 fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
+    picture_shows_wherever_it_is_named(false);
+}
+
+#[test]
+fn a_picture_in_a_file_is_read_once_and_shows_wherever_the_message_names_it() {
+    picture_shows_wherever_it_is_named(true);
+}
+
+fn picture_shows_wherever_it_is_named(in_file: bool) {
+    use crate::email_document::pictures::PictureFile;
     use base64::Engine as _;
 
     const SIDE: u32 = 40;
@@ -2257,8 +2267,20 @@ fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
     });
     let mut png = std::io::Cursor::new(Vec::new());
     picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
-    let address = format!("data:image/png;base64,{data}");
+    let png = png.into_inner();
+    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+    let whole = format!("data:image/png;base64,{data}");
+    let folder = tempfile::tempdir().unwrap();
+    let file = PictureFile {
+        path: folder.path().join("picture"),
+        len: png.len(),
+        address_len: whole.len(),
+    };
+    std::fs::write(&file.path, &png).unwrap();
+    let address = match in_file {
+        true => "data:image/png;picture=1-2,".to_owned(),
+        false => whole,
+    };
     let size = format!("width:{SIDE}px;height:{SIDE}px");
     let html = format!(
         "<style>#sheet{{background:url('{address}')}}</style><body style='margin:0'>\
@@ -2280,7 +2302,16 @@ fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
     let provider =
         crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
             .unwrap();
-    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+    let html = match in_file {
+        true => {
+            let files = Arc::new(std::collections::HashMap::from([(address, file)]));
+            ScannedHtml::with_files(html.as_str().into(), html.len(), files)
+        }
+        false => ScannedHtml::new(&html),
+    };
+    let look = EmailAppearance::default();
+    let email = prepare_email_html_at(&html, Some(provider), initial_layout_size(), look);
+    r.set_email(email.unwrap());
     let states = || -> Vec<_> { r.resources.lock().unwrap().values().copied().collect() };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while states() != [crate::remote::ResourceState::Ready] {

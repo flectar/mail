@@ -4,7 +4,6 @@
 //! where its card is in view.
 
 use super::*;
-use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::{PaintBackend, PaintExtent};
@@ -299,7 +298,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         }
         kept.renderer.prepare_for(width, height, scale);
         match kept.renderer.prepare_scanned_html(
-            &ScannedHtml::of(Arc::clone(page.short())),
+            &mail_render_projection::scanned(&page),
             allow_remote,
             &renderer::Repeated {
                 end: shown_end(message, &message.repeated_end, appearance),

@@ -3393,6 +3393,27 @@ pub fn name_cid_images_over_limits(
     )
 }
 
+/// Writes for each image of `addresses`, keyed by [`normalize_cid`], its address
+/// into the HTML, as [`rewrite_cid_src_with_images`] writes the image itself.
+pub(crate) fn rewrite_cid_src_with_addresses(
+    html: &str,
+    addresses: &std::collections::HashMap<String, (String, i64)>,
+    mark: bool,
+) -> (String, std::collections::HashSet<i64>) {
+    let mut shown = std::collections::HashSet::new();
+    let html = rewrite_cid_references(
+        html,
+        |id| addresses.get(id),
+        |(address, _)| address.len(),
+        |rewritten, (address, attachment_id)| {
+            shown.insert(*attachment_id);
+            rewritten.push_str(address);
+        },
+        |(_, attachment_id)| mark.then_some(*attachment_id),
+    );
+    (html, shown)
+}
+
 /// Write cached CID image bytes directly into the final HTML. This avoids a
 /// second set of large base64 strings while the rewritten document is built.
 /// Also says which attachments the HTML now shows. With `mark`, each image's
