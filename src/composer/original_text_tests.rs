@@ -1,10 +1,11 @@
 //! Replies and forwards whose original comes after the composer opened (#1841).
 
 use super::kept_drafts_tests::{a_sent_message, drafts, setup_that_downloads, setup_with_core};
-use super::tests::{Setup, on_screen, pick_time, press, settle};
+use super::tests::{Event, Setup, on_screen, pick_time, press, settle};
 use super::*;
 use flectar_mail_core::missing_files::{FetchedFile, WhyMissing};
 use flectar_mail_core::models::{Address, AttachmentMeta};
+use std::sync::mpsc::Receiver;
 
 const WHOLE: &str = "Bring the plan and the key";
 
@@ -59,6 +60,20 @@ fn with_each<T: Send + 'static>(cases: impl IntoIterator<Item = T>, per_case: fn
     for case in cases {
         std::thread::spawn(move || per_case(case)).join().unwrap();
     }
+}
+
+/// Runs what is asked for, as the app's event loop does, until `done` or for ten seconds.
+fn run_until(setup: &Setup, events: &Receiver<Event>, done: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < until {
+        run_a_little(setup, events);
+    }
+}
+
+fn run_a_little(setup: &Setup, events: &Receiver<Event>) {
+    let wait = tokio::time::sleep(Duration::from_millis(5));
+    setup._runtime.block_on(wait);
+    events.try_iter().for_each(|event| event());
 }
 
 impl Late {
@@ -684,6 +699,39 @@ fn a_send_waits_for_the_files_known_only_with_the_text() {
     );
 }
 
+/// The end of the download itself is what the send goes on with.
+#[test]
+fn a_send_goes_on_when_the_download_of_a_file_ends() {
+    let at = chrono::Local::now() + chrono::Duration::days(2);
+    let (setup, core, events) = setup_that_downloads();
+    when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
+    on_screen(&setup.app);
+    a_message_from_ana(&setup, &core);
+    let session = setup
+        .composers
+        .open_from_message(&setup.app, ReaderKey::Main, "forward", None)
+        .unwrap();
+    let mut late = Late::of(setup, core, session);
+    late.type_in("See below");
+    // What opening asked for ends first.
+    (0..20).for_each(|_| run_a_little(&late.setup, &events));
+    pick_time(&late.session, TimeFor::Send, Some(at));
+    // The server doesn't have the file.
+    let whole = ComposeSource {
+        attachments: vec![file(74, "key.txt")],
+        ..late.whole()
+    };
+    late.answer(Ok(whole));
+    assert!(late.ui().get_sending());
+    assert_eq!(late.asks(), None);
+
+    run_until(&late.setup, &events, || late.asks().is_some());
+    assert_eq!(late.asks().as_deref(), Some("files"));
+    assert!(!late.ui().get_sending());
+    let question = late.session.send_question.borrow().clone().unwrap();
+    assert_eq!(question.send.send_at, Some(at.timestamp_millis()));
+}
+
 /// Whichever is known first, the account's settings or the text.
 #[test]
 fn a_kept_reply_gets_its_original_above_where_the_account_answers_below() {
@@ -786,13 +834,7 @@ fn a_message_to_edit_opens_once_its_text_came() {
                 .collect::<Vec<String>>()
         };
         let expected: &[_] = if busy { &["Hello", WHOLE] } else { &[WHOLE] };
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        while bodies() != expected && std::time::Instant::now() < until {
-            setup
-                ._runtime
-                .block_on(tokio::time::sleep(Duration::from_millis(5)));
-            events.try_iter().for_each(|event| event());
-        }
+        run_until(&setup, &events, || bodies() == expected);
         assert_eq!(bodies(), expected);
     });
 }
@@ -805,6 +847,15 @@ fn what_is_open_goes_to_drafts_for_a_message_to_edit() {
     setup.app.invoke_open_compose("ben@example.test".into());
     let started = setup.composers.in_app().unwrap();
     started.edit(|document| document.insert_text("Hello"));
+    *started.signature_target.borrow_mut() = Some(SignatureTarget {
+        account_id: 1,
+        id: String::new(),
+        return_to_settings: true,
+    });
+    assert!(!setup.composers.put_open_away(), "a signature stays");
+    assert!(!started.disposed.get());
+    assert!(drafts(&setup, &core).is_empty());
+    *started.signature_target.borrow_mut() = None;
     assert!(setup.composers.put_open_away());
     assert!(setup.composers.in_app().is_none());
     assert_eq!(drafts(&setup, &core).len(), 1);
