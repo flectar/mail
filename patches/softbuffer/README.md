@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus four patches, which are ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus five patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -61,6 +61,16 @@ The software renderer has to know the changes across both buffers, which patch
 0041 in `patches/slint-renderer-software` adds. The call goes through
 `WinitWindowAccessor::release_spare_frames`, patch 0041 in
 `patches/slint-winit`.
+
+`0045-wayland-read-the-last-frame.patch` adds `Buffer::pixels_and_last_frame()`.
+A compositor that keeps the buffer it shows, as KWin and COSMIC do, leaves the
+window the other one, which lacks what the last frame changed. Copying that is
+faster than drawing it again, so the pixels of the buffer on screen can be read
+beside those to draw into, while both have the same size and the older one holds
+the frame before.
+
+`Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
+omitted, and the application lockfiles resolve the patched crate.
 
 ## Verification and removal
 

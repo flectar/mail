@@ -188,8 +188,14 @@ impl WaylandBuffer {
         self.width as usize * self.height as usize
     }
 
-    pub unsafe fn mapped_mut(&mut self) -> &mut [u32] {
-        unsafe { slice::from_raw_parts_mut(self.map.as_mut_ptr() as *mut u32, self.len()) }
+    pub fn mapped(&self) -> &[u32] {
+        // SAFETY: the mapping is page aligned and at least as long as the picture.
+        unsafe { slice::from_raw_parts(self.map.as_ptr().cast(), self.len()) }
+    }
+
+    pub fn mapped_mut(&mut self) -> &mut [u32] {
+        // SAFETY: as above.
+        unsafe { slice::from_raw_parts_mut(self.map.as_mut_ptr().cast(), self.len()) }
     }
 }
 

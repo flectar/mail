@@ -172,6 +172,15 @@ pixel of it instead of four. An icon in its own size that no corner cuts is draw
 the way a letter is. The pixels are the same, which the renderer's own tests
 check with random pictures, stretched, turned and tiled ones among them.
 
+`0047-take-over-what-the-last-frame-drew.patch` is ours. `render_after()` draws
+into a buffer that holds an older picture than another one does. It works out
+what this frame changes, copies the rest of what the buffer lacks from the other
+one, and returns only what the frame changes, where `SwappedBuffers` draws what
+the last frame did again and returns that too. After a click on a message that
+was the whole message, for a frame in which only its row changes.
+`tests/window_buffers.rs` compares random frames with whole ones, among two and
+three buffers.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
