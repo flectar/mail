@@ -691,15 +691,23 @@ pub(crate) fn not_in_trash_or_spam() -> String {
     ]))
 }
 
+/// The same with the ids of those folders in `away`: a query for them, or the
+/// ids themselves in a statement that runs once for each conversation.
+pub(super) fn outside(away: &str) -> String {
+    let away = format!("IN ({away})");
+    format!("NOT {}", filed_in(&away, "+mf.folder_id"))
+}
+
 /// The messages that the star of a conversation can go to, the newest by date
 /// first: those in neither Trash nor Spam, as Starred lists only such mail,
 /// or all of them when it has no others.
 pub fn starrable(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
+    let away = super::folders::id_list(&super::folders::trash_and_spam(conn)?);
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT m.id, {} FROM messages m
          WHERE m.thread_id = ?1 AND m.is_draft = 0
          ORDER BY m.date DESC, m.id DESC",
-        not_in_trash_or_spam()
+        outside(&away)
     ))?;
     let mut messages = stmt
         .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -708,13 +716,6 @@ pub fn starrable(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
         messages.retain(|(_, kept)| *kept);
     }
     Ok(messages.into_iter().map(|(id, _)| id).collect())
-}
-
-/// The same with the ids of those folders in `away`: a query for them, or the
-/// ids themselves in a statement that runs once for each conversation.
-pub(super) fn outside(away: &str) -> String {
-    let away = format!("IN ({away})");
-    format!("NOT {}", filed_in(&away, "+mf.folder_id"))
 }
 
 /// Message `m` is in Sent as its list shows mail.
