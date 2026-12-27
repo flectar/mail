@@ -2927,6 +2927,7 @@ fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
 fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
     for _ in 0..2_000 {
         if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            assert!(crate::repeated_ends::compared());
             return;
         }
         inbox

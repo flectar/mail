@@ -94,6 +94,38 @@ async fn a_message_that_cannot_change_holds_up_no_other() {
     assert_eq!((kind.as_str(), state.as_str()), ("archive", "failed"));
 }
 
+/// Mail that somebody takes out of Deleted Items or Junk Email before the
+/// server hears of its deletion stays, and what is still there goes.
+#[tokio::test]
+async fn mail_taken_out_before_its_deletion_went_out_stays() {
+    let mailbox = full(4);
+    let mut fixture = fixture(&mailbox).await;
+    let ids = fixture.all(4).await;
+    let inbox = fixture.folder_id("Inbox").await;
+    for (at, id) in ids.iter().enumerate() {
+        let away = [ActionKind::Trash, ActionKind::Spam][at / 2];
+        fixture.act(*id, away, None).await;
+    }
+    fixture.actions().await;
+    for id in &ids {
+        fixture.act(*id, ActionKind::DeletePermanently, None).await;
+    }
+    fixture.act(ids[1], ActionKind::Move, Some(inbox)).await;
+    fixture.act(ids[3], ActionKind::Move, Some(inbox)).await;
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert!(mailbox.items_in("f-junk").is_empty());
+    assert_eq!(mailbox.items_in("f-inbox").len(), 2);
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Inbox", "Plan 2", false, false),
+            kept("Inbox", "Plan 4", false, false)
+        ]
+    );
+}
+
 /// Whatever changes mail tells once it failed for good, and why (#1407).
 #[tokio::test]
 async fn a_change_that_failed_for_good_says_so() {
@@ -448,7 +480,7 @@ impl Fixture {
         sent.unwrap()
     }
 
-    /// A sync that read `folder` a while ago gets to it.
+    /// A sync that read `folder` a while ago gets to it, with no time left.
     async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
         let place = (folder.id, folder.role.clone());
         let places = HashMap::from([(folder.ews_id.clone(), place)]);
@@ -457,10 +489,36 @@ impl Fixture {
         let mut round = Round::default();
         let since = self.live_since;
         let read = sync_items(
-            ctx, config, client, &places, folder, &mut round, None, since,
+            ctx,
+            config,
+            client,
+            &places,
+            folder,
+            &mut round,
+            None,
+            since,
+            Turn::Sure,
+            tokio::time::Instant::now(),
         );
         read.await.unwrap()
     }
+}
+
+/// Nothing brings new mail ahead of a listing there, so it goes by pages alone.
+#[tokio::test]
+async fn a_listing_goes_on_for_all_its_pages_whatever_time_they_take() {
+    let mailbox = Mailbox::new();
+    mailbox.set_page(1);
+    for n in 0..3 * PAGES_PER_PASS {
+        mailbox.add_item(in_sent(&format!("s-{n}"), &format!("Sent {n}"), 1));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(fixture.messages().await.len(), PAGES_PER_PASS);
+    let sent = fixture.sent_items().await;
+    assert!(fixture.goes_on_with(sent).await.more);
+    let here = fixture.messages().await.len();
+    assert_eq!(here, 2 * PAGES_PER_PASS, "the listing was cut short");
 }
 
 /// The listing of a folder starts over while a sync is at that folder. What

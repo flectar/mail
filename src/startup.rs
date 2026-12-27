@@ -899,6 +899,66 @@ pub(crate) async fn load_startup_calendar_snapshot(
 /// caches and the allocator's free pages go back to the operating system.
 const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How the memory that work of the core freed goes back to the system.
+#[derive(Debug, PartialEq, Eq)]
+enum Release {
+    /// With the page caches, once the core was quiet for a while.
+    WhenQuiet,
+    /// At once, and only the heap: a check ended that brought nothing. It
+    /// reads the same few pages each time, so they can stay.
+    HeapNow,
+    /// Not on account of this event.
+    Not,
+}
+
+/// Follows the checks of the accounts, which come every few minutes and
+/// mostly bring nothing.
+#[derive(Default)]
+struct Checks {
+    /// The accounts syncing now.
+    under_way: std::collections::HashSet<i64>,
+}
+
+impl Checks {
+    /// What to release after `event`. `waits` says that a release is due once
+    /// the core is quiet, and `used` whether the window was used since the
+    /// last one.
+    fn release(&mut self, event: &CoreEvent, waits: bool, used: impl FnOnce() -> bool) -> Release {
+        let ended = match event {
+            CoreEvent::AccountState {
+                account_id,
+                sync_state,
+                ..
+            } => {
+                if sync_state == "syncing" {
+                    self.under_way.insert(*account_id);
+                    false
+                } else {
+                    self.under_way.remove(account_id);
+                    true
+                }
+            }
+            // A pass that doesn't show as a sync tells only of this.
+            CoreEvent::AccountCaughtUp { account_id, .. } => !self.tells_later(*account_id),
+            CoreEvent::NetworkState { online: true } => false,
+            _ => return Release::WhenQuiet,
+        };
+        if waits || (ended && used()) {
+            Release::WhenQuiet
+        } else if ended {
+            Release::HeapNow
+        } else {
+            Release::Not
+        }
+    }
+
+    /// Whether the end of the account's sync is still to come, which shows
+    /// what the check noted meanwhile.
+    fn tells_later(&self, account_id: i64) -> bool {
+        self.under_way.contains(&account_id)
+    }
+}
+
 async fn until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -981,12 +1041,15 @@ pub(crate) fn spawn_core_event_listener(
         // mail, actions, calendar and contact pulls. A sync leaves the page
         // caches full and the freed pages with the allocator, so hand both
         // back once no event has arrived for a while.
-        let mut release_at = None;
+        // The launch filled them too.
+        let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+        let mut checks = Checks::default();
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
                 () = until(release_at) => {
                     release_at = None;
+                    crate::memory::take_used();
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
@@ -999,7 +1062,14 @@ pub(crate) fn spawn_core_event_listener(
                     continue;
                 }
             };
-            release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            let release = match &event {
+                Ok(event) => checks.release(event, release_at.is_some(), crate::memory::take_used),
+                // Those missed can have told of the end of a sync.
+                Err(_) => {
+                    checks = Checks::default();
+                    Release::WhenQuiet
+                }
+            };
             let should_wake = match event {
                 Ok(CoreEvent::MailUpdated { thread_ids }) => {
                     pending
@@ -1034,7 +1104,7 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .caught_up
                         .insert(account_id, at);
-                    true
+                    !checks.tells_later(account_id)
                 }
                 Ok(CoreEvent::ChangeFailed { action_id, why }) => {
                     pending
@@ -1210,6 +1280,13 @@ pub(crate) fn spawn_core_event_listener(
             };
             if should_wake {
                 wake.wake();
+            }
+            match release {
+                Release::WhenQuiet => {
+                    release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+                }
+                Release::HeapNow => crate::memory::release_free_heap(),
+                Release::Not => {}
             }
         }
     });
@@ -1518,6 +1595,56 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 
     draft.set_dirty(false);
     saved.apply(&theme);
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::{Checks, CoreEvent, Release};
+
+    fn state(state: &str) -> CoreEvent {
+        CoreEvent::AccountState {
+            account_id: 1,
+            sync_state: state.into(),
+            sync_error: None,
+            sync_retry_at: None,
+        }
+    }
+
+    const CAUGHT_UP: CoreEvent = CoreEvent::AccountCaughtUp {
+        account_id: 1,
+        at: 0,
+    };
+
+    #[test]
+    fn a_check_without_news_gives_only_the_heap_back() {
+        let mut checks = Checks::default();
+        let mut after = |event: &CoreEvent, waits, used| checks.release(event, waits, || used);
+        for end in ["idle", "offline"] {
+            assert_eq!(after(&state("syncing"), false, true), Release::Not);
+            assert_eq!(after(&CAUGHT_UP, false, true), Release::Not);
+            assert_eq!(after(&state(end), false, false), Release::HeapNow);
+        }
+        // A pass that doesn't show as a sync.
+        assert_eq!(after(&CAUGHT_UP, false, false), Release::HeapNow);
+        // The window was used, so the page caches can be full.
+        assert_eq!(after(&state("idle"), false, true), Release::WhenQuiet);
+        // Mail came, and what the check tells after it comes before the
+        // release.
+        let news = CoreEvent::MailUpdated { thread_ids: vec![] };
+        assert_eq!(after(&news, false, false), Release::WhenQuiet);
+        assert_eq!(after(&state("idle"), true, false), Release::WhenQuiet);
+    }
+
+    #[test]
+    fn the_end_of_a_sync_shows_what_it_noted_too() {
+        let mut checks = Checks::default();
+        assert!(!checks.tells_later(1));
+        checks.release(&state("syncing"), false, || false);
+        assert!(checks.tells_later(1));
+        assert!(!checks.tells_later(2));
+        checks.release(&state("idle"), false, || false);
+        assert!(!checks.tells_later(1));
+    }
 }
 
 #[cfg(test)]

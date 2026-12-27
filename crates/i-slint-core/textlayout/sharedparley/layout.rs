@@ -142,6 +142,7 @@ pub(super) fn layout(
             line_limit_cut: line_breaking.line_limit_cut,
             line_breaking_inputs: inputs,
             broke_lines: false,
+            line_count_changed: false,
         };
     }
 
@@ -169,6 +170,10 @@ pub(super) fn layout(
         None
     };
 
+    let count_lines = |paragraphs: &[TextParagraph]| -> usize {
+        paragraphs.iter().map(|para| para.layout.lines().len()).sum()
+    };
+    let previous_line_count = count_lines(&paragraphs);
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
@@ -227,6 +232,7 @@ pub(super) fn layout(
     };
 
     let y_offset = vertical_offset(max_physical_height, options.vertical_align, height);
+    let line_count_changed = count_lines(&paragraphs) != previous_line_count;
 
     Layout {
         paragraphs,
@@ -238,6 +244,7 @@ pub(super) fn layout(
         line_limit_cut,
         line_breaking_inputs: inputs,
         broke_lines: true,
+        line_count_changed,
     }
 }
 
@@ -302,9 +309,22 @@ pub(super) struct Layout {
     /// Whether this layout ran the full breaking pass rather than reusing a [`RetainedLineBreaking`].
     /// Read by the `layout_miss_count` test counter.
     pub(super) broke_lines: bool,
+    /// Whether the paragraphs have another number of lines than before, as after shaping, which
+    /// leaves them without any. Their lists have grown then, with room to spare.
+    line_count_changed: bool,
 }
 
 impl Layout {
+    /// Gives back the room that Parley's lists were grown with and don't use, about half of what
+    /// a short text takes. A clone has exactly the room it needs.
+    pub(super) fn give_back_spare_room(&mut self) {
+        if self.line_count_changed {
+            for para in &mut self.paragraphs {
+                para.layout = para.layout.clone();
+            }
+        }
+    }
+
     /// Takes the layout apart into what the cache entry retains: the paragraphs (holding their
     /// broken lines and y positions) and the [`RetainedLineBreaking`] that lets the next [`layout`] call
     /// with equal inputs skip the breaking.

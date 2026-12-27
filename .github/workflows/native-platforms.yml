@@ -963,6 +963,15 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Uninstall failed: $($process.ExitCode)" }
           if (Test-Path "$destination/flectar-mail.exe") { throw 'Uninstall left the executable behind' }
 
+      - name: Upgrade and uninstall while the app runs
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python scripts/test-windows-upgrade.py "target/flectar-mail-windows-$env:ARCH-setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Setup did not replace the running app" }
+
       - name: Build Microsoft Store package
         shell: pwsh
         env:

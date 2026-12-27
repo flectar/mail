@@ -98,11 +98,14 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     retry.reset();
                     refused = false;
                     unexplained_refusal = false;
+                    // The window shows both once the account rests.
+                    if matches!(synced, Synced::Complete) {
+                        caught_up(&ctx, account_id, started).await;
+                    }
                     set_state(&ctx, account_id, "idle").await;
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
                     match synced {
                         Synced::Complete => {
-                            caught_up(&ctx, account_id, started).await;
                             finish(&mut waiters, Ok(()));
                             next_check()
                         }
