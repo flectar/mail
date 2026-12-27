@@ -173,6 +173,34 @@ fn a_reminder_stays_as_it_was_set() {
     assert_eq!(kept, remind.timestamp_millis());
 }
 
+/// However the picker closes without a time, the composer hears of it.
+#[test]
+fn a_picker_left_without_a_time_tells_the_composer() {
+    let asked = Asked::message();
+    let window = asked.setup.app.window();
+    let picker = asked.setup.app.global::<WhenUi>();
+    let escape = || press_key(window, Key::Escape);
+    let beside = || {
+        let position = slint::LogicalPosition::new(20.0, 450.0);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    };
+    for leave in [&escape as &dyn Fn(), &beside] {
+        asked.ui().invoke_schedule_send();
+        settle(window);
+        assert!(picker.get_open());
+        asked.setup.composers.network_back();
+        assert!(asked.session.network_came_back.get());
+        leave();
+        settle(window);
+        assert!(!picker.get_open());
+        assert!(!asked.session.network_came_back.get());
+    }
+    assert_eq!(asked.sends(), 0);
+}
+
 /// A time the clock passed while the question was open is asked for again, as the picker
 /// does with one it passed. Nothing goes out for it.
 #[test]

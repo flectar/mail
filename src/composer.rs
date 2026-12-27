@@ -134,7 +134,8 @@ pub(super) struct ComposeSession {
     next_link: Cell<u64>,
     /// Files of the forwarded message that aren't here yet, which sending waits for.
     originals: RefCell<Vec<originals::Original>>,
-    /// The network came back while some of them were on their way, or sending asked something.
+    /// The network came back while some of them were on their way, or before the user answered
+    /// what sending asks.
     network_came_back: Cell<bool>,
     link_timer: Timer,
     /// Bumped when the message is cleared, so a file picker or a download of
@@ -283,6 +284,22 @@ pub(super) struct Asking {
 impl Asking {
     pub(super) fn reminds(&self) -> bool {
         self.what == TimeFor::Remind
+    }
+
+    /// Whether it asks when the message of `session` goes out.
+    pub(super) fn schedules(&self, session: &ComposeSession) -> bool {
+        self.what == TimeFor::Send
+            && self
+                .session
+                .upgrade()
+                .is_some_and(|asks| std::ptr::eq(&*asks, session))
+    }
+}
+
+/// The picker closed without an answer to `asking`.
+pub(super) fn dismissed(asking: &Asking) {
+    if let Some(session) = asking.session.upgrade() {
+        session.heed_network_back();
     }
 }
 
@@ -2968,23 +2985,39 @@ impl ComposeSession {
         };
         // "Don't remind me" ends a reminder already set.
         let droppable = what == TimeFor::Remind && self.remind_at.get().is_some();
-        match &host {
+        self.with_picker(&host, |ui, picker| {
+            when_picker::ask(ui, picker, asking, droppable);
+            ui.set_error(error.into());
+        });
+    }
+
+    /// What `act` does with the picker of the window that shows the message.
+    fn with_picker<R>(
+        &self,
+        host: &HostRef,
+        act: impl FnOnce(&WhenUi<'_>, &when_picker::PickerState) -> R,
+    ) -> Option<R> {
+        match host {
             HostRef::Main(main) => {
-                if let Some(picker) = when_picker::main_picker() {
-                    let ui = main.global::<WhenUi>();
-                    when_picker::ask(&ui, &picker, asking, droppable);
-                    ui.set_error(error.into());
-                }
+                let picker = when_picker::main_picker()?;
+                Some(act(&main.global::<WhenUi>(), &picker))
             }
             #[cfg(desktop)]
             HostRef::Window(window) => {
-                if let Some(picker) = self.window_picker.borrow().as_ref() {
-                    let ui = window.global::<WhenUi>();
-                    when_picker::ask(&ui, picker, asking, droppable);
-                    ui.set_error(error.into());
-                }
+                let picker = self.window_picker.borrow();
+                Some(act(&window.global::<WhenUi>(), picker.as_ref()?))
             }
         }
+    }
+
+    /// Whether the user is asked something the message goes out with: the question of sending,
+    /// or its time.
+    fn asks_to_send(&self) -> bool {
+        self.send_question.get().is_some()
+            || self.host().is_some_and(|host| {
+                self.with_picker(&host, |ui, picker| when_picker::schedules(ui, picker, self))
+                    .unwrap_or_default()
+            })
     }
 
     /// The picker's answer for this message.
@@ -3018,13 +3051,14 @@ impl ComposeSession {
                         UiMessage::plain("Choose a reminder after the time the message goes out."),
                         true,
                     );
+                    self.heed_network_back();
                     return;
                 }
                 self.send_shown(&ui, Some(at.timestamp_millis()));
-                self.send_question_over();
             }
             (TimeFor::Send, None) => {}
         }
+        self.heed_network_back();
     }
 
     /// Connect this composer's window to the session.
@@ -4681,11 +4715,10 @@ impl ComposeSession {
                 // The clock may have passed the time while the question was open.
                 let now = chrono::Local::now().timestamp_millis();
                 if question.send_at.is_some_and(|at| at <= now) {
-                    // The next time would find files on their way, and send nothing.
                     self.ask_time_saying(TimeFor::Send, "past");
-                    return;
+                } else {
+                    self.send_shown(&host.ui(), question.send_at);
                 }
-                self.send_shown(&host.ui(), question.send_at);
             }
             "attach" => {
                 self.reset_send_checks();
@@ -4700,7 +4733,7 @@ impl ComposeSession {
             }
             _ => self.reset_send_checks(),
         }
-        self.send_question_over();
+        self.heed_network_back();
     }
 
     fn reset_send_checks(&self) {

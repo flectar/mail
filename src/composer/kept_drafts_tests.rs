@@ -479,6 +479,39 @@ fn the_network_comes_back_while_sending_asks() {
     assert_eq!(times, [at.timestamp_millis()]);
 }
 
+/// The picker of Schedule send holds the files back as a question does, until it has a time or
+/// closes without one (#1608).
+#[test]
+fn the_network_comes_back_while_a_time_is_picked() {
+    let (setup, core, _events) = setup_that_downloads();
+    when_picker::register(&setup.app, &setup.composers.state, setup._runtime.handle());
+    let ui = setup.app.global::<ComposerUi>();
+    let picker = setup.app.global::<WhenUi>();
+    let (session, files) = forward_without(&setup, &core, &[WhyMissing::Unreachable]);
+    let picks_as_the_network_returns = || {
+        ui.invoke_schedule_send();
+        assert!(picker.get_open());
+        setup.composers.network_back();
+        assert_eq!(session.attaching.get(), 0);
+        picker.set_open(false);
+    };
+    picks_as_the_network_returns();
+    picker.invoke_dismissed();
+    assert_eq!(session.attaching.get(), 1, "the files are asked for now");
+
+    session.count_attaching(false);
+    session.originals_fetched(vec![(files[0].clone(), Err(WhyMissing::Unreachable))], true);
+    picks_as_the_network_returns();
+    picker.invoke_choose(0);
+    assert_eq!(ui.get_send_check(), "files");
+    assert!(ui.get_send_check_open());
+    assert_eq!(session.attaching.get(), 0, "it asks something else");
+    ui.set_send_check_open(false);
+    session.answer_send_check("send");
+    let sends = setup._runtime.block_on(core.file_core().scheduled_sends());
+    assert_eq!(sends.unwrap().len(), 1);
+}
+
 /// Send names the files that aren't here, and only the user's word lets the message go
 /// without them, at the time picked for it. Other files ask again (#1608).
 #[test]
