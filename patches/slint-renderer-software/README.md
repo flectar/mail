@@ -138,6 +138,10 @@ it with pixels blended one by one.
 A letter that is kept is looked up by a number for its font, size and style,
 which a run of letters looks up once, and its own number. The key was 48 bytes
 of fonts and styles for each letter, hashed again for each letter drawn.
+Where a run of letters is cut and what of it is repainted is worked out once for
+the run, and each letter goes straight into the window's buffer. Letters at a
+rounded corner, rotated screens and buffers with their own way to draw pictures
+take the way from before.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
