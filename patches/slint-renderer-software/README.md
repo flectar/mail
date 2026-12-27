@@ -124,6 +124,10 @@ changes across the two, where it drew the whole window for each switch and
 missed the changes of a frame drawn over the last one.
 `tests/window_buffers.rs` compares such frames with whole ones.
 
+`0042-clip-lines-without-copying-them.patch` is Slint's own change
+`05200d20c`, which comes with 1.20. A line cut by a rounded corner no longer
+copies 832 bytes of its clips.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
