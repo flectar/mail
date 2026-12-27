@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus five patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus six patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -111,6 +111,21 @@ cargo test --manifest-path crates/fontique/Cargo.toml --lib
 ```
 
 Fontique 0.14 still opens every file.
+
+## Generic families when they are asked for
+
+On Linux, fontique had Fontconfig sort all fonts for each of the eight generic
+families as it looked the system fonts up, 1.4 ms for each with 358 fonts. The
+first window waited for that, and asks for three of them.
+
+`0006-find-generic-families-when-asked.patch` sorts the fonts for a generic
+family when it is first asked for, once for all collections that share the
+system's fonts. The code that does it is the same. A family set in the
+collection itself comes first, as before, and the system is only asked once
+that list is used up. `prepare_message_fonts` in `src/renderer.rs` asks for the
+two that messages use soon after the first picture, on a thread.
+
+Fontique 0.14 still sorts for all of them at once.
 
 ## Verification and removal
 

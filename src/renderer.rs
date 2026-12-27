@@ -2775,19 +2775,52 @@ fn build_email_font_ctx() -> parley::FontContext {
 
 /// The system's fonts as the UI looked them up. Without it, as in a process
 /// that has no UI, message text looks them up itself.
-static SYSTEM_FONTS: std::sync::OnceLock<parley::fontique::Collection> = std::sync::OnceLock::new();
+static SYSTEM_FONTS: std::sync::OnceLock<SystemFonts> = std::sync::OnceLock::new();
+
+struct SystemFonts {
+    collection: parley::fontique::Collection,
+    han: crate::han_fallback::HanFonts,
+}
 
 /// Let message text use the system fonts of `ui`, the UI's collection. Another
 /// lookup takes milliseconds of the first message, and the system's font
-/// configuration would stay in memory twice.
-pub(crate) fn share_system_fonts(ui: &parley::fontique::Collection) {
-    let _ = SYSTEM_FONTS.set(ui.with_same_system_fonts());
+/// configuration would stay in memory twice. `han` is what
+/// [`HanFonts::of_system`](crate::han_fallback::HanFonts::of_system) found.
+pub(crate) fn share_system_fonts(
+    ui: &parley::fontique::Collection,
+    han: crate::han_fallback::HanFonts,
+) {
+    let _ = SYSTEM_FONTS.set(SystemFonts {
+        collection: ui.with_same_system_fonts(),
+        han,
+    });
+}
+
+/// Have the system sort its fonts for the generic families that messages use
+/// and the UI doesn't. Fontconfig takes 1 to 2 ms for each with a few hundred
+/// fonts, which the first message would wait for.
+#[cfg(linux_desktop)]
+pub(crate) fn prepare_message_fonts() {
+    use parley::fontique::GenericFamily;
+
+    let Some(system) = SYSTEM_FONTS.get() else {
+        return;
+    };
+    let mut fonts = system.collection.clone();
+    // Without the thread the first message waits for it.
+    let _ = std::thread::Builder::new()
+        .name("message-fonts".into())
+        .spawn(move || {
+            for family in [GenericFamily::Monospace, GenericFamily::Serif] {
+                fonts.generic_families(family).next();
+            }
+        });
 }
 
 /// The fonts that a message can name, where the UI looked them up. None as well
 /// where the platform hands over more of them.
 fn named_fonts() -> Option<parley::fontique::Collection> {
-    let mut fonts = SYSTEM_FONTS.get()?.clone();
+    let mut fonts = SYSTEM_FONTS.get()?.collection.clone();
     if crate::platform::email_fonts().is_some() {
         return None;
     }
@@ -2824,10 +2857,11 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         Blob, Collection, CollectionOptions, FallbackKey, GenericFamily, Script, SourceCache,
     };
 
+    let shared = SYSTEM_FONTS.get().filter(|_| system_fonts);
     let mut font_ctx = parley::FontContext {
         source_cache: SourceCache::new_shared(),
-        collection: match SYSTEM_FONTS.get().filter(|_| system_fonts) {
-            Some(fonts) => fonts.clone(),
+        collection: match shared {
+            Some(fonts) => fonts.collection.clone(),
             None => Collection::new(CollectionOptions {
                 shared: false,
                 system_fonts,
@@ -2836,8 +2870,10 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
     };
     // Ask for each CJK language's family before anything else queries the
     // Han fallback; installed below, after the platform faces.
-    let han_fonts =
-        system_fonts.then(|| crate::han_fallback::HanFonts::discover(&mut font_ctx.collection));
+    let han_fonts = system_fonts.then(|| match shared {
+        Some(fonts) => fonts.han.share_with(&mut font_ctx.collection),
+        None => crate::han_fallback::HanFonts::discover(&mut font_ctx.collection),
+    });
     font_ctx
         .collection
         .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);

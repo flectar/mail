@@ -3,9 +3,11 @@
 
 //! The system font collection.
 
-use crate::{
-    backend::SystemFonts, family::FamilyId, family_name::FamilyNameMap, generic::GenericFamilyMap,
-};
+#[cfg(not(all(feature = "system", any(target_os = "linux", target_os = "freebsd"))))]
+use crate::generic::GenericFamilyMap;
+#[cfg(all(feature = "system", any(target_os = "linux", target_os = "freebsd")))]
+use crate::generic::LazyGenericFamilyMap as GenericFamilyMap;
+use crate::{GenericFamily, backend::SystemFonts, family::FamilyId, family_name::FamilyNameMap};
 #[cfg(feature = "system")]
 use crate::{fallback::FallbackKey, family::FamilyInfo};
 use alloc::sync::Arc;
@@ -18,14 +20,17 @@ pub(super) struct System {
     #[cfg(feature = "system")]
     fonts: Arc<Mutex<SystemFonts>>,
     family_names: Arc<FamilyNameMap>,
-    pub(super) generic_families: Arc<GenericFamilyMap>,
+    generic_families: Arc<GenericFamilyMap>,
 }
 
 impl System {
     pub(super) fn new() -> Self {
         let fonts = SystemFonts::new();
         let family_names = fonts.name_map.clone();
+        #[cfg(not(all(feature = "system", any(target_os = "linux", target_os = "freebsd"))))]
         let generic_families = fonts.generic_families.clone();
+        #[cfg(all(feature = "system", any(target_os = "linux", target_os = "freebsd")))]
+        let generic_families = Arc::default();
         #[cfg(feature = "system")]
         let fonts = Arc::new(Mutex::new(fonts));
         Self {
@@ -42,6 +47,19 @@ impl System {
 
     pub(super) fn family_id(&self, name: &str) -> Option<FamilyId> {
         self.family_names.get(name).map(|name| name.id())
+    }
+
+    pub(super) fn generic_family(&self, family: GenericFamily) -> &[FamilyId] {
+        #[cfg(not(all(feature = "system", any(target_os = "linux", target_os = "freebsd"))))]
+        return self.generic_families.get(family);
+        // Fontconfig sorts all fonts for each generic family, so only for those that are used.
+        #[cfg(all(feature = "system", any(target_os = "linux", target_os = "freebsd")))]
+        self.generic_families.get(family, || {
+            self.fonts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .generic_family(family)
+        })
     }
 
     #[cfg(feature = "system")]
