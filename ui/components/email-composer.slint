@@ -621,16 +621,21 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
-    // How high the view was before it changed, or 0px when it hasn't yet.
-    private property <length> last-view-height;
+    // How high the view was before it changed. The first layout calls no `changed`.
+    private property <length> last-view-height: -1px;
+    Timer {
+        interval: 1ms;
+        running: root.last-view-height < 0px;
+        triggered => { root.last-view-height = body-scroll.visible-height; }
+    }
     changed editor-viewport-height => {
         root.editor-layout-changed();
         // A phone's keyboard opens over the end of the text the user tapped. It leaves the
         // text alone while the cursor's line is scrolled out of view, so that one can close
-        // it to read.
+        // it to read. The find bar takes room from the text on a desktop as well.
         let top = caret.y + body-scroll.content-y;
-        if PopupMenuSpace.touch && (body-input.has-focus || FindInText.open)
-            && (root.last-view-height == 0px
+        if ((PopupMenuSpace.touch && body-input.has-focus) || FindInText.open)
+            && (root.last-view-height < 0px
                 || (top < root.last-view-height && top + caret.height > 0px)) {
             root.reveal-editor-caret(true);
         }
@@ -683,14 +688,16 @@ export component EmailComposer inherits Rectangle {
     private property <length> toolbar-height: root.short ? 1px : 44px;
     // What a phone's page leaves the rows and the text, with Send right above the keyboard.
     // On one too low for a row and a line, the text has the room to itself while the cursor
-    // is in there, or in the find bar above it. While it is in a row, that row comes first, and the bar with Send goes
-    // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
-    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - finder.preferred-height
-        - notes.preferred-height - footer.bar-height);
+    // is in there, or in the find bar above it. While it is in a row, that row comes first,
+    // and the bar with Send goes where it would leave less than 24 px of the text to tap
+    // (WCAG 2.5.8).
+    private property <length> page-room: root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height;
+    private property <length> writing-room: max(0px, root.page-room - finder.preferred-height);
+    private property <length> line-height: max(24px, root.editor-caret-height * 1px);
     private property <bool> crowded: root.compact && root.writing-room < 42px + 36px;
     private property <bool> text-alone: root.crowded
         && (body-input.has-focus || (FindInText.open && FindInText.has-cursor));
-    private property <bool> bar-away: root.crowded && root.writing-room < 42px + 24px
+    private property <bool> bar-away: root.crowded && root.writing-room < (root.text-alone ? 24px : 42px + 24px)
         && TextInputInterface.text-input-focused && !body-input.has-focus;
     // As the rows or the room for them change, the one with the cursor stays in view,
     // and the last one beside the text while the cursor is in there.
@@ -970,10 +977,9 @@ export component EmailComposer inherits Rectangle {
         finder := VerticalLayout {
             if FindInText.open : ComposerFind {
                 compact: root.compact;
-                // Its second row has room beside a phone's keyboard on one held upright.
-                short: root.compact && root.compact-height < 300px;
-                // So low a page is a phone's held sideways.
-                wide: !root.compact || root.short;
+                room: root.page-room;
+                line-height: root.line-height;
+                cursor-outside: TextInputInterface.text-input-focused && !FindInText.has-cursor;
                 sending: root.sending;
                 text-revision: root.text-revision;
                 closed => { root.close-find(); }
@@ -983,10 +989,12 @@ export component EmailComposer inherits Rectangle {
         editor-surface := Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
-            // held sideways, so that the bar with Send stays above it.
+            // held sideways, so that the bar with Send stays above it. In a small window it
+            // stays there above the find bar's rows too.
             min-height: root.bar-away ? 24px
                 : root.crowded ? max(0px, root.writing-room - rows.min-height)
                 : root.compact ? min(96px, root.writing-room - 42px)
+                : FindInText.open ? root.line-height
                 : 110px;
             background: root.background-color;
             clip: true;
