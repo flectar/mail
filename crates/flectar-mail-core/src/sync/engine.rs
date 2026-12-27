@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 
-use super::pacing::{self, Pause};
+use super::pacing::{self, BulkPermit, Pause};
 use super::rest::Rest;
 
 const HEADER_CHUNK: usize = 200;
@@ -71,12 +71,16 @@ const BACKGROUND_BODY_PLAN_PAGES: usize = 2;
 static BACKGROUND_BODY_PLAN_BUDGET: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::OnceLock::new();
 
-async fn reserve_background_plan_page() -> tokio::sync::OwnedSemaphorePermit {
+fn background_plan_pages() -> std::sync::Arc<tokio::sync::Semaphore> {
     BACKGROUND_BODY_PLAN_BUDGET
         .get_or_init(|| {
             std::sync::Arc::new(tokio::sync::Semaphore::new(BACKGROUND_BODY_PLAN_PAGES))
         })
         .clone()
+}
+
+async fn reserve_background_plan_page() -> tokio::sync::OwnedSemaphorePermit {
+    background_plan_pages()
         .acquire_owned()
         .await
         .expect("body planning budget is never closed")
@@ -6750,21 +6754,54 @@ async fn run_backfill_pool(
     }
 }
 
-/// Fetch ALL missing bodies for the account, inbox first, by handing
-/// folder-grouped chunks to a shared queue serviced by up to BODY_POOL_CONNS
-/// parallel connections. Loops until a scan finds nothing left; bails out when
-/// a full round makes no forward progress (server unreachable, or every
-/// remaining UID vanished) so it can't spin - the next nudge or backstop tick
-/// retries. Returns how long to rest before the next look.
+/// A connection for message bodies that one round leaves to the next, with its
+/// place among the account's background connections.
+struct BodyConnection {
+    session: Session,
+    permit: BulkPermit,
+}
+
+impl BodyConnection {
+    async fn sign_off(self) {
+        imap::logout(self.session).await;
+        drop(self.permit);
+    }
+}
+
+async fn sign_off_all(connections: &mut Vec<BodyConnection>) {
+    futures::future::join_all(connections.drain(..).map(BodyConnection::sign_off)).await;
+}
+
+/// [`download_missing_bodies`], and sign off from what it leaves open.
 async fn drain_missing_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
     settings_rx: &mut watch::Receiver<crate::models::AccountSettings>,
 ) -> Result<Rest> {
+    let mut kept = Vec::new();
+    let result = download_missing_bodies(ctx, config, settings_rx, &mut kept).await;
+    sign_off_all(&mut kept).await;
+    result
+}
+
+/// Fetch ALL missing bodies for the account, inbox first, by handing
+/// folder-grouped chunks to a shared queue serviced by up to BODY_POOL_CONNS
+/// parallel connections. Loops until a scan finds nothing left; bails out when
+/// a full round makes no forward progress (server unreachable, or every
+/// remaining UID vanished) so it can't spin - the next nudge or backstop tick
+/// retries. `kept` has the connections open between two rounds. Returns how
+/// long to rest before the next look.
+async fn download_missing_bodies(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    settings_rx: &mut watch::Receiver<crate::models::AccountSettings>,
+    kept: &mut Vec<BodyConnection>,
+) -> Result<Rest> {
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     let account_id = config.id;
+    let pace = ctx.pace.account(account_id);
     let mut did_work = false;
     let mut cursors: HashMap<i64, (i64, i64)> = HashMap::new();
     let mut exhausted = HashSet::new();
@@ -6790,7 +6827,19 @@ async fn drain_missing_bodies(
         // Hold one shared page slot through worker completion. This bounds
         // queued IDs across accounts and always takes the planning permit
         // before any worker can take the body-byte permit.
-        let plan_page = Arc::new(reserve_background_plan_page().await);
+        let plan_page = match background_plan_pages().try_acquire_owned() {
+            Ok(page) if !settings_rx.has_changed().unwrap_or(true) => page,
+            page => {
+                // No connection stays open while other accounts have their
+                // turn, or into other settings.
+                sign_off_all(kept).await;
+                match page {
+                    Ok(page) => page,
+                    Err(_) => reserve_background_plan_page().await,
+                }
+            }
+        };
+        let plan_page = Arc::new(plan_page);
         let AccountSettings {
             mail_history,
             download,
@@ -6905,13 +6954,19 @@ async fn drain_missing_bodies(
             Provider::Microsoft => 1,
             _ => BODY_POOL_CONNS,
         };
-        let workers = cap.min(chunks.len());
+        // Nor more than the server lets the account open: one that waits for
+        // the place of another would only make that one sign off.
+        let workers = cap.min(chunks.len()).min(pace.bulk_allowed());
         let queue = Arc::new(tokio::sync::Mutex::new(chunks));
         let persisted = Arc::new(AtomicU64::new(0));
         // Dropping this set on account removal aborts its workers instead of
         // detaching them from the round's planning guard.
         let mut handles = tokio::task::JoinSet::new();
+        let mut connections = std::mem::take(kept);
+        let used = if pace.bulk_wanted() { 0 } else { workers };
+        sign_off_all(&mut connections.split_off(used.min(connections.len()))).await;
         for _ in 0..workers {
+            let connection = connections.pop();
             let plan_page = Arc::clone(&plan_page);
             let worker_ctx = ctx.clone();
             let worker_config = config.clone();
@@ -6923,6 +6978,7 @@ async fn drain_missing_bodies(
                 body_worker(
                     worker_ctx,
                     worker_config,
+                    connection,
                     worker_queue,
                     worker_persisted,
                     worker_settings,
@@ -6931,9 +6987,18 @@ async fn drain_missing_bodies(
             }));
         }
         let mut worker_error = None;
-        while let Some(result) = handles.join_next().await {
+        loop {
+            let result = tokio::select! {
+                result = handles.join_next() => result,
+                // A worker that is done early holds up nothing else.
+                () = pace.until_bulk_wanted(), if !kept.is_empty() => {
+                    sign_off_all(kept).await;
+                    continue;
+                }
+            };
+            let Some(result) = result else { break };
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(connection)) => kept.extend(connection),
                 Ok(Err(error)) => {
                     if worker_error.is_none() {
                         worker_error = Some(error);
@@ -6960,18 +7025,27 @@ async fn drain_missing_bodies(
 
 /// One backfill-pool connection: pops chunks off the shared queue until it is
 /// empty or the connection breaks. On error the chunk goes back on the queue
-/// for the surviving workers (or the next round).
+/// for the surviving workers (or the next round). It goes on with `connection`,
+/// which the round before left, and returns its own for the next one, unless
+/// something else waits for its place or something went wrong on the way.
 async fn body_worker(
     ctx: SyncCtx,
     config: AccountConfig,
+    connection: Option<BodyConnection>,
     queue: Arc<tokio::sync::Mutex<std::collections::VecDeque<BodyChunk>>>,
     persisted: Arc<std::sync::atomic::AtomicU64>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
-) -> Result<()> {
+) -> Result<Option<BodyConnection>> {
     let account_id = config.id;
     let pace = ctx.pace.account(account_id);
-    let _connection = pace.bulk().await;
+    let (session, permit) = match connection {
+        Some(connection) => (Some(connection.session), connection.permit),
+        None => (None, pace.bulk().await),
+    };
     if let Some(pause) = pace.paused() {
+        if let Some(session) = session {
+            imap::logout(session).await;
+        }
         return Err(CoreError::RateLimited {
             service: config.incoming_host.clone(),
             kind: crate::error::LimitKind::Requests,
@@ -6979,14 +7053,19 @@ async fn body_worker(
             detail: pause.reason,
         });
     }
-    let mut session = match connect_in_background(&ctx, &config).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(account_id, error = %e, "body worker: connect failed");
-            note_limit(&ctx, account_id, &e);
-            return Err(e);
-        }
+    let mut session = match session {
+        Some(session) => session,
+        None => match connect_in_background(&ctx, &config).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(account_id, error = %e, "body worker: connect failed");
+                note_limit(&ctx, account_id, &e);
+                return Err(e);
+            }
+        },
     };
+    let mut keep = true;
+    // Each round opens its folder anew, so that it sees what came meanwhile.
     let mut selected: Option<(String, Option<i64>)> = None;
     loop {
         if settings_rx.has_changed().unwrap_or(false) {
@@ -7020,6 +7099,7 @@ async fn body_worker(
             }
             Err(BodyChunkError::Reconnect(error)) => {
                 tracing::warn!(account_id, error = %error, "body worker: IMAP chunk failed");
+                keep = false;
                 let mut retry = chunk;
                 if retry.items.len() > 1 {
                     // A timeout or server-side response-size limit must not let
@@ -7060,7 +7140,7 @@ async fn body_worker(
                     record_content_failure_details(&ctx, failures).await?;
                     drop(session);
                     if queue.lock().await.is_empty() {
-                        return Ok(());
+                        return Ok(None);
                     }
                     session = connect_in_background(&ctx, &config).await?;
                     selected = None;
@@ -7094,8 +7174,12 @@ async fn body_worker(
             }
         }
     }
-    imap::logout(session).await;
-    Ok(())
+    let connection = BodyConnection { session, permit };
+    if keep && !settings_rx.has_changed().unwrap_or(true) && !pace.bulk_wanted() {
+        return Ok(Some(connection));
+    }
+    connection.sign_off().await;
+    Ok(None)
 }
 
 /// Fetch one chunk's bodies over `session` and persist them. Returns how many
