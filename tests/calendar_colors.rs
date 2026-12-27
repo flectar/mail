@@ -59,14 +59,16 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows))
 }
 
-fn draw(window: &slint::Window, adapter: &MinimalSoftwareWindow) {
+/// Draws the window. Its pixels.
+fn draw(window: &slint::Window, adapter: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     slint::platform::update_timers_and_animations();
     window.request_redraw();
+    let size = window.size();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
     adapter.draw_if_needed(|renderer| {
-        let size = window.size();
-        let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
         renderer.render(&mut pixels, size.width as usize);
     });
+    pixels
 }
 
 /// The color of the nearest surface a text stands on.
@@ -409,7 +411,11 @@ fn a_calendars_details_offer_every_color() {
     draw(ui.window(), &adapter);
     assert_eq!(chosen.borrow().last(), Some(&first.value));
     use slint::platform::Key;
+    // The chosen color shows the keyboard's focus apart from its own mark. No
+    // color is before the first, so nothing else changes.
+    let clicked = draw(ui.window(), &adapter);
     press(Key::LeftArrow.into());
+    assert!(clicked != draw(ui.window(), &adapter), "the focus shows");
     press(Key::RightArrow.into());
     press(Key::DownArrow.into());
     press(" ".into());
