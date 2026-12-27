@@ -1601,6 +1601,198 @@ async fn moved_with_an_invitation(
     server.await.unwrap();
 }
 
+/// A message that is older than the mail history goes into a folder that was
+/// never read. It opens there after the folder's first sync, which brings the
+/// folder's recent mail as ever, and nothing twice. If the folder was made anew
+/// meanwhile, its mail waits to be matched instead.
+#[tokio::test]
+async fn an_old_message_opens_in_the_new_folder_it_moved_to() {
+    for made_anew in [false, true] {
+        old_message_in_a_new_folder(made_anew).await;
+    }
+}
+
+async fn old_message_in_a_new_folder(made_anew: bool) {
+    // The UIDVALIDITY of the new folder, and its mail by UID.
+    type NewFolder = (u32, Vec<(u32, &'static str)>);
+    let new_folder = Arc::new(Mutex::new((9, Vec::new()) as NewFolder));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = new_folder.clone();
+    let mut in_inbox = true;
+    let server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        let (validity, mail) = &mut *served.lock().unwrap();
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => {
+                format!("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n{tag} OK capability\r\n")
+            }
+            ("SELECT", Some(path)) => {
+                in_inbox = path.contains("INBOX");
+                let (count, validity, next) = match in_inbox {
+                    true => (1, 7, 6),
+                    false => (mail.len(), *validity, mail.last().unwrap().0 + 1),
+                };
+                format!(
+                    "* {count} EXISTS\r\n* OK [UIDVALIDITY {validity}] valid\r\n\
+                     * OK [UIDNEXT {next}] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                )
+            }
+            ("UID", Some("MOVE")) => {
+                assert!(in_inbox && fields[3] == "5", "{command:?}");
+                mail.push((1, "old"));
+                format!("* OK [COPYUID {validity} 5 1] moved\r\n* 1 EXPUNGE\r\n{tag} OK moved\r\n")
+            }
+            ("UID", Some("SEARCH")) => {
+                assert!(!in_inbox && fields[3] == "SINCE", "{command:?}");
+                let recent = mail.iter().filter(|(_, name)| *name != "old");
+                let recent: String = recent.map(|(uid, _)| format!(" {uid}")).collect();
+                format!("* SEARCH{recent}\r\n{tag} OK searched\r\n")
+            }
+            ("UID", Some("FETCH")) => {
+                assert!(!in_inbox, "{command:?}");
+                let uid: u32 = fields[3].parse().unwrap();
+                let (_, name) = mail.iter().find(|(there, _)| *there == uid).unwrap();
+                let reply = if command.contains("BODYSTRUCTURE") && !command.contains("FLAGS") {
+                    "BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \
+                     \"7BIT\" 5 1)"
+                        .to_owned()
+                } else if command.contains("BODY.PEEK[TEXT]") {
+                    let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                    format!(
+                        "BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n\
+                         {header} BODY[TEXT] {{5}}\r\nHello",
+                        header.len()
+                    )
+                } else {
+                    let header = format!(
+                        "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                         To: reader@example.test\r\nSubject: {name}\r\n\r\n"
+                    );
+                    let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                    format!(
+                        "FLAGS () INTERNALDATE \"{date}\" RFC822.SIZE 200 \
+                         BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] {{{}}}\r\n{header}",
+                        header.len()
+                    )
+                };
+                format!("* 1 FETCH (UID {uid} {reply})\r\n{tag} OK fetched\r\n")
+            }
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(temp.path()),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            temp.path().join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let ctx = core.sync_ctx();
+    let (config, inbox) = account_with_inbox(&ctx, port).await;
+    let account_id = config.id;
+    store_history(&ctx, account_id, MailHistory::OneMonth).await;
+    let two_years_ago = now_ms() - 2 * 365 * 24 * 60 * 60 * 1000;
+    let old = FetchedHeader {
+        internal_date_ms: Some(two_years_ago),
+        ..deletion_header(5, false)
+    };
+    store_headers(&ctx, &config, &inbox, vec![old], None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let inbox_id = inbox.id;
+    let (old, folder_id) = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(6), None)?;
+            let old = repo::messages::by_uids(conn, inbox_id, &[5])?[&5];
+            let folder = repo::folders::upsert(conn, account_id, "2024", Some("/"), None)?;
+            Ok((old, folder))
+        })
+        .await
+        .unwrap();
+    let folder = || {
+        ctx.db
+            .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap()))
+    };
+
+    core.perform_action(crate::models::PerformActionArgs {
+        kind: crate::models::ActionKind::Move,
+        target: crate::models::ActionTarget::Messages(vec![old]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(folder_id),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    crate::queue::execute_due(&ctx, &config, &mut session)
+        .await
+        .unwrap();
+    assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
+
+    // Another device puts a recent message there before the folder is read.
+    *new_folder.lock().unwrap() = match made_anew {
+        false => (9, vec![(1, "old"), (2, "recent")]),
+        true => (10, vec![(1, "recent"), (2, "old")]),
+    };
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let first = folder().await.unwrap();
+    sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &first,
+        NO_CHECK,
+        &hist_tx,
+        &mut None,
+    )
+    .await
+    .unwrap();
+    let synced = folder().await.unwrap();
+    assert_eq!(
+        (synced.last_seen_uid, synced.backfill_cursor),
+        (2, Some(3)),
+        "{made_anew}"
+    );
+    assert!(!synced.backfill_done);
+    bounded_history_backfill(&ctx, &config, &mut session, &synced, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert!(folder().await.unwrap().backfill_done);
+
+    let mut session = Some(session);
+    fetch_bodies_batch(&ctx, &config, &mut session, &[old])
+        .await
+        .unwrap();
+    let kept = ctx.db.read(move |conn| {
+        let row = repo::messages::get_row(conn, old)?.unwrap();
+        let (all, waiting) = conn.query_row(
+            "SELECT count(*), sum(relink_pending) FROM messages",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        Ok((row.uid, row.body_state, all, waiting))
+    });
+    let (uid, body, all, waiting) = kept.await.unwrap();
+    assert_eq!(all, 2);
+    if made_anew {
+        assert_eq!((uid, waiting), (None, 1));
+        assert_eq!(stored_uids(&ctx, folder_id).await, [1]);
+    } else {
+        assert_eq!((uid, waiting), (Some(1), 0));
+        assert_eq!(body, "cached");
+        assert_eq!(stored_uids(&ctx, folder_id).await, [1, 2]);
+    }
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
 /// A server that turns every search down, as one whose search index broke
 /// does, and opens INBOX with three messages up to UID 44.
 async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {

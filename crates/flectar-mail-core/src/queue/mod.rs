@@ -1239,7 +1239,7 @@ async fn move_action(
         Some(source) => Ok(source),
         None => resolve_source(ctx, session, action, message_id).await,
     };
-    let new = match source {
+    let (uid, uid_validity) = match source {
         Ok((folder, uid)) => {
             let (from, uid_validity) = (folder.id, folder.uidvalidity);
             let source = (folder, uid);
@@ -1265,7 +1265,7 @@ async fn move_action(
                 .await?;
             let message_id = row.and_then(|row| row.message_id);
             match uid_by_message_id(session, message_id.as_deref()).await? {
-                Some(uid) => uids_hold(&target, &selected).then_some(i64::from(uid)),
+                Some(uid) => (i64::from(uid), selected.uid_validity),
                 None => return Err(error),
             }
         }
@@ -1273,7 +1273,13 @@ async fn move_action(
     };
     let moved = action.clone();
     ctx.db
-        .write(move |conn| repo::actions::note_moved(conn, &moved, tfid, new))
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let known = repo::folders::takes_uids_of(&tx, tfid, uid_validity)?;
+            repo::actions::note_moved(&tx, &moved, tfid, known.then_some(uid))?;
+            tx.commit()?;
+            Ok(())
+        })
         .await
 }
 
