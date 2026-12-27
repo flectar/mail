@@ -161,6 +161,8 @@ mod accesskit_pace;
 #[cfg(muda)]
 mod muda;
 #[cfg(xdg_desktop_settings)]
+mod portal_settings;
+#[cfg(xdg_desktop_settings)]
 mod xdg_desktop_settings;
 
 #[cfg(target_arch = "wasm32")]
