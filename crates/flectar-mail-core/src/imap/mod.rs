@@ -3252,7 +3252,8 @@ pub struct Unasked {
     /// How many messages the mailbox has by now (RFC 9051 sections 7.4.1 and
     /// 7.5.1).
     pub messages: u32,
-    pub arrivals: bool,
+    /// How many came.
+    pub came: u32,
     pub flags: bool,
     pub removals: bool,
     /// How many messages the mailbox had when the last sync was made for
@@ -3287,7 +3288,7 @@ impl Unasked {
     /// The number alone tells of nothing: a server may repeat it. It doesn't
     /// go down this way, only with EXPUNGE.
     fn exists(&mut self, messages: u32) {
-        self.arrivals |= messages > self.messages;
+        self.came += messages.saturating_sub(self.messages);
         self.messages = messages;
     }
 
@@ -3312,7 +3313,7 @@ impl Unasked {
 
     /// What changed, or `None`.
     pub fn change(&self) -> Option<MailboxChange> {
-        if self.arrivals {
+        if self.came > 0 {
             Some(MailboxChange::Arrival)
         } else if self.removals {
             Some(MailboxChange::Removal)

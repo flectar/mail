@@ -45,6 +45,10 @@ use super::pacing::{self, BulkPermit, Pause};
 use super::rest::Rest;
 
 const HEADER_CHUNK: usize = 200;
+/// How many UIDs a check asks for the headers of without a SEARCH for those
+/// that exist. A gap among them costs nothing, but the headers of mail marked
+/// as deleted come along.
+const UNSEARCHED_MOST: u32 = 50;
 /// How many times in all new Inbox mail the scan left to the failure ledger
 /// may fail before a check leaves it to the history worker, so a message the
 /// server can't send doesn't keep closing the connection new mail comes on.
@@ -262,8 +266,19 @@ impl FolderSync {
 struct PushedChanges {
     /// New mail came, so the cycle begins with the Inbox.
     arrivals: bool,
+    /// The Inbox as it is still open since the wait, if all that happened to
+    /// it is that new mail came.
+    open: Option<OpenInbox>,
     flags: bool,
     removals: bool,
+}
+
+/// An Inbox that stayed open while new mail came to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenInbox {
+    messages: u32,
+    /// How many of them came since it was opened.
+    came: u32,
 }
 
 impl PushedChanges {
@@ -276,7 +291,7 @@ impl PushedChanges {
     }
 
     fn add_all(&mut self, unasked: &imap::Unasked) {
-        self.arrivals |= unasked.arrivals;
+        self.arrivals |= unasked.came > 0;
         self.flags |= unasked.flags;
         self.removals |= unasked.removals;
     }
@@ -1773,6 +1788,7 @@ async fn run_actor(
                     };
                     capabilities = Some(offered);
                     listing.connected(offered);
+                    inbox_pushed.open = None;
                     tracing::info!(
                         account_id,
                         idle = offered.idle,
@@ -2089,6 +2105,11 @@ async fn run_actor(
                                     session = Some(s);
                                     // With the answer to DONE too.
                                     inbox_pushed.add_all(&unasked);
+                                    inbox_pushed.open = (unasked.came > 0 && !unasked.removals)
+                                        .then_some(OpenInbox {
+                                            messages: unasked.messages,
+                                            came: unasked.came,
+                                        });
                                     match outcome {
                                         // A change pushed by the server: fall
                                         // through, next iteration syncs now.
@@ -2116,6 +2137,8 @@ async fn run_actor(
                                         imap::IdleOutcome::Command(SyncCmd::FetchBody {
                                             message_id,
                                         }) => {
+                                            // It opens the message's folder.
+                                            inbox_pushed.open = None;
                                             if let Err(e) = fetch_one_body(
                                                 &ctx,
                                                 &config,
@@ -2914,7 +2937,8 @@ async fn run_cycle(
         });
     let (mut open_inbox, mut brought) = (None, None);
     if let Some(inbox) = known_inbox {
-        let first = begin_with_inbox(ctx, config, session, inbox, inbox_baseline).await?;
+        let open = inbox_pushed.open;
+        let first = begin_with_inbox(ctx, config, session, inbox, open, inbox_baseline).await?;
         open_inbox = Some((inbox.path.clone(), first.selected));
         brought = first.brought;
     }
@@ -3563,7 +3587,7 @@ async fn fetch_moved_mail(
         more |= uids.len() > HEADER_CHUNK;
         uids.truncate(HEADER_CHUNK);
         let ListedHeaders { headers, closed } =
-            fetch_listed_headers(ctx, session, &folder, &uids, &[], None).await?;
+            fetch_listed_headers(ctx, session, &folder, &uids, true, &[], None).await?;
         // The server may send changes to other messages along with them.
         let headers: Vec<FetchedHeader> = headers
             .into_iter()
@@ -4480,13 +4504,16 @@ async fn bring_new_mail(
     let is_inbox = folder.role.as_deref() == Some(roles::INBOX);
     // When SELECT indicates possible arrivals or omits UIDNEXT, SEARCH is
     // authoritative for the live UIDs. Fetch exact UIDs so sparse UID
-    // spaces do not cause empty numeric scan cycles.
+    // spaces do not cause empty numeric scan cycles. A few that can exist by
+    // UIDNEXT are asked for as they are, which saves a trip to the server.
     let last_seen = u32::try_from(folder.last_seen_uid.max(0)).unwrap_or(u32::MAX);
     let selected_high = selected_highest_uid(selected);
-    let new_uids = if selected_high.is_none_or(|high| high > last_seen) {
-        imap::uid_search_after(session, last_seen).await?
-    } else {
-        Vec::new()
+    let (new_uids, listed) = match selected_high {
+        Some(high) if high <= last_seen => (Vec::new(), true),
+        Some(high) if high - last_seen <= UNSEARCHED_MOST => {
+            ((last_seen + 1..=high).collect(), false)
+        }
+        _ => (imap::uid_search_after(session, last_seen).await?, true),
     };
     // Those that came since the SELECT aren't in its count.
     if is_inbox
@@ -4529,55 +4556,24 @@ async fn bring_new_mail(
             session,
             folder,
             uids,
+            listed,
             &rule_headers,
             notify_min_uid,
         )
         .await?;
+        // A SEARCH leaves out what is marked as deleted.
         let new: Vec<FetchedHeader> = headers
             .into_iter()
             .filter(|h| h.uid > after && h.uid <= scanned_through)
+            .filter(|h| listed || !h.flags.deleted)
             .collect();
         brought.count += u32::try_from(new.len()).unwrap_or(u32::MAX);
         brought.unseen +=
             u32::try_from(new.iter().filter(|h| !h.flags.seen).count()).unwrap_or(u32::MAX);
-        if !new.is_empty() {
-            tracing::info!(
-                account_id,
-                folder = %folder.path,
-                count = new.len(),
-                since_uid = after,
-                "receive: new mail on server",
-            );
-            let (thread_ids, fresh) = store_headers(
-                ctx,
-                config,
-                folder,
-                new,
-                notify_min_uid,
-                NewHeaders::Arrived,
-            )
-            .await?;
-            if !thread_ids.is_empty() {
-                ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-            }
-            // MailNew wakes the notification dispatcher, so it only fires
-            // for threads that queued a notification: genuinely fresh
-            // arrivals that are unread, incoming, recent, and past the
-            // launch catch-up. New-to-the-folder UIDs that are our own
-            // sends, already read on another device, or moved back into the
-            // inbox (unarchive / unsnooze) refresh the list via MailUpdated
-            // above but stay silent.
-            if is_inbox && !fresh.is_empty() {
-                ctx.bus.emit(CoreEvent::MailNew {
-                    account_id,
-                    thread_ids: fresh,
-                });
-            }
-            if is_inbox && closed.is_none() {
-                let open = Some((folder.path.clone(), selected.uid_validity));
-                fetch_waiting_bodies(ctx, config, session, folder, open).await?;
-            }
-        }
+        let open = closed
+            .is_none()
+            .then(|| (folder.path.clone(), selected.uid_validity));
+        store_new_mail(ctx, config, session, folder, open, new, notify_min_uid).await?;
         // The exact UID batch was scanned successfully. Advance even when
         // messages disappeared between SEARCH and FETCH, or every row was
         // already present; parse failures and the messages a cut-short
@@ -4611,6 +4607,138 @@ async fn bring_new_mail(
     Ok(brought)
 }
 
+/// Stores the headers of `new` mail in `folder` and tells of it. Then come the
+/// texts that rules wait for, unless the connection is gone: `open` names the
+/// folder that is open, with its UIDVALIDITY.
+async fn store_new_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folder: &Folder,
+    open: Option<(String, Option<i64>)>,
+    new: Vec<FetchedHeader>,
+    notify_min_uid: Option<u32>,
+) -> Result<()> {
+    let account_id = config.id;
+    let is_inbox = folder.role.as_deref() == Some(roles::INBOX);
+    if new.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(
+        account_id,
+        folder = %folder.path,
+        count = new.len(),
+        "receive: new mail on server",
+    );
+    let (thread_ids, fresh) = store_headers(
+        ctx,
+        config,
+        folder,
+        new,
+        notify_min_uid,
+        NewHeaders::Arrived,
+    )
+    .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    // MailNew wakes the notification dispatcher, so it only fires
+    // for threads that queued a notification: genuinely fresh
+    // arrivals that are unread, incoming, recent, and past the
+    // launch catch-up. New-to-the-folder UIDs that are our own
+    // sends, already read on another device, or moved back into the
+    // inbox (unarchive / unsnooze) refresh the list via MailUpdated
+    // above but stay silent.
+    if is_inbox && !fresh.is_empty() {
+        ctx.bus.emit(CoreEvent::MailNew {
+            account_id,
+            thread_ids: fresh,
+        });
+    }
+    if is_inbox && open.is_some() {
+        fetch_waiting_bodies(ctx, config, session, folder, open).await?;
+    }
+    Ok(())
+}
+
+/// Fetches the mail that came to the Inbox while it stayed `open`, without
+/// opening it anew: how many messages came is known, and that their UIDs are
+/// above those that sync saw. Returns `None`, with nothing stored, unless the
+/// server sends as many.
+async fn bring_told_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    inbox: &Folder,
+    open: OpenInbox,
+    inbox_baseline: &mut Option<InboxBaseline>,
+) -> Result<Option<InboxFirst>> {
+    let last_seen = u32::try_from(inbox.last_seen_uid.max(0)).unwrap_or(u32::MAX);
+    let Some(baseline) = inbox_baseline
+        .as_mut()
+        .filter(|kept| kept.uid_validity.is_some() && kept.uid_validity == inbox.uidvalidity)
+        .filter(|_| open.came <= UNSEARCHED_MOST && last_seen < u32::MAX)
+    else {
+        return Ok(None);
+    };
+    let account_id = config.id;
+    let rule_headers = ctx
+        .db
+        .read(move |conn| crate::rules::header_names(conn, account_id))
+        .await?;
+    let mut new = Vec::new();
+    let set = format!("{}:*", last_seen + 1);
+    match imap::fetch_headers_into(session, &set, &rule_headers, &mut new).await? {
+        imap::FetchEnd::Done => {}
+        // The next connection knows which messages it asks for, so that it
+        // gets past one the server can't read.
+        imap::FetchEnd::Closed(reply) => return Err(imap::closed_during_fetch(&reply)),
+        imap::FetchEnd::Refused(_) => return Ok(None),
+    }
+    // Without any that new, the server sends the newest one.
+    new.retain(|header| header.uid > last_seen);
+    new.sort_by_key(|header| header.uid);
+    new.dedup_by_key(|header| header.uid);
+    let sent = u32::try_from(new.len()).unwrap_or(u32::MAX);
+    let Some(high) = new.last().map(|header| header.uid) else {
+        return Ok(None);
+    };
+    if sent < open.came {
+        return Ok(None);
+    }
+    // More can have come since.
+    let messages = open.messages.saturating_add(sent - open.came);
+    baseline.messages = Some(messages);
+    let (uid_validity, notify_min_uid) = (baseline.uid_validity, Some(baseline.first_live_uid));
+    new.retain(|header| !header.flags.deleted);
+    let brought = Brought {
+        count: u32::try_from(new.len()).unwrap_or(u32::MAX),
+        unseen: u32::try_from(new.iter().filter(|header| !header.flags.seen).count())
+            .unwrap_or(u32::MAX),
+        more: false,
+    };
+    let selected = imap::SelectedFolder {
+        uid_validity,
+        uid_next: Some(i64::from(high) + 1),
+        exists: messages,
+        creates_keywords: false,
+        permanent_keywords: Vec::new(),
+    };
+    let here = Some((inbox.path.clone(), uid_validity));
+    store_new_mail(ctx, config, session, inbox, here, new, notify_min_uid).await?;
+    let folder_id = inbox.id;
+    ctx.db
+        .write(move |conn| repo::folders::set_last_seen_uid(conn, folder_id, i64::from(high)))
+        .await?;
+    if brought.count > 0 {
+        fetch_new_texts(ctx, config, session, inbox, last_seen).await?;
+    }
+    Ok(Some(InboxFirst {
+        selected,
+        brought: Some(brought),
+    }))
+}
+
 /// How a cycle that begins with the Inbox found it.
 struct InboxFirst {
     /// The Inbox is open still, and nothing else has been since.
@@ -4624,14 +4752,22 @@ struct InboxFirst {
 /// the server's report, which has to be newer than what was fetched.
 ///
 /// That takes an Inbox whose older mail is here or on its way, under the same
-/// numbers. Without UIDNEXT too it is synced after the report.
+/// numbers. Without UIDNEXT too it is synced after the report. One that is
+/// `open` since the wait isn't opened again if the server sends all that came.
 async fn begin_with_inbox(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
     inbox: &Folder,
+    open: Option<OpenInbox>,
     inbox_baseline: &mut Option<InboxBaseline>,
 ) -> Result<InboxFirst> {
+    if let Some(open) = open
+        && let Some(first) =
+            bring_told_mail(ctx, config, session, inbox, open, inbox_baseline).await?
+    {
+        return Ok(first);
+    }
     let mut selected = imap::select(session, &inbox.path).await?;
     let mut brought = None;
     if inbox.backfill_cursor.is_some()
@@ -5093,6 +5229,10 @@ struct ListedHeaders {
 /// none is taken for gone (#968). A reply that asks to wait stays an error,
 /// for the account to wait with the whole batch.
 ///
+/// If they aren't `listed`, they are all those that can exist from the first to
+/// the last. Then a SEARCH says which of the ones left out do. After a closed
+/// session it can't, and the ledger lets go of those that don't exist.
+///
 /// `notify_min_uid` is the Inbox scan's (see [`store_headers`]). The ledger
 /// keeps it with the messages left out, so fetching them again sorts and
 /// notifies them as the scan would have done (#995).
@@ -5101,6 +5241,7 @@ async fn fetch_listed_headers(
     session: &mut Session,
     folder: &Folder,
     uids: &[u32],
+    listed: bool,
     extra: &[String],
     notify_min_uid: Option<u32>,
 ) -> Result<ListedHeaders> {
@@ -5126,11 +5267,18 @@ async fn fetch_listed_headers(
         }
     };
     let sent: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
-    let left_out: Vec<u32> = uids
+    let mut left_out: Vec<u32> = uids
         .iter()
         .copied()
         .filter(|uid| !sent.contains(uid))
         .collect();
+    if !listed
+        && closed.is_none()
+        && let (Some(&first), Some(&last)) = (left_out.first(), left_out.last())
+    {
+        let exist = imap::uid_search_between(session, first, last).await?;
+        left_out.retain(|uid| exist.contains(uid));
+    }
     tracing::warn!(
         account_id = folder.account_id,
         folder = %folder.path,
@@ -5420,7 +5568,7 @@ async fn bounded_history_backfill(
     let start = missing.len().saturating_sub(HEADER_CHUNK);
     let chunk = &missing[start..];
     let ListedHeaders { headers, closed } =
-        fetch_listed_headers(ctx, session, folder, chunk, &[], None).await?;
+        fetch_listed_headers(ctx, session, folder, chunk, true, &[], None).await?;
     let fetched = headers.len() as u64;
     let (thread_ids, _) =
         store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
@@ -5503,7 +5651,7 @@ async fn extend_history(
     // belong to no message.
     let uids = imap::uid_search_between(session, lo, hi).await?;
     let ListedHeaders { headers, closed } =
-        fetch_listed_headers(ctx, session, folder, &uids, &[], None).await?;
+        fetch_listed_headers(ctx, session, folder, &uids, true, &[], None).await?;
     let (thread_ids, _) =
         store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
     if !thread_ids.is_empty() {
@@ -6299,7 +6447,7 @@ async fn fetch_missing(
     missing: &[u32],
 ) -> Result<()> {
     let ListedHeaders { headers, closed } =
-        fetch_listed_headers(ctx, session, folder, missing, &[], None).await?;
+        fetch_listed_headers(ctx, session, folder, missing, true, &[], None).await?;
     let (thread_ids, _) =
         store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
     if !thread_ids.is_empty() {
