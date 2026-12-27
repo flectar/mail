@@ -211,6 +211,69 @@ fn a_draft_nothing_changed_in_stays_as_it_is() {
     assert!(after.0.ends_with("Bye!"), "{}", after.0);
 }
 
+/// Only in Drafts, though. Saving a draft that lies in Trash takes it out of there,
+/// whether or not something changed in it.
+#[test]
+fn saving_an_unchanged_draft_leaves_it_alone_only_in_drafts() {
+    let (setup, core) = setup_with_core();
+    let store = core.file_core();
+    let trash = store.db.write(|conn| {
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (60, 1, 'Trash', 'trash')",
+            [],
+        )?;
+        Ok(())
+    });
+    setup._runtime.block_on(trash).unwrap();
+    let html = page();
+    for (uid, html) in [(5, None), (7, Some(html.as_str()))] {
+        for trashed in [false, true] {
+            let uid = uid + i64::from(trashed);
+            let mut draft = plain_draft(0, "Hello Ben", html);
+            draft.draft_id = None;
+            let saved =
+                store.save_incomplete_draft(draft, UnfinishedRecipients::default(), Vec::new());
+            let id = setup._runtime.block_on(saved).unwrap();
+            // As the server lists it, with nothing saved here.
+            let listed = store.db.write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET uid = ?2, size = 100 WHERE id = ?1",
+                    [id, uid],
+                )?;
+                conn.execute("DELETE FROM drafts_meta WHERE message_id = ?1", [id])?;
+                conn.execute("DELETE FROM pending_actions WHERE message_id = ?1", [id])?;
+                if trashed {
+                    conn.execute("UPDATE messages SET folder_id = 60 WHERE id = ?1", [id])?;
+                }
+                Ok(())
+            });
+            setup._runtime.block_on(listed).unwrap();
+
+            let (draft, _hold) = setup._runtime.block_on(core.draft_to_edit(id)).unwrap();
+            setup.composers.show_draft(&setup.app, draft);
+            let session = setup.composers.in_app().unwrap();
+            let body = session.host().unwrap().ui().get_body();
+            session.save(1, "ben@example.test", "", "", "Notes", &body, false);
+            assert!(session.disposed.get());
+
+            let now = store.db.read(move |conn| {
+                Ok(conn.query_row::<(String, bool, bool), _, _>(
+                    "SELECT f.role, EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = m.id),
+                            EXISTS (SELECT 1 FROM pending_actions
+                                    WHERE message_id = m.id AND kind = 'move')
+                     FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            });
+            let (role, written, moves) = setup._runtime.block_on(now).unwrap();
+            let case = format!("with HTML {}, in Trash {trashed}", html.is_some());
+            assert_eq!(role, "drafts", "{case}");
+            assert_eq!((written, moves), (trashed, trashed), "{case}");
+        }
+    }
+}
+
 /// Another subject is a change too, and the text goes on with the HTML it had.
 #[test]
 fn a_draft_kept_while_it_is_written_has_its_own_html() {

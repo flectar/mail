@@ -34,7 +34,7 @@ use crate::db::repo::ews::{KeptMessage, Removed};
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, ItemRef, Marks, SAME_ID_MOST};
 use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
-use crate::graph::mail::{BATCH_MOST, Mail};
+use crate::graph::mail::{BATCH_MOST, Mail, Marked};
 use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items, same_draft};
 use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -95,6 +95,8 @@ enum Outcome {
     /// It is changed. The server has it under this id from then on, if it
     /// told, and a draft in this version, unless it was edited there.
     Done(Option<ItemRef>),
+    /// Its marks are made, but it stays unread on the server.
+    LeftUnread,
     /// The server doesn't have it under its id any more.
     Gone,
     /// It wasn't deleted, as another client had moved it to this folder.
@@ -109,6 +111,8 @@ enum Outcome {
 struct Plan {
     /// The server has nothing to do for these.
     nothing: Vec<PendingAction>,
+    /// These delete mail that somebody took out of there here since.
+    stays: Vec<PendingAction>,
     /// The server doesn't have the folder that these go to.
     nowhere: Vec<PendingAction>,
     /// The changes to mail sent here, by its id here. Where the server has it
@@ -218,7 +222,11 @@ fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<
         }
         let mut last = None;
         if let Some(action) = actions.pop_if(|last| takes_away(&last.kind)) {
-            if deletes(&action.kind) {
+            // Graph looks as it deletes, and at the server's folder too.
+            let looks_here = !on_graph && action.kind == "delete_permanently";
+            if looks_here && !still_deletes_here(conn, &action)? {
+                plan.stays.push(action);
+            } else if deletes(&action.kind) {
                 let from = action.payload["folderId"].as_i64().filter(|_| on_graph);
                 let transferred = on_graph && action.kind == "remove_transferred";
                 last = Some((Change::Delete { from, transferred }, action));
@@ -282,6 +290,8 @@ impl OnExchange<'_> {
             let plan = plan.await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
             self.turn.done(nothing).await?;
+            let stays = self.turn.claim_each(plan.stays).await?;
+            self.turn.ended(stays).await?;
             let nowhere = self.turn.claim_each(plan.nowhere).await?;
             let error = CoreError::NotFound("the folder to move the message to".into());
             self.failed(nowhere, error).await?;
@@ -729,7 +739,8 @@ impl OnExchange<'_> {
             Change::Mark => {
                 let answers = graph.mark(&marks(mail)).await?.into_iter();
                 let outcomes = answers.map(|answer| match answer {
-                    Ok(()) => Outcome::Done(None),
+                    Ok(Marked::Done) => Outcome::Done(None),
+                    Ok(Marked::LeftUnread) => Outcome::LeftUnread,
                     Err(CoreError::NotFound(_)) => Outcome::Gone,
                     Err(error) => Outcome::Failed(error),
                 });
@@ -878,7 +889,11 @@ impl OnExchange<'_> {
                         if let Some(version) = item.and_then(|item| item.change_key) {
                             repo::ews::set_draft_version(&tx, here, &version)?;
                         }
+                        if marks_of(&actions).read.is_some() {
+                            repo::ews::forget_read_only_here(&tx, here)?;
+                        }
                     }
+                    (Outcome::LeftUnread, _) => repo::ews::note_read_only_here(&tx, here)?,
                     (Outcome::Gone, _) => {
                         tracing::info!(
                             message_id = here,

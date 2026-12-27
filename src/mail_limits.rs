@@ -12,6 +12,7 @@ pub(super) fn limits(rights: RowRights) -> MailLimits {
         no_spam: !rights.spam,
         no_trash: !rights.trash,
         no_moving: !rights.remove,
+        no_copying: rights.unsent,
         no_marking: !rights.mark_read,
         no_starring: !rights.set_keywords,
         deletes_for_good: false,

@@ -12,6 +12,10 @@
 //! `Ocp-Apim-Subscription-Region`, `textType=html` keeps the numbered tags,
 //! up to 1,000 texts and 50,000 characters a request.
 //!
+//! Google's Cloud Translation API v2: `X-Goog-Api-Key`, `format: "html"`
+//! keeps the numbered tags, up to 128 texts and 100K bytes a request
+//! (docs.cloud.google.com/translate/quotas).
+//!
 //! LibreTranslate: `q` as a list, `source: "auto"`, plain text, the key in
 //! the body. Its HTML mode isn't used, as it unescapes text into markup and
 //! splits sentences at every link.
@@ -42,6 +46,11 @@ const DEEPL_BYTES: usize = 100 * 1024;
 /// (learn.microsoft.com/azure/ai-services/translator/service-limits).
 const MICROSOFT_TEXTS: usize = 100;
 const MICROSOFT_CHARACTERS: usize = 10_000;
+/// Google takes 128 texts and 100K bytes in one request, and recommends at
+/// most 5,000 characters. Those are 20,000 bytes at most, which leaves room
+/// for the tags and the JSON around them.
+const GOOGLE_TEXTS: usize = 100;
+const GOOGLE_CHARACTERS: usize = 5_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
@@ -85,6 +94,14 @@ pub(crate) enum Service {
         region: String,
         /// The language the text seems to be in, by the code Microsoft has
         /// for it, or "". It counts where Microsoft can't tell.
+        seems: String,
+        /// The API's address, or a test server's.
+        base: String,
+    },
+    Google {
+        key: String,
+        /// The language the text seems to be in, by the code Google has for
+        /// it, or "". It counts where Google can't tell.
         seems: String,
         /// The API's address, or a test server's.
         base: String,
@@ -230,15 +247,23 @@ impl Service {
     }
 
     /// The service told which of its `targets` the text's `language`, found
-    /// on the device, is. Microsoft refuses one it doesn't have.
+    /// on the device, is. Microsoft and Google refuse one they don't have.
     pub(crate) fn seeming(mut self, language: Option<&str>, targets: &[Target]) -> Self {
         let code = language.map(|language| super::service_target(&self, language, targets));
-        if let Service::Microsoft { seems, .. } = &mut self {
+        if let Service::Microsoft { seems, .. } | Service::Google { seems, .. } = &mut self {
             *seems = code
                 .filter(|code| targets.iter().any(|target| target.code == *code))
                 .unwrap_or_default();
         }
         self
+    }
+
+    pub(crate) fn google(key: String) -> Self {
+        Service::Google {
+            key,
+            seems: String::new(),
+            base: "https://translation.googleapis.com".to_owned(),
+        }
     }
 
     /// Whether the service keeps the numbered tags around words, so links
@@ -253,6 +278,7 @@ impl Service {
         match self {
             Service::DeepL { .. } => "deepl".to_owned(),
             Service::Microsoft { .. } => "microsoft".to_owned(),
+            Service::Google { .. } => "google".to_owned(),
             Service::LibreTranslate { url, .. } => format!("libretranslate {url}"),
             Service::Model { url, model, .. } => format!("model {url} {model}"),
         }
@@ -260,8 +286,10 @@ impl Service {
 
     /// Whether the service writes `target` right to left. Microsoft's "ku" is
     /// Central Kurdish, in Arabic script, and its Northern Kurdish "kmr".
+    /// Google has Malay and Punjabi in Arabic script too.
     pub(crate) fn right_to_left(&self, target: &str) -> bool {
         super::detect::right_to_left(target)
+            || target.ends_with("-Arab")
             || (matches!(self, Service::Microsoft { .. }) && target == "ku")
     }
 
@@ -282,6 +310,7 @@ impl Service {
             Service::Microsoft { .. } => {
                 (MICROSOFT_TEXTS, MICROSOFT_CHARACTERS, Measure::Characters)
             }
+            Service::Google { .. } => (GOOGLE_TEXTS, GOOGLE_CHARACTERS, Measure::Characters),
             // The server limits each text, not the request.
             Service::LibreTranslate { url, .. } => {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
@@ -325,6 +354,9 @@ impl Service {
                     seems,
                     base,
                 } => microsoft_translate(base, key, region, seems, &batch, target).await?,
+                Service::Google { key, seems, base } => {
+                    google_translate(base, key, seems, &batch, target).await?
+                }
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
                 }
@@ -367,6 +399,7 @@ impl Service {
         match self {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
             Service::Microsoft { base, .. } => microsoft_targets(base).await,
+            Service::Google { key, base, .. } => google_targets(base, key).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
         }
@@ -472,6 +505,7 @@ enum Auth<'a> {
     None,
     DeepL(&'a str),
     Microsoft { key: &'a str, region: &'a str },
+    Google(&'a str),
     Bearer(&'a str),
 }
 
@@ -481,7 +515,10 @@ impl Auth<'_> {
     fn has_possible_key(&self) -> bool {
         let key = match self {
             Auth::None => return true,
-            Auth::DeepL(key) | Auth::Microsoft { key, .. } | Auth::Bearer(key) => key.trim(),
+            Auth::DeepL(key)
+            | Auth::Microsoft { key, .. }
+            | Auth::Google(key)
+            | Auth::Bearer(key) => key.trim(),
         };
         key.bytes().all(|byte| byte.is_ascii_graphic())
     }
@@ -489,9 +526,11 @@ impl Auth<'_> {
 
 /// Sends a request, waiting and trying again on 429 and server errors as
 /// DeepL asks, honouring `Retry-After`. A service that names a wait longer
-/// than the app's longest is busy. A gateway that gave up on a slow model
+/// than the app's longest is busy. Google's limit for a minute comes as 403.
+/// A gateway that gave up on a slow model
 /// (504, or Cloudflare's 524) isn't asked again, as the model may have done
-/// the work and would only do it once more.
+/// the work and would only do it once more. Google's 500 to a text without its
+/// language goes back at once, for the caller to name it.
 async fn send(
     url: url::Url,
     auth: Auth<'_>,
@@ -524,6 +563,7 @@ async fn send(
                     request.header("Ocp-Apim-Subscription-Region", region.trim())
                 }
             }
+            Auth::Google(key) => request.header("X-Goog-Api-Key", key.trim()),
             Auth::Bearer(key) if key.trim().is_empty() => request,
             Auth::Bearer(key) => request.bearer_auth(key.trim()),
         };
@@ -545,9 +585,17 @@ async fn send(
                 CoreError::Offline => TranslationError::TooMany,
                 error => TranslationError::Service(error.to_string()),
             })?;
-        let busy = status == 429 || status == 529 || (500..600).contains(&status);
+        let google = matches!(auth, Auth::Google(_));
+        let busy = status == 429
+            || status == 529
+            || (500..600).contains(&status)
+            || (google
+                && status == 403
+                && google_error(status, &text) == TranslationError::TooMany);
         let model = matches!(auth, Auth::Bearer(_));
-        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
+        let language_open =
+            google && status == 500 && body.is_some_and(|it| it["source"].is_null());
+        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) || language_open {
             return Ok((status, text));
         }
         if wait.is_some_and(|wait| wait > LONGEST_WAIT) {
@@ -814,6 +862,154 @@ async fn microsoft_targets(base: &str) -> Result<Vec<Target>, TranslationError> 
         .unwrap_or_default();
     targets.sort_by(|a, b| a.code.cmp(&b.code));
     Ok(targets)
+}
+
+// ---- Google Cloud Translation ---------------------------------------------
+
+/// Google refuses a key it doesn't know with 400, and with 403 one that may
+/// not be used here, a project without the API or billing, and more than the
+/// project's limits allow. The reason tells them apart, in the newer form
+/// (github.com/googleapis/googleapis/blob/master/google/api/error_reason.proto)
+/// or the older one. For the limits the message tells whether it was the
+/// day's (docs.cloud.google.com/translate/quotas).
+fn google_error(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let error = &value["error"];
+    let message = error["message"].as_str().unwrap_or_default().to_lowercase();
+    let listed = |list: &str| error[list].as_array().cloned().unwrap_or_default();
+    let reasons: Vec<Value> = [listed("details"), listed("errors")].concat();
+    let any = |test: fn(&str) -> bool| {
+        let mut reasons = reasons.iter().filter_map(|item| item["reason"].as_str());
+        reasons.any(test)
+    };
+    // Google's words about a suspended key hold the key itself.
+    if any(|reason| {
+        reason.starts_with("API_KEY_")
+            || matches!(reason, "CONSUMER_SUSPENDED" | "CONSUMER_INVALID")
+    }) || message.contains("api_key:")
+    {
+        return TranslationError::KeyRefused;
+    }
+    if !matches!(status, 403 | 429) {
+        return status_error(status, body);
+    }
+    let limit = status == 429
+        || any(|reason| {
+            matches!(
+                reason,
+                "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded"
+            )
+        });
+    let daily = any(|reason| matches!(reason, "dailyLimitExceeded" | "quotaExceeded"))
+        || message.contains("daily limit")
+        || (limit && message.contains("per day"));
+    if daily {
+        TranslationError::QuotaUsed
+    } else if limit || message.contains("rate limit") {
+        TranslationError::TooMany
+    } else {
+        // Google says which API to turn on, or that billing is off.
+        said(status, body)
+    }
+}
+
+/// The code Google prefers where it has two for a language, such as Hebrew's
+/// old one (docs.cloud.google.com/translate/docs/languages).
+fn google_language(code: &str) -> &str {
+    match code {
+        "iw" => "he",
+        "jw" => "jv",
+        "tl" => "fil",
+        "zh" => "zh-CN",
+        _ => code,
+    }
+}
+
+async fn google_translate(
+    base: &str,
+    key: &str,
+    seems: &str,
+    texts: &[&str],
+    target: &str,
+) -> Result<(Vec<String>, Found), TranslationError> {
+    let closed: Vec<String> = texts
+        .iter()
+        .map(|text| super::document::with_closing_tags(text))
+        .collect();
+    let mut body = json!({
+        "q": closed,
+        "target": target,
+        "format": "html",
+    });
+    let url = join(base, "language/translate/v2")?;
+    let timeout = Duration::from_secs(120);
+    let (mut status, mut text) = send(url.clone(), Auth::Google(key), Some(&body), timeout).await?;
+    // It answers 500 when it can't find the language, which short texts leave
+    // open, and asks to be told then
+    // (docs.cloud.google.com/translate/troubleshooting).
+    if status == 500 {
+        if !seems.is_empty() && seems != target {
+            body["source"] = json!(seems);
+        }
+        (status, text) = send(url, Auth::Google(key), Some(&body), timeout).await?;
+    }
+    if status != 200 {
+        return Err(google_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let translations = value["data"]["translations"].as_array().ok_or_else(|| {
+        TranslationError::Service("Google Translate sent no translations.".into())
+    })?;
+    let source = found(texts, |at| {
+        let code = translations.get(at)?["detectedSourceLanguage"].as_str();
+        code.map(google_language)
+    });
+    Ok((
+        translations
+            .iter()
+            .map(|item| {
+                let text = item["translatedText"].as_str().unwrap_or_default();
+                // From right to left, or back, a tag comes with a style
+                // (docs.cloud.google.com/translate/troubleshooting).
+                let text = super::document::without_attributes(text);
+                super::document::without_closing_tags(&text)
+            })
+            .collect(),
+        source,
+    ))
+}
+
+async fn google_targets(base: &str, key: &str) -> Result<Vec<Target>, TranslationError> {
+    let (status, text) = send(
+        join(base, "language/translate/v2/languages?target=en")?,
+        Auth::Google(key),
+        None,
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(google_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let list = value["data"]["languages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let listed = |code: &str| {
+        list.iter()
+            .any(|item| item["language"].as_str() == Some(code))
+    };
+    Ok(list
+        .iter()
+        .filter_map(|item| {
+            let code = item["language"].as_str()?;
+            let preferred = google_language(code);
+            (preferred == code || !listed(preferred)).then(|| Target {
+                code: code.to_owned(),
+                name: item["name"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect())
 }
 
 // ---- LibreTranslate -------------------------------------------------------

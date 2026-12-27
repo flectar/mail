@@ -240,8 +240,10 @@ fn a_new_contact_starts_in_its_name() {
     type_key(&ui, "x");
     assert_eq!(name.get_given(), "", "nothing has the cursor before");
     let first = place(&ui, "FIRST NAME");
+    // Over the form, as the list of contacts is beside it.
+    let [x, y, ..] = first.unwrap();
     ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: slint::LogicalPosition::new(500.0, 300.0),
+        position: slint::LogicalPosition::new(x + 5.0, y + 5.0),
         delta_x: 0.0,
         delta_y: -300.0,
     });

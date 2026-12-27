@@ -1219,6 +1219,13 @@ async fn resolve_session_url(
             let host = current.host_str().unwrap_or_default();
             CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
+        // jmap-client, which asks here next, doesn't pass on how long. A 429
+        // is for whoever asks without signing in, which servers count apart.
+        let response = if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            asked_to_wait(response).map_err(map_error)?
+        } else {
+            response
+        };
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(current);
         }
@@ -1474,6 +1481,22 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
         jmap_client::Error::Problem(_) => CoreError::Jmap(shown(&error)),
         _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
+    }
+}
+
+/// Whether the server couldn't be reached or dropped the connection, or the
+/// proxy in front of it said so (RFC 9110 sections 15.6.3 to 15.6.5). A 503
+/// that names how long to wait isn't here, see [`asked_to_wait`].
+pub(crate) fn is_unreached(error: &CoreError) -> bool {
+    match error {
+        CoreError::Network(_) => true,
+        CoreError::Jmap(message) => {
+            crate::queue::is_connection_failure(message)
+                || ["502", "503", "504"]
+                    .iter()
+                    .any(|status| message.starts_with(&format!("Server failed: {status} ")))
+        }
+        _ => error.never_connected(),
     }
 }
 
@@ -2291,6 +2314,42 @@ pub(crate) mod tests {
             "{error}"
         );
         assert!(!error.contains("/me"), "{error}");
+    }
+
+    /// A server counts requests without a sign-in apart from the others, so a
+    /// limit on those says nothing of the account's.
+    #[tokio::test]
+    async fn a_limit_on_the_discovery_leaves_the_sign_in_to_try() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let body = session_body(&origin, true);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let request = read_request_head(&mut stream).await.to_lowercase();
+                let (status, body) = if request.contains("authorization: ") {
+                    ("200 OK", body.as_str())
+                } else {
+                    ("429 Too Many Requests\r\nRetry-After: 600", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let connected = connect_with(
+            "me@example.test",
+            "me@example.test",
+            "app-password",
+            &origin,
+            None,
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(connected.account_id, "mail-account");
     }
 
     /// The queue takes "connect", "closed" and "broken" in a text for a lost

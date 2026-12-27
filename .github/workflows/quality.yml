@@ -604,11 +604,15 @@ jobs:
         # or Slint/Blitz typography dependencies. The next three cover crates
         # folded into zbus 6: remove them when Slint, ashpd, and ksni migrate
         # from zbus 5. Then pin-utils, which async-imap and Slint's spin_on
-        # still use: remove it when both drop it. The last two are chrono,
+        # still use: remove it when both drop it. The next two are chrono,
         # which the app uses for dates throughout, and humantime, which the
         # optional model download pulls in. Remove them when both move to a
         # maintained crate. These are maintenance notices, not vulnerability
-        # waivers. Deny every other warning and all known vulnerabilities.
+        # waivers. RUSTSEC-2026-0724 is a flaw in zbus 5: another program on the
+        # user's bus can end the app's connection to it. Only zbus 6.9 has the
+        # fix, and AccessKit has no release for zbus 6 yet. Remove it with a
+        # fixed zbus 5 (z-galaxy/zbus#2264) or the move to zbus 6. Deny every
+        # other warning and all other known vulnerabilities.
         run: |
           lockfiles="Cargo.lock platform/android/Cargo.lock"
           # Tier 3 ports are audited daily and when their own workflow runs,
@@ -627,7 +631,8 @@ jobs:
               --ignore RUSTSEC-2026-0372 \
               --ignore RUSTSEC-2026-0441 \
               --ignore RUSTSEC-2026-0543 \
-              --ignore RUSTSEC-2026-0542
+              --ignore RUSTSEC-2026-0542 \
+              --ignore RUSTSEC-2026-0724
           done
 
   # The one check the merge queue requires, so a renamed, added or skipped job

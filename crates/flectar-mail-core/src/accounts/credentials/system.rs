@@ -504,6 +504,7 @@ mod tests {
             | Slot::SyncTrial
             | Slot::DeeplKey
             | Slot::MicrosoftTranslateKey
+            | Slot::GoogleTranslateKey
             | Slot::LibreTranslateKey => Of::App,
             Slot::ProxyPassword => Of::Both,
             Slot::Password
@@ -515,7 +516,9 @@ mod tests {
             | Slot::AccountCaldavPassword
             | Slot::CarddavPassword
             | Slot::SmtpPassword => Of::Account,
-            Slot::CaldavPassword(_) | Slot::LinkServicePassword(_) => Of::Noted,
+            Slot::CaldavPassword(_)
+            | Slot::CalendarSubscription(_)
+            | Slot::LinkServicePassword(_) => Of::Noted,
         }
     }
 
@@ -535,6 +538,7 @@ mod tests {
                 Slot::SyncTrial,
                 Slot::DeeplKey,
                 Slot::MicrosoftTranslateKey,
+                Slot::GoogleTranslateKey,
                 Slot::LibreTranslateKey,
             ]
         );

@@ -162,6 +162,20 @@ impl Default for Scope {
 }
 
 impl Scope {
+    /// Whether the list has nothing but the user's own mail, each row of
+    /// which names the people it is to. A search there finds other mail too.
+    pub(crate) fn lists_own_mail(self, query: &str) -> bool {
+        query.trim().is_empty() && match self {
+            Self::Unified(mailbox) | Self::Account { mailbox, .. } => {
+                matches!(mailbox, StandardMailbox::Sent | StandardMailbox::Drafts)
+            }
+            Self::Scheduled => true,
+            Self::Important | Self::Other | Self::Snoozed | Self::Label { .. } | Self::Folder(_) => {
+                false
+            }
+        }
+    }
+
     pub(crate) const UNIFIED_INBOX: Self = Self::Unified(StandardMailbox::Inbox);
 
     pub(crate) const fn label_id(self) -> Option<i64> {

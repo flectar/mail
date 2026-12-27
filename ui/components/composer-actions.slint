@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { ComposeAttachment, ComposeLink } from "../models.slint";
+import { ComposeAttachment, ComposeLink, ComposeMissing } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
@@ -10,7 +10,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FindInText } from "composer-find.slint";
 import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
-import { TranslationWords } from "../translation.slint";
+import { GoogleTranslateBadge, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { FormCard } from "form-card.slint";
@@ -1166,7 +1166,8 @@ export component ComposerAttachments inherits Rectangle {
                     }
 
                     for link[index] in root.links : Rectangle {
-                        width: 194px;
+                        // A file that's missing shows its whole reason, also in large text.
+                        width: link.why == "" ? 194px : max(194px, min(link-detail.preferred-width + 64px, 300px));
                         height: 36px + root.chip-growth;
                         border-radius: LayoutMetrics.corner-base * 0.7;
                         border-width: 1px;
@@ -1196,12 +1197,15 @@ export component ComposerAttachments inherits Rectangle {
                             overflow: elide;
                         }
 
-                        Text {
+                        link-detail := Text {
                             x: 32px;
                             y: link-name.y + link-name.height - 1px;
                             width: parent.width - 64px;
                             height: max(13px, self.preferred-height);
-                            text: link.detail;
+                            text: link.why == "" ? link.detail
+                                : link.why == "gone" ? @tr("No longer available")
+                                : link.why == "sign-in" ? @tr("Sign in again")
+                                : @tr("Not downloaded");
                             color: link.failed ? AppTheme.destructive-text : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
@@ -1221,6 +1225,66 @@ export component ComposerAttachments inherits Rectangle {
                     }
                 }
             }
+}
+
+// What became of a forwarded message's files that couldn't be fetched, for all
+// of them, with the way to ask again.
+export component ComposerMissing inherits Rectangle {
+    in property <bool> compact: false;
+    in property <ComposeMissing> missing;
+    callback retry;
+
+    private property <bool> shown: root.missing.why != "";
+    private property <bool> offers: root.missing.retry && !root.missing.trying;
+    private property <string> words: !root.shown ? ""
+        : root.missing.trying ? @tr("Attaching the original's files…")
+        : root.missing.why == "sign-in" ? @tr("Sign in again on this device to keep getting mail.")
+        : root.missing.why == "unreachable" ? @tr("One file couldn't be downloaded. Check the connection and try again." | "{n} files couldn't be downloaded. Check the connection and try again." % root.missing.count)
+        : root.missing.why == "failed" ? @tr("One file couldn't be downloaded. Try again later." | "{n} files couldn't be downloaded. Try again later." % root.missing.count)
+        : @tr("One file is no longer available and can't be added." | "{n} files are no longer available and can't be added." % root.missing.count);
+
+    height: root.shown ? max(root.compact ? 52px : 40px, words-text.preferred-height + 12px) : 0px;
+
+    Rectangle {
+        background: root.missing.trying ? AppTheme.accent.with-alpha(0.125) : AppTheme.destructive-text.with-alpha(0.125);
+        clip: true;
+
+        words-text := Text {
+            x: 14px;
+            width: parent.width - 28px - (root.offers ? again.width + 10px : 0px);
+            height: parent.height;
+            text: root.words;
+            color: root.missing.trying ? AppTheme.accent-text : AppTheme.destructive-text;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        again := Button {
+            visible: root.offers;
+            x: parent.width - self.width - 10px;
+            y: (parent.height - self.height) / 2;
+            width: self.min-width;
+            height: root.compact ? 44px : 28px;
+            text: @tr("Try again");
+            clicked => { root.retry(); }
+        }
+    }
+}
+
+// Says to a screen reader alone that files came, as they show. It has to stay
+// while the composer does: a new one would say it again.
+export component ComposerFilesAdded inherits Rectangle {
+    // How many files the last download brought, 0 while one is on its way.
+    in property <int> count: 0;
+
+    width: 1px;
+    height: 1px;
+    accessible-role: text;
+    accessible-label: root.count == 0 ? "" : @tr("One file was added." | "{n} files were added." % root.count);
+    accessible-live-region: polite;
 }
 
 export component ComposerNotice inherits Rectangle {
@@ -1245,6 +1309,7 @@ export component ComposerNotice inherits Rectangle {
                 width: parent.width - 28px;
                 height: parent.height;
                 text: root.notice;
+                accessible-live-region: polite;
                 color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
                 font-size: TypeScale.caption;
                 font-weight: 600;
@@ -2114,6 +2179,8 @@ export component TranslateEditor inherits Rectangle {
     in property <[string]> choices: [];
     in-out property <int> choice-index: 0;
     in property <bool> busy: false;
+    // Google Translate is the service.
+    in property <bool> with-google: false;
     // Why the last try failed, as Translation.failure names it, and what the
     // service said.
     in property <string> failure: "";
@@ -2182,9 +2249,16 @@ export component TranslateEditor inherits Rectangle {
             accessible-label: @tr("Translate into");
         }
 
+        translate-badge := GoogleTranslateBadge {
+            visible: root.with-google;
+            x: 20px;
+            y: translate-into.y + translate-into.height + self.clear-space;
+        }
+
         translate-error := Text {
             x: 20px;
-            y: translate-into.y + translate-into.height + 8px;
+            y: translate-badge.visible ? translate-badge.y + translate-badge.height + translate-badge.clear-space
+                : translate-into.y + translate-into.height + 8px;
             width: parent.width - 40px;
             height: root.error == "" ? 0px : max(18px, self.preferred-height);
             visible: root.error != "";
@@ -2203,7 +2277,7 @@ export component TranslateEditor inherits Rectangle {
             below: 20px;
             cancel-label: @tr("Cancel");
             cancel-room: 78px;
-            confirm-label: root.busy ? @tr("Translating…") : @tr("Translate");
+            confirm-label: root.busy ? @tr("Translating…") : root.with-google ? @tr("Translate with Google") : @tr("Translate");
             confirm-room: 96px;
             can-confirm: !root.busy && root.choices.length > 0;
             cancelled => { root.cancel(); }
