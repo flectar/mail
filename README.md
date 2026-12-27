@@ -56,7 +56,7 @@ one look, set by a [build option](docs/design-system.md#looks).
   <thead>
     <tr>
       <th width="50%">Windows-style</th>
-      <th width="50%">Material-style</th>
+      <th width="50%">Material-style, on a tablet</th>
     </tr>
   </thead>
   <tbody>
@@ -72,7 +72,7 @@ one look, set by a [build option](docs/design-system.md#looks).
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-light.png">
-          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail in the Material-style look" width="100%">
+          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail on a tablet in the Material-style look" width="100%">
         </picture>
       </td>
     </tr>
