@@ -1300,8 +1300,6 @@ mod tests {
         assert_eq!(run.compactable(100, 10).unwrap(), vec![(old, 2)]);
     }
 
-    /// The server gives the last version of each record, so a number missing
-    /// between two changes was that of a version this device never sees.
     /// Both devices are new to a preference. On one of them somebody chose,
     /// the other one's app was closed all the while and only updated.
     #[test]
@@ -1340,6 +1338,8 @@ mod tests {
         }
     }
 
+    /// The server gives the last version of each record, so a number missing
+    /// between two changes was that of a version this device never sees.
     #[test]
     fn a_deleted_send_has_its_last_version_unless_one_was_missed() {
         let id = [4u8; 16];
