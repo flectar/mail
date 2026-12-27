@@ -22,6 +22,7 @@ export struct ImportFindingRow {
 
 export struct ImportAccountRow {
     email: string,
+    display-name: string,
     label: string,
     server: string,
     // ready | already-added | unsupported
@@ -219,6 +220,7 @@ global ImportText {
         if code == "server-mail-rule-approximated" { return @tr("No choice here matches how long the account kept mail on the server, so the closest one is used."); }
         if code == "aliases-managed-by-provider" { return @tr("One other address is managed by Gmail and appears after you sign in." | "{n} other addresses are managed by Gmail and appear after you sign in." % count); }
         if code == "aliases-skipped" { return @tr("One sending address was not imported because it is invalid or uses another outgoing server." | "{n} sending addresses were not imported because they are invalid or use another outgoing server." % count); }
+        if code == "reply-to-not-imported" { return @tr("Replies to {} weren't set up", detail); }
         if code == "signature-file-not-imported" { return @tr("A signature stored in a file outside the profile was not imported."); }
         if code == "signature-too-large" { return @tr("A signature larger than {} KiB was not imported.", detail); }
         return code;
@@ -660,7 +662,7 @@ export component ImportDialog inherits Rectangle {
                 vertical-stretch: 1;
                 Text {
                     text: AccountImport.sender-choices.length > 0
-                        ? @tr("Choose which sender addresses to import. Check where replies will go.")
+                        ? @tr("Review which sender addresses to import and where replies go. You can add others later in Settings → Accounts.")
                         : AccountImport.backup-copies.length > 0
                             ? @tr("Choose what to add automatically to mail you send. Copies you leave unchecked aren't restored.")
                             : @tr("Choose what to add automatically to mail you send.");
@@ -722,7 +724,10 @@ export component ImportDialog inherits Rectangle {
                                 }
                             }
                         }
-                        for sender in AccountImport.sender-choices : Rectangle {
+                        for sender in AccountImport.sender-choices : sender-row := Rectangle {
+                            private property <string> display-name: sender.name != "" ? @tr("Display name: {}", sender.name) : "";
+                            private property <string> replies: sender.reply-to != "" ? @tr("Replies go to {}", sender.reply-to) : "";
+                            private property <string> fallback: sender.is-default ? @tr("Otherwise mail is sent from {}", sender.account) : "";
                             border-radius: LayoutMetrics.corner-radius;
                             border-width: 1px;
                             border-color: sender.selected ? AppTheme.accent : AppTheme.border-subtle;
@@ -735,7 +740,9 @@ export component ImportDialog inherits Rectangle {
                                     accessible-label: sender.is-default
                                         ? @tr("Use {0} as the default sender for {1}", sender.email, sender.account)
                                         : @tr("Import {0} as a sender for {1}", sender.email, sender.account);
-                                    accessible-description: sender.reply-to != "" ? @tr("Replies go to {}", sender.reply-to) : "";
+                                    accessible-description: (sender.is-default ? sender-row.fallback + "\n" : "")
+                                        + sender-row.display-name
+                                        + (sender-row.replies != "" ? "\n" + sender-row.replies : "");
                                     toggled(checked) => { sender.selected = checked; }
                                 }
                                 VerticalLayout {
@@ -755,14 +762,20 @@ export component ImportDialog inherits Rectangle {
                                         font-size: TypeScale.body;
                                         wrap: word-wrap;
                                     }
+                                    if sender.is-default : Text {
+                                        text: sender-row.fallback;
+                                        color: AppTheme.secondary;
+                                        font-size: TypeScale.secondary;
+                                        wrap: word-wrap;
+                                    }
                                     if sender.name != "" : Text {
-                                        text: @tr("Display name: {}", sender.name);
+                                        text: sender-row.display-name;
                                         color: AppTheme.secondary;
                                         font-size: TypeScale.secondary;
                                         wrap: word-wrap;
                                     }
                                     if sender.reply-to != "" : Text {
-                                        text: @tr("Replies go to {}", sender.reply-to);
+                                        text: sender-row.replies;
                                         color: AppTheme.body;
                                         font-size: TypeScale.body;
                                         wrap: word-wrap;
@@ -867,6 +880,7 @@ export component ImportDialog inherits Rectangle {
                                     checked: account.selected;
                                     enabled: account.status == "ready";
                                     accessible-label: @tr("Import {}", account.email);
+                                    accessible-description: account.display-name != "" ? @tr("Display name: {}", account.display-name) : "";
                                     toggled(checked) => { AccountImport.toggle(index, checked); }
                                 }
                                 VerticalLayout {
@@ -879,6 +893,12 @@ export component ImportDialog inherits Rectangle {
                                         font-size: TypeScale.body;
                                         font-weight: 600;
                                         overflow: elide;
+                                    }
+                                    if account.display-name != "" : Text {
+                                        text: @tr("Display name: {}", account.display-name);
+                                        color: AppTheme.secondary;
+                                        font-size: TypeScale.secondary;
+                                        wrap: word-wrap;
                                     }
                                     Text {
                                         text: account.status == "already-added" ? @tr("Already in Flectar Mail")

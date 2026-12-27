@@ -11350,6 +11350,10 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies to {} weren't set up"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr ""
 
@@ -11602,7 +11606,9 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "Choose which sender addresses to import. Check where replies will go."
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11636,11 +11642,7 @@ msgid "Bcc: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "Use {0} as the default sender for {1}"
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "Import {0} as a sender for {1}"
+msgid "Display name: {}"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
@@ -11650,15 +11652,23 @@ msgid "Replies go to {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "Default sender: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Sender: {}"
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "Display name: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint

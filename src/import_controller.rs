@@ -415,13 +415,22 @@ fn outgoing_rows(
         let account = &draft.config.email;
         let default = draft.config.settings.default_sender_email.as_deref();
         for alias in &draft.aliases {
+            let is_default =
+                default.is_some_and(|sender| sender.eq_ignore_ascii_case(&alias.email));
+            // A change to the default sender or a different destination for
+            // replies always needs a separate choice.
+            let selected = !is_default
+                && alias.reply_to.as_deref().is_none_or(|address| {
+                    address.eq_ignore_ascii_case(&alias.email)
+                        || address.eq_ignore_ascii_case(account)
+                });
             senders.push(ImportSenderRow {
                 account: account.as_str().into(),
                 email: alias.email.as_str().into(),
                 name: alias.display_name.as_deref().unwrap_or_default().into(),
                 reply_to: alias.reply_to.as_deref().unwrap_or_default().into(),
-                is_default: default.is_some_and(|sender| sender.eq_ignore_ascii_case(&alias.email)),
-                selected: false,
+                is_default,
+                selected,
             });
         }
         for signature in draft.signatures.iter().filter(|s| s.default) {
@@ -576,6 +585,12 @@ fn account_row(plan: &AccountPlan, selected: bool) -> ImportAccountRow {
         .collect::<Vec<_>>();
     ImportAccountRow {
         email: plan.email.as_str().into(),
+        display_name: plan
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.config.display_name.as_deref())
+            .unwrap_or_default()
+            .into(),
         label: plan.label.as_deref().unwrap_or_default().into(),
         server: plan
             .draft
@@ -2137,6 +2152,86 @@ mod tests {
             assert!(defaults.new_id.is_some());
             assert_eq!(defaults.new_id, defaults.reply_id);
         });
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_profile_keeps_the_chosen_mail_through_sender_review() {
+        use crate::reader_window_tests::{inbox_with_events, until};
+
+        let profile = tempfile::tempdir().unwrap();
+        let prefs = include_str!("../crates/flectar-mail-core/tests/fixtures/migration/prefs.js")
+            .replace(
+                r#""mail.identity.id1.reply_to", """#,
+                r#""mail.identity.id1.reply_to", "desk@example.org""#,
+            );
+        std::fs::write(profile.path().join("prefs.js"), prefs).unwrap();
+        let local = profile.path().join("Mail/Local Folders");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("Archives"), MESSAGE).unwrap();
+
+        let (inbox, events) = inbox_with_events();
+        install_import_picker(&inbox, profile.path().to_owned());
+        let ui = inbox.app.global::<AccountImport>();
+        ui.invoke_choose_file();
+        until(&inbox, &events, || ui.get_stage() == "review");
+        let account = ui.get_accounts().row_data(0).unwrap();
+        assert_eq!(account.email, "ana@example.org");
+        assert_eq!(account.display_name, "Ana Ruiz");
+        assert!(account.findings.iter().any(|finding| {
+            finding.code == "reply-to-not-imported"
+                && finding.detail == "desk@example.org"
+                && !finding.blocking
+        }));
+        ui.invoke_toggle(1, false);
+        assert_eq!(ui.get_selected_count(), 1);
+        ui.invoke_next();
+        assert_eq!(ui.get_stage(), "mail");
+        assert_eq!(ui.get_mail_selected_count(), 1);
+        ui.invoke_confirm();
+        assert_eq!(ui.get_stage(), "outgoing");
+        let sender = ui.get_sender_choices().row_data(0).unwrap();
+        assert_eq!(sender.email, "lists@example.org");
+        assert!(sender.selected);
+        assert!(!ui.get_signature_choices().row_data(0).unwrap().selected);
+        ui.invoke_confirm();
+        until(&inbox, &events, || ui.get_stage() == "done");
+        assert_eq!(ui.get_imported(), 1);
+        assert_eq!(ui.get_mail_imported(), 1);
+        let core = inbox.core.file_core();
+        inbox.runtime.block_on(async {
+            let accounts = core.list_accounts().await.unwrap();
+            let account = accounts
+                .iter()
+                .find(|a| a.email == "ana@example.org")
+                .unwrap();
+            let identities = core.list_sender_identities(account.id).await.unwrap();
+            assert!(identities.iter().any(|a| a.email == "lists@example.org"));
+        });
+    }
+
+    #[test]
+    fn only_secondary_addresses_with_no_redirection_start_checked() {
+        let inventory = migration::k9::parse(include_bytes!(
+            "../crates/flectar-mail-core/tests/fixtures/migration/k9-settings.k9s"
+        ))
+        .unwrap();
+        let mut draft = migration::plan(&inventory, &[]).remove(0).draft.unwrap();
+        for (reply_to, checked) in [
+            (None, true),
+            (Some("SUPPORT@example.com"), true),
+            (Some("JANE@example.com"), true),
+            (Some("help@example.com"), false),
+        ] {
+            draft.aliases[0].reply_to = reply_to.map(str::to_owned);
+            for is_default in [false, true] {
+                draft.config.settings.default_sender_email =
+                    is_default.then(|| draft.aliases[0].email.clone());
+                let (senders, signatures) = outgoing_rows(std::slice::from_ref(&draft));
+                assert_eq!(senders[0].selected, checked && !is_default);
+                assert!(!signatures[0].selected);
+            }
+        }
     }
 
     #[test]

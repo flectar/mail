@@ -185,6 +185,9 @@ pub enum FindingCode {
     /// Addresses that are invalid, send through another outgoing server, or
     /// exceed the identity limit; detail is the number skipped.
     AliasesSkipped,
+    /// The account address has no separate Reply-To field. Detail is the
+    /// address that would have received replies in the source.
+    ReplyToNotImported,
     /// A signature stored in a file outside the selected source.
     SignatureFileNotImported,
     /// A signature larger than the editor accepts. Detail is the limit in KiB.
@@ -219,6 +222,7 @@ impl FindingCode {
             | Self::ServerMailRuleApproximated
             | Self::AliasesManagedByProvider
             | Self::AliasesSkipped
+            | Self::ReplyToNotImported
             | Self::SignatureFileNotImported
             | Self::SignatureTooLarge => Severity::Notice,
         }
@@ -251,6 +255,7 @@ impl FindingCode {
             Self::ServerMailRuleApproximated => "server-mail-rule-approximated",
             Self::AliasesManagedByProvider => "aliases-managed-by-provider",
             Self::AliasesSkipped => "aliases-skipped",
+            Self::ReplyToNotImported => "reply-to-not-imported",
             Self::SignatureFileNotImported => "signature-file-not-imported",
             Self::SignatureTooLarge => "signature-too-large",
         }
@@ -768,13 +773,24 @@ fn draft(
     };
     let mut aliases = Vec::new();
     let mut skipped = 0usize;
-    let mut seen = HashSet::from([identity_key(&mapping.email)]);
+    let account_key = identity_key(&mapping.email);
+    let mut seen = HashSet::new();
     for identity in &candidate.identities {
         let Some(email) = sender_address(&identity.email) else {
             skipped += 1;
             continue;
         };
-        if !seen.insert(identity_key(&email)) {
+        let key = identity_key(&email);
+        let is_account = key == account_key;
+        if !seen.insert(key) {
+            continue;
+        }
+        if is_account {
+            if let Some(address) = identity.reply_to.as_deref().and_then(sender_address)
+                && !address.eq_ignore_ascii_case(&mapping.email)
+            {
+                findings.push(Finding::new(FindingCode::ReplyToNotImported, address));
+            }
             continue;
         }
         // Flectar sends every identity through the account's one outgoing
