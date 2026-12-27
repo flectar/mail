@@ -18,6 +18,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+mod coverage_blend;
 mod kept_picture;
 #[cfg(target_os = "macos")]
 mod kept_surfaces;
@@ -103,6 +104,22 @@ impl TargetPixel for SoftBufferPixel {
 
     fn copy_rgb(slice: &mut [Self], rgb: &[[u8; 3]]) {
         opaque_copy::copy_rgb(bytemuck::cast_slice_mut(slice), rgb);
+    }
+
+    #[inline]
+    fn blend_coverage_slice(
+        slice: &mut [Self],
+        coverage: &[u8],
+        color: i_slint_core::Color,
+        alpha: u8,
+        _: i_slint_core::InternalToken,
+    ) {
+        coverage_blend::blend_coverage(
+            bytemuck::cast_slice_mut(slice),
+            coverage,
+            [color.red(), color.green(), color.blue()],
+            alpha,
+        );
     }
 
     fn background() -> Self {

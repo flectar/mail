@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index a181063cd0..47a8722e5b 100644
+index 4f0d6d691f..f8f2693ba9 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
-@@ -424,6 +424,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -441,6 +441,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
              });
          #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
          let translucent = window_attributes.transparent;
@@ -13,7 +13,7 @@ index a181063cd0..47a8722e5b 100644
          let winit_window =
              active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                  PlatformError::from(format!(
-@@ -875,6 +879,7 @@ mod dxgi {
+@@ -892,6 +896,7 @@ mod dxgi {
      use std::cell::RefCell;
      use std::rc::{Rc, Weak};
      use std::sync::Arc;
@@ -21,7 +21,7 @@ index a181063cd0..47a8722e5b 100644
      use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HMODULE, HWND, RECT};
      use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
      use windows::Win32::Graphics::Direct3D11::{
-@@ -914,41 +919,73 @@ mod dxgi {
+@@ -931,41 +936,73 @@ mod dxgi {
  
      thread_local! {
          static DEVICE: RefCell<Weak<Device>> = const { RefCell::new(Weak::new()) };

@@ -17,10 +17,10 @@ index 0f3d11d..61ba8e6 100644
          // one, no window list shows its picture, and the next frame is drawn before the window is
          // shown.
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 47a8722..cb8f0dd 100644
+index f8f2693..37f5de0 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
-@@ -278,6 +278,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -295,6 +295,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
  
          let age = target_buffer.age();
          let kept = self.kept.borrow();
@@ -28,7 +28,7 @@ index 47a8722..cb8f0dd 100644
          let draws_all = kept.draws_all(age);
          if draws_all {
              let all = logical_size_from_api(size.to_logical(window.scale_factor()));
-@@ -329,7 +330,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -346,7 +347,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
          let everything = region.iter().any(|(pos, size)| {
              (pos.x, pos.y) == (0, 0) && (size.width, size.height) == (width.get(), height.get())
          });
@@ -40,7 +40,7 @@ index 47a8722..cb8f0dd 100644
              vec![softbuffer::Rect { x: 0, y: 0, width, height }]
          } else {
              region
-@@ -344,7 +348,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -361,7 +365,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                  })
                  .collect::<Vec<_>>()
          };
@@ -50,7 +50,7 @@ index 47a8722..cb8f0dd 100644
              winit_window.pre_present_notify();
              target_buffer
                  .present_with_damage(&damage)
-@@ -398,6 +403,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -415,6 +420,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
          self.surface.borrow().is_some()
      }
  

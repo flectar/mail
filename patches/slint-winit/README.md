@@ -487,6 +487,12 @@ none and go one to one, as before.
 window's accessibility tree, and when that starts and stops. The core's patch 0048
 lays out the text of an input that shows nothing only then.
 
+`0051-blend-rows-of-coverage-with-vector-instructions.patch` gives the window's
+pixel type its own `blend_coverage_slice()`, which patch 0043 of
+`patches/slint-renderer-software` calls for each row of a letter or an icon. It
+blends four pixels at a time with SSE2 or NEON, which every x86-64 and 64-bit
+Arm processor has, and the pixels are the same.
+
 `0034-no-raw-mouse-and-keyboard-reports.patch` tells winit that nobody reads raw
 reports of the mouse and the keyboard. Slint only passes them on to a custom
 application handler, which can still ask for them. They woke the application for

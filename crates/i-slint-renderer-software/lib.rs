@@ -61,7 +61,7 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderer};
 use i_slint_core::renderer::RendererSealed;
 use i_slint_core::textlayout::{AbstractFont, FontMetrics, TextParagraphLayout};
 use i_slint_core::window::{WindowAdapter, WindowInner};
-use i_slint_core::{Brush, Color, Coord, ImageInner, StaticTextures};
+use i_slint_core::{Brush, Color, Coord, ImageInner, InternalToken, StaticTextures};
 #[allow(unused)]
 use num_traits::Float;
 use num_traits::NumCast;
@@ -533,6 +533,10 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
     fn num_lines(&self) -> usize {
         self.data.len() / self.pixel_stride
     }
+
+    fn may_draw_textures(&self) -> bool {
+        false
+    }
 }
 
 impl SoftwareRenderer {
@@ -589,6 +593,8 @@ impl SoftwareRenderer {
                 dirty_region: Default::default(),
                 scale_factor: factor,
                 clips: Vec::new(),
+                #[cfg(feature = "systemfonts")]
+                letters: Default::default(),
             },
             rotation,
             #[cfg(feature = "systemfonts")]
@@ -1566,6 +1572,20 @@ trait ProcessScene {
         clip: PhysicalRect,
         rounded_clips: &[RoundedClip],
     );
+    /// Prepares for the letters of a run, all in this clip. Returns whether
+    /// [`Self::process_letter`] can draw them, without a [`target_pixel_buffer::DrawTextureArgs`]
+    /// for each.
+    #[cfg(feature = "systemfonts")]
+    fn begin_letters(&mut self, _clip: PhysicalRect, _rounded_clips: &[RoundedClip]) -> bool {
+        false
+    }
+    /// Draws a letter of the run in `color`. `coverage` has a byte for each pixel of `rect`.
+    /// Returns false if it's cut by a rounded corner and has to go through
+    /// [`Self::process_target_texture`].
+    #[cfg(feature = "systemfonts")]
+    fn process_letter(&mut self, _rect: TextRect, _coverage: &[u8], _color: Color) -> bool {
+        false
+    }
     fn process_rectangle(
         &mut self,
         _: &target_pixel_buffer::DrawRectangleArgs,
@@ -1670,6 +1690,26 @@ fn shape_clips<'a>(
             }
         })
         .filter(|clip| clip.touches_corner(geometry.size))
+}
+
+/// The squares of the clip's rounded corners. A command outside of them isn't cut, as with
+/// [`ShapeClip::touches_corner`].
+#[cfg(feature = "systemfonts")]
+fn corner_boxes(clip: &RoundedClip) -> impl Iterator<Item = euclid::Box2D<i32, PhysicalPx>> {
+    let rect = clip.rect.to_box2d().cast::<i32>();
+    let radius = clip.radius;
+    [
+        (radius.top_left, rect.min, 1, 1),
+        (radius.top_right, euclid::point2(rect.max.x, rect.min.y), -1, 1),
+        (radius.bottom_right, rect.max, -1, -1),
+        (radius.bottom_left, euclid::point2(rect.min.x, rect.max.y), 1, -1),
+    ]
+    .into_iter()
+    .filter(|(radius, ..)| *radius > 0)
+    .map(|(radius, corner, right, down)| {
+        let radius = radius as i32;
+        euclid::Box2D::from_points([corner, corner + euclid::vec2(radius * right, radius * down)])
+    })
 }
 
 /// Whether the `TargetPixelBuffer` hooks may draw a command in `geometry`.
@@ -1923,6 +1963,18 @@ struct RenderToBuffer<'a, TargetPixelBuffer> {
     scale_factor: ScaleFactor,
     /// Reused by every command, so drawing doesn't allocate.
     clips: Vec<ShapeClip>,
+    #[cfg(feature = "systemfonts")]
+    letters: LetterAreas,
+}
+
+/// Where the letters of a run may be drawn, worked out once for all of them.
+#[cfg(feature = "systemfonts")]
+#[derive(Default)]
+struct LetterAreas {
+    /// The parts of the run's clip that are repainted. They don't overlap.
+    areas: Vec<euclid::Box2D<i32, PhysicalPx>>,
+    /// The squares of the rounded corners that cut into the run's clip.
+    corners: Vec<euclid::Box2D<i32, PhysicalPx>>,
 }
 
 impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
@@ -2050,6 +2102,59 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         };
 
         self.draw_clipped(geometry, rounded_clips, None, &texture);
+    }
+
+    #[cfg(feature = "systemfonts")]
+    fn begin_letters(&mut self, clip: PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
+        if self.buffer.may_draw_textures() {
+            return false;
+        }
+        let LetterAreas { areas, corners } = &mut self.letters;
+        areas.clear();
+        let mut line = clip.min_y();
+        while line < clip.max_y()
+            && let Some(next) =
+                region_line_ranges(&self.dirty_region, line, &mut self.dirty_range_cache)
+        {
+            let next = next.min(clip.max_y());
+            areas.extend(self.dirty_range_cache.iter().filter_map(|range| {
+                let area = euclid::Box2D::new(
+                    euclid::point2(range.start.max(clip.min_x()), line),
+                    euclid::point2(range.end.min(clip.max_x()), next),
+                );
+                (!area.is_empty()).then(|| area.cast())
+            }));
+            line = next;
+        }
+        corners.clear();
+        let clip = clip.to_box2d().cast::<i32>();
+        corners.extend(rounded_clips.iter().flat_map(corner_boxes).filter(|c| c.intersects(&clip)));
+        true
+    }
+
+    #[cfg(feature = "systemfonts")]
+    fn process_letter(&mut self, rect: TextRect, coverage: &[u8], color: Color) -> bool {
+        let letter = rect.to_box2d();
+        if self.letters.corners.iter().any(|corner| corner.intersects(&letter)) {
+            return false;
+        }
+        let width = rect.width() as usize;
+        for area in &self.letters.areas {
+            let Some(part) = area.intersection(&letter) else { continue };
+            let left = (part.min.x - letter.min.x) as usize;
+            let rows = coverage.chunks_exact(width).skip((part.min.y - letter.min.y) as usize);
+            for (line, row) in (part.min.y..part.max.y).zip(rows) {
+                TargetPixel::blend_coverage_slice(
+                    &mut self.buffer.line_slice(line as usize)
+                        [part.min.x as usize..part.max.x as usize],
+                    &row[left..left + part.width() as usize],
+                    color,
+                    color.alpha(),
+                    InternalToken,
+                );
+            }
+        }
+        true
     }
 
     fn process_rectangle(
@@ -3862,6 +3967,10 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
         let color = self.alpha_color(brush.color);
         let text_rgb = [brush.color.red(), brush.color.green(), brush.color.blue()];
         let Some(physical_clip) = self.physical_clip() else { return };
+        let run = font.glyph_run(brush.stroke, Some(text_rgb));
+        // The rows of a rotated letter don't lie along the lines of the buffer.
+        let directly = self.rotation.orientation == RenderingRotation::NoRotation
+            && self.processor.begin_letters(physical_clip, &self.rounded_clips);
         let physical_clip = physical_clip.cast::<i32>();
 
         for positioned_glyph in glyphs_it {
@@ -3875,7 +3984,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
 
             // Quantize the horizontal position to SUBPIXEL_BINS positions per pixel.
             // The integer part is the blit origin; the fractional part is rendered
-            // into the glyph coverage (see `render_vector_glyph`) instead of being
+            // into the glyph coverage (see `VectorGlyphRun::glyph`) instead of being
             // discarded. This keeps inter-glyph spacing even: snapping the pen to a
             // whole pixel (truncate or round) redistributes the sub-pixel advances
             // unevenly between neighboring glyph pairs.
@@ -3883,26 +3992,26 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
             let dst_int_x = quantized_x.div_euclid(SUBPIXEL_BINS);
             let subpixel_bin = quantized_x.rem_euclid(SUBPIXEL_BINS) as u8;
 
-            let Some(glyph) = font.render_vector_glyph(
-                id,
-                subpixel_bin,
-                brush.stroke,
-                Some(text_rgb),
-                slint_context,
-            ) else {
+            let Some(glyph) = run.glyph(id, subpixel_bin, slint_context) else {
                 continue;
             };
 
-            let gl_y = PhysicalLength::new(glyph.y.truncate() as i16);
-            let target_rect: TextRect = euclid::Rect::<f32, PhysicalPx>::new(
-                euclid::Point2D::new(
-                    dst_int_x as f32 + glyph.glyph_origin_x,
-                    abs_y.round() + (-gl_y - glyph.height).get() as f32,
+            let size = glyph.size().cast();
+            let target_rect = TextRect::new(
+                TextPoint::new(
+                    dst_int_x.saturating_add(glyph.left),
+                    (abs_y.round() as i32).saturating_sub(glyph.bottom + size.height),
                 ),
-                glyph.size().cast(),
+                size,
             )
-            .cast()
             .transformed(self.rotation);
+
+            if directly
+                && let fonts::VectorGlyphPixels::AlphaMap(coverage) = &glyph.pixels
+                && self.processor.process_letter(target_rect, coverage, color)
+            {
+                continue;
+            }
 
             let Some(clipped_target) = physical_clip.intersection(&target_rect) else {
                 continue;
@@ -3915,13 +4024,15 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
                 fonts::VectorGlyphPixels::AlphaMap(alpha_map) => (
                     SharedBufferData::AlphaMap {
                         data: alpha_map.into(),
-                        width: glyph.pixel_stride,
+                        width: glyph.width.get() as u16,
                         sdf: false,
                     },
                     Some(color),
                 ),
                 fonts::VectorGlyphPixels::Color(pixels) => (
-                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(pixels)),
+                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(
+                        SharedPixelBuffer::clone(&pixels),
+                    )),
                     None,
                 ),
             };
@@ -3966,6 +4077,8 @@ fn render_region(
         dirty_region: PhysicalRegion { rectangles, count: region.len() },
         scale_factor,
         clips: Vec::new(),
+        #[cfg(feature = "systemfonts")]
+        letters: Default::default(),
     };
     draw(&mut processor);
     data
@@ -4026,6 +4139,98 @@ fn rounded_rectangle_partial_render_is_identical() {
             processor.process_rectangle(&args, *clip, &[])
         });
     }
+}
+
+/// Numbers that look random, the same in every run.
+#[cfg(test)]
+struct TestNumbers(u32);
+
+#[cfg(test)]
+impl TestNumbers {
+    /// The next number in `range`.
+    fn within(&mut self, range: core::ops::Range<i16>) -> i16 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        range.start + ((self.0 >> 8) % (range.end - range.start) as u32) as i16
+    }
+
+    /// A rectangle that isn't empty within `size`.
+    fn rect(&mut self, size: PhysicalSize) -> PhysicalRect {
+        let (x, y) = (self.within(0..size.width), self.within(0..size.height));
+        let width = self.within(1..size.width - x + 1);
+        euclid::rect(x, y, width, self.within(1..size.height - y + 1))
+    }
+}
+
+#[cfg(feature = "systemfonts")]
+#[test]
+fn letters_of_a_run_match_textures() {
+    let screen = PhysicalSize::new(70, 50);
+    let mut numbers = TestNumbers(1);
+    let (mut direct, mut cut) = (0, 0);
+    for _ in 0..1000 {
+        let region: Vec<_> = (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
+        let rounded_clips: Vec<_> = (0..numbers.within(0..3))
+            .map(|_| {
+                let origin = euclid::point2(numbers.within(0..15), numbers.within(0..10));
+                let size = euclid::size2(numbers.within(30..55), numbers.within(30..40));
+                let rect = PhysicalRect::new(origin, size);
+                let radius = numbers.within(0..size.height / 2);
+                RoundedClip { rect, radius: PhysicalBorderRadius::new_uniform(radius) }
+            })
+            .collect();
+        let Some(clip) = clip_to_rounded_clips(&rounded_clips, numbers.rect(screen)) else {
+            continue;
+        };
+        let color = Color::from_argb_u8(numbers.within(1..256) as u8, 200, 100, 50);
+        let letters: Vec<(TextRect, alloc::rc::Rc<[u8]>)> = (0..6)
+            .map(|_| {
+                let (width, height) = (numbers.within(1..13), numbers.within(1..15));
+                let origin = euclid::point2(numbers.within(-9..70), numbers.within(-9..50));
+                let coverage = (0..width * height).map(|_| numbers.within(0..256) as u8).collect();
+                (PhysicalRect::new(origin, euclid::size2(width, height)).cast(), coverage)
+            })
+            .collect();
+
+        let mut draw = |directly: bool| {
+            render_region(screen, &region, ScaleFactor::new(1.), |processor| {
+                let directly = directly && processor.begin_letters(clip, &rounded_clips);
+                for (rect, coverage) in &letters {
+                    if directly && processor.process_letter(*rect, coverage, color) {
+                        direct += 1;
+                        continue;
+                    }
+                    cut += directly as u32;
+                    let Some(clip) = rect.intersection(&clip.cast()) else { continue };
+                    let size = rect.size.cast::<i16>();
+                    let texture = target_pixel_buffer::DrawTextureArgs {
+                        data: target_pixel_buffer::TextureDataContainer::Shared {
+                            buffer: SharedBufferData::AlphaMap {
+                                data: coverage.clone().into(),
+                                width: size.width as u16,
+                                sdf: false,
+                            },
+                            source_rect: PhysicalRect::from_size(size),
+                        },
+                        colorize: Some(color),
+                        alpha: color.alpha(),
+                        dst_x: rect.origin.x as _,
+                        dst_y: rect.origin.y as _,
+                        dst_width: size.width as _,
+                        dst_height: size.height as _,
+                        rotation: RenderingRotation::NoRotation,
+                        tiling: None,
+                    };
+                    processor.process_target_texture(&texture, clip.cast(), &rounded_clips);
+                }
+            })
+        };
+        let (found, expected) = (draw(true), draw(false));
+        assert!(
+            bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+            "{letters:?} in {clip:?}, {rounded_clips:?} and {region:?}"
+        );
+    }
+    assert!(direct > 1000 && cut > 100, "{direct} letters directly, {cut} not");
 }
 
 #[cfg(feature = "path")]
