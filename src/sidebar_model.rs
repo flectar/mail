@@ -450,6 +450,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         )
     };
     crate::sidebar_views::annotate(&mut rows, &state.sidebar_views);
+    crate::favorite_folders::mark(&mut rows, &state.favorites);
     if !filtering {
         crate::sidebar_views::place(
             &mut rows,

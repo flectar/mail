@@ -39,8 +39,24 @@ fn shown(
         .collect()
 }
 
-/// Puts the favorites at the top of the sidebar, and marks their rows in the
-/// accounts below, whose menus take them off again.
+/// Marks the favorites' rows in their accounts, whose menus take them off
+/// again.
+pub(super) fn mark(rows: &mut [SidebarRow], favorites: &[Favorite]) {
+    if favorites.is_empty() {
+        return;
+    }
+    let favorites = favorites.iter().copied().collect::<HashSet<_>>();
+    for row in rows {
+        let favorite = match row.kind {
+            SidebarRowKind::Folder => Favorite::Folder(row.mailbox.folder_id.into()),
+            SidebarRowKind::AccountLabel => Favorite::Label(row.label.id.into()),
+            _ => continue,
+        };
+        row.mailbox.favorite = favorites.contains(&favorite);
+    }
+}
+
+/// Puts the favorites at the top of the sidebar.
 pub(super) fn place(
     rows: &mut Vec<SidebarRow>,
     favorites: &[Favorite],
@@ -52,14 +68,6 @@ pub(super) fn place(
     let shown = shown(favorites, mailboxes, labels);
     if shown.is_empty() {
         return;
-    }
-    let ids = shown.iter().copied().collect::<HashSet<_>>();
-    for row in rows.iter_mut() {
-        row.mailbox.favorite = match row.kind {
-            SidebarRowKind::Folder => ids.contains(&Favorite::Folder(row.mailbox.folder_id.into())),
-            SidebarRowKind::AccountLabel => ids.contains(&Favorite::Label(row.label.id.into())),
-            _ => false,
-        };
     }
     let open = !collapsed.contains("favorites");
     let heading = SidebarRow {
@@ -403,6 +411,7 @@ mod tests {
             ..Default::default()
         });
         let collapsed = collapsed.iter().map(|key| (*key).to_owned()).collect();
+        mark(&mut rows, favorites);
         place(
             &mut rows,
             favorites,

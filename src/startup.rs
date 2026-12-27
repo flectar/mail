@@ -2016,6 +2016,25 @@ mod warm_start_tests {
         }
     }
 
+    /// A favorite's row in its account knows it is one while the sidebar is
+    /// searched too, so its menu takes it off.
+    #[test]
+    fn a_favorite_is_marked_in_its_account_while_folders_are_searched() {
+        let harness = Harness::new();
+        harness.apply_single_account_snapshot();
+        let state = &harness.state;
+        state.borrow_mut().favorites = vec![Favorite::Folder(1)];
+        for query in ["", "Inbox"] {
+            state.borrow_mut().folder_filter = query.into();
+            crate::refresh_sidebar(state);
+            let rows = Rc::clone(&state.borrow().sidebar_rows);
+            let inbox = rows.iter().find(|row| {
+                row.kind == crate::SidebarRowKind::Folder && row.mailbox.folder_id == 1
+            });
+            assert!(inbox.unwrap().mailbox.favorite, "searched for {query:?}");
+        }
+    }
+
     #[test]
     fn account_inventory_controls_the_unified_section_and_visible_selection() {
         let harness = Harness::new();
