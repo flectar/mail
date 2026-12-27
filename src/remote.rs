@@ -635,7 +635,20 @@ fn load_data_image_checked(url: &str) -> Result<Vec<u8>, ImageRejection> {
     if data.mime_type().type_ != "image" || data.mime_type().subtype == "svg+xml" {
         return Err(ImageRejection::Failed);
     }
-    let (bytes, _) = data.decode_to_vec().map_err(|_| ImageRejection::Failed)?;
+    // Room for all of it at once, as growing step by step ends with up to
+    // twice as much.
+    let (kind, body) = url.split_once(',').unwrap_or_default();
+    let kind = kind.trim_ascii_end().as_bytes();
+    let is_base64 = kind
+        .last_chunk::<6>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(b"base64"));
+    let encoded = if is_base64 { body.len() } else { 0 };
+    let mut bytes = Vec::with_capacity(encoded.div_ceil(4) * 3);
+    data.decode(|part| {
+        bytes.extend_from_slice(part);
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .map_err(|_| ImageRejection::Failed)?;
     if bytes.len() > MAX_EMBEDDED_RESOURCE_BYTES {
         return Err(ImageRejection::Limited);
     }
@@ -1154,6 +1167,30 @@ mod tests {
             load_data_image_checked("data:image/png;base64,%"),
             Err(ImageRejection::Failed)
         );
+    }
+    #[test]
+    fn a_picture_in_the_page_takes_no_more_room_than_it_has_bytes() {
+        use base64::Engine as _;
+        let mut bytes = load_data_image(PIXEL).unwrap();
+        bytes.resize(100_001, 7);
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let lines = data.as_bytes().chunks(76).map(str::from_utf8);
+        let lines: Vec<_> = lines.map(Result::unwrap).collect();
+        for (url, spare) in [
+            (format!("data:image/png;base64,{data}"), 3),
+            (format!("data:image/png; BASE64 ,{data}"), 3),
+            (
+                format!("data:image/png;base64,{}", lines.join("\r\n")),
+                4000,
+            ),
+        ] {
+            let loaded = load_data_image_checked(&url).unwrap();
+            assert_eq!(loaded, bytes);
+            assert!(loaded.capacity() <= bytes.len() + spare);
+        }
+        let percent: String = bytes.iter().map(|byte| format!("%{byte:02x}")).collect();
+        let loaded = load_data_image_checked(&format!("data:image/png,{percent}")).unwrap();
+        assert_eq!(loaded, bytes);
     }
     #[test]
     fn blocked_trackers_leave_embedded_budget_available_and_cancelled_requests_do_not_decode() {
