@@ -1554,6 +1554,15 @@ is written in the font it's read in. A draft opens again as it was saved,
 once its text and files are on this device. One that wasn't downloaded yet
 doesn't open offline.
 
+A conversation with a reply you haven't sent opens on its newest message that
+isn't a draft, so Archive, Star and Reply act on that one. From **Drafts** it
+opens on the draft, from **Trash** on its last message, and a scheduled reply
+opens like one you sent. The card of a draft in a conversation says
+**Draft**. **Continue editing** beside Reply in the toolbar, in the message's
+menu and in the Message menu on a Mac goes on with the reply to the message
+you're reading, or else with the newest draft of the conversation. On a phone it
+has the place of the star, which is in the menu then.
+
 **Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
 opens. A draft you keep in another folder stays there until you save it. **Move
 to…** lists Drafts when everything you chose is a draft, and drafts can be dragged

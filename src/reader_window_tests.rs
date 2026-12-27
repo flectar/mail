@@ -1561,7 +1561,7 @@ fn opened_from(inbox: &Inbox, scope: Scope) -> [(i64, bool, String); 3] {
 }
 
 /// A conversation opens on the message its list is about, also when someone
-/// has answered since: on its draft from Drafts, elsewhere on its last.
+/// has answered since: on its draft from Drafts, elsewhere on its newest mail.
 #[test]
 fn a_conversation_from_drafts_opens_on_its_draft() {
     let inbox = inbox();
@@ -1690,6 +1690,185 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
+}
+
+/// A reply that hasn't been sent leaves its conversation to the mail beside it
+/// in every list but Drafts, so that this can be archived, starred or answered.
+#[test]
+fn an_unsent_reply_leaves_its_conversation_to_the_mail() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "UPDATE messages SET is_starred=1 WHERE thread_id=1;
+         UPDATE threads SET starred_count=3 WHERE id=1;
+         INSERT INTO labels (id,name,color,keyword,position,is_auto,scope,owner_account_id,origin)
+         VALUES (7,'Work','#000000','work',0,0,'account',1,'user');
+         INSERT INTO message_labels (message_id,label_id) VALUES (1,7);",
+    );
+    index(&inbox, 1);
+    let mail = (1, false, String::new());
+    let draft = (4, true, String::new());
+    let everywhere = |shown: &(i64, bool, String)| [shown.clone(), shown.clone(), shown.clone()];
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    for scope in [
+        Scope::UNIFIED_INBOX,
+        Scope::Folder(1),
+        Scope::Unified(StandardMailbox::Starred),
+        Scope::Label {
+            kind: mail_scope::LabelKind::Account,
+            id: 7,
+        },
+    ] {
+        let list = scope.to_string();
+        assert_eq!(opened_from(&inbox, scope), everywhere(&mail), "{list}");
+    }
+    assert_eq!(opened_from(&inbox, drafts), everywhere(&draft));
+    inbox.state.borrow_mut().query = "in:anywhere quarterly".into();
+    assert_eq!(opened_from(&inbox, drafts), everywhere(&mail));
+    inbox.state.borrow_mut().query = String::new();
+
+    // So does Reply while the conversation still loads.
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let source = inbox
+        .runtime
+        .block_on(inbox.core.load_compose_source(&row, None))
+        .unwrap();
+    assert_eq!(source.message_id, 1);
+}
+
+/// The cards of a conversation's drafts say so, but for one that is on its way
+/// out or scheduled.
+#[test]
+fn a_draft_that_goes_out_is_no_longer_marked() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let marked = || {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_conversation(&row, None))
+            .unwrap();
+        loaded
+            .messages
+            .iter()
+            .filter(|message| message.is_unsent_draft())
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked(), [3, 4]);
+    let send = flectar_mail_core::models::QueueSendArgs {
+        draft_id: 4,
+        send_at: None,
+        remind_at: None,
+    };
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().queue_send(send))
+        .unwrap();
+    assert_eq!(marked(), [3]);
+    schedule(&inbox, 3, 2);
+    assert_eq!(marked(), [0; 0]);
+}
+
+/// Every reader offers Continue editing beside mail whose conversation has a
+/// draft in Drafts, but not on the draft itself, nor for one that is
+/// scheduled or was thrown away.
+#[test]
+fn continue_editing_is_offered_beside_a_draft_that_can_be_edited() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let offered = |id| {
+        show_in_main(&inbox, &row, id);
+        show_in_window(&inbox, id);
+        let main = ReaderRef::main(&inbox.app).ui().get_draft_beside();
+        let own = reader_window::host(1).unwrap().upgrade().unwrap();
+        assert_eq!(own.ui().get_draft_beside(), main);
+        main
+    };
+    assert!(offered(1));
+    assert!(!offered(3) && !offered(4));
+    assert!(offered(1));
+    let newest = || reader_host::draft_beside(&inbox.state, ReaderKey::Main);
+    assert_eq!(newest(), Some(4));
+
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=4");
+    assert!(offered(1));
+    assert_eq!(newest(), Some(3));
+    schedule(&inbox, 3, 2);
+    assert!(!offered(1));
+}
+
+/// Trash opens a conversation on the draft that was thrown away, as that is
+/// what it lists there. Elsewhere the mail opens.
+#[test]
+fn a_draft_thrown_away_opens_from_trash_alone() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash');
+         UPDATE messages SET folder_id=4 WHERE id=4;",
+    );
+    let trash = Scope::Unified(StandardMailbox::Trash);
+    let thrown_away = (4, true, String::new());
+    let mail = (1, false, String::new());
+    assert_eq!(
+        opened_from(&inbox, trash),
+        [thrown_away.clone(), thrown_away.clone(), thrown_away]
+    );
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [mail.clone(), mail.clone(), mail]
+    );
+
+    // What was read ahead for Trash isn't opened from the Inbox.
+    let row = list(&inbox, trash);
+    let ahead = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+        .unwrap()
+        .unwrap();
+    crate::body_prefetch::put(&row, ahead);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert!(crate::body_prefetch::take(&row).is_none());
+}
+
+/// A conversation of drafts alone has nothing else to open on.
+#[test]
+fn a_conversation_of_drafts_alone_opens_on_the_newest() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "DELETE FROM messages WHERE id=1;
+         UPDATE messages SET is_starred=1 WHERE thread_id=1;
+         UPDATE threads SET message_count=2, starred_count=2 WHERE id=1;",
+    );
+    let newest = (4, true, String::new());
+    assert_eq!(
+        opened_from(&inbox, Scope::Unified(StandardMailbox::Starred)),
+        [newest.clone(), newest.clone(), newest]
+    );
+}
+
+/// A scheduled reply opens as before, with when it goes out.
+#[test]
+fn a_scheduled_reply_opens_from_the_inbox() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let at = schedule(&inbox, 3, 2);
+    let scheduled = (3, true, mail_view_model::upcoming_time(at, &Local::now()));
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [scheduled.clone(), scheduled.clone(), scheduled]
+    );
 }
 
 /// Drafts goes on to the draft that is left once the one it shows is sent, but
