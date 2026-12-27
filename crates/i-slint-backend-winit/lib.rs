@@ -1312,8 +1312,8 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
     /// What the windows show stays. Call it when nothing was drawn for a while.
     ///
     /// Returns true if the next frame takes such memory again, so that another call after it is
-    /// worthwhile. The software renderer has a second buffer to give back on Wayland, and up to
-    /// two surfaces on macOS.
+    /// worthwhile. The software renderer has a second buffer to give back on Wayland, up to
+    /// two surfaces on macOS, and what it draws into on X11 and Windows.
     ///
     /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
     fn release_spare_frames(&self) -> bool;

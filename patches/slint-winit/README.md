@@ -543,6 +543,15 @@ until then. What a surface lacks is kept track of in
 `renderer/sw/kept_surfaces.rs`, which has no macOS in it, so that its tests run
 everywhere.
 
+`0043-windows-no-staging-texture-at-rest.patch` has `release_spare_frames` free
+the staging texture of patch 0004, one picture of the window's size, as the swap
+chain holds what is shown. WARP keeps the memory of a freed texture for the next
+one unless `IDXGIDevice3::Trim` is called too. The next frame makes a new one,
+draws its damage into it and copies that into the back buffer. Slint covers what
+it draws over, so it needs nothing of the frame before. Only a present of the
+whole frame, as after a hidden window's, draws all of it again if the texture
+doesn't hold it.
+
 `0066-when-a-press-was-made.patch` passes the time of a press to the core, which
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
@@ -628,5 +637,5 @@ Patch 0038 goes with patch 0007.
 Patch 0040 goes with patch 0040 of the software renderer, and its test is in
 `tests/fades.rs`. Patch 0041 goes with the patched softbuffer and patch 0042.
 Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
-Patch 0066 goes with the core's 0076.
+Patch 0043 goes with patch 0004. Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.
