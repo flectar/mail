@@ -2264,6 +2264,13 @@ pub unsafe fn take_launch_activation_token() {
     unsafe { window_chrome::take_launch_activation_token() };
 }
 
+/// Run as macOS's sign-in agent when launched as one, and return its exit
+/// code.
+#[cfg(target_os = "macos")]
+pub fn run_sign_in_agent_if_requested() -> Option<i32> {
+    autostart::run_agent_if_requested()
+}
+
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
 /// A graphics device lost later, while the window is shown, gets the same
