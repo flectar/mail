@@ -167,6 +167,7 @@ pub use qr_scanner::{
 mod quick_reply;
 mod read_marking;
 mod read_receipts;
+mod refused_recipients;
 mod remote_images;
 mod reader_clipboard;
 mod reader_host;
@@ -5935,6 +5936,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
         {
             undo::sends_uncertain(&app);
+        }
+        if pending.recipients_refused
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::recipients_refused(&app);
         }
         if let Some(requests) = pending.send_permissions
             && let Some(app) = mail_update_app.upgrade()

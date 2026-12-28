@@ -5,9 +5,10 @@ made-up password.
 What the mailbox holds comes from resources/screenshots, as in the drawn
 screenshots. Its week is the one the open message reports on.
 """
-import datetime, json, sqlite3, time
+import datetime, json, mailbox, re, sqlite3, time
+from email import message_from_bytes
 from email.message import EmailMessage
-from email.policy import SMTP
+from email.policy import SMTP, default
 from email.utils import format_datetime
 from pathlib import Path
 from demo_server import Message, Server
@@ -17,6 +18,8 @@ TODAY = datetime.datetime(2026, 9, 8, 9, 41)
 PORT = 14143
 PASSWORD = "demo"
 ACCOUNTS = {"Flectar": "alex@flectar.com", "Flectar Support": "support@flectar.com"}
+# How many messages the file of older mail has.
+OLD_MAIL = 340
 LABELS = {"Reports": "#4a86e8", "Marketing": "#e0708a"}
 # One of all accounts, for the list of labels.
 SHARED_LABEL = ("Follow up", "#8b5cf6")
@@ -27,9 +30,12 @@ FOLDERS = {"Sent": r"\Sent", "Archive": r"\Archive", "Junk": r"\Junk", "Trash": 
 
 def pdf(title):
     """A page with a title, small and whole."""
-    text = f"BT /F1 20 Tf 72 720 Td ({title}) Tj ET".encode()
+    return page(f"BT /F1 20 Tf 72 720 Td ({title}) Tj ET".encode())
+
+
+def page(text, size=b"612 792"):
     parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %s]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>" % size,
              b"<</Length %d>>stream\n%s\nendstream" % (len(text), text), b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     out, places = b"%PDF-1.4\n", []
     for number, part in enumerate(parts, 1):
@@ -38,6 +44,53 @@ def pdf(title):
     table = len(out)
     out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % p for p in places)
     return out + b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % table
+
+
+def launch_plan(svg):
+    """The page the drawn pictures show, which is an SVG of filled outlines, as a
+    PDF. Nothing else is in it, so this knows no other SVG."""
+    out = ["0.595 0 0 -0.595 0 842 cm"]
+
+    def color(value):
+        return " ".join(f"{int(value[at:at + 2], 16) / 255:.3f}" for at in (1, 3, 5))
+
+    def outline(path):
+        x = y = 0.0
+        for word, numbers in re.findall(r"([MLHVQZ])([^MLHVQZ]*)", path):
+            numbers = [float(one) for one in re.findall(r"-?[\d.]+", numbers)]
+            step = {"M": 2, "L": 2, "H": 1, "V": 1, "Q": 4, "Z": 1}[word]
+            for at in range(0, len(numbers) or 1, step):
+                some = numbers[at:at + step]
+                if word == "Z":
+                    out.append("h")
+                elif word == "Q":
+                    # PDF has cubic curves only.
+                    (a, b, end, low) = some
+                    curve = x + 2 / 3 * (a - x), y + 2 / 3 * (b - y), end + 2 / 3 * (a - end), low + 2 / 3 * (b - low), end, low
+                    out.append(" ".join(f"{one:.2f}" for one in curve) + " c")
+                    x, y = end, low
+                else:
+                    x = some[0] if word in "MLH" else x
+                    y = some[-1] if word in "MLV" else y
+                    out.append(f"{x:.2f} {y:.2f} {'m' if word == 'M' and not at else 'l'}")
+    group = "none"
+    for tag, given in re.findall(r"<(/?\w+)([^>]*)>", svg):
+        given = dict(re.findall(r'([\w-]+)="([^"]*)"', given))
+        if tag == "g":
+            group = given["fill"]
+        if tag not in ("path", "rect"):
+            continue
+        fill, stroke = given.get("fill", "none" if "stroke" in given else group), given.get("stroke", "none")
+        if tag == "rect":
+            out.append(" ".join(given.get(one, "0") for one in ("x", "y", "width", "height")) + " re")
+        if fill != "none":
+            out.insert(-1 if tag == "rect" else len(out), f"{color(fill)} rg")
+        if stroke != "none":
+            out.insert(-1 if tag == "rect" else len(out), f"{color(stroke)} RG {given.get('stroke-width', '1')} w")
+        if tag == "path":
+            outline(given["d"])
+        out.append("f" if fill != "none" else "S")
+    return page("\n".join(out).encode(), b"595 842")
 
 
 def when(words):
@@ -53,7 +106,7 @@ def when(words):
 class Mailbox:
     def __init__(self, pictures, log=None):
         self.pictures, self.log = Path(pictures), log
-        self.server, self.count = None, 0
+        self.server, self.count, self.added = None, 0, set()
         self.folders = {address: {"INBOX": [], **{name: [] for name in FOLDERS}} for address in ACCOUNTS.values()}
         self.folders[ACCOUNTS["Flectar Support"]]["Customers"] = []
 
@@ -112,6 +165,75 @@ class Mailbox:
             message["From"], message["To"], message["Subject"] = sender, to, subject
             message.set_content("Hello,\n\nplease see below.\n")
             self.put(address, folder, message, when(day), *flags.split())
+
+    def answer(self):
+        """The open message becomes the newest of a conversation: last week's
+        report and what Alex wrote to it arrive too."""
+        report = next(raw for _, raw, _ in self.folders[ACCOUNTS["Flectar"]]["INBOX"] if b"Subject: Your weekly traffic report" in raw)
+        newest = message_from_bytes(report, policy=default)
+        for folder, sender, to, subject, day, words in [
+            ("INBOX", newest["From"], newest["To"], newest["Subject"], "Sep 1", "Last week's traffic report is ready to review."),
+            ("Sent", f"Alex Morgan <{ACCOUNTS['Flectar']}>", newest["From"], f"Re: {newest['Subject']}", "Sep 7",
+             "Thanks, the new caching rules seem to be working well."),
+        ]:
+            message = EmailMessage()
+            message["From"], message["To"], message["Subject"] = sender, to, subject
+            message["References"] = newest["Message-ID"]
+            message.set_content(words + "\n")
+            self.arrive(folder, message, day)
+
+    def arrive(self, folder, message, day):
+        """Lay a message into a folder of the first account while the server runs."""
+        self.put(ACCOUNTS["Flectar"], folder, message, when(day), "\\Seen")
+        date, raw, flags = self.folders[ACCOUNTS["Flectar"]][folder][-1]
+        box = self.server.accounts[ACCOUNTS["Flectar"]][folder]
+        box.append(Message(len(box) + 1, raw, date, flags))
+
+    def letters(self):
+        """What Maya Chen wrote in the last weeks, and Alex's answers."""
+        maya, alex = "Maya Chen <maya@cloudflare.com>", f"Alex Morgan <{ACCOUNTS['Flectar']}>"
+        for folder, subject, day, words, file in [
+            ("Archive", "Partnership overview", "Aug 12", "Here is the overview we talked about.", "Partnership overview.pdf"),
+            ("Sent", "Re: Partnership overview", "Aug 13", "Thank you. I read it with the team today.", ""),
+            ("Archive", "Joint announcement", "Aug 24", "Would the second week of October suit you?", ""),
+            ("Sent", "Re: Joint announcement", "Aug 25", "It would. I keep the 8th free.", ""),
+            ("Archive", "Draft of the announcement", "Sep 3", "A first draft is attached.", "Announcement.pdf"),
+            ("Sent", "Re: Draft of the announcement", "Sep 4", "Two small remarks, otherwise it is ready.", ""),
+        ]:
+            message = EmailMessage()
+            message["From"], message["To"] = (alex, maya) if folder == "Sent" else (maya, alex)
+            message["Subject"] = subject
+            message.set_content(words + "\n")
+            if file:
+                message.add_attachment(self.paper(), maintype="application", subtype="pdf", filename=file)
+            self.arrive(folder, message, day)
+
+    def paper(self):
+        """A document of one page, as large as others are."""
+        return launch_plan((self.pictures / "demo-pdf-preview.svg").read_text())
+
+    @property
+    def old_mail(self):
+        """The mail of last year in one file, as other programs save it."""
+        path = Path.home() / "Mail of 2025.mbox"
+        if not path.exists():
+            saved = mailbox.mbox(path)
+            for number in range(OLD_MAIL):
+                message = EmailMessage()
+                date = datetime.datetime(2025, 1, 2, 9) + datetime.timedelta(days=number)
+                message["From"], message["To"] = "Team <team@example.com>", ACCOUNTS["Flectar"]
+                message["Subject"], message["Date"] = f"Notes of {date:%B} {date.day}", format_datetime(date.astimezone())
+                message["Message-ID"] = f"<notes-{number}@example.com>"
+                message.set_content("What we talked about today, and who takes care of it.\n" * 40)
+                if not number % 90:
+                    message.add_attachment(self.paper(), maintype="application", subtype="pdf", filename="Plan.pdf")
+                saved.add(mailbox.mboxMessage(message))
+            saved.close()
+        return path
+
+    def imported(self, store):
+        """Whether all of it is in the app."""
+        return ask(store, "SELECT count(*) FROM messages JOIN accounts ON accounts.id = account_id WHERE mail_protocol = 'local'")[0][0] == OLD_MAIL
 
     def start(self):
         self.fill()
@@ -176,12 +298,12 @@ def fetched(store, count):
     return ask(store, "SELECT count(*) FROM messages WHERE body_state = 'cached'")[0][0] >= count
 
 
-def tabs(store):
-    """The three tabs, as the app keeps them."""
+def tabs(store, *more):
+    """The three tabs, as the app keeps them, and those of more conversations."""
     def thread(subject):
         return ask(store, "SELECT thread_id FROM messages WHERE subject = ?", subject)[0][0]
     def mail(subject):
         return {"location": {"workspace": "mail", "scope": "Unified Inbox", "conversation": thread(subject)}, "title": subject}
     return {"active": 0, "tabs": [
-        mail("Your weekly traffic report"), mail("Dependabot resolved 3 alerts"),
+        mail("Your weekly traffic report"), mail("Dependabot resolved 3 alerts"), *map(mail, more),
         {"location": {"workspace": "calendar", "date": f"{TODAY:%Y-%m-%d}", "mode": "month"}, "title": "Calendar"}]}

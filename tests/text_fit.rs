@@ -949,9 +949,9 @@ fn reset(app: &AppWindow) {
     reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
+    show_week(app, &calendar_events());
     app.global::<CalendarSubscriptions>().set_open(false);
     app.global::<CalendarSubscriptions>().set_signs_in(false);
-    show_week(app, &calendar_events());
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);

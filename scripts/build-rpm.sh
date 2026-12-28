@@ -64,8 +64,10 @@ sed \
   "$project_dir/resources/rpm/flectar-mail.spec.in" > "$top_dir/SPECS/flectar-mail.spec"
 
 # Label the package with the executable's architecture, not the build machine's.
+# xz makes a smaller package than Fedora's zstd.
 rpmbuild -bb \
   --target "$machine" \
+  --define "_binary_payload w9.xzdio" \
   --define "_topdir $top_dir" \
   "$top_dir/SPECS/flectar-mail.spec"
 

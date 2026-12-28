@@ -530,7 +530,8 @@ pub(super) fn put(
                                     attempts = 0, last_error = NULL, finished_at = NULL,
                                     payload = json_remove(
                                         json_set(payload, '$.sent.before', json('true')),
-                                        '$.uncertain', '$.uncertainTold', '$.unanswered')
+                                        '$.uncertain', '$.uncertainTold', '$.unanswered',
+                                        '$.jmapRefusedBefore', '$.refusedToAll')
                              WHERE id = ?1",
                             params![action, HELD],
                         )?;
@@ -1036,8 +1037,10 @@ pub(crate) fn drive(
                     // out from the device that scheduled it: this one leaves
                     // it to the others, rather than failing it everywhere.
                     // One that the user changed or threw away elsewhere
-                    // meanwhile goes out from no device.
-                    let withdrawn = error.as_deref() == Some(CHANGED_ELSEWHERE);
+                    // meanwhile goes out from no device, nor does one whose
+                    // recipients the server refused.
+                    let withdrawn = error.as_deref() == Some(CHANGED_ELSEWHERE)
+                        || repo::actions::refused_to_all(conn, action)?;
                     if state == "failed" && !origin && !withdrawn {
                         leave_to_others(conn, &send, me, error.as_deref(), now)?;
                         retire(conn, action, now)?;
@@ -2504,6 +2507,24 @@ mod tests {
         assert_eq!(
             (send.state.as_str(), send.error.as_deref()),
             (FAILED, Some(CHANGED_ELSEWHERE))
+        );
+        assert_eq!((send.sending, send.failed_here), (None, None));
+    }
+
+    /// The device that sends for another one learned that the server refuses
+    /// everyone. The others would be told the same, so none sends it again.
+    #[test]
+    fn a_message_everyone_was_refused_on_fails_for_the_group() {
+        let conn = setup("E1");
+        let (sync_id, action) = sending_for_the_origin(&conn);
+        repo::actions::note_refused_to_all(&conn, action).unwrap();
+        let refused = "smtp error: 550 5.1.1 No such user";
+        repo::actions::set_state(&conn, action, "failed", Some(refused)).unwrap();
+        assert!(drive(&conn, HELPER, AT + 2, Reach::Usable).unwrap().upload);
+        let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+        assert_eq!(
+            (send.state.as_str(), send.error.as_deref()),
+            (FAILED, Some(refused))
         );
         assert_eq!((send.sending, send.failed_here), (None, None));
     }
