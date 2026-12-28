@@ -1913,23 +1913,25 @@ impl RichComposeDocument {
         plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
+    /// Whether the text has formatting that [`Self::make_plain`] takes out.
+    pub(crate) fn has_formatting(&self) -> bool {
+        self.text
+            .split('\n')
+            .any(|line| line.starts_with(QUOTE_MARKER))
+            || self
+                .empty_paragraph
+                .is_some_and(|style| style != ParagraphStyle::default())
+            || self
+                .styles
+                .iter()
+                .any(|run| !is_plain_style(&run.style, &self.base))
+    }
+
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
     /// place: links keep their addresses after their text, and pictures leave their alt text.
     /// `None` when the text has no formatting to take out.
     pub(crate) fn make_plain(&mut self) -> Option<ComposeSelection> {
-        let quotes = self
-            .text
-            .split('\n')
-            .any(|line| line.starts_with(QUOTE_MARKER));
-        if !quotes
-            && self
-                .empty_paragraph
-                .is_none_or(|style| style == ParagraphStyle::default())
-            && self
-                .styles
-                .iter()
-                .all(|run| is_plain_style(&run.style, &self.base))
-        {
+        if !self.has_formatting() {
             return None;
         }
         let caret = valid_offset(&self.text, self.selection.1);
@@ -9063,6 +9065,29 @@ mod tests {
 
         let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
         assert!(document.load_foreign_html(&long).is_none());
+    }
+
+    #[test]
+    fn a_message_edited_as_new_gains_no_lines_each_time_it_is_saved() {
+        use base64::Engine;
+        let photo = base64::engine::general_purpose::STANDARD.encode(png(40, 20));
+        let mut document = RichComposeDocument::default();
+        document
+            .load_foreign_html(&format!(
+                "<p>Hi</p><p><img src=\"data:image/png;base64,{photo}\"></p><p>Bye</p>"
+            ))
+            .unwrap();
+        let text = document.text().to_owned();
+        assert_eq!(text, "Hi\n\n\u{fffc}\n\nBye");
+        for _ in 0..3 {
+            let html = document.body_html().unwrap();
+            document = RichComposeDocument::default();
+            document.load_html(&html, &text).unwrap();
+            assert_eq!(document.text(), text);
+            // Its lines come back from its HTML alone too.
+            document.load_foreign_html(&html).unwrap();
+            assert_eq!(document.text(), text);
+        }
     }
 
     #[test]

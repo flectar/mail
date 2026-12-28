@@ -26,7 +26,7 @@ index 9563e835fc..2b9b00e8c2 100644
      }
  
 diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
-index 288d8caa20..3c7cb7b41d 100644
+index 4e6c71217a..ee0fdff21a 100644
 --- a/crates/i-slint-core/items/text.rs
 +++ b/crates/i-slint-core/items/text.rs
 @@ -1336,7 +1336,15 @@ impl Item for TextInput {

@@ -803,12 +803,14 @@ export struct ComposeLink {
 
 // The files of a forwarded message that couldn't be fetched: why, as ComposeLink says it,
 // for the `count` files the user can do most about, "" without any. `retry` when asking
-// again may bring some, and `trying` while it does.
+// again may bring some, and `trying` while it does. With `original` it is the message's
+// text that isn't here, and `why` is "coming" until that was tried.
 export struct ComposeMissing {
     why: string,
     count: int,
     retry: bool,
     trying: bool,
+    original: bool,
 }
 
 // The files a message would go out without: how many, the first `names`, one a line, how

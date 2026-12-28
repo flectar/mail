@@ -428,6 +428,12 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
+breaks in the middle of what is pasted in a password field, as
+[HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
+does. Each became a space, which the password doesn't have. The hints for the
+input method tell a password that is shown. Other fields still get the space.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -460,12 +466,13 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
-letter, pastes a line without its line break, asks the font for emoji first for
-an emoji and glides after a touchpad as other apps do (the times of patch 0032
-can go before that, once a release has slint#15678 and its winit backend passes
-the time, which master doesn't yet, and GTK's measure and glide with
-slint#15680, though KDE's glide isn't in either), remove the vendored crate,
-this directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+letter, pastes a line without its line break and a password without any, asks
+the font for emoji first for an emoji and glides after a touchpad as other apps
+do (the times of patch 0032 can go before that, once a release has slint#15678
+and its winit backend passes the time, which master doesn't yet, and GTK's
+measure and glide with slint#15680, though KDE's glide isn't in either), remove
+the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

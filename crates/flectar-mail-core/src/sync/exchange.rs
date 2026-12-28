@@ -26,6 +26,7 @@
 //! [`push`]).
 
 mod push;
+mod search;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::db::repo::{
@@ -2348,115 +2349,39 @@ async fn apply_page(
                         else {
                             continue;
                         };
-                        // The copy in Drafts of a draft sent from here,
-                        // which goes.
-                        if repo::ews::deletion_queued(&tx, account_id, &id)?
-                            || (item.is_draft && repo::ews::uploading_draft(&tx, account_id, &id)?)
-                        {
-                            continue;
-                        }
-                        let headers = item.headers();
-                        // The copy the server filed of mail sent from here
-                        // is that mail, found by its Message-ID.
-                        if role.as_deref() == Some(roles::SENT)
-                            && let Some(original) =
-                                headers
-                                    .message_id
-                                    .as_deref()
-                                    .map_or(Ok(None), |message_id| {
-                                        repo::ews::sent_original(
-                                            &tx, account_id, folder.id, message_id,
-                                        )
-                                    })?
-                        {
-                            repo::sent_drafts::note_arrived(&tx, original)?;
-                            repo::ews::set_message_id(&tx, original, &id)?;
-                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
-                                repo::ews::keep_message(
-                                    &tx,
-                                    &kept,
-                                    *target,
-                                    item.is_read,
-                                    item.flagged(),
-                                )?;
-                                touched.extend(kept.thread_id);
-                            }
-                            if feed == Feed::Newest {
-                                repo::ews::set_unlisted(&tx, original, true)?;
-                            }
-                            continue;
-                        }
-                        let imported = importer.insert(
+                        let (headers, imported) = match store_new(
                             &tx,
-                            &headers,
-                            &Delivery {
+                            &mut importer,
+                            account_id,
+                            &id,
+                            item,
+                            Place {
                                 folder_id: *target,
-                                folder_role: role.as_deref(),
-                                uid: None,
-                                received_ms: item.received_ms,
-                                seen: item.is_read,
-                                flagged: item.flagged(),
-                                draft: item.is_draft,
-                                has_attachments: item.has_attachments,
-                                size: item.size,
-                                // Answered by another client, the receipt
-                                // isn't asked about here.
-                                receipt_handled: item.receipt_answered(),
+                                role: role.as_deref(),
+                                unlisted: feed == Feed::Newest,
                             },
-                        )?;
-                        repo::ews::set_message_id(&tx, imported.message_id, &id)?;
-                        if feed == Feed::Newest {
-                            repo::ews::set_unlisted(&tx, imported.message_id, true)?;
-                        }
-                        if let Some(key) = &item.graph_draft_key {
-                            tx.execute(
-                                "UPDATE messages SET graph_draft_key = ?2 WHERE id = ?1",
-                                params![imported.message_id, key],
-                            )?;
-                        }
-                        repo::threads::recompute(&tx, imported.thread_id)?;
-                        repo::search::index_message(&tx, imported.message_id)?;
-                        // Mail from a blocked sender goes to Spam as it
-                        // arrives, silently.
-                        if crate::turn_away(&tx, imported.message_id)? {
-                            continue;
-                        }
-                        // Then rules sort it. What they file away or mark
-                        // read stays silent.
-                        let sorted = match &sorter {
-                            Some(sorter) => sorter.arrived(
-                                &tx,
-                                imported.message_id,
-                                crate::rules::Arrival {
-                                    headers: item
-                                        .transport_headers
-                                        .as_deref()
-                                        .map(|block| sorter.header_fields(block.as_bytes())),
-                                    text: None,
-                                    // The server says whether it has files.
-                                    attachments_known: true,
-                                    keywords: Vec::new(),
-                                },
-                            )?,
-                            None => {
-                                crate::ignored_mail::found(&tx, imported.message_id)?;
-                                Default::default()
+                        )? {
+                            Stored::New(headers, imported) => (headers, imported),
+                            Stored::SentHere(thread_id) => {
+                                touched.extend(thread_id);
+                                continue;
                             }
+                            Stored::Leaving | Stored::Unwanted => continue,
                         };
-                        if !sorted.unwanted {
-                            importer.learn_contacts(&tx, &headers, &imported)?;
-                        }
-                        // Mail the server received after this worker
-                        // started, in the Inbox, is new; what a sync catches
-                        // up on isn't.
-                        let arrived = live
-                            && role.as_deref() == Some(roles::INBOX)
-                            && item.received_ms.is_some_and(|at| at >= live_since);
-                        if sorted.waiting {
-                            importer.hold(&tx, &imported, arrived && !sorted.ignored)?;
-                            waiting.push(imported.message_id);
+                        if let Some(sorter) = &sorter {
+                            if deliver(
+                                &tx,
+                                &mut importer,
+                                sorter,
+                                live_since,
+                                item,
+                                &headers,
+                                &imported,
+                            )? {
+                                waiting.push(imported.message_id);
+                            }
                         } else {
-                            importer.announce(&tx, &imported, arrived && !sorted.silent())?;
+                            keep_history(&tx, &importer, &headers, &imported)?;
                         }
                     }
                     ItemChange::Deleted { id } => {
@@ -2516,18 +2441,184 @@ async fn apply_page(
         return Ok(false);
     };
     publish(ctx, thread_ids, paths).await;
+    delivered(ctx, config, client, proves, notified, waiting).await?;
+    Ok(true)
+}
+
+/// Where a message of the server's that isn't here goes.
+struct Place<'a> {
+    folder_id: i64,
+    role: Option<&'a str>,
+    /// The folder's listing or its changes have still to name it.
+    unlisted: bool,
+}
+
+/// What became of a message of the server's that wasn't here.
+enum Stored {
+    New(
+        Box<crate::mime::ParsedHeaders>,
+        crate::sync::ingest::Imported,
+    ),
+    /// It's the server's copy of mail sent from here, in this thread.
+    SentHere(Option<i64>),
+    /// It's a draft sent from here, whose copy in Drafts goes.
+    Leaving,
+    /// Its sender is blocked, so it went to Spam.
+    Unwanted,
+}
+
+/// Keeps `item`, which the server has as `id` in `place` and which isn't
+/// here, as its headers.
+fn store_new(
+    tx: &rusqlite::Transaction,
+    importer: &mut Importer,
+    account_id: i64,
+    id: &str,
+    item: &Item,
+    place: Place<'_>,
+) -> Result<Stored> {
+    let Place {
+        folder_id,
+        role,
+        unlisted,
+    } = place;
+    if repo::ews::deletion_queued(tx, account_id, id)?
+        || (item.is_draft && repo::ews::uploading_draft(tx, account_id, id)?)
+    {
+        return Ok(Stored::Leaving);
+    }
+    let headers = item.headers();
+    // The copy the server filed of mail sent from here is that mail, found
+    // by its Message-ID.
+    if role == Some(roles::SENT)
+        && let Some(message_id) = headers.message_id.as_deref()
+        && let Some(original) = repo::ews::sent_original(tx, account_id, folder_id, message_id)?
+    {
+        repo::sent_drafts::note_arrived(tx, original)?;
+        repo::ews::set_message_id(tx, original, id)?;
+        let kept = repo::ews::message(tx, account_id, id)?;
+        if let Some(kept) = &kept {
+            repo::ews::keep_message(tx, kept, folder_id, item.is_read, item.flagged())?;
+        }
+        if unlisted {
+            repo::ews::set_unlisted(tx, original, true)?;
+        }
+        return Ok(Stored::SentHere(kept.and_then(|kept| kept.thread_id)));
+    }
+    let imported = importer.insert(
+        tx,
+        &headers,
+        &Delivery {
+            folder_id,
+            folder_role: role,
+            uid: None,
+            received_ms: item.received_ms,
+            seen: item.is_read,
+            flagged: item.flagged(),
+            draft: item.is_draft,
+            has_attachments: item.has_attachments,
+            size: item.size,
+            // Answered by another client, the receipt isn't asked about
+            // here.
+            receipt_handled: item.receipt_answered(),
+        },
+    )?;
+    repo::ews::set_message_id(tx, imported.message_id, id)?;
+    if unlisted {
+        repo::ews::set_unlisted(tx, imported.message_id, true)?;
+    }
+    if let Some(key) = &item.graph_draft_key {
+        tx.execute(
+            "UPDATE messages SET graph_draft_key = ?2 WHERE id = ?1",
+            params![imported.message_id, key],
+        )?;
+    }
+    repo::threads::recompute(tx, imported.thread_id)?;
+    repo::search::index_message(tx, imported.message_id)?;
+    // Mail from a blocked sender goes to Spam as it arrives, silently.
+    if crate::turn_away(tx, imported.message_id)? {
+        return Ok(Stored::Unwanted);
+    }
+    Ok(Stored::New(Box::new(headers), imported))
+}
+
+/// Takes in `item`, just stored, as mail that arrives rather than history:
+/// rules sort it, and it's announced if the server received it in the Inbox
+/// after this worker started, at `live_since`. What the worker catches up on
+/// stays silent. Whoever stores new mail, the sync or a search, delivers it.
+/// Returns whether its rules wait for its body, which [`delivered`] fetches
+/// once it's stored.
+fn deliver(
+    tx: &rusqlite::Transaction,
+    importer: &mut Importer,
+    sorter: &crate::rules::Sorter,
+    live_since: i64,
+    item: &Item,
+    headers: &crate::mime::ParsedHeaders,
+    imported: &crate::sync::ingest::Imported,
+) -> Result<bool> {
+    // What rules file away or mark read stays silent.
+    let sorted = sorter.arrived(
+        tx,
+        imported.message_id,
+        crate::rules::Arrival {
+            headers: item
+                .transport_headers
+                .as_deref()
+                .map(|block| sorter.header_fields(block.as_bytes())),
+            text: None,
+            // The server says whether it has files.
+            attachments_known: true,
+            keywords: Vec::new(),
+        },
+    )?;
+    if !sorted.unwanted {
+        importer.learn_contacts(tx, headers, imported)?;
+    }
+    let arrived = imported.folder_role.as_deref() == Some(roles::INBOX)
+        && item.received_ms.is_some_and(|at| at >= live_since);
+    if sorted.waiting {
+        importer.hold(tx, imported, arrived && !sorted.ignored)?;
+    } else {
+        importer.announce(tx, imported, arrived && !sorted.silent())?;
+    }
+    Ok(sorted.waiting)
+}
+
+/// Takes in mail just stored as history, which rules leave as it is and
+/// nothing tells of.
+fn keep_history(
+    tx: &rusqlite::Transaction,
+    importer: &Importer,
+    headers: &crate::mime::ParsedHeaders,
+    imported: &crate::sync::ingest::Imported,
+) -> Result<()> {
+    crate::ignored_mail::found(tx, imported.message_id)?;
+    importer.learn_contacts(tx, headers, imported)
+}
+
+/// Ends the delivery of new mail once it's stored: ends the sends that a copy
+/// in Sent or the Inbox `proves`, tells of the threads `notified`, and fetches
+/// the bodies that rules wait for.
+async fn delivered(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    proves: bool,
+    notified: Vec<i64>,
+    waiting: Vec<i64>,
+) -> Result<()> {
     // A copy of what may have gone out proves that it did.
     if proves {
-        crate::queue::arrived::end_sends(ctx, account_id).await;
+        crate::queue::arrived::end_sends(ctx, config.id).await;
     }
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
-            account_id,
+            account_id: config.id,
             thread_ids: notified,
         });
     }
-    fetch_waiting_bodies(ctx, config, client, waiting).await?;
-    Ok(true)
+    fetch_waiting_bodies(ctx, config, client, waiting).await
 }
 
 /// Fetches, now, the bodies that new mail's rules wait for (#238). Storing
@@ -3034,9 +3125,23 @@ fn about_the_message(error: &CoreError) -> bool {
     )
 }
 
-/// Opens messages and their attachments with a client of its own, so they
-/// never wait behind a sync.
-async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<PriorityFetchCmd>) {
+/// Opens messages and their attachments, and searches the server, each with
+/// a client of its own, so they never wait behind a sync or each other.
+async fn body_actor(ctx: SyncCtx, config: AccountConfig, rx: mpsc::Receiver<PriorityFetchCmd>) {
+    let (searches, asked) = mpsc::channel(4);
+    tokio::select! {
+        () = search::run(ctx.clone(), config.clone(), asked) => {}
+        () = open_mail(ctx, config, rx, searches) => {}
+    }
+}
+
+/// Opens messages and their attachments, and hands searches on to `searches`.
+async fn open_mail(
+    ctx: SyncCtx,
+    config: AccountConfig,
+    mut rx: mpsc::Receiver<PriorityFetchCmd>,
+    searches: mpsc::Sender<search::Request>,
+) {
     let mut client = None;
     while let Some(command) = rx.recv().await {
         match command {
@@ -3085,12 +3190,26 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 });
                 let _ = complete.send(result);
             }
-            // Exchange accounts aren't searched on their servers yet, which
-            // the app knows (see `search_server`).
-            PriorityFetchCmd::Search { complete, .. } => {
-                let _ = complete.send(Err(
-                    "Flectar Mail doesn't search Exchange servers yet".into()
-                ));
+            PriorityFetchCmd::Search {
+                tree,
+                cursor,
+                limit,
+                complete,
+            } => {
+                let request = search::Request {
+                    tree,
+                    cursor,
+                    limit,
+                    until: tokio::time::Instant::now() + search::SEARCH_TIME,
+                    complete,
+                };
+                // Opening never waits for room among the searches.
+                if let Err(refused) = searches.try_send(request) {
+                    let _ = refused
+                        .into_inner()
+                        .complete
+                        .send(Err("the mail reader is busy".into()));
+                }
             }
         }
     }

@@ -43,5 +43,6 @@ run_hdiutil() {
   done
 }
 
-run_hdiutil create -volname "Flectar Mail" -srcfolder "$staging" -ov -format UDZO "$dmg"
+# ULMO packs with LZMA, smaller than the usual zlib. macOS 10.15 and later open it.
+run_hdiutil create -volname "Flectar Mail" -srcfolder "$staging" -ov -format ULMO "$dmg"
 run_hdiutil verify "$dmg"

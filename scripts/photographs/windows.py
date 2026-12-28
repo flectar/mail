@@ -7,7 +7,6 @@ there once the undocumented `ForceEffectMode` is 2 and its compositor has starte
 again. Mica has the desktop's picture in it behind the active window only, so a
 window that isn't the active one is never photographed.
 """
-import asyncio
 import ctypes
 import hashlib
 import io
@@ -23,15 +22,18 @@ import zipfile
 from ctypes import wintypes as w
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
+
+import clearness
 
 PICTURES = {"windows": ["looks/windows"], "flectar": ["frameless/windows"]}
 SEEN = (2640, 1600)
 DATA = Path(os.environ["APPDATA"]) / "flectar-mail"
 CACHE = Path(os.environ["LOCALAPPDATA"]) / "flectar-mail"
 
-# The screen of a common laptop, at the scale Windows suggests for it.
-SCREEN, SCALE = (2880, 1920), 200
+SCREEN, SCALE = (3840, 2400), 200
+# How much is photographed around the window, in pixels.
+AROUND = 8
 # In points. Windows lays the window's border over the first row of them, so
 # with 801 rows the 1320 x 800 of the other pictures are seen.
 WINDOW = (1320, 801)
@@ -58,10 +60,10 @@ newdev = ctypes.WinDLL("newdev", use_last_error=True)
 dwmapi = ctypes.WinDLL("dwmapi")
 user32.SetProcessDpiAwarenessContext.argtypes = [w.HANDLE]
 user32.SetProcessDpiAwarenessContext(w.HANDLE(-4))
-for function in (user32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateDIBSection, gdi32.SelectObject):
+for function in (user32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateDIBSection, gdi32.SelectObject, gdi32.GetStockObject):
     function.restype = w.HANDLE
 setupapi.SetupDiCreateDeviceInfoList.restype = w.HANDLE
-user32.GetForegroundWindow.restype = w.HWND
+user32.GetForegroundWindow.restype = user32.CreateWindowExW.restype = w.HWND
 SCALES = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
 
 
@@ -91,6 +93,12 @@ class DEVMODE(ctypes.Structure):
                 ("color", w.SHORT * 5), ("form", w.WCHAR * 32), ("logpixels", w.WORD), ("bits", w.DWORD),
                 ("width", w.DWORD), ("height", w.DWORD), ("flags", w.DWORD), ("frequency", w.DWORD),
                 ("rest", w.DWORD * 8)]
+
+
+class WNDCLASS(ctypes.Structure):
+    _fields_ = [("style", w.UINT), ("proc", ctypes.c_void_p), ("extra", ctypes.c_int), ("more", ctypes.c_int),
+                ("instance", w.HANDLE), ("icon", w.HANDLE), ("cursor", w.HANDLE), ("background", w.HANDLE),
+                ("menu", w.LPCWSTR), ("name", w.LPCWSTR)]
 
 
 def check(ok, what):
@@ -189,46 +197,6 @@ def frame(hwnd):
     return rect.left, rect.top, rect.right, rect.bottom
 
 
-def window_photograph(hwnd):
-    """The window alone, as Windows gives it to a program that records it. Its
-    corners are clear there, which is the outline."""
-    from winrt.windows.graphics.capture import Direct3D11CaptureFramePool
-    from winrt.windows.graphics.capture.interop import create_for_window
-    from winrt.windows.graphics.directx import DirectXPixelFormat
-    from winrt.windows.graphics.directx.direct3d11.interop import create_direct3d11_device_from_dxgi_device
-    from winrt.windows.graphics.imaging import SoftwareBitmap
-    from winrt.windows.storage.streams import Buffer
-    device, dxgi = ctypes.c_void_p(), ctypes.c_void_p()
-    # Windows' own software device (WARP), as this machine has no graphics card.
-    result = ctypes.WinDLL("d3d11").D3D11CreateDevice(None, 5, None, 0x20, None, 0, 7, ctypes.byref(device), None, None)
-    check(result >= 0, f"a device ({result:#x})")
-    # Its IDXGIDevice, by QueryInterface, the first function of every such object.
-    table = ctypes.cast(ctypes.cast(device, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
-    wanted = (ctypes.c_ubyte * 16)(*uuid.UUID("54ec77fa-1377-44e6-8c32-88fd5f44c84c").bytes_le)
-    ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(table[0])(device, wanted, ctypes.byref(dxgi))
-    direct = create_direct3d11_device_from_dxgi_device(dxgi.value)
-    item = create_for_window(hwnd)
-    pool = Direct3D11CaptureFramePool.create_free_threaded(direct, DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED, 2, item.size)
-    session = pool.create_capture_session(item)
-    session.start_capture()
-    limit, shot = time.monotonic() + 10, None
-    while shot is None and time.monotonic() < limit:
-        time.sleep(0.1)
-        shot = pool.try_get_next_frame()
-    if shot is None:
-        sys.exit("Windows gave no photograph of the window")
-
-    async def copied():
-        return await SoftwareBitmap.create_copy_from_surface_async(shot.surface)
-    bitmap = asyncio.run(copied())
-    size = bitmap.pixel_width, bitmap.pixel_height
-    room = Buffer(size[0] * size[1] * 4)
-    bitmap.copy_to_buffer(room)
-    session.close()
-    pool.close()
-    return Image.frombuffer("RGBA", size, bytes(memoryview(room)), "raw", "BGRA", 0, 1).copy()
-
-
 class State:
     """What this module keeps from one call to the next."""
     app = running = look = hwnd = None
@@ -259,6 +227,10 @@ def prepare(app):
     dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Dwm", "ForceEffectMode", 2)
     dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\OOBE", "DisablePrivacyExperience", 1)
     dword(winreg.HKEY_CURRENT_USER, PERSONALIZE, "EnableTransparency", 1)
+    # GitHub's machine starts this now and then, and its console opens over the app.
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe",
+                            0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "Debugger", 0, winreg.REG_SZ, "systray.exe")
     end("dwm.exe")
     time.sleep(8)
     # The links to the programs of GitHub's machine, which a new PC doesn't have.
@@ -336,10 +308,10 @@ def clock(moment):
     shell(f"Set-Date '{moment:%Y-%m-%dT%H:%M:%S}'")
 
 
-def password(number, secret):
+def password(number, secret, kind):
     """Into the Credential Manager, under the service the app named at its first
     start."""
-    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:password"
+    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:{kind}"
     blob = secret.encode("utf-16-le")
     one = CREDENTIAL(Type=1, TargetName=f"{account}.{service}", BlobSize=len(blob), Blob=blob, Persist=2, UserName=account)
     check(advapi32.CredWriteW(ctypes.byref(one), 0), "the password")
@@ -428,29 +400,69 @@ def screen():
 
 
 def place():
-    return frame(State.hwnd)
+    """The window inside the thin border Windows draws around it."""
+    left, top, right, bottom = frame(State.hwnd)
+    border = w.UINT()
+    # DWMWA_VISIBLE_FRAME_BORDER_THICKNESS
+    dwmapi.DwmGetWindowAttribute(w.HWND(State.hwnd), 37, ctypes.byref(border), 4)
+    thick = border.value
+    return left + thick, top + thick, right - thick, bottom - thick
 
 
-def outline(place):
-    """From Windows' own photograph of the window. That one also has the border and
-    the shadow, which the desktop shows through, so the part to keep lies inside
-    of them."""
-    alpha = window_photograph(State.hwnd).getchannel("A")
-    if alpha.size != (place[2] - place[0], place[3] - place[1]):
-        sys.exit(f"Windows' photograph of the window is {alpha.size}, not as large as {place}")
-    box = alpha.point(lambda v: 255 if v == 255 else 0).getbbox()
-    opaque = alpha.crop(box)
-    width, height = opaque.size
-    room = 24
-    # In a corner the border's own share goes, so that the edge stays as soft as
-    # Windows drew it. How opaque the border is shows right beside the corner.
-    for x in (0, width - room):
-        for y in (0, height - room):
-            beside = (box[0] + (x or room), 0 if y == 0 else alpha.height - 1)
-            below = (0 if x == 0 else alpha.width - 1, box[1] + (y or room))
-            border = max(alpha.getpixel(beside), alpha.getpixel(below))
-            if border == 255:
-                sys.exit("the window's border isn't see-through")
-            corner = opaque.crop((x, y, x + room, y + room))
-            opaque.paste(corner.point(lambda v: max(0, round((v - border) * 255 / (255 - border)))), (x, y))
-    return box, opaque
+def cut(whole, place):
+    """On a plain black and on a plain white window right behind the app's. The
+    wallpaper stays as it is, since Mica has its colors. Windows leaves the shadow out for
+    as long, and draws the border in the ground's color. So only the window inside of
+    its border counts, with the corners people see."""
+    shadow(False)
+    try:
+        return on_black_and_white(place)
+    finally:
+        border(0xFFFFFFFF)  # DWMWA_COLOR_DEFAULT
+        shadow(True)
+
+
+def shadow(on):
+    """Windows's own setting for the shadows of all windows."""
+    check(user32.SystemParametersInfoW(0x1025, 0, ctypes.c_void_p(int(on)), 2), "the shadow")  # SPI_SETDROPSHADOW, SPIF_SENDCHANGE
+
+
+def border(color):
+    value = w.DWORD(color)
+    if dwmapi.DwmSetWindowAttribute(w.HWND(State.hwnd), 34, ctypes.byref(value), 4):  # DWMWA_BORDER_COLOR
+        raise SystemExit("Windows doesn't take the color of the window's border")
+
+
+def on_black_and_white(place):
+    area = place[0] - AROUND, place[1] - AROUND, place[2] + AROUND, place[3] + AROUND
+    taken = []
+    for name, brush, color in (("black", 4, 0), ("white", 0, 0xFFFFFF)):  # BLACK_BRUSH, WHITE_BRUSH
+        border(color)
+        user32.RegisterClassW(ctypes.byref(WNDCLASS(proc=ctypes.cast(user32.DefWindowProcW, ctypes.c_void_p), name=name,
+                                                    background=gdi32.GetStockObject(brush))))
+        # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WS_POPUP
+        ground = user32.CreateWindowExW(0x08000080, name, None, 0x80000000, area[0], area[1],
+                                        area[2] - area[0], area[3] - area[1], None, None, None, None)
+        check(ground, "the ground")
+        # SWP_NOACTIVATE | SWP_SHOWWINDOW, right under the app's window.
+        check(user32.SetWindowPos(w.HWND(ground), w.HWND(State.hwnd), *area[:2], area[2] - area[0], area[3] - area[1], 0x50), "its place")
+        user32.UpdateWindow(w.HWND(ground))
+        message = w.MSG()
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                user32.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.05)
+        good = active()
+        taken.append(screen().crop(area))
+        good = good and active()
+        user32.DestroyWindow(w.HWND(ground))
+        if not good:
+            return None, None
+    window = clearness.between(*taken)
+    print("clear and opaque:", window.getchannel("A").getextrema(), flush=True)
+    middle = [one.crop((AROUND + 40, AROUND + 40, AROUND + SEEN[0] - 40, AROUND + SEEN[1] - 40)) for one in taken]
+    if ImageChops.difference(*middle).getbbox():
+        print("the window changed between its two photographs", flush=True)
+        return None, None
+    return window, (AROUND, AROUND)

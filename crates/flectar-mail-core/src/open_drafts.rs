@@ -24,6 +24,8 @@ struct OpenDraft {
     file_holds: usize,
     /// The staged files that saves replaced while the draft was open.
     replaced: Vec<String>,
+    /// The Message-ID it had when a sync deleted it here.
+    gone: Option<String>,
 }
 
 impl OpenDrafts {
@@ -66,6 +68,19 @@ impl OpenDrafts {
         self.lock()
             .get(&draft_id)
             .is_some_and(|draft| draft.holds > 0)
+    }
+
+    /// A sync deletes draft `draft_id`, which had this Message-ID.
+    pub(crate) fn note_gone(&self, draft_id: i64, message_id: Option<String>) {
+        if let Some(open) = self.lock().get_mut(&draft_id) {
+            open.gone = message_id;
+        }
+    }
+
+    /// The Message-ID of draft `draft_id`, if a sync deleted it while it was
+    /// open.
+    pub(crate) fn gone(&self, draft_id: i64) -> Option<String> {
+        self.lock().get(&draft_id)?.gone.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<i64, OpenDraft>> {

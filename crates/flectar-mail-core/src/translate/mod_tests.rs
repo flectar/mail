@@ -807,6 +807,60 @@ async fn without_a_service_nothing_is_offered_or_sent() {
     }
 }
 
+#[test]
+fn a_build_offers_the_services_it_has() {
+    let every = [DEEPL, MICROSOFT, GOOGLE, LIBRETRANSLATE, MODEL];
+    let offered = |ai, google| {
+        every
+            .into_iter()
+            .filter(|service| offered_with(service, ai, google))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(true, true), every);
+    assert_eq!(
+        offered(true, false),
+        [DEEPL, MICROSOFT, LIBRETRANSLATE, MODEL]
+    );
+    assert_eq!(
+        offered(false, true),
+        [DEEPL, MICROSOFT, GOOGLE, LIBRETRANSLATE]
+    );
+    assert_eq!(offered(false, false), [DEEPL, MICROSOFT, LIBRETRANSLATE]);
+    assert!(!offered_with("", true, true));
+}
+
+/// Settings that name Google Translate stay as they are in a build without
+/// it, which neither offers nor sends anything.
+#[tokio::test]
+async fn google_translates_only_in_a_build_that_has_it() {
+    let has_it = offered(GOOGLE);
+    let directory = tempfile::tempdir().unwrap();
+    let (core, message_id) = core_with_message(&directory, Some(GERMAN), None).await;
+    core.set_translation_key(GOOGLE.into(), "g-key".into())
+        .await
+        .unwrap();
+    let settings = TranslationSettings {
+        always: vec!["de".into()],
+        ..set_up(GOOGLE)
+    };
+    core.set_translation_settings(settings.clone())
+        .await
+        .unwrap();
+    let offer = core
+        .translation_offer(message_id, english_reader())
+        .await
+        .unwrap();
+    assert_eq!((offer.offer, offer.automatic), (has_it, has_it));
+    match core.translation_setup().await {
+        Ok((_, service)) => assert!(has_it && matches!(service, Service::Google { .. })),
+        Err(error) => assert!(
+            !has_it && matches!(error, CoreError::Translation(TranslationError::NotSetUp)),
+            "{error:?}"
+        ),
+    }
+    assert_eq!(core.translation_settings().await.unwrap(), settings);
+}
+
 #[tokio::test]
 async fn languages_go_on_one_list_at_most_and_keys_are_kept_per_service() {
     let directory = tempfile::tempdir().unwrap();

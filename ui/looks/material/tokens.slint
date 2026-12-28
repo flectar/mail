@@ -365,6 +365,8 @@ export global TabStripMetrics {
     // The profile switcher before the tabs is a chip, 32 px tall
     // (FilterChipTokens.ContainerHeight).
     out property <length> profile-height: LayoutMetrics.small-control-height;
+    // Where it starts while the window's buttons aren't before it.
+    out property <length> profile-inset: 8px;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: AppTheme.page-bg;
