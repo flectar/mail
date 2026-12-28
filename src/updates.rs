@@ -564,7 +564,7 @@ mod tests {
         let template = |tag: &str| admx.descendants().find(|n| n.has_tag_name(tag)).unwrap();
         assert_eq!(
             template("target").attribute("namespace"),
-            Some("Flectar.Mail.Policies")
+            Some("Flectar.Policies.Mail")
         );
         let switch = admx
             .descendants()

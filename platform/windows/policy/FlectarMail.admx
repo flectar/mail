@@ -2,7 +2,7 @@
 <policyDefinitions revision="1.0" schemaVersion="1.0"
     xmlns="http://www.microsoft.com/GroupPolicy/PolicyDefinitions">
   <policyNamespaces>
-    <target prefix="flectar" namespace="Flectar.Mail.Policies"/>
+    <target prefix="flectar" namespace="Flectar.Policies.Mail"/>
   </policyNamespaces>
   <resources minRequiredRevision="1.0"/>
   <supportedOn>
