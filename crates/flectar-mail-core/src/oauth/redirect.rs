@@ -438,9 +438,7 @@ impl AppRedirects {
         };
         let mut answer = current.guard.accept(uri)?;
         if !same_app_address(uri, &current.redirect_uri) {
-            answer = Err(CoreError::Auth(
-                "the sign-in page came back to an unexpected address; try again".into(),
-            ));
+            answer = Err(unexpected_redirect(uri, &current.redirect_uri));
         }
         if let Some(current) = waiting.take() {
             current
@@ -527,6 +525,32 @@ impl Drop for AppRedirectSession {
     }
 }
 
+/// Whether the provider's answer in `uri` came back to `redirect_uri`, an
+/// address in a scheme of the app's own. The two have to be the same
+/// (RFC 8252, section 8.10), but Microsoft adds a slash to a redirect address
+/// without a path.
+pub fn is_redirect_to(uri: &str, redirect_uri: &str) -> bool {
+    let address = uri.split(['?', '#']).next().unwrap_or_default();
+    address == redirect_uri
+        || (address.strip_suffix('/') == Some(redirect_uri)
+            && url::Url::parse(redirect_uri).is_ok_and(|redirect| redirect.path().is_empty()))
+}
+
+/// The error for an answer at another address than `redirect_uri`. The log
+/// gets what differs, but no part of the address, which can hold anything.
+pub fn unexpected_redirect(uri: &str, redirect_uri: &str) -> CoreError {
+    if let (Ok(uri), Ok(expected)) = (url::Url::parse(uri), url::Url::parse(redirect_uri)) {
+        tracing::warn!(
+            same_scheme = uri.scheme() == expected.scheme(),
+            same_host = uri.host_str() == expected.host_str(),
+            path_bytes = uri.path().len(),
+            expected_path_bytes = expected.path().len(),
+            "oauth: the sign-in page came back to an unexpected address"
+        );
+    }
+    CoreError::Auth("the sign-in page came back to an unexpected address; try again".into())
+}
+
 fn same_redirect_endpoint(candidate: &str, expected: &str) -> bool {
     let Ok(candidate) = url::Url::parse(candidate.trim()) else {
         return false;
@@ -575,6 +599,43 @@ mod tests {
             let ended = guard.accept(&format!("{callback}&state=right")).unwrap();
             let ended = ended.unwrap_err().to_string();
             assert!(ended.contains(said), "{ended}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_without_a_path_may_come_back_with_a_slash() {
+        let microsoft = "msauth.com.flectar.mail://auth";
+        let google = "com.googleusercontent.apps.1-a:/oauth2redirect";
+        for (address, redirect_uri) in [
+            (microsoft, microsoft),
+            ("msauth.com.flectar.mail://auth/", microsoft),
+            (google, google),
+        ] {
+            for answer in ["", "?code=c&state=s", "#error=server_error", "?next=a/b"] {
+                let uri = format!("{address}{answer}");
+                assert!(is_redirect_to(&uri, redirect_uri), "{uri}");
+            }
+        }
+        for (address, redirect_uri) in [
+            ("msauth.com.flectar.mail://auth//", microsoft),
+            ("msauth.com.flectar.mail://auth/other", microsoft),
+            ("msauth.com.flectar.mail://auth/other/", microsoft),
+            ("msauth.com.flectar.mail://auth/.", microsoft),
+            ("msauth.com.flectar.mail://auth/%2F", microsoft),
+            ("msauth.com.flectar.mail://auth.example.com/", microsoft),
+            ("msauth.com.flectar.mail://other/", microsoft),
+            ("msauth.com.flectar.mail:///auth/", microsoft),
+            ("msauth.com.flectar.mail:auth", microsoft),
+            ("msauth.com.flectar.mail://user@auth/", microsoft),
+            ("msauth.com.flectar.mail://auth:443/", microsoft),
+            ("msauth.com.flectar.other://auth/", microsoft),
+            ("https://auth/", microsoft),
+            ("", microsoft),
+            ("com.googleusercontent.apps.1-a:/oauth2redirect/", google),
+            ("com.googleusercontent.apps.1-a://oauth2redirect", google),
+        ] {
+            let uri = format!("{address}?code=c&state=s");
+            assert!(!is_redirect_to(&uri, redirect_uri), "{uri}");
         }
     }
 

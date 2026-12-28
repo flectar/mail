@@ -185,6 +185,7 @@ const PHRASES: &[&str] = &[
     "date or time is wrong",
     "came back without an answer",
     "the sign-in page returned an error",
+    "came back to an unexpected address",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -704,6 +705,10 @@ mod tests {
             (
                 "auth failed: the sign-in page returned an error",
                 "auth, the sign-in page returned an error",
+            ),
+            (
+                "auth failed: the sign-in page came back to an unexpected address; try again",
+                "auth, came back to an unexpected address",
             ),
             (
                 "auth failed: oauth error: org_internal",
