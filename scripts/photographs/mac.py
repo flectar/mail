@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from clearness import broken_edge, without_ground
+
 PICTURES = {"apple": ["looks/apple"], "flectar": [
     "desktop", "frameless/macos", "desktop-green", "desktop-purple", "desktop-teal", "desktop-minimal", "desktop-profiles", "desktop-tabs",
     "desktop-storage", "desktop-calendar", "desktop-contacts", "desktop-files", "desktop-thread"]}
@@ -37,6 +39,8 @@ KEYCHAIN = Path.home() / "Library/Keychains/photographs.keychain-db"
 class State:
     """What this module keeps from one call to the next."""
     app = work = display = backdrop = look = number = None
+    # The screen before the app started.
+    empty = None
     # Whether macOS draws no wallpaper of its own on the screen.
     bare = False
     # Whom the keychain lets at the passwords.
@@ -181,6 +185,7 @@ def pid():
 def start(look):
     pointer()
     State.look, State.number = look, None
+    State.empty = screen()
     # As a double click starts it.
     run("open", "--env", f"FLECTAR_LOOK={look}", State.app)
     for _ in range(50):
@@ -299,13 +304,17 @@ def place():
 
 
 def cut(whole, place):
-    """macOS's own photograph of the window has its round corners, and no shadow.
-    What covers the desktop whole comes from the photograph of the screen, since
-    glass shows what is behind it only there."""
-    window = photograph("-o", f"-l{State.number}").convert("RGBA")
-    solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
-    left, top, right, bottom = solid.getbbox()
-    if (right - left, bottom - top) != SEEN:
-        sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
-    window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
-    return window, (left, top)
+    """The window as the photograph of the screen has it, since glass shows what is
+    behind it only there. macOS's photographs of the window alone say how much of each
+    pixel it covers. Their colors aren't taken: without the shadow the light line
+    around the window is missing, which macOS draws with it."""
+    shape = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
+    shadowed = photograph(f"-l{State.number}").convert("RGBA").getchannel("A")
+    boxes = [one.point(lambda value: 255 if value == 255 else 0).getbbox() for one in (shape, shadowed)]
+    for left, top, right, bottom in boxes:
+        if (right - left, bottom - top) != SEEN:
+            sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    window = without_ground(whole.crop(place), State.empty.crop(place), shape.crop(boxes[0]), shadowed.crop(boxes[1]))
+    if fault := broken_edge(window):
+        sys.exit(f"the window's edge isn't whole: {fault}")
+    return window, (0, 0)
