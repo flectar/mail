@@ -370,14 +370,50 @@ fn dock_icon_returns(hidden: &Cell<bool>, visible: bool) -> bool {
     hidden.replace(!visible) && visible
 }
 
-/// Whether a running application should be remembered as the target to hand
-/// keyboard focus back to when Flectar Mail hides its Dock icon on macOS.
-/// Only other running `Regular` applications qualify: Flectar Mail itself,
-/// terminated apps, and non-regular processes such as `loginwindow` or menu
-/// bar utilities do not.
 #[cfg(any(target_os = "macos", test))]
 fn should_remember_previous_app(is_self: bool, is_regular: bool, is_terminated: bool) -> bool {
     !is_self && is_regular && !is_terminated
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn remember_previous_app<T>(
+    slot: &mut Option<T>,
+    candidate: T,
+    is_eligible: impl FnOnce(&T) -> bool,
+) {
+    if is_eligible(&candidate) {
+        *slot = Some(candidate);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn activate_previous_or_fallback<T, I>(
+    remembered: &mut Option<T>,
+    mut is_eligible: impl FnMut(&T) -> bool,
+    fallbacks: impl FnOnce() -> I,
+    mut activate: impl FnMut(&T) -> bool,
+) -> bool
+where
+    T: PartialEq,
+    I: IntoIterator<Item = T>,
+{
+    let failed_remembered = match remembered.as_ref() {
+        Some(app) if is_eligible(app) => {
+            if activate(app) {
+                return true;
+            }
+            remembered.take()
+        }
+        Some(_) => {
+            *remembered = None;
+            None
+        }
+        None => None,
+    };
+    fallbacks()
+        .into_iter()
+        .filter(|candidate| failed_remembered.as_ref() != Some(candidate) && is_eligible(candidate))
+        .any(|candidate| activate(&candidate))
 }
 
 #[cfg(target_os = "macos")]
@@ -1012,7 +1048,8 @@ impl LaunchAtLogin {
 mod tests {
     use super::BackgroundChoice::{HideDockIcon, Icon, KeepRunning, StartInBackground};
     use super::{
-        BackgroundSettings, dock_icon_returns, should_hide_dock_icon, should_remember_previous_app,
+        BackgroundSettings, activate_previous_or_fallback, dock_icon_returns,
+        remember_previous_app, should_hide_dock_icon, should_remember_previous_app,
         tray_click_counts,
     };
     use std::cell::Cell;
@@ -1087,6 +1124,78 @@ mod tests {
         assert!(!should_remember_previous_app(true, true, false));
         assert!(!should_remember_previous_app(false, false, false));
         assert!(!should_remember_previous_app(false, true, true));
+    }
+
+    #[test]
+    fn remember_previous_app_preserves_slot_when_ineligible_app_activates() {
+        let mut remembered = None;
+        remember_previous_app(&mut remembered, "notes", |_| true);
+        remember_previous_app(&mut remembered, "flectar", |_| false);
+        assert_eq!(remembered, Some("notes"));
+
+        remember_previous_app(&mut remembered, "safari", |_| true);
+        assert_eq!(remembered, Some("safari"));
+    }
+
+    #[test]
+    fn activation_handoff_prefers_eligible_remembered_app_and_falls_back_on_eviction_or_failure() {
+        // Eligible remembered app activates without consulting fallbacks.
+        let mut remembered = Some("notes");
+        let mut tried = Vec::new();
+        let ok = activate_previous_or_fallback(
+            &mut remembered,
+            |_| true,
+            || -> [&str; 0] { panic!("fallbacks should not run when remembered app activates") },
+            |app| {
+                tried.push(*app);
+                true
+            },
+        );
+        assert!(ok);
+        assert_eq!(remembered, Some("notes"));
+        assert_eq!(tried, ["notes"]);
+
+        // Ineligible remembered app is evicted and falls back to Finder first, then other Regular apps.
+        let mut remembered = Some("exited");
+        let mut tried = Vec::new();
+        let ok = activate_previous_or_fallback(
+            &mut remembered,
+            |app| *app != "exited" && *app != "menu-agent",
+            || ["menu-agent", "finder", "safari"],
+            |app| {
+                tried.push(*app);
+                true
+            },
+        );
+        assert!(ok);
+        assert_eq!(remembered, None);
+        assert_eq!(tried, ["finder"]);
+
+        // If the remembered app fails activation, it is cleared and not retried in fallbacks.
+        let mut remembered = Some("stubborn");
+        let mut tried = Vec::new();
+        let ok = activate_previous_or_fallback(
+            &mut remembered,
+            |_| true,
+            || ["stubborn", "finder", "safari"],
+            |app| {
+                tried.push(*app);
+                *app == "safari"
+            },
+        );
+        assert!(ok);
+        assert_eq!(remembered, None);
+        assert_eq!(tried, ["stubborn", "finder", "safari"]);
+
+        // Returns false when no eligible candidate activates.
+        let mut remembered = None;
+        let ok = activate_previous_or_fallback(
+            &mut remembered,
+            |app| *app != "menu-agent",
+            || ["menu-agent", "finder"],
+            |_| false,
+        );
+        assert!(!ok);
     }
 
     #[test]

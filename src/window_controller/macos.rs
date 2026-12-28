@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSAppleEventManager, NSNotification, NSObject, NSObjectProtocol, NSOperationQueue, NSString,
+    NSAppleEventManager, NSNotification, NSObject, NSObjectProtocol, NSOperationQueue, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
@@ -32,11 +32,7 @@ thread_local! {
     static CALLBACK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     /// Whether the app has hidden its Dock icon and not shown it again since.
     static DOCK_ICON_HIDDEN: Cell<bool> = const { Cell::new(false) };
-    /// The last other `Regular` application that was frontmost before Flectar
-    /// Mail became active, so hiding the Dock icon can hand keyboard focus
-    /// back even after a direct `launchd` sign-in start (#1891).
     static PREVIOUS_APP: RefCell<Option<Retained<NSRunningApplication>>> = const { RefCell::new(None) };
-    /// Keeps the workspace activation observer alive for the life of the app.
     static ACTIVATION_OBSERVER: OnceCell<Retained<ProtocolObject<dyn NSObjectProtocol>>> = const { OnceCell::new() };
 }
 
@@ -100,42 +96,40 @@ pub(super) fn track_previous_app() {
         return;
     }
     ACTIVATION_OBSERVER.with(|slot| {
-        if slot.get().is_some() {
-            return;
-        }
-        let workspace = NSWorkspace::sharedWorkspace();
-        if let Some(frontmost) = workspace.frontmostApplication() {
-            remember_if_eligible(frontmost);
-        }
-        let block = RcBlock::new(|notification: NonNull<NSNotification>| {
-            // SAFETY: AppKit passes a valid NSNotification to the observer block.
-            let notification = unsafe { notification.as_ref() };
-            let Some(user_info) = notification.userInfo() else {
-                return;
-            };
-            // SAFETY: `NSWorkspaceApplicationKey` is a static AppKit constant.
-            let key = unsafe { NSWorkspaceApplicationKey };
-            let Some(object) = user_info.objectForKey(key) else {
-                return;
-            };
-            if let Ok(activated) = object.downcast::<NSRunningApplication>() {
-                remember_if_eligible(activated);
+        slot.get_or_init(|| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            if let Some(frontmost) = workspace.frontmostApplication() {
+                remember_if_eligible(frontmost);
+            }
+            let block = RcBlock::new(|notification: NonNull<NSNotification>| {
+                // SAFETY: AppKit passes a valid NSNotification to the observer block.
+                let notification = unsafe { notification.as_ref() };
+                let Some(user_info) = notification.userInfo() else {
+                    return;
+                };
+                // SAFETY: `NSWorkspaceApplicationKey` is a static AppKit constant.
+                let key = unsafe { NSWorkspaceApplicationKey };
+                let Some(object) = user_info.objectForKey(key) else {
+                    return;
+                };
+                if let Ok(activated) = object.downcast::<NSRunningApplication>() {
+                    remember_if_eligible(activated);
+                }
+            });
+            let center = workspace.notificationCenter();
+            let main_queue = NSOperationQueue::mainQueue();
+            // SAFETY: `NSWorkspaceDidActivateApplicationNotification` is a static
+            // AppKit constant, and delivering on `mainQueue` ensures the block
+            // only touches main-thread state.
+            unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceDidActivateApplicationNotification),
+                    None,
+                    Some(&main_queue),
+                    &block,
+                )
             }
         });
-        let center = workspace.notificationCenter();
-        let main_queue = NSOperationQueue::mainQueue();
-        // SAFETY: `NSWorkspaceDidActivateApplicationNotification` is a static
-        // AppKit constant, and delivering on `mainQueue` ensures the block
-        // only touches main-thread state.
-        let observer = unsafe {
-            center.addObserverForName_object_queue_usingBlock(
-                Some(NSWorkspaceDidActivateApplicationNotification),
-                None,
-                Some(&main_queue),
-                &block,
-            )
-        };
-        let _ = slot.set(observer);
     });
 }
 
@@ -152,51 +146,42 @@ fn is_eligible_previous_app(
 
 fn remember_if_eligible(candidate: Retained<NSRunningApplication>) {
     let current = NSRunningApplication::currentApplication();
-    if is_eligible_previous_app(&candidate, &current) {
-        PREVIOUS_APP.with(|slot| *slot.borrow_mut() = Some(candidate));
-    }
-}
-
-fn previous_app_to_activate() -> Option<Retained<NSRunningApplication>> {
-    let current = NSRunningApplication::currentApplication();
-    let remembered = PREVIOUS_APP.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot
-            .as_deref()
-            .is_some_and(|candidate| is_eligible_previous_app(candidate, &current))
-        {
-            slot.clone()
-        } else {
-            *slot = None;
-            None
-        }
+    PREVIOUS_APP.with(|slot| {
+        super::remember_previous_app(&mut slot.borrow_mut(), candidate, |candidate| {
+            is_eligible_previous_app(candidate, &current)
+        });
     });
-    if remembered.is_some() {
-        return remembered;
-    }
-    // If the previously active app exited or none was active yet at sign-in,
-    // fall back to Finder or any other running `Regular` app so keyboard focus
-    // does not stay stranded in a windowless `Accessory` process.
-    let finder_id = NSString::from_str("com.apple.finder");
-    let finders = NSRunningApplication::runningApplicationsWithBundleIdentifier(&finder_id);
-    if let Some(finder) = finders
-        .iter()
-        .find(|candidate| is_eligible_previous_app(candidate, &current))
-    {
-        return Some(finder);
-    }
-    NSWorkspace::sharedWorkspace()
-        .runningApplications()
-        .iter()
-        .find(|candidate| is_eligible_previous_app(candidate, &current))
 }
 
 fn hand_off_activation(app: &NSApplication) {
-    let Some(target) = previous_app_to_activate() else {
-        return;
-    };
-    app.yieldActivationToApplication(&target);
-    let _ = target.activateWithOptions(NSApplicationActivationOptions::empty());
+    let current = NSRunningApplication::currentApplication();
+    let mut remembered = PREVIOUS_APP.with(|slot| slot.borrow_mut().take());
+    let activated = super::activate_previous_or_fallback(
+        &mut remembered,
+        |candidate| is_eligible_previous_app(candidate, &current),
+        || {
+            let finders = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!(
+                "com.apple.finder"
+            ));
+            let running = NSWorkspace::sharedWorkspace().runningApplications();
+            finders.into_iter().chain(running)
+        },
+        |target| {
+            app.yieldActivationToApplication(target);
+            target.activateWithOptions(NSApplicationActivationOptions::empty())
+        },
+    );
+    if let Some(previous) = remembered {
+        PREVIOUS_APP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(previous);
+            }
+        });
+    }
+    if !activated {
+        tracing::warn!("macOS did not hand activation to another app");
+    }
 }
 
 /// Show or hide the application's Dock icon by switching its activation policy
