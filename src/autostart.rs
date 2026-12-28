@@ -115,8 +115,11 @@ pub(crate) fn set_enabled(enabled: bool) -> io::Result<Applied> {
 /// Re-point an enabled entry whose executable no longer exists, such as an
 /// AppImage replaced by a newer file name. An entry that still launches some
 /// existing installation is left alone, so running a second copy of the app
-/// never silently takes over the user's sign-in entry.
+/// never silently takes over the user's sign-in entry. On macOS, move the
+/// entry to the agent's present name.
 pub(crate) fn repair() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    imp::move_to_present_name()?;
     let Some(Entry {
         executable: Some(registered),
         enabled: true,
@@ -711,6 +714,178 @@ mod registry {
     }
 }
 
+/// The sign-in agent's two names. macOS keeps the code requirement of the
+/// first build that registered a name, and nothing an app can do renews it.
+/// For a build without a Developer ID, such as beta 1, that is the hash of
+/// that one build: macOS then refuses to start any other build under the name,
+/// while it still reports the agent as enabled (#1903). So the agent has a new
+/// name, and an entry under the former one moves there once.
+#[cfg(any(target_os = "macos", test))]
+mod names {
+    use std::io;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Status {
+        /// Never registered, or unregistered by the app.
+        Off,
+        Enabled,
+        /// Registered, but the user has to allow it or turned it off in System
+        /// Settings.
+        NotAllowed,
+    }
+
+    pub(super) trait Agent {
+        fn status(&self) -> Status;
+        fn register(&self) -> io::Result<()>;
+        fn unregister(&self) -> io::Result<()>;
+    }
+
+    /// Move an enabled entry from the former name to the present one. An entry
+    /// that is off or not allowed stays as the user left it. The former one
+    /// goes only once the present one is enabled, so a failure never leaves
+    /// the user without a sign-in entry.
+    pub(super) fn move_entry(former: &impl Agent, present: &impl Agent) -> io::Result<()> {
+        if former.status() != Status::Enabled {
+            return Ok(());
+        }
+        if present.status() == Status::Off {
+            present.register()?;
+        }
+        if present.status() != Status::Enabled {
+            return Ok(());
+        }
+        former.unregister()
+    }
+
+    /// Remove the entry under both names.
+    pub(super) fn remove(former: &impl Agent, present: &impl Agent) -> io::Result<()> {
+        let removed = |agent: &dyn Agent| match agent.status() {
+            Status::Off => Ok(()),
+            Status::Enabled | Status::NotAllowed => agent.unregister(),
+        };
+        // Try both, even if one fails.
+        let former = removed(former);
+        removed(present).and(former)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Status::*, *};
+        use std::cell::{Cell, RefCell};
+
+        struct Fake {
+            status: Cell<Status>,
+            /// What registering leads to, or no registration at all.
+            registered: Option<Status>,
+            removable: bool,
+            calls: RefCell<Vec<&'static str>>,
+        }
+
+        impl Fake {
+            fn new(status: Status) -> Self {
+                Self {
+                    status: Cell::new(status),
+                    registered: Some(Enabled),
+                    removable: true,
+                    calls: RefCell::default(),
+                }
+            }
+        }
+
+        impl Agent for Fake {
+            fn status(&self) -> Status {
+                self.status.get()
+            }
+            fn register(&self) -> io::Result<()> {
+                self.calls.borrow_mut().push("register");
+                self.status
+                    .set(self.registered.ok_or(io::ErrorKind::PermissionDenied)?);
+                Ok(())
+            }
+            fn unregister(&self) -> io::Result<()> {
+                self.calls.borrow_mut().push("unregister");
+                if !self.removable {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                self.status.set(Off);
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn an_enabled_entry_moves_to_the_present_name_once() {
+            let (former, present) = (Fake::new(Enabled), Fake::new(Off));
+            for _ in 0..2 {
+                move_entry(&former, &present).unwrap();
+                assert_eq!((former.status(), present.status()), (Off, Enabled));
+            }
+            assert_eq!(*former.calls.borrow(), ["unregister"]);
+            assert_eq!(*present.calls.borrow(), ["register"]);
+        }
+
+        #[test]
+        fn an_entry_the_user_turned_off_or_has_to_allow_stays_as_it_is() {
+            for status in [Off, NotAllowed] {
+                for other in [Off, Enabled, NotAllowed] {
+                    let (former, present) = (Fake::new(status), Fake::new(other));
+                    move_entry(&former, &present).unwrap();
+                    assert_eq!((former.status(), present.status()), (status, other));
+                    assert!(former.calls.borrow().is_empty());
+                    assert!(present.calls.borrow().is_empty());
+                }
+            }
+        }
+
+        #[test]
+        fn going_back_to_a_former_version_and_forward_leaves_one_entry() {
+            // The former version turned its own entry on beside the present one.
+            let (former, present) = (Fake::new(Enabled), Fake::new(Enabled));
+            move_entry(&former, &present).unwrap();
+            assert_eq!((former.status(), present.status()), (Off, Enabled));
+            assert!(present.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn the_former_entry_stays_until_the_present_one_is_enabled() {
+            let former = Fake::new(Enabled);
+            let refused = Fake {
+                registered: None,
+                ..Fake::new(Off)
+            };
+            assert!(move_entry(&former, &refused).is_err());
+            assert_eq!(former.status(), Enabled);
+
+            let waiting = Fake {
+                registered: Some(NotAllowed),
+                ..Fake::new(Off)
+            };
+            // The second start must not register it again.
+            for _ in 0..2 {
+                move_entry(&former, &waiting).unwrap();
+                assert_eq!((former.status(), waiting.status()), (Enabled, NotAllowed));
+            }
+            assert_eq!(*waiting.calls.borrow(), ["register"]);
+            assert!(former.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn turning_it_off_removes_both_names_even_if_one_fails() {
+            for (first, second) in [(Enabled, Enabled), (NotAllowed, Enabled), (Off, NotAllowed)] {
+                let (former, present) = (Fake::new(first), Fake::new(second));
+                remove(&former, &present).unwrap();
+                assert_eq!((former.status(), present.status()), (Off, Off));
+            }
+            let stuck = Fake {
+                removable: false,
+                ..Fake::new(Enabled)
+            };
+            let present = Fake::new(Enabled);
+            assert!(remove(&stuck, &present).is_err());
+            assert_eq!(present.status(), Off);
+        }
+    }
+}
+
 /// The process macOS runs at sign-in.
 #[cfg(target_os = "macos")]
 mod agent {
@@ -781,28 +956,57 @@ use login_item as imp;
 /// `SMAppService`. macOS lists it under Login Items attributed to Flectar
 /// Mail, may ask the user to approve it, and reports when the user turns it
 /// off there. `scripts/package-macos.sh` installs
-/// `platform/macos/com.flectar.mail.login.plist` into
+/// `platform/macos/com.flectar.mail.start.plist` into
 /// `Contents/Library/LaunchAgents`, so it can only be registered from a
 /// bundle.
 #[cfg(target_os = "macos")]
 mod login_item {
-    use super::{Applied, Entry};
+    use super::{
+        Applied, Entry,
+        names::{self, Agent, Status},
+    };
     use objc2::rc::Retained;
     use objc2_foundation::NSString;
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     use std::{io, path::Path};
 
-    const AGENT: &str = "com.flectar.mail.login.plist";
+    /// An agent by the name of its property list in the bundle's
+    /// Contents/Library/LaunchAgents directory.
+    struct Bundled(&'static str);
 
-    fn service() -> Retained<SMAppService> {
-        // SAFETY: the name refers to a property list in the bundle's
-        // Contents/Library/LaunchAgents directory.
-        unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(AGENT)) }
+    const PRESENT: Bundled = Bundled("com.flectar.mail.start.plist");
+    /// The name up to beta 2. Its property list stays in the bundle, as macOS
+    /// neither reads nor removes an entry without one.
+    const FORMER: Bundled = Bundled("com.flectar.mail.login.plist");
+
+    impl Bundled {
+        fn service(&self) -> Retained<SMAppService> {
+            // SAFETY: the name refers to a property list in the bundle.
+            unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(self.0)) }
+        }
     }
 
-    fn status() -> SMAppServiceStatus {
-        // SAFETY: a status query on a valid service object.
-        unsafe { service().status() }
+    impl Agent for Bundled {
+        fn status(&self) -> Status {
+            // SAFETY: a status query on a valid service object.
+            match unsafe { self.service().status() } {
+                SMAppServiceStatus::Enabled => Status::Enabled,
+                SMAppServiceStatus::RequiresApproval => Status::NotAllowed,
+                _ => Status::Off,
+            }
+        }
+
+        fn register(&self) -> io::Result<()> {
+            // SAFETY: registration of a valid service object; failures are
+            // returned as NSError.
+            unsafe { self.service().registerAndReturnError() }.map_err(error)
+        }
+
+        fn unregister(&self) -> io::Result<()> {
+            // SAFETY: unregistration of a valid service object; failures are
+            // returned as NSError.
+            unsafe { self.service().unregisterAndReturnError() }.map_err(error)
+        }
     }
 
     pub(super) fn supported() -> bool {
@@ -813,24 +1017,39 @@ mod login_item {
             .parent()
             .filter(|macos| macos.ends_with("Contents/MacOS"))
             .and_then(Path::parent)
-            .is_some_and(|contents| contents.join("Library/LaunchAgents").join(AGENT).is_file())
+            .is_some_and(|contents| {
+                contents
+                    .join("Library/LaunchAgents")
+                    .join(PRESENT.0)
+                    .is_file()
+            })
+    }
+
+    pub(super) fn move_to_present_name() -> io::Result<()> {
+        // macOS ends the process of an agent that is unregistered. Up to beta
+        // 2 that process was the app, so one started that way waits for the
+        // next start. launchd names the agent in the environment.
+        let service = FORMER.0.trim_end_matches(".plist");
+        if std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == service) {
+            return Ok(());
+        }
+        names::move_entry(&FORMER, &PRESENT)
     }
 
     pub(super) fn read() -> io::Result<Option<Entry>> {
         // Approval pending means it will not run at the next sign-in yet.
-        Ok((status() == SMAppServiceStatus::Enabled).then_some(Entry {
+        let enabled = [PRESENT, FORMER]
+            .iter()
+            .any(|agent| agent.status() == Status::Enabled);
+        Ok(enabled.then_some(Entry {
             executable: None,
             enabled: true,
         }))
     }
 
     pub(super) fn write(_executable: &Path) -> io::Result<Applied> {
-        let service = service();
-        // SAFETY: registration of a valid service object; failures are
-        // returned as NSError.
-        unsafe { service.registerAndReturnError() }.map_err(error)?;
-        // SAFETY: as above.
-        if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
+        PRESENT.register()?;
+        if PRESENT.status() == Status::NotAllowed {
             // SAFETY: opens System Settings; no arguments.
             unsafe { SMAppService::openSystemSettingsLoginItems() };
             return Ok(Applied::NeedsApproval);
@@ -839,13 +1058,7 @@ mod login_item {
     }
 
     pub(super) fn remove() -> io::Result<()> {
-        let status = status();
-        if status == SMAppServiceStatus::NotRegistered || status == SMAppServiceStatus::NotFound {
-            return Ok(());
-        }
-        // SAFETY: unregistration of a valid service object; failures are
-        // returned as NSError.
-        unsafe { service().unregisterAndReturnError() }.map_err(error)
+        names::remove(&FORMER, &PRESENT)
     }
 
     fn error(error: Retained<objc2_foundation::NSError>) -> io::Error {
