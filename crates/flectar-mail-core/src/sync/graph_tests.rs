@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 #[path = "graph_listing_tests.rs"]
 mod graph_listing_tests;
 
+#[path = "graph_search_tests.rs"]
+mod search_tests;
+
 const FOLDERS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$deltatoken=folders";
 const NEXT: &str =
     "https://graph.microsoft.com/v1.0/me/mailfolders('inbox')/messages/delta?$skiptoken=A%2BB%3D";
@@ -24,6 +27,14 @@ async fn graph_fixture(replies: Vec<Response>) -> Fixture<MockGraph> {
 
 async fn paced_fixture(replies: Vec<(Response, Pace)>) -> Fixture<MockGraph> {
     let (dir, ctx) = context();
+    graph_fixture_in(dir, ctx, replies).await
+}
+
+async fn graph_fixture_in(
+    dir: tempfile::TempDir,
+    ctx: SyncCtx,
+    replies: Vec<(Response, Pace)>,
+) -> Fixture<MockGraph> {
     let config = ctx
         .db
         .write(|conn| {

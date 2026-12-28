@@ -692,6 +692,20 @@ impl AccountHandle {
         }
     }
 
+    /// A handle whose commands go to `tx` and whose body requests go to
+    /// `body_tx`, with `reader` as the worker that takes those.
+    pub(crate) fn for_test_workers(
+        account_id: i64,
+        tx: mpsc::Sender<SyncCmd>,
+        body_tx: mpsc::Sender<PriorityFetchCmd>,
+        reader: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        Self {
+            tx,
+            ..Self::for_test_bodies(account_id, body_tx, reader)
+        }
+    }
+
     /// Whether `other` is a handle of this same worker.
     pub(crate) fn same_worker(&self, other: &AccountHandle) -> bool {
         self.tx.same_channel(&other.tx)
@@ -809,6 +823,17 @@ impl SyncCtx {
         let worker = workers.read().await.get(&account_id).cloned();
         if let Some(worker) = worker {
             worker.update_settings(settings);
+        }
+    }
+
+    /// Has the account's worker send the changes that wait for the server.
+    pub(crate) async fn run_actions(&self, account_id: i64) {
+        let Some(workers) = self.workers.upgrade() else {
+            return;
+        };
+        let worker = workers.read().await.get(&account_id).cloned();
+        if let Some(worker) = worker {
+            worker.send(SyncCmd::RunActions);
         }
     }
 }
@@ -6778,7 +6803,7 @@ async fn search_server(
     } else {
         imap::Literals::default()
     };
-    let scope = server::imap_folders(tree);
+    let scope = server::search_folders(tree);
     let account_id = config.id;
     let (folders, archived) = ctx
         .db

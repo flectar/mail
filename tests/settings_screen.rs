@@ -1446,6 +1446,39 @@ fn a_build_without_ai_has_no_pages_for_it() {
     app.hide().unwrap();
 }
 
+/// A build without Google Translate lists the other services, and each still
+/// shows its own fields.
+#[test]
+fn a_build_without_google_translate_shows_the_other_services() {
+    let (app, window) = window(1320, 1600);
+    let translation = app.global::<flectar_mail::Translation>();
+    app.set_settings_tab("Translation".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    for google in [true, false] {
+        translation.set_google_offered(google);
+        let mut services = vec!["DeepL", "Microsoft Translator"];
+        if google {
+            services.push("Google Translate");
+        }
+        services.extend(["LibreTranslate", "AI model"]);
+        for (index, service) in (1..).zip(services) {
+            translation.set_service_index(index);
+            draw();
+            assert!(select_showing(&app, service).is_some(), "{service}");
+            let region = typed(&app, "Region, if your resource is regional").is_some();
+            assert_eq!(region, service == "Microsoft Translator", "{service}");
+            let address = typed(&app, "Server address").is_some();
+            assert_eq!(address, service == "LibreTranslate", "{service}");
+            assert_eq!(shown(&app, "AI settings"), service == "AI model");
+            let key = typed(&app, "API key").is_some();
+            let takes_key = ["DeepL", "Microsoft Translator", "Google Translate"];
+            assert_eq!(key, takes_key.contains(&service), "{service}");
+        }
+    }
+    app.hide().unwrap();
+}
+
 /// Why a sign-in failed stays where the person looks for the account: below
 /// the buttons that add one, or in the card of the one that signs in again.
 #[test]

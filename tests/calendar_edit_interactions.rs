@@ -3,6 +3,7 @@
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
+use i_slint_core::layout::Orientation;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -39,6 +40,8 @@ slint::slint! {
         in property <bool> compact: false;
         in-out property <string> view-mode: "week";
         in-out property <bool> dark: false;
+        in property <string> period-title: "Dec 14 – 20, 2026";
+        in property <string> date-samples: "Wed, May 20, 2026";
         callback edited(int);
         callback deleted(int);
         init => { Palette.color-scheme = ColorScheme.light; }
@@ -53,6 +56,9 @@ slint::slint! {
             reveal-event: root.event;
             reveal-request: root.reveal;
             month-title: "December 2026";
+            period-title: root.period-title;
+            date-samples: root.date-samples;
+            week-label: "Week 51";
             background-color: AppTheme.surface;
             sidebar-color: AppTheme.sidebar-bg;
             surface-color: AppTheme.surface;
@@ -365,17 +371,23 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabList), ["Calendar"]);
     assert_eq!(
         shown_with_role(&ui, AccessibleRole::Tab),
-        ["Week", "Month", "Agenda"]
+        ["Day", "Week", "Month", "Agenda"]
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Week"]);
-    for (label, mode) in [("Month", "month"), ("Agenda", "agenda"), ("Week", "week")] {
+    for (label, mode) in [
+        ("Day", "day"),
+        ("Month", "month"),
+        ("Agenda", "agenda"),
+        ("Week", "week"),
+    ] {
         activate(&ui, AccessibleRole::Tab, label);
         render(&window, &format!("view-tabs-{mode}"));
         assert_eq!(ui.get_view_mode(), mode);
         assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
     }
 
-    // A phone shows the month for the week view, and has no week tab.
+    // A phone shows the month for the day and week views, and has no tab for
+    // them.
     ui.window().set_size(slint::PhysicalSize::new(390, 780));
     ui.set_compact(true);
     render(&window, "view-tabs-phone-month");
@@ -389,6 +401,202 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     render(&window, "view-tabs-phone-agenda");
     assert_eq!(ui.get_view_mode(), "agenda");
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
+    ui.hide().unwrap();
+}
+
+/// No button of the toolbar is pushed out of a narrower window.
+#[test]
+fn the_toolbars_buttons_stay_in_the_window() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    for width in (600..=900).step_by(10) {
+        ui.window().set_size(slint::PhysicalSize::new(width, 720));
+        // The toolbar takes its new width in a change handler.
+        render(&window, "toolbar");
+        render(&window, &format!("toolbar-{width}"));
+        let inner = WindowInner::from_pub(ui.window());
+        let more = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if label.as_deref() == Some("More calendar actions") && item.is_visible() {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        let end = more.map_to_window(more.geometry().max());
+        assert!(end.x <= width as f32, "{} at {width}", end.x);
+    }
+    ui.hide().unwrap();
+}
+
+/// How wide the shown text `text` is, and how wide it would need to be.
+fn text_width(ui: &CalendarEditHarness, text: &str) -> Option<(f32, f32)> {
+    let inner = WindowInner::from_pub(ui.window());
+    let adapter = inner.window_adapter();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let label = item.accessible_string_property(AccessibleStringProperty::Label);
+        if item.accessible_role() != AccessibleRole::Text
+            || label.as_deref() != Some(text)
+            || !item.is_visible()
+        {
+            return ControlFlow::Continue(());
+        }
+        let needed = item
+            .borrow()
+            .as_ref()
+            .layout_info(Orientation::Horizontal, -1., &adapter, item)
+            .preferred;
+        ControlFlow::Break((item.geometry().width(), needed))
+    })
+}
+
+/// Gives the window this width and lets the toolbar settle: it takes it in a
+/// change handler.
+fn resize(ui: &CalendarEditHarness, window: &Rc<MinimalSoftwareWindow>, width: u32) {
+    ui.window().set_size(slint::PhysicalSize::new(width, 720));
+    for _ in 0..3 {
+        render(window, "toolbar-resized");
+    }
+}
+
+/// The tabs stay only where the longest date is whole beside them, whatever
+/// the language.
+#[test]
+fn the_tabs_leave_room_for_a_whole_date() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.set_view_mode("day".into());
+    ui.show().unwrap();
+    for date in ["Wed, May 20, 2026", "dom., 23 de ago. de 2026"] {
+        ui.set_period_title(date.into());
+        ui.set_date_samples(format!("seg., 1\n{date}").into());
+        let narrowest = (650..=1000)
+            .step_by(4)
+            .find(|width| {
+                resize(&ui, &window, *width);
+                let (width, needed) = text_width(&ui, date).unwrap();
+                assert!(width >= needed, "{date} has {width} of {needed}");
+                !shown_with_role(&ui, AccessibleRole::Tab).is_empty()
+            })
+            .unwrap();
+        assert!(narrowest > 650, "{date}");
+    }
+    ui.hide().unwrap();
+}
+
+/// The week's number shows only beside a title that is whole.
+#[test]
+fn the_weeks_number_goes_before_the_title_is_cut() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    let title = "28 de dezembro de 2026 – 3 de janeiro de 2027";
+    ui.set_period_title(title.into());
+    let (mut cut, mut numbered) = (0, 0);
+    for width in (650..=1200).step_by(10) {
+        resize(&ui, &window, width);
+        let (has, needed) = text_width(&ui, title).unwrap();
+        let number = text_width(&ui, "Week 51").is_some();
+        assert!(!number || has >= needed, "{has} of {needed} at {width}");
+        cut += u32::from(has < needed);
+        numbered += u32::from(number);
+    }
+    assert!(cut > 0 && numbered > 0, "{cut} cut, {numbered} numbered");
+    ui.hide().unwrap();
+}
+
+/// The keyboard stays on the view's choice as the tabs and the menu button
+/// take turns.
+#[test]
+fn the_focus_goes_with_the_views_choice() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    resize(&ui, &window, 900);
+    // Only the tabs answer to the arrow.
+    let on_tabs = (0..20).any(|_| {
+        press(&ui, Key::Tab);
+        press(&ui, Key::RightArrow);
+        ui.get_view_mode() == "month"
+    });
+    assert!(on_tabs);
+
+    resize(&ui, &window, 600);
+    assert!(shown_with_role(&ui, AccessibleRole::Tab).is_empty());
+    resize(&ui, &window, 900);
+    press(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_view_mode(), "week");
+
+    resize(&ui, &window, 600);
+    press(&ui, Key::Return);
+    render(&window, "view-menu-by-key");
+    assert_eq!(WindowInner::from_pub(ui.window()).active_popups().len(), 1);
+    ui.hide().unwrap();
+}
+
+/// Where the tabs would cut the title, a button with a menu takes their place.
+#[test]
+fn a_menu_chooses_the_view_where_the_tabs_do_not_fit() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    ui.set_period_title("Wed, May 20, 2026".into());
+    let title_is_whole = || {
+        let (width, needed) = text_width(&ui, "Wed, May 20, 2026").unwrap();
+        width >= needed
+    };
+    let has_menu = || shown_with_role(&ui, AccessibleRole::Button).contains(&"Calendar".into());
+
+    resize(&ui, &window, 900);
+    assert_eq!(shown_with_role(&ui, AccessibleRole::Tab).len(), 4);
+    assert!(!has_menu());
+    assert!(title_is_whole());
+
+    resize(&ui, &window, 600);
+    assert!(shown_with_role(&ui, AccessibleRole::Tab).is_empty());
+    assert!(has_menu());
+    assert!(title_is_whole());
+    for (label, mode) in [
+        ("Day", "day"),
+        ("Month", "month"),
+        ("Agenda", "agenda"),
+        ("Week", "week"),
+    ] {
+        activate(&ui, AccessibleRole::Button, "Calendar");
+        render(&window, &format!("view-menu-open-{mode}"));
+        let inner = WindowInner::from_pub(ui.window());
+        let menu = inner.active_popups().last().unwrap().component.clone();
+        ItemRc::new_root(menu)
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == AccessibleRole::Button
+                    && item.is_visible()
+                    && name.as_deref() == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+        render(&window, &format!("view-menu-{mode}"));
+        assert_eq!(ui.get_view_mode(), mode);
+        assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
+    }
     ui.hide().unwrap();
 }
 

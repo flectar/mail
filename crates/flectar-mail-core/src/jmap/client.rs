@@ -384,6 +384,23 @@ impl ConnectedClient {
         .await
     }
 
+    /// [`Self::send_single`] for a request whose first call matters more than
+    /// those after it. Returns the later answers as they came: one that is an
+    /// error, or that can't be read, takes nothing from the first.
+    pub(super) async fn send_with_more<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> jmap_client::Result<(T, Vec<Box<RawValue>>)> {
+        self.send_and_read(request, |answers| {
+            let (answer, more) = answers
+                .split_first()
+                .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
+            let more = more.iter().map(|answer| (*answer).to_owned()).collect();
+            Ok((read_answer(answer)?, more))
+        })
+        .await
+    }
+
     /// Sends a request of several calls and gives `read` their answers, each
     /// for [`read_answer`].
     pub(super) async fn send_and_read<T>(

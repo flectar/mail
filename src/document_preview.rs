@@ -1,5 +1,5 @@
 //! Shared bounded file decoding used by Mail attachment dialogs and Files.
-use crate::ui_message::UiMessage;
+use crate::{file_kinds::media_essence, ui_message::UiMessage};
 use image::{ImageDecoder, metadata::Orientation};
 use std::sync::Arc;
 // Cancelling spawn_blocking does not stop an active decoder. Keep admission
@@ -22,31 +22,75 @@ const GENERIC_TYPES: [&str; 4] = [
     "application/force-download",
 ];
 
-/// Whether a file is declared as a PDF, by its media type or, when the type is
-/// missing or generic, by a `.pdf` name. Content alone never counts, so a file
-/// sent as an image or any other kind of file never reaches PDFium.
-pub(crate) fn declared_pdf(media: &str, name: &str) -> bool {
-    let media = media.split(';').next().unwrap_or("").trim();
-    let is = |kind: &str| media.eq_ignore_ascii_case(kind);
-    if is("application/pdf") || is("application/x-pdf") {
-        return true;
+/// Types that stand for a picture besides those of `image/`. Some systems still
+/// send them, and WebKit's table of picture types has them too.
+const OTHER_IMAGE_TYPES: [&str; 4] = [
+    "application/jpg",
+    "application/x-jpg",
+    "application/png",
+    "application/x-png",
+];
+
+/// The endings of the pictures the `image` crate is built to read (Cargo.toml).
+const IMAGE_ENDINGS: [&str; 9] = [
+    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "ico",
+];
+
+/// The endings of files whose own type is one that shows as text.
+const TEXT_ENDINGS: [&str; 17] = [
+    "txt", "text", "log", "md", "markdown", "csv", "tsv", "html", "htm", "css", "js", "ics", "vcf",
+    "json", "xml", "diff", "patch",
+];
+
+/// How a file previews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewKind {
+    Pdf,
+    Image,
+    Text,
+}
+
+/// How a file previews, or `None` for one that can only be downloaded. Its
+/// media type decides, and the ending of its name when the type is missing or
+/// generic. The content never counts, so a file sent as an image or any other
+/// kind of file never reaches PDFium.
+pub(crate) fn preview_kind(media: &str, name: &str) -> Option<PreviewKind> {
+    let media = media_essence(media);
+    let media = media.as_str();
+    if !says_nothing(media) {
+        return match media {
+            "application/pdf" | "application/x-pdf" => Some(PreviewKind::Pdf),
+            "image/svg+xml" => None,
+            "application/json" | "application/xml" => Some(PreviewKind::Text),
+            _ if media.starts_with("image/") || OTHER_IMAGE_TYPES.contains(&media) => {
+                Some(PreviewKind::Image)
+            }
+            _ if media.starts_with("text/") => Some(PreviewKind::Text),
+            _ => None,
+        };
     }
-    (media.is_empty() || GENERIC_TYPES.into_iter().any(is))
-        && name
-            .as_bytes()
-            .get(name.len().saturating_sub(4)..)
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"))
+    let (_, ending) = name.rsplit_once('.')?;
+    let is = |known: &&str| ending.eq_ignore_ascii_case(known);
+    if is(&"pdf") {
+        Some(PreviewKind::Pdf)
+    } else if IMAGE_ENDINGS.iter().any(is) {
+        Some(PreviewKind::Image)
+    } else if TEXT_ENDINGS.iter().any(is) {
+        Some(PreviewKind::Text)
+    } else {
+        None
+    }
+}
+
+/// Whether a media type, in lower case and without parameters, says nothing
+/// about what a file is.
+fn says_nothing(media: &str) -> bool {
+    media.is_empty() || GENERIC_TYPES.contains(&media)
 }
 
 pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Preview> {
-    let normalized = media
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let media = normalized.as_str();
-    if declared_pdf(media, name) {
+    let kind = preview_kind(media, name);
+    if kind == Some(PreviewKind::Pdf) {
         // PDFium only parses files that are declared as PDFs and start like one.
         if !data.starts_with(b"%PDF-") {
             return Err("This file does not look like a PDF. Download it to view locally.".into());
@@ -56,7 +100,7 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
             .await
             .map(|page| Preview::Pdf(data, page));
     }
-    if media.starts_with("image/") && media != "image/svg+xml" {
+    if kind == Some(PreviewKind::Image) {
         if data.len() > 16 * 1024 * 1024 {
             return Ok(Preview::Notice(UiMessage::plain(
                 "This image is too large to preview. Download it to view locally.",
@@ -78,9 +122,10 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
         })
         .await;
     }
-    if (media.starts_with("text/") || matches!(media, "application/json" | "application/xml"))
-        && data.len() <= 1024 * 1024
-    {
+    // Text has no zero bytes, so a file that only its name calls text and that
+    // has some is something else.
+    let is_text = || !says_nothing(&media_essence(media)) || !data.contains(&0);
+    if kind == Some(PreviewKind::Text) && data.len() <= 1024 * 1024 && is_text() {
         return Ok(Preview::Text(String::from_utf8_lossy(&data).into_owned()));
     }
     Ok(Preview::Notice(UiMessage::plain(
@@ -200,7 +245,11 @@ mod tests {
             ("binary/octet-stream", "report.pdf"),
             ("", "report.pdf"),
         ] {
-            assert!(declared_pdf(media, name), "{media} {name}");
+            assert_eq!(
+                preview_kind(media, name),
+                Some(PreviewKind::Pdf),
+                "{media} {name}"
+            );
         }
         for (media, name) in [
             ("image/png", "photo.png"),
@@ -212,8 +261,102 @@ mod tests {
             ("", "report.pdf.exe"),
             ("", ""),
         ] {
-            assert!(!declared_pdf(media, name), "{media} {name}");
+            assert_ne!(
+                preview_kind(media, name),
+                Some(PreviewKind::Pdf),
+                "{media} {name}"
+            );
         }
+    }
+
+    #[test]
+    fn the_type_decides_how_a_file_previews_and_else_the_name() {
+        use PreviewKind::{Image, Pdf, Text};
+        for (media, name, kind) in [
+            // A type that says something counts, whatever the name is.
+            ("image/jpeg", "photo", Some(Image)),
+            ("IMAGE/PNG; name=\"notes.txt\"", "notes.txt", Some(Image)),
+            ("image/heic", "photo.heic", Some(Image)),
+            ("application/x-jpg", "photo.jpg", Some(Image)),
+            ("application/png", "chart", Some(Image)),
+            ("text/plain", "photo.jpg", Some(Text)),
+            ("application/json", "data", Some(Text)),
+            ("application/zip", "photo.jpg", None),
+            ("application/msword", "letter.txt", None),
+            ("image/svg+xml", "drawing.svg", None),
+            ("image/svg+xml", "drawing.png", None),
+            // One that is missing or generic leaves it to the name.
+            ("application/octet-stream", "photo.jpg", Some(Image)),
+            ("Application/Octet-Stream; x=1", "PHOTO.JPG", Some(Image)),
+            ("binary/octet-stream", "chart.png", Some(Image)),
+            ("application/x-download", "favicon.ico", Some(Image)),
+            ("application/force-download", "party.gif", Some(Image)),
+            ("", "holiday.2026.webp", Some(Image)),
+            ("", "notes.txt", Some(Text)),
+            ("application/octet-stream", "README.md", Some(Text)),
+            ("application/octet-stream", "totals.CSV", Some(Text)),
+            ("application/octet-stream", "report.pdf", Some(Pdf)),
+            // Nothing the app draws.
+            ("application/octet-stream", "drawing.svg", None),
+            ("application/octet-stream", "photo.heic", None),
+            ("application/octet-stream", "scan.tiff", None),
+            ("application/octet-stream", "photo.jpg.exe", None),
+            ("application/octet-stream", "site.zip", None),
+            ("application/octet-stream", "jpg", None),
+            ("", "", None),
+        ] {
+            assert_eq!(preview_kind(media, name), kind, "{media} {name}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_known_by_its_name_only_where_it_can_be_read() {
+        for ending in IMAGE_ENDINGS {
+            // The crate doesn't know this ending of a JPEG.
+            let known = if ending == "jpe" { "jpg" } else { ending };
+            assert!(
+                image::ImageFormat::from_extension(known)
+                    .is_some_and(|format| format.reading_enabled()),
+                "{ending}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_type_previews_by_its_name() {
+        let _turn = IMAGE_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut photo = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 2)
+            .write_to(&mut photo, image::ImageFormat::Jpeg)
+            .unwrap();
+        let photo = photo.into_inner();
+        runtime.block_on(async {
+            for media in ["application/octet-stream", "", "application/x-jpg"] {
+                let shown = preview(photo.clone(), media, "photo.jpg").await;
+                assert!(matches!(shown, Ok(Preview::Image(_, 4, 2))), "{media}");
+            }
+            let notes = preview(b"Bring cake".to_vec(), "application/octet-stream", "n.txt").await;
+            assert!(matches!(notes, Ok(Preview::Text(text)) if text == "Bring cake"));
+
+            // The name says one thing and the content another.
+            let zip = b"PK\x03\x04\x14\0\0\0".to_vec();
+            let refused = preview(zip.clone(), "application/octet-stream", "photo.jpg").await;
+            assert_eq!(
+                refused.err().as_deref(),
+                Some("Could not decode this image safely. Download it to view locally.")
+            );
+            let refused = preview(zip, "application/octet-stream", "notes.txt").await;
+            assert!(matches!(
+                refused,
+                Ok(Preview::Notice(message)) if message.key().starts_with("Preview is available for PDF")
+            ));
+        });
     }
 
     #[test]

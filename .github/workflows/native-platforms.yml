@@ -195,6 +195,11 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       source_date_epoch: ${{ steps.source.outputs.source_date_epoch }}
     steps:
+      - name: Require the macOS Team ID on tags
+        if: github.ref_type == 'tag' && vars.FLECTAR_MACOS_TEAM_ID == ''
+        run: |
+          echo "::error::Set the FLECTAR_MACOS_TEAM_ID repository variable before releasing. See docs/macos-signing.md."
+          exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # A release tag must name a commit on main, and checking that takes
@@ -1282,9 +1287,7 @@ jobs:
           FLECTAR_MACOS_NOTARY_KEY_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_ID }}
           FLECTAR_MACOS_NOTARY_ISSUER_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_ISSUER_ID }}
           FLECTAR_MACOS_NOTARY_KEY_BASE64: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_BASE64 }}
-          # Not secret, and a repository variable: the certificate must
-          # belong to this team, and once it is set a release whose
-          # environment lost its secrets fails instead of shipping ad-hoc.
+          # The certificate must belong to this team.
           FLECTAR_MACOS_TEAM_ID: ${{ vars.FLECTAR_MACOS_TEAM_ID }}
         run: |
           names=(FLECTAR_MACOS_CERTIFICATE_BASE64 FLECTAR_MACOS_CERTIFICATE_PASSWORD
@@ -1294,13 +1297,13 @@ jobs:
           for name in "${names[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
           done
-          if [[ ${#missing[@]} -eq ${#names[@]} ]]; then
+          if [[ "$GITHUB_REF_TYPE" == branch && ${#missing[@]} -eq ${#names[@]} ]]; then
             echo "::notice title=macOS downloads stay ad-hoc signed::The macos-release environment has no Developer ID credentials; docs/macos-signing.md sets them up."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "::error title=Incomplete macOS signing setup::Missing in the macos-release environment: ${missing[*]}"
+            echo "::error title=Incomplete macOS signing setup::Missing ${missing[*]}. See docs/macos-signing.md and rerun the macos-release jobs."
             exit 1
           fi
           bash scripts/sign-macos-release.sh \

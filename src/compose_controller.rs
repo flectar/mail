@@ -29,6 +29,8 @@ pub(super) struct PreparedMessageCompose {
     pub sender_email: String,
     pub to: String,
     pub cc: String,
+    /// Only those the server refused of a message come as blind copies.
+    pub bcc: String,
     pub subject: String,
     /// What the editor starts with.
     pub body: String,
@@ -104,6 +106,7 @@ pub(super) fn prepare_message_compose(
             sender_email,
             to: join_addresses(&source.to),
             cc: join_addresses(&source.cc),
+            bcc: String::new(),
             subject: source.subject.clone(),
             body: original_body.trim_end().to_owned(),
             saved: source.html_body.clone().map(|html| SavedBody {
@@ -142,6 +145,7 @@ pub(super) fn prepare_message_compose(
             sender_email,
             to: String::new(),
             cc: String::new(),
+            bcc: String::new(),
             subject: prefixed_subject(&source.subject, "Fwd"),
             body: String::new(),
             saved: None,
@@ -177,6 +181,7 @@ pub(super) fn prepare_message_compose(
         sender_email,
         to: join_addresses(to),
         cc: join_addresses(cc),
+        bcc: String::new(),
         subject: prefixed_subject(&source.subject, "Re"),
         body: String::new(),
         saved: None,

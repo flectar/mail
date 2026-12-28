@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The pictures of one look for the README's Looks, in resources/screenshots/looks:
+# Draws one look, to see a change before it is released. The README's pictures are
+# photographs of the released app instead (scripts/photographs), so don't commit
+# what this puts in resources/screenshots/looks:
 #
 #   scripts/generate-look-screenshots.sh [material]
 #
@@ -7,9 +9,7 @@
 # shows. The real application window draws them with the fixture of the other
 # screenshots (src/screenshot_looks.rs), on the system the look is made for,
 # since that system has the look's font and its icons: Omarchy's on Linux. The
-# Material-style look brings its own, so any system takes its pictures. The
-# Windows-style and the Apple-style look's are photographs of the released app
-# instead (scripts/photographs).
+# Material-style look brings its own, so any system takes its pictures.
 #
 # .github/workflows/look-screenshots.yml runs this for both looks.
 set -euo pipefail

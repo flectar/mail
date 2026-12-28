@@ -229,6 +229,8 @@ pub struct MailContent {
     pub receipt: Option<Box<ReceiptAsk>>,
     /// For a message the user sent, the read receipts that came back.
     pub returned_receipts: Vec<flectar_mail_core::models::ReturnedReceipt>,
+    /// For a message the user sent, the recipients that the server refused.
+    pub refused_recipients: Vec<flectar_mail_core::models::RefusedRecipient>,
     /// The one-time code the message asks its reader to enter.
     pub verification_code: Option<String>,
     /// Gmail labels are tags; other accounts file labels like folders.
@@ -328,6 +330,7 @@ impl MailMessage {
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
+            refused_recipients: Vec::new(),
             verification_code: None,
             account_uses_labels: false,
             rights: RowRights::ALL,
@@ -670,7 +673,7 @@ pub struct ComposeSource {
 #[derive(Clone, Debug)]
 pub struct StoredSource {
     pub source: ComposeSource,
-    /// Its body is here, and not only its preview.
+    /// Its text is here, and not only its preview.
     pub read: bool,
     /// Its HTML lacks images that can still be fetched.
     pub lacks_images: bool,
@@ -2621,11 +2624,13 @@ impl CoreMailSource {
             .unwrap_or_default()
     }
 
+    /// The message to reply to, forward or edit as new, with what this device
+    /// has of it, or gets in a moment.
     pub async fn load_compose_source(
         &self,
         row: &MailMessage,
         message_id: Option<i64>,
-    ) -> Result<ComposeSource, String> {
+    ) -> Result<StoredSource, String> {
         // A single message's row answers that message.
         let message_id = message_id.or(row.message_id);
         let thread_id = row
@@ -2643,6 +2648,11 @@ impl CoreMailSource {
             // A reply that is scheduled or may be out isn't one to answer either.
             .or_else(|| newest_mail(row.listed_for(), &thread.messages, |_| false))
             .ok_or_else(|| "thread has no messages".to_owned())?;
+        self.source_of(message).await
+    }
+
+    /// `message` of a loaded conversation to reply to, forward or edit as new.
+    async fn source_of(&self, message: &MessageDetail) -> Result<StoredSource, String> {
         let answering = self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
@@ -2656,6 +2666,7 @@ impl CoreMailSource {
         .await;
         let mut answered = message.clone();
         let mut shows_messages = false;
+        let mut read = message.body_state == "cached";
         if let Ok(Ok(detail)) = for_compose {
             // Read from the original for mail stored without them.
             answered.reply_to = detail.reply_to;
@@ -2666,13 +2677,26 @@ impl CoreMailSource {
             {
                 // The text written differs from the reader's when the
                 // reader shows messages below it.
-                shows_messages = detail.text_body != message.text_body;
+                // The text may have come between the two looks.
+                shows_messages = read && detail.text_body != message.text_body;
+                read = true;
                 answered.text_body = detail.text_body;
                 answered.html_body = detail.html_body;
                 answered.attachments = detail.attachments;
             }
         }
-        Ok(compose_source(answered, shows_messages, answering))
+        if read {
+            answered.body_state = "cached".into();
+        }
+        let lacks_images = answered
+            .html_body
+            .as_deref()
+            .is_some_and(|html| !flectar_mail_core::mime::referenced_cids(html).is_empty());
+        Ok(StoredSource {
+            source: compose_source(answered, shows_messages, answering),
+            read,
+            lacks_images,
+        })
     }
 
     /// Message `message_id` to reply to as this device has it, without waiting
@@ -2691,24 +2715,70 @@ impl CoreMailSource {
         })
     }
 
-    /// Message `message_id` to reply to with its whole text and its images,
-    /// once they are fetched, for as long as that takes. `None` when its text
-    /// can't be had.
+    /// The message whose text `missing` stands for, as
+    /// [`Self::load_compose_source`] gives it, once its text and its images are
+    /// fetched, for as long as that takes. `again` tries a download that
+    /// failed once more.
     pub async fn whole_compose_source(
         &self,
-        message_id: i64,
-    ) -> Result<Option<ComposeSource>, String> {
-        let whole = self
-            .core
-            .get_whole_body_for_compose(message_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let Some(whole) = whole else {
-            return Ok(None);
+        missing: &MissingFile,
+        again: bool,
+    ) -> Result<ComposeSource, WhyMissing> {
+        let fetched = self.core.fetch_original_text(missing, again).await?;
+        let read = async {
+            let thread = self
+                .core
+                .get_thread(fetched.thread_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let message = thread
+                .messages
+                .iter()
+                .find(|message| message.id == fetched.id)
+                .ok_or("its conversation is without it")?;
+            self.source_of(message).await
         };
-        let mut source = self.stored_compose_source(message_id).await?.source;
-        source.html_body = whole.html_body.filter(|html| !html.trim().is_empty());
-        Ok(Some(source))
+        read.await
+            .map(|whole: StoredSource| whole.source)
+            .map_err(|error: String| {
+                tracing::warn!(%error, "the original of a message could not be read");
+                WhyMissing::Failed
+            })
+    }
+
+    /// The message whose text `missing` stands for, as this device has it.
+    pub async fn known_compose_source(&self, missing: &MissingFile) -> Option<ComposeSource> {
+        let message_id = self.core.original_of(missing).await?;
+        let stored = self.stored_compose_source(message_id).await;
+        stored.ok().map(|stored| stored.source)
+    }
+
+    /// Message `message_id` to edit as new when no list shows it, with its
+    /// images as far as they come in time.
+    pub async fn sent_compose_source(&self, message_id: i64) -> Result<ComposeSource, String> {
+        let message = MissingFile::text_of(message_id, Vec::new());
+        let whole = self.whole_compose_source(&message, false);
+        if let Ok(Ok(source)) = tokio::time::timeout(COMPOSE_IMAGES_WAIT, whole).await {
+            return Ok(source);
+        }
+        let stored = self.stored_compose_source(message_id).await?;
+        // Its preview alone would go out as all there is.
+        if !stored.read {
+            return Err("the message is not on this device".to_owned());
+        }
+        Ok(stored.source)
+    }
+
+    /// The recipients of message `message_id` that the server refused, in the
+    /// fields they were in.
+    pub async fn refused_as_addressed(
+        &self,
+        message_id: i64,
+    ) -> Result<flectar_mail_core::models::RefusedAsAddressed, String> {
+        self.core
+            .refused_as_addressed(message_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// The messages of `target` to forward as attachments, with their subjects.
@@ -6674,6 +6744,7 @@ fn summary_to_message(
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         verification_code: thread.verification_code,
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
@@ -6817,6 +6888,7 @@ fn message_summary_to_message(
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         verification_code: message.verification_code,
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
@@ -7040,6 +7112,7 @@ fn detail_to_message(
             })
         }),
         returned_receipts: message.returned_receipts.clone(),
+        refused_recipients: message.refused_recipients.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
         rights: row.rights,
@@ -7258,6 +7331,7 @@ fn compose_source(
     let reply_list = list_to_reply_to(&message, |email| {
         flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
     });
+    let read = message.body_state == "cached";
     let html_body = message.html_body.filter(|html| !html.trim().is_empty());
     let pictures = message
         .attachments
@@ -7279,12 +7353,13 @@ fn compose_source(
         reply_list,
         subject: message.subject,
         date: message.date,
-        // A message not read yet is answered with its preview, but not
-        // one whose text is all the messages it carries.
+        // The preview stands for the text of one that has only HTML, but not
+        // of one that isn't here yet, nor of one whose text is all the
+        // messages it carries.
         text_body: message
             .text_body
             .filter(|body| !body.trim().is_empty())
-            .or_else(|| (!shows_messages).then_some(message.snippet))
+            .or_else(|| (read && !shows_messages).then_some(message.snippet))
             .unwrap_or_default(),
         html_body,
         attachments,
@@ -7440,6 +7515,7 @@ mod tests {
                 sender_blocked: false,
                 receipt_request: None,
                 returned_receipts: Vec::new(),
+                refused_recipients: Vec::new(),
                 shows_messages_inside: false,
                 text_repair: Default::default(),
             };

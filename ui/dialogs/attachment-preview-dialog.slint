@@ -1,3 +1,4 @@
+import { FormFocus } from "../form-focus.slint";
 import { FormSurface } from "../components/form-surface.slint";
 import { FormReturn } from "../components/form-return.slint";
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
@@ -22,7 +23,9 @@ export component AttachmentPreviewDialog inherits FormReturn {
         InputShield {}
         FormSurface {
             name: MailAttachments.name;
-            gives-back: true;
+            // It can open by itself, over a reply being typed. A phone's keyboard
+            // doesn't come up again for a field.
+            gives-back: !FormFocus.on-screen-keyboard;
             taken <=> root.taken;
             leave => { MailAttachments.command("close", ""); }
             x: (parent.width - self.width) / 2;

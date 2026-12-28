@@ -806,7 +806,7 @@ impl ComposeSession {
             ],
             receipt: ui.get_request_receipt(),
             importance: ui.get_importance(),
-            plain_text: self.plain_text.get(),
+            plain_text: self.saved_as_plain_text(),
             text: self.document.borrow().revision(),
             quote: self.kept.quotes.get(),
             files: self
@@ -836,7 +836,7 @@ impl ComposeSession {
             sender: host.preferences().get_composer_sender_email().to_string(),
             receipt: ui.get_request_receipt(),
             importance: ui.get_importance(),
-            plain_text: self.plain_text.get(),
+            plain_text: self.saved_as_plain_text(),
             quote: self.kept.quotes.get(),
             document: Arc::new(self.document.borrow().contents()),
         }

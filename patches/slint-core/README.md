@@ -522,6 +522,12 @@ width was gone through four times, letter by letter, to find where to cut it and
 which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
 measured once and used for all of that. The positions are the same.
 
+`0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
+breaks in the middle of what is pasted in a password field, as
+[HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
+does. Each became a space, which the password doesn't have. The hints for the
+input method tell a password that is shown. Other fields still get the space.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -541,27 +547,28 @@ eighteenth and the twenty-second patch, and those of
 `0045-visit-items-without-cloning.patch` and
 `0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
 0040, 0041, 0043, 0044, 0046, 0047, 0048, 0050, 0051, 0052 and 0058 only save
-memory and time, and don't have to outlive the others. 0049 only saves time too, but
-the application calls its function at its start, and 0042 only saves memory, but
-`src/packed_tiles.rs` calls it. When a Slint release keeps flings with reduced
-motion, scrolls a `Flickable` for a drag near its edge, reports a reliable layer
-texture limit, places the Android text menu of read-only text, shows an image
-the application draws at the size it takes, lets the application choose its own
-motion preference, stops blinking the text cursor after a while, doesn't repaint
-an input of which nothing shows, gives a list's rows the swipes across them and
-a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
-leaves, lets the application ask for the keyboard, clicks nothing with two
-fingers, gives the hover to what is under the mouse after scrolling, keeps a
-step of the wheel in view, keeps the cursor's line of a tall text input in view,
-tells the backend when an input is pressed and which part of it shows, lets a
-list on iOS give at its top, taps nothing with a finger that stops a list, takes
-a swipe by the finger's own times, asks the application where the text is that
-it draws itself, places each end of a selection beside its own letter, pastes a
-line without its line break, asks the font for emoji first for an emoji and
-glides after a touchpad as other apps do (the times of patch 0032 can go before
-that, once a release has slint#15678 and its winit backend passes the time,
-which master doesn't yet, and GTK's measure and glide with slint#15680, though
-KDE's glide isn't in either), remove the vendored crate, this directory, the
-three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
-Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+memory and time, and don't have to outlive the others. 0049 only saves time
+too, but the application calls its function at its start, and 0042 only saves
+memory, but `src/packed_tiles.rs` calls it. When a Slint release keeps flings
+with reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
+reliable layer texture limit, places the Android text menu of read-only text,
+shows an image the application draws at the size it takes, lets the application
+choose its own motion preference, stops blinking the text cursor after a while,
+doesn't repaint an input of which nothing shows, gives a list's rows the swipes
+across them and a list the quick drags over its scroll bar, keeps a touch when
+the mouse pointer leaves, lets the application ask for the keyboard, clicks
+nothing with two fingers, gives the hover to what is under the mouse after
+scrolling, keeps a step of the wheel in view, keeps the cursor's line of a tall
+text input in view, tells the backend when an input is pressed and which part
+of it shows, lets a list on iOS give at its top, taps nothing with a finger
+that stops a list, takes a swipe by the finger's own times, asks the
+application where the text is that it draws itself, places each end of a
+selection beside its own letter, pastes a line without its line break and a
+password without any, asks the font for emoji first for an emoji and glides
+after a touchpad as other apps do (the times of patch 0032 can go before that,
+once a release has slint#15678 and its winit backend passes the time, which
+master doesn't yet, and GTK's measure and glide with slint#15680, though KDE's
+glide isn't in either), remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

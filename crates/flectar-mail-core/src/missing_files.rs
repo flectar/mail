@@ -11,7 +11,7 @@ use crate::Core;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::jmap::sync::DOWNLOAD_REFUSED;
-use crate::models::MissingFile;
+use crate::models::{MessageDetail, MissingFile};
 use crate::sync::body_failures::BodyFailure;
 use crate::sync::pop3::MISSING_ORIGINAL;
 
@@ -225,9 +225,61 @@ impl Origin {
 }
 
 impl Core {
+    /// The message whose text `missing` stands for, if this device still has it.
+    pub async fn original_of(&self, missing: &MissingFile) -> Option<i64> {
+        match self.place_of(missing).await {
+            Ok(Some(Found::Message(id))) => Some(id),
+            _ => None,
+        }
+    }
+
+    async fn place_of(&self, missing: &MissingFile) -> Result<Option<Found>> {
+        let looked_for = missing.clone();
+        self.db.read(move |conn| find(conn, &looked_for)).await
+    }
+
+    /// The message whose text `missing` stands for, once all of it is on this
+    /// device, for as long as its download takes. A download that failed
+    /// before isn't tried once more unless `again`.
+    pub async fn fetch_original_text(
+        &self,
+        missing: &MissingFile,
+        again: bool,
+    ) -> std::result::Result<MessageDetail, WhyMissing> {
+        let id = match self.place_of(missing).await {
+            Ok(Some(Found::Message(id))) => id,
+            Ok(_) => return Err(WhyMissing::Gone),
+            Err(error) => {
+                tracing::warn!(%error, "the original of a message could not be looked for");
+                return Err(WhyMissing::Failed);
+            }
+        };
+        if again {
+            self.forget_body_failure(id);
+        }
+        let error = match self.wait_for_body(id).await {
+            Ok(detail) if detail.body_state == "cached" => return Ok(detail),
+            Ok(detail) => match detail.body_failure {
+                Some(BodyFailure::Unreachable) => CoreError::Offline,
+                // Its account has nothing running that could ask for it.
+                Some(BodyFailure::Failed) | None => {
+                    CoreError::Other("the text could not be downloaded".into())
+                }
+            },
+            Err(error) => error,
+        };
+        tracing::warn!(%error, "the text of an original could not be fetched");
+        // It may have been deleted meanwhile.
+        if matches!(self.place_of(missing).await, Ok(None)) {
+            return Err(WhyMissing::Gone);
+        }
+        Err(self.why_missing(&error, Some(Found::Message(id))).await)
+    }
+
     /// Gets each of `files`, downloading what isn't here. One that holds
     /// others, such as a winmail.dat, comes as those (#257). The answers are
     /// in the order asked, and the log has the errors.
+    /// [`Self::fetch_original_text`] gets a text, which is no file.
     pub async fn fetch_missing_files(
         &self,
         files: Vec<MissingFile>,
@@ -236,7 +288,7 @@ impl Core {
         std::result::Result<Vec<FetchedFile>, WhyMissing>,
     )> {
         let mut found = Vec::with_capacity(files.len());
-        for file in files {
+        for file in files.into_iter().filter(|file| !file.is_text()) {
             let looked_for = file.clone();
             let place = self.db.read(move |conn| find(conn, &looked_for)).await;
             found.push((file, place));
@@ -405,6 +457,7 @@ mod tests {
                             attachment_id: Some(row.get(0)?),
                             filename: Some("report.pdf".into()),
                             size: Some(6),
+                            text_beside: None,
                         })
                     },
                 )?)
@@ -567,6 +620,7 @@ mod tests {
             attachment_id: None,
             filename: Some("report.pdf".into()),
             size: None,
+            text_beside: None,
         };
         lost.message_id = core
             .save_incomplete_draft(forward(None), UnfinishedRecipients::default(), Vec::new())
@@ -615,6 +669,75 @@ mod tests {
         for (file, answer) in core.fetch_missing_files(vec![file, whole]).await {
             assert_eq!(answer.err(), Some(WhyMissing::Gone), "{file:?}");
         }
+    }
+
+    /// The text of the message a reply or forward shows is missing in its
+    /// draft as a file is, and is never taken for the message as a file.
+    #[tokio::test]
+    async fn a_draft_that_lacks_a_text_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("report.pdf");
+        std::fs::write(&path, "report").unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &path).await;
+        let text = MissingFile::text_of(50, vec!["report.pdf".into()]);
+        let id = core
+            .save_incomplete_draft(
+                forward(None),
+                UnfinishedRecipients::default(),
+                vec![text.clone()],
+            )
+            .await
+            .unwrap();
+        let kept = core.missing_files(id).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text_beside, text.text_beside);
+        assert_eq!(kept[0].header_id.as_deref(), Some("report@example.test"));
+        assert!(core.fetch_missing_files(kept.clone()).await.is_empty());
+        let refused = core
+            .queue_send(QueueSendArgs {
+                draft_id: id,
+                send_at: None,
+                remind_at: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("text of the original"));
+
+        // The account has no worker to ask for it.
+        let failed = core.fetch_original_text(&kept[0], false).await;
+        assert_eq!(failed.err(), Some(WhyMissing::Failed));
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = 50",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let here = core.fetch_original_text(&kept[0], false).await;
+        assert_eq!(here.unwrap().id, 50);
+        core.db
+            .write(|conn| {
+                conn.execute("DELETE FROM messages WHERE id = 50", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let gone = core.fetch_original_text(&kept[0], true).await;
+        assert_eq!(gone.err(), Some(WhyMissing::Gone));
+
+        // As earlier versions noted a file.
+        let earlier = r#"{"messageId":50,"headerId":null,"attachmentId":null,"filename":"Plan.eml","size":null}"#;
+        let earlier: MissingFile = serde_json::from_str(earlier).unwrap();
+        assert!(!earlier.is_text());
+        assert!(
+            !serde_json::to_string(&earlier)
+                .unwrap()
+                .contains("textBeside")
+        );
     }
 
     /// Mail stored again has other ids. The file is still found, by its

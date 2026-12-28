@@ -56,7 +56,7 @@ one look, set by a [build option](docs/design-system.md#looks).
   <thead>
     <tr>
       <th width="50%">Windows-style</th>
-      <th width="50%">Material-style</th>
+      <th width="50%">Material-style, on a tablet</th>
     </tr>
   </thead>
   <tbody>
@@ -72,7 +72,7 @@ one look, set by a [build option](docs/design-system.md#looks).
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-light.png">
-          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail in the Material-style look" width="100%">
+          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail on a tablet in the Material-style look" width="100%">
         </picture>
       </td>
     </tr>
@@ -229,6 +229,7 @@ This table shows how some clients are built and how they render email.
 | [Frameless window](docs/features.md#frameless-window) | Window controls in the toolbar that keep each platform's behavior. |
 | [Calendar, contacts, and files](docs/features.md#calendar-contacts-and-files) | CalDAV and CardDAV sync, JMAP and WebDAV files, attachment search, offline files and previews. |
 | [Signatures and OpenPGP](docs/features.md#signatures-and-openpgp) | Named signatures, and OpenPGP/MIME signing and encryption on desktop through GnuPG. |
+| [Translation](docs/features.md#translation) | Translates messages with a service you choose, such as Google Translate through the [Cloud Translation API](https://cloud.google.com/translate). |
 | [Storage and backups](docs/features.md#storage-and-backups) | Space used per type, database snapshots, account backups and POP3 server rules. |
 | [Importing accounts and mail](docs/features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail and ZIP archives. |
 | [HTML rendering](docs/features.md#html-rendering) | Email HTML rendered in Rust with Blitz, on the CPU or the GPU. |

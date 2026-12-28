@@ -44,6 +44,7 @@ pub(super) fn files_of(
             attachment_id: Some(attachment.id),
             filename: attachment.filename,
             size: attachment.size,
+            text_beside: None,
         })
         .collect()
 }
@@ -103,13 +104,28 @@ impl Composers {
 }
 
 impl ComposeSession {
-    /// The files the message still lacks.
+    /// The files the message still lacks, and the original's text if it does.
     pub(super) fn missing_files(&self) -> Vec<MissingFile> {
         self.originals
             .borrow()
             .iter()
             .map(|original| original.file.clone())
+            .chain(self.missing_text())
             .collect()
+    }
+
+    /// Whether asking again may bring a file that couldn't be fetched.
+    pub(super) fn files_may_come(&self) -> bool {
+        let gone = |original: &Original| original.why.is_none_or(|why| why == WhyMissing::Gone);
+        !self.originals.borrow().iter().all(gone)
+    }
+
+    /// Takes out the file `name` of the original that isn't here yet. False when there is none.
+    pub(super) fn drop_original(&self, name: &str) -> bool {
+        let mut originals = self.originals.borrow_mut();
+        let named = |original: &Original| original.file.filename.as_deref() == Some(name);
+        let at = originals.iter().position(named);
+        at.map(|at| originals.remove(at)).is_some()
     }
 
     /// The files that couldn't be fetched, with why.
@@ -138,6 +154,9 @@ impl ComposeSession {
     /// What the composer says of the files that couldn't be fetched, in one line for all: of
     /// those the user can do most about, as each file says its own.
     pub(super) fn missing_summary(&self) -> ComposeMissing {
+        if let Some(text) = self.missing_text_summary() {
+            return text;
+        }
         let originals = self.originals.borrow();
         let failed = || originals.iter().filter_map(|original| original.why);
         let first = [
@@ -156,6 +175,7 @@ impl ComposeSession {
             count: i32::try_from(failed().filter(|why| *why == first).count()).unwrap_or(i32::MAX),
             retry: failed().any(|why| why != WhyMissing::Gone),
             trying: originals.iter().any(|original| original.again),
+            original: false,
         }
     }
 
@@ -182,7 +202,8 @@ impl ComposeSession {
             .originals
             .borrow()
             .iter()
-            .any(|original| original.why.is_none() || original.again);
+            .any(|original| original.why.is_none() || original.again)
+            || self.text_is_coming();
         self.network_came_back.set(on_the_way);
         self.fetch_again(may_come);
     }
@@ -197,10 +218,18 @@ impl ComposeSession {
         }
     }
 
+    /// What was on its way as the network came back has failed: asks for it once more.
+    pub(super) fn network_heard(self: &Rc<Self>) {
+        if !self.asks_to_send() && self.network_came_back.take() {
+            self.fetch_again(may_come);
+        }
+    }
+
     fn fetch_again(self: &Rc<Self>, wanted: impl Fn(WhyMissing) -> bool) {
         let Some(core) = self.composers().and_then(|composers| composers.core()) else {
             return;
         };
+        self.fetch_text_again(&core, &wanted);
         let files: Vec<_> = self
             .originals
             .borrow_mut()
@@ -284,6 +313,7 @@ impl ComposeSession {
             if session.network_came_back.take() {
                 session.fetch_again(may_come);
             }
+            session.go_on_sending();
         });
     }
 
@@ -365,6 +395,14 @@ impl ComposeSession {
                 ),
                 true,
             );
+        }
+        // A send that waited for them goes on only when none was left out.
+        if ui.get_notice_is_error()
+            && let Some(asked) = self.waiting_send.take()
+        {
+            self.original_limit.stop();
+            ui.set_sending(false);
+            self.held_time.set(asked.send_at);
         }
         self.refresh_links();
         self.refresh_photos();

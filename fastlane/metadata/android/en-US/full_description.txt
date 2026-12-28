@@ -3,7 +3,7 @@ Flectar Mail is a fast, native home for your email, calendars and contacts. It s
 All your accounts in one place
 • One inbox for all your accounts, with conversations grouped
 • Works with IMAP, POP3, SMTP, JMAP, CalDAV and CardDAV servers
-• Gmail, Outlook and Microsoft 365 sign in with your own Google or Microsoft app registration for now. Gmail also works with an app password.
+• Built-in sign-in for Outlook and Microsoft 365. Gmail works with an app password.
 • Calendars and contacts next to your mail, and calendar invitations you can answer from the message
 
 Write and organize
@@ -12,6 +12,7 @@ Write and organize
 • Rules, blocked senders and unsubscribe links
 • Search across all your mail, with saved searches
 • New-mail notifications
+• Translate messages with a service you choose, such as Google Translate through the Cloud Translation API (https://cloud.google.com/translate)
 
 Private by design
 • Remote images stay blocked until you allow them, so tracking pixels can't tell when you read a message

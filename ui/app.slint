@@ -13,6 +13,7 @@ export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
+export { RefusedRecipients, RefusedForReason } from "refused-recipients.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
@@ -1163,12 +1164,15 @@ export global I18n {
         if (key == "Added 1 attachment.") { return @tr("Added 1 attachment."); }
         if (key == "Added {} attachments.") { return @tr("Added {} attachments.", argument); }
         if (key == "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB total limit).") { return @tr("Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB total limit).", argument, second-argument); }
+        if (key == "Could not save the file: {}") { return @tr("Could not save the file: {}", argument); }
+        if (key == "The file could not be read: {}") { return @tr("The file could not be read: {}", argument); }
         if (key == "Attachment removed.") { return @tr("Attachment removed."); }
         if (key == "Insert images in this email") { return @tr("Insert images in this email"); }
         if (key == "Images") { return @tr("Images"); }
         if (key == "Could not add images: {}") { return @tr("Could not add images: {}", argument); }
         if (key == "Attaching {} messages…") { return @tr("Attaching the message…" | "Attaching {0} messages…" % round(argument.to-float()), argument); }
         if (key == "{} isn't a PNG, JPEG, GIF or WebP image.") { return @tr("{} isn't a PNG, JPEG, GIF or WebP image.", argument); }
+        if (key == "Replies go to {}") { return @tr("Replies go to {}", argument); }
         if (key == "Images and attachments can take up to 25 MB in all.") { return @tr("Images and attachments can take up to 25 MB in all."); }
         if (key == "At full size, the photos would take the message over 25 MB.") { return @tr("At full size, the photos would take the message over 25 MB."); }
         if (key == "Formatting and pictures removed. Undo restores them.") { return @tr("Formatting and pictures removed. Undo restores them."); }
@@ -1189,6 +1193,8 @@ export global I18n {
         if (key == "Message sent.") { return @tr("Message sent."); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.", argument); }
         if (key == "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.") { return @tr("{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.", argument); }
+        if (key == "Not delivered to {}") { return @tr("Not delivered to {}", argument); }
+        if (key == "Not delivered to {}: {}") { return @tr("Not delivered to {}: {}", argument, second-argument); }
         if (key == "Message was not sent: {} Your draft is preserved.") { return @tr("Message was not sent: {} Your draft is preserved.", argument); }
         if (key == "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept."); }
         if (key == "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.", argument); }
@@ -1862,6 +1868,7 @@ export component AppWindow inherits Window {
     in property <int> contact_suggestion_count: 0;
     in property <string> calendar_month_title: "";
     in property <string> calendar_period_title: "";
+    in property <string> calendar_date_samples: "Wed, May 20, 2026";
     in property <string> calendar_week_label: "";
     in property <string> calendar_selected_date: "";
     in property <string> calendar_selected_date_label: "";
@@ -2837,8 +2844,14 @@ export component AppWindow inherits Window {
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
+            // The page behind it has the keyboard again.
+            let mail = root.active_view == "mail";
+            if !FormFocus.composer-closed(mail) && mail { Notice.keys-back += 1; }
         }
     }
+    // Follows only once a message is up, so not in one go with its opening.
+    private property <bool> composer-covers: ComposerUi.open && !ComposerUi.minimized;
+    changed composer-covers => { FormFocus.composer-covers = root.composer-covers; }
 
     changed theme-mode => {
         Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark
@@ -3251,6 +3264,7 @@ export component AppWindow inherits Window {
             sources: root.calendar_sources;
             month-title: root.calendar_month_title;
             period-title: root.calendar_period_title;
+            date-samples: root.calendar_date_samples;
             week-label: root.calendar_week_label;
             selected-date: root.calendar_selected_date;
             selected-date-label: root.calendar_selected_date_label;
@@ -3948,6 +3962,7 @@ export component AppWindow inherits Window {
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
             attachment-picker-supported: root.document_apis_supported;
+            covered: root.question-open || root.store-damage-shown || MailAttachments.open || AccountMailPreferences.reader-open;
             notice: I18n.ui-message(ComposerUi.message.key, ComposerUi.message.argument, ComposerUi.message.second_argument, ComposerUi.message.third_argument);
             x: 0px;
             y: 0px;

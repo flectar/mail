@@ -623,6 +623,13 @@ jobs:
         # fix, and AccessKit has no release for zbus 6 yet. Remove it with a
         # fixed zbus 5 (z-galaxy/zbus#2264) or the move to zbus 6. Deny every
         # other warning and all other known vulnerabilities.
+        # One withdrawn version passes as well: field-offset 0.3.6, which Slint
+        # uses. Its author withdrew it because safe code can keep a reference
+        # for too long through apply_mut. Only Slint's rtti.rs calls that, in a
+        # function that nothing in the app calls. cargo-audit can't ignore a
+        # single withdrawn version, so a scan that fails is read again as JSON
+        # and passes only if this is its one finding. Remove it with the move
+        # to field-offset 0.3.8 or later.
         run: |
           lockfiles="Cargo.lock platform/android/Cargo.lock"
           # Tier 3 ports are audited daily and when their own workflow runs,
@@ -630,7 +637,7 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             schedule | workflow_dispatch) lockfiles="$lockfiles platform/ohos/Cargo.lock" ;;
           esac
-          for lockfile in $lockfiles; do
+          audit() {
             cargo audit --file "$lockfile" --deny warnings \
               --ignore RUSTSEC-2025-0141 \
               --ignore RUSTSEC-2024-0436 \
@@ -642,7 +649,21 @@ jobs:
               --ignore RUSTSEC-2026-0441 \
               --ignore RUSTSEC-2026-0543 \
               --ignore RUSTSEC-2026-0542 \
-              --ignore RUSTSEC-2026-0724
+              --ignore RUSTSEC-2026-0724 \
+              "$@"
+          }
+          for lockfile in $lockfiles; do
+            if audit; then continue; fi
+            # From the same data as above, as a package crates.io doesn't answer
+            # for would be left out. 1 stands for findings, and for some errors,
+            # which leave no report.
+            report=$(audit --json --no-fetch) || [ $? -eq 1 ]
+            jq --slurp --exit-status '
+              length == 1 and .[0].vulnerabilities.found == false and
+              [.[0].warnings[][] | [.kind, .package.name, .package.version]]
+                == [["yanked", "field-offset", "0.3.6"]]
+            ' <<<"$report" >/dev/null
+            echo "$lockfile passes: its only finding is the withdrawn field-offset 0.3.6."
           done
 
   # The one check the merge queue requires, so a renamed, added or skipped job
