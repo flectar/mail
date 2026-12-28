@@ -30,6 +30,9 @@ enum Behavior {
     /// Like Outlook, the server answers NIL for the plain part of each
     /// message. That part is empty, except in UID 3. The HTML part comes.
     NilPlainPart,
+    /// The server answers NIL for every part. UID 1 is an empty text, and
+    /// the others an empty text beside an empty HTML.
+    NilParts,
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -59,6 +62,21 @@ fn nil_plain_part_plan(uid: u32) -> String {
     format!(
         "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"QUOTED-PRINTABLE\" {plain_size} 0)(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"QUOTED-PRINTABLE\" {} 6) \"ALTERNATIVE\" (\"BOUNDARY\" \"b\") NIL NIL)",
         QP_HTML.len()
+    )
+}
+
+/// The BODYSTRUCTURE of UID `uid` for [`Behavior::NilParts`].
+fn nil_parts_plan(uid: u32) -> String {
+    let part = |kind: &str| {
+        format!("(\"TEXT\" \"{kind}\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"7BIT\" 0 0)")
+    };
+    if uid == 1 {
+        return part("PLAIN");
+    }
+    format!(
+        "({}{} \"ALTERNATIVE\" (\"BOUNDARY\" \"b\") NIL NIL)",
+        part("PLAIN"),
+        part("HTML")
     )
 }
 
@@ -256,6 +274,13 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     ));
                                     continue;
                                 }
+                                if matches!(behavior, Behavior::NilParts) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        nil_parts_plan(uid)
+                                    ));
+                                    continue;
+                                }
                                 if uid == 2 {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
@@ -264,6 +289,14 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                 response.push_str(&format!(
                                     "* {uid} FETCH (UID {uid} BODYSTRUCTURE {TEXT_PLAN})\r\n"
                                 ));
+                            } else if matches!(behavior, Behavior::NilParts)
+                                && !line.contains("RFC822.SIZE")
+                            {
+                                let (_, items) = line.trim_end().split_once("(UID ").unwrap();
+                                let nothing =
+                                    items.replace("BODY.PEEK[", "BODY[").replace(']', "] NIL");
+                                response
+                                    .push_str(&format!("* {uid} FETCH (UID {uid} {nothing}\r\n"));
                             } else if line.contains("BODY.PEEK[TEXT]") {
                                 assert!(
                                     line.contains("BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]"),
@@ -1415,4 +1448,43 @@ async fn the_background_keeps_no_message_whose_text_did_not_come() {
         .await
         .unwrap();
     assert_eq!((state.as_str(), attempts), ("none", 1));
+}
+
+/// A message whose only text is empty opens and downloads as an empty one,
+/// without asking for the whole message.
+#[tokio::test]
+async fn a_message_whose_every_text_is_empty_is_kept_as_empty() {
+    let (f, mut session) = fixture(Behavior::NilParts).await;
+    open_second(&f, &mut session).await.unwrap();
+    // The fixture serves one connection at a time.
+    drop(session);
+    assert_eq!(read_in_background(&f, vec![(f.ids[0], 1)]).await, 1);
+
+    for id in [f.ids[0], f.ids[1]] {
+        let (state, attempts, text) = f
+            .ctx
+            .db
+            .read(move |conn| {
+                Ok((
+                    repo::messages::get_row(conn, id)?.unwrap().body_state,
+                    repo::sync_failures::content_attempts(conn, id)?,
+                    conn.query_row(
+                        "SELECT COALESCE(text_body, '') || COALESCE(html_body, '')
+                         FROM message_bodies WHERE message_id = ?1",
+                        [id],
+                        |row| row.get::<_, String>(0),
+                    )?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!((state.as_str(), attempts, text.as_str()), ("cached", 0, ""));
+    }
+    let commands = f.commands.lock().unwrap().clone();
+    assert!(
+        commands
+            .iter()
+            .all(|(_, line)| !line.contains("BODY.PEEK[]")),
+        "{commands:?}"
+    );
 }
