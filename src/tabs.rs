@@ -3214,6 +3214,22 @@ mod tests {
         assert_eq!(change(&|| entries.insert(0, row())), 740.0);
         assert_eq!(change(&|| entries.insert(6, row())), 640.0);
         assert_eq!(change(&|| drop(entries.remove(7))), 640.0);
+        // A reply takes a conversation from below to the top.
+        let email = |id| MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        entries.set_vec((0..20).map(email).collect::<Vec<_>>());
+        let replied = || {
+            let mut rows: Vec<_> = (0..20).map(email).collect();
+            rows[..=9].rotate_right(1);
+            let key = |row: &MailListEntry| row.email.id;
+            crate::reconcile_model_rows_by(&entries, rows, key, PartialEq::eq);
+        };
+        assert_eq!(change(&replied), 740.0);
         // At its top it shows what is new.
         ui.set_list_restore(-1.0);
         ui.set_list_offset(0.0);
