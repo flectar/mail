@@ -6,6 +6,8 @@ switch stays visible under **Settings → About → Updates**. When locked,
 it says **Managed by your organization**. Versions before 0.1.0-beta.4 ignore
 the policy.
 
+For Macs, see [Managed settings on macOS](managed-settings-macos.md).
+
 An MSIX installation, including the [Store package](microsoft-store.md),
 never asks GitHub for updates. This policy has no effect on it. Use the
 deployment channel that installed the package to update it.
@@ -43,6 +45,7 @@ settings and assign the profile to the intended groups.
 To [replace an existing template](https://learn.microsoft.com/en-us/intune/device-configuration/settings-catalog/import-custom-admx-templates#replace-existing-admx-files),
 record its settings and assignments, delete the profiles using it, delete
 the old ADMX file, import the new pair and recreate the profiles and assignments.
+Until the new profiles arrive, devices may use each person's saved choice.
 
 ### Choose how to check for updates
 

@@ -106,10 +106,16 @@ pub(super) fn register_update_callbacks(
     updates.on_check_now(crate::updates::check_now);
     updates.on_dismiss(crate::updates::dismiss);
     let app_weak = app.as_weak();
+    let runtime_for_release = runtime.clone();
     updates.on_open_release(move || {
-        if let (Some(app), Some(page)) = (app_weak.upgrade(), crate::updates::release_page()) {
-            app.invoke_open_email_link(page.into());
-        }
+        // Checking the current policy can synchronize preferences with disk.
+        let weak = app_weak.clone();
+        runtime_for_release.spawn_blocking(move || {
+            if let Some(page) = crate::updates::release_page() {
+                let _ =
+                    weak.upgrade_in_event_loop(move |app| app.invoke_open_email_link(page.into()));
+            }
+        });
     });
     let app_weak = app.as_weak();
     crate::updates::start(runtime, cache_dir, move |view| {

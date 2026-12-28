@@ -270,6 +270,8 @@ pub(crate) fn diagnostics() -> String {
     );
     #[cfg(windows)]
     let app = app + &flectar_mail_core::managed_settings::diagnostics(crate::updates::offered());
+    #[cfg(target_os = "macos")]
+    let app = app + &crate::updates::macos::diagnostics();
     format!("{app}\n\n{}", crate::app_log::recent())
 }
 

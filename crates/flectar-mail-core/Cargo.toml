@@ -170,6 +170,10 @@ keyring = { version = "3", features = ["sync-secret-service", "apple-native", "w
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
 dbus = "0.9"
 
+# Read managed preferences in the app's macOS domain as typed values.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFNumber", "CFPreferences", "CFString"] }
+
 # connect_tcp turns off SYN resends for loopback connections and checks the
 # Windows build first. Exchange accounts sign in with the computer's own
 # Kerberos ticket through SSPI.
