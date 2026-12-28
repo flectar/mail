@@ -297,7 +297,7 @@ export component WhenDialog inherits Rectangle {
         picker: true;
         clip: true;
 
-        // Swallows clicks so only the backdrop closes the picker.
+        // A click on a free part leaves the arrow keys on the list.
         TouchArea { }
 
         keys := FocusScope {
