@@ -60,6 +60,7 @@ const CARRIED: &[&str] = &[
     "jmap_contact_accounts",
     "labels",
     "link_services",
+    "list_columns",
     "mail_rules",
     "oldest_first_lists",
     // What was being written becomes a draft at the launch after, and names the
@@ -124,6 +125,7 @@ const LEFT: &[&str] = &[
     // Read aside and made again: see `pop3_ledger`.
     "pop3_uidls",
     "read_only_here",
+    "refused_recipients",
     "reply_reminders",
     "route_cache",
     "sign_in_arrivals",
@@ -4930,6 +4932,8 @@ mod tests {
                     "can_set_keywords",
                     "moved_to_at",
                     "detected_role",
+                    "role_since",
+                    "noted_role",
                 ],
             ),
         ];

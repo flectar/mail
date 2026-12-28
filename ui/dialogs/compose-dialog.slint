@@ -4,6 +4,7 @@ import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { FormFocus } from "../form-focus.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
@@ -16,6 +17,9 @@ export component ComposeDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> attachment-picker-supported: true;
     in property <string> notice;
+    // Something of the window lies over the message, such as a form or a
+    // question. It keeps the keyboard while a message opens beneath it.
+    in property <bool> covered;
     // The app's Back, which closes what is open in the composer first.
     callback back-requested();
 
@@ -91,6 +95,25 @@ export component ComposeDialog inherits Rectangle {
     private property <length> panel-width: root.maximized ? root.width - 32px : min(820px, root.width - 64px);
     private property <length> panel-height: root.maximized ? root.room-height - 32px : min(700px, root.room-height - 64px);
 
+    // Tab goes round in the message, as in a form (form-surface.slint).
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: !root.minimized;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                end.focus();
+                FormFocus.step-back();
+            }
+        }
+    }
+    start := FocusScope {
+        width: 0px;
+        height: 0px;
+        // It takes no focus, which goes on to the control after it.
+        enabled: false;
+    }
+
     composer := BoundComposer {
         x: root.compact ? 0px : (root.width - self.width) / 2;
         // Minimized, it sinks below the window's edge.
@@ -108,10 +131,20 @@ export component ComposeDialog inherits Rectangle {
         compact-height: root.height;
         attachment-picker-supported: root.attachment-picker-supported;
         notice: root.notice;
+        covered: root.covered;
         can-resize: !root.compact;
         maximized: root.maximized;
         minimize => { ComposerUi.minimized = true; }
         toggle-maximize => { ComposerUi.maximized = !ComposerUi.maximized; }
+    }
+
+    end := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: !root.minimized;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation { start.focus(); }
+        }
     }
 
     // The minimized message: a bar in the bottom corner. A click brings the

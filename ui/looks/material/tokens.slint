@@ -257,7 +257,7 @@ export global SidebarMetrics {
     // `label-end` from there, or leaves its count's width and `count-room`.
     out property <length> count-end: 24px;
     out property <length> label-end: 24px;
-    out property <length> count-room: 12px;
+    out property <length> count-room: 32px;
     // A group's label is a drawer's headline: a plain line in sentence case,
     // such as Accounts, that starts where the rows' icons do.
     out property <bool> group-labels-in-capitals: false;
@@ -365,6 +365,8 @@ export global TabStripMetrics {
     // The profile switcher before the tabs is a chip, 32 px tall
     // (FilterChipTokens.ContainerHeight).
     out property <length> profile-height: LayoutMetrics.small-control-height;
+    // Where it starts while the window's buttons aren't before it.
+    out property <length> profile-inset: 8px;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: AppTheme.page-bg;

@@ -1,0 +1,20 @@
+// A folder or a Gmail label of the sidebar. The other id is -1.
+export struct FavoriteKey {
+    folder_id: int,
+    label_id: int,
+}
+
+// Folders and Gmail labels kept at the top of the sidebar
+// (src/favorite_folders.rs).
+export global FavoritesUi {
+    // Add a row below the other favorites, or take it off.
+    callback set-favorite(FavoriteKey, bool);
+    // Move a favorite one place up (-1) or down (1).
+    callback move(FavoriteKey, int);
+    // A row being dragged with the mouse, to be dropped among the favorites.
+    pure callback make-transfer(FavoriteKey) -> data-transfer;
+    pure callback carries-folder(data-transfer) -> bool;
+    // The row lands above or below a favorite, or first of all where both ids
+    // are -1.
+    callback drop(data-transfer, FavoriteKey, bool) -> bool;
+}

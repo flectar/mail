@@ -521,6 +521,13 @@ impl Menus {
                     },
                 )
             }
+            "edit-draft" => {
+                let reader = front?.reader()?;
+                let can = reader.ui().get_selected_is_draft() || reader.ui().get_draft_beside();
+                when(can, move || {
+                    reader.compose_message_action("edit_draft".into())
+                })
+            }
             "reply" | "reply-all" | "forward" | "forward-attachment" | "edit-as-new" => {
                 let reader = front?.reader()?;
                 let can = !reader.ui().get_selected_is_draft()

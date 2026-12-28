@@ -55,7 +55,7 @@ pub(crate) struct Imported {
     pub is_outgoing: bool,
     is_automated: bool,
     from_email: String,
-    folder_role: Option<String>,
+    pub folder_role: Option<String>,
     /// The server's receipt time, else the message's own date.
     arrival_ms: i64,
 }

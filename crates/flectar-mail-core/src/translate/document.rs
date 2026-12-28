@@ -663,6 +663,35 @@ pub(super) fn without_closing_tags(text: &str) -> String {
     })
 }
 
+/// `text` with the numbered tags as they were sent, without attributes that a
+/// service gave them.
+pub(super) fn without_attributes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let bare = rest.find('>').and_then(|end| {
+            let (name, attributes) = rest[..end].split_once(' ')?;
+            let empty = if attributes.ends_with('/') { "/" } else { "" };
+            let tag = format!("{name}{empty}>");
+            any_tag_at(&tag).map(|_| (tag, end + 1))
+        });
+        match bare {
+            Some((tag, length)) => {
+                out.push_str(&tag);
+                rest = &rest[length..];
+            }
+            None => {
+                out.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A tag's kind, whether it closes, whether it is empty, its number and the
 /// length it takes.
 type Tag = (char, bool, bool, usize, usize);

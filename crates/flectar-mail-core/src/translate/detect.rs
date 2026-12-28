@@ -74,7 +74,7 @@ fn is_quote(element: &Element) -> bool {
 
 /// Outlook's reply header and what it wraps the quote in: everything from
 /// here on is quoted.
-fn starts_quote(element: &Element) -> bool {
+pub(crate) fn starts_quote(element: &Element) -> bool {
     element.attrs.iter().any(|(key, value)| {
         key == "id"
             && matches!(
@@ -159,7 +159,7 @@ fn visible_text(html: &str, own: bool) -> Option<String> {
 
 /// Words that say a quoted message follows ("… wrote:"), in the languages
 /// mail apps write that line in.
-const WROTE: &[&str] = &[
+pub(crate) const WROTE: &[&str] = &[
     "wrote",
     "writes",
     "schrieb",

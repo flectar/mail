@@ -789,6 +789,17 @@ pub fn set_sync_state_with_error(
     Ok(())
 }
 
+/// Where the account's sync stands.
+pub fn sync_state(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT sync_state FROM accounts WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Persist a state transition and report whether the observable state changed.
 /// The null-safe comparison prevents tight sync follow-up loops from flooding
 /// UI subscribers with duplicate events.

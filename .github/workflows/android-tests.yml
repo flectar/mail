@@ -18,6 +18,7 @@ on:
       - "scripts/stage-pdfium.py"
       # The Java app and its tests, the Rust library and its lockfile.
       - "platform/android/**"
+      - "platform/thread-keys/**"
       # Called by the tested callbacks: notifications, reminders, meeting
       # links and mail checks, document results, QR scans, memory levels, and
       # the app coming to the front.
