@@ -179,9 +179,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_limited_images(0);
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
-    reader.set_selection_start(Default::default());
-    reader.set_selection_end(Default::default());
-    reader.set_selection_rects(ModelRc::default());
+    hide_selection(&reader);
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
@@ -527,6 +525,7 @@ pub(super) fn apply_email(
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
     reader.set_quote(ReaderQuote::default());
+    hide_selection(&reader);
     let prepare_result =
         email_renderer
             .borrow()
@@ -557,7 +556,14 @@ pub(super) fn apply_email(
         let rendered =
             match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
                 Ok(Some(frame)) => frame,
-                Ok(None) => return Ok(()),
+                // Nothing is painted while the window is hidden. What is
+                // selected is still that of this message.
+                Ok(None) => {
+                    publish_selection(&reader, &renderer);
+                    drop(renderer);
+                    update_email_selection(host, email_renderer);
+                    return Ok(());
+                }
                 Err(error) => {
                     clear_reader_projection(host);
                     reader.set_notice(error.into());
@@ -574,6 +580,7 @@ pub(super) fn apply_email(
         }
         publish_reader_items(host, &renderer);
         publish_quote(host, &renderer);
+        publish_selection(&reader, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
         let missing_images = renderer.missing_image_counts();
         reader.set_failed_images(missing_images.failed);
@@ -729,6 +736,25 @@ fn publish_quote(host: &ReaderRef, renderer: &GpuEmailRenderer) {
     reader.set_quote(quote.unwrap_or_default());
 }
 
+/// Show the selection, also that of a found word, where the text is now.
+fn publish_selection(reader: &EmailReader, renderer: &GpuEmailRenderer) {
+    let (start, end) = renderer.selection_carets();
+    reader.set_selection_start(start);
+    reader.set_selection_end(end);
+    if renderer.overlay_selection() {
+        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
+    } else {
+        reader.set_selection_rects(ModelRc::default());
+    }
+}
+
+/// The text the selection was drawn over is gone.
+fn hide_selection(reader: &EmailReader) {
+    reader.set_selection_start(Default::default());
+    reader.set_selection_end(Default::default());
+    reader.set_selection_rects(ModelRc::default());
+}
+
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
@@ -750,14 +776,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     // hundreds, showing only their first pixel.
     let (width, _) = email_viewport_size(host);
     reader.set_width_ratio((renderer.layout_width / width).max(1.0));
-    let (start, end) = renderer.selection_carets();
-    reader.set_selection_start(start);
-    reader.set_selection_end(end);
-    if renderer.overlay_selection() {
-        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
-    } else {
-        reader.set_selection_rects(ModelRc::default());
-    }
+    publish_selection(&reader, &renderer);
     if reader.get_revision() == renderer.metadata_revision as i32 {
         return;
     }

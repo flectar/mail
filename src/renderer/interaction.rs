@@ -6,11 +6,11 @@ use style::values::specified::box_::DisplayOutside;
 
 /// Character positions within document paragraphs survive re-layout,
 /// including a change to the bidi controls generated around inline spans.
-#[derive(Clone, Copy)]
 pub(crate) struct SelectionBookmark {
     anchor: (usize, usize),
     focus: (usize, usize),
     affinity: Affinity,
+    text: Option<String>,
 }
 
 /// Logical-pixel movement ignored after a long press before word-by-word
@@ -586,9 +586,12 @@ impl GpuEmailRenderer {
             anchor: save(self.selection_anchor?)?,
             focus: save(self.selection_focus?)?,
             affinity: self.focus_affinity,
+            text: self.selected_text(),
         })
     }
 
+    /// Select what was selected when `bookmark` was made. Nothing is selected if
+    /// the message has other words there by now, as after it was translated.
     pub(crate) fn restore_selection(&mut self, bookmark: Option<SelectionBookmark>) {
         let (Some(b), Some(email)) = (bookmark, self.email.as_mut()) else {
             return;
@@ -618,6 +621,9 @@ impl GpuEmailRenderer {
             self.selection_focus = Some((f, fi));
             self.focus_affinity = b.affinity;
             self.paint_dirty = true;
+        }
+        if self.selected_text() != b.text {
+            self.clear_selection();
         }
     }
 }
