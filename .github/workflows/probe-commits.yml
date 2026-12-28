@@ -1,0 +1,56 @@
+name: Every commit of the pull request builds
+
+# Temporary, on a throwaway branch: the pull request's commits with this workflow on top.
+on:
+  push:
+    branches:
+      - "tmp/rtl-commits"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  check:
+    name: Check ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux 9 to 11", runner: ubuntu-24.04, first: 9, last: 11 }
+          - { name: "Linux 12 to 14", runner: ubuntu-24.04, first: 12, last: 14 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - uses: ./.github/actions/linux-build-setup
+        if: runner.os == 'Linux'
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - name: Check each commit
+        shell: bash
+        env:
+          BASE: 7f66bb82da4a2a3f7a77f67f9bad650817a48872
+        run: |
+          failed=0 n=0
+          for commit in $(git rev-list --reverse "$BASE..HEAD^"); do
+            n=$((n + 1))
+            if [ $n -lt ${{ matrix.first }} ] || [ $n -gt ${{ matrix.last }} ]; then continue; fi
+            git checkout -q "$commit"
+            touch build.rs crates/flectar-mail-core/build.rs
+            s=$SECONDS
+            if RUSTFLAGS="-D warnings ${{ runner.os == 'Windows' && '-C link-arg=/STACK:8000000' || '' }}" cargo check --workspace --all-targets --locked > log 2>&1; then e=ok; else e=FAILED; failed=1; grep -A12 '^error\|^warning' log | head -80; fi
+            echo "=== $n $(git log -1 --format=%s): $e, $((SECONDS - s)) s"
+          done
+          exit $failed
