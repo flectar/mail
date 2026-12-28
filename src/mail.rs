@@ -144,7 +144,7 @@ pub struct MailMessage {
     pub reply_to_people: Vec<Address>,
     /// Where Reply sends an answer, when the reader shows it under the
     /// sender (#1111). Loaded with the open message.
-    pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
+    pub reply_to_line: Option<Box<flectar_mail_core::reply_to_line::ReplyToLine>>,
     /// How its body ends where it repeats an earlier message of the
     /// conversation, which the reader folds away. Loaded with the open message.
     pub repeated_end: RepeatedEnd,
@@ -2602,7 +2602,7 @@ impl CoreMailSource {
     async fn reply_to_line(
         &self,
         message: &MessageDetail,
-    ) -> Option<flectar_mail_core::reply_to_line::ReplyToLine> {
+    ) -> Option<Box<flectar_mail_core::reply_to_line::ReplyToLine>> {
         if message.reply_to.is_empty() {
             return None;
         }
@@ -2610,6 +2610,7 @@ impl CoreMailSource {
         flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
             flectar_mail_core::sender_identities::is_own_address(&identities, email)
         })
+        .map(Box::new)
     }
 
     /// The mailing list that Reply to list writes to, when it is offered.
@@ -8997,7 +8998,7 @@ mod search_pagination_adapter_tests {
             .iter_mut()
             .find(|message| message.id == 27)
             .unwrap();
-        open.reply_to_line = Some(line.clone());
+        open.reply_to_line = Some(Box::new(line.clone()));
         open.reply_list = list.clone();
         kept.open.open(28, true);
         let mut second = source.load_conversation(row, Some(28)).await.unwrap();
@@ -9011,7 +9012,7 @@ mod search_pagination_adapter_tests {
             [(27, true, true), (28, true, true)]
         );
         let kept = second.messages.iter().find(|message| message.id == 27);
-        assert_eq!(kept.unwrap().reply_to_line, Some(line));
+        assert_eq!(kept.unwrap().reply_to_line, Some(Box::new(line)));
         assert_eq!(kept.unwrap().reply_list, list);
     }
 
