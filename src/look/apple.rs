@@ -21,6 +21,7 @@ mod uikit_colors;
 use crate::Icons;
 use crate::platform::system_symbols;
 use block2::RcBlock;
+use i_slint_core::mirroring::is_right_to_left;
 use objc2_foundation::{
     NSArray, NSDefaultRunLoopMode, NSRunLoop, NSRunLoopCommonModes, NSRunLoopMode,
 };
@@ -32,23 +33,33 @@ use std::collections::HashMap;
 /// The look's own drawings are that size.
 const NATURAL_SIZE: u32 = 24;
 
+/// A symbol's names, best first, and whether it shows from right to left.
+type Symbol = (&'static [&'static str], bool);
+
 thread_local! {
     /// The image of each list of names asked for so far. Icons with the
     /// same symbol show one image, in every window, and the image keeps
     /// what it drew.
-    static SYMBOLS: RefCell<HashMap<&'static [&'static str], Image>> =
-        RefCell::new(HashMap::new());
+    static SYMBOLS: RefCell<HashMap<Symbol, Image>> = RefCell::new(HashMap::new());
 }
 
 /// Show the system's symbols as `window`'s icons. Each window has icons of
-/// its own, so each one calls this as it opens, before it draws. The system
-/// is asked for a symbol only when an icon that shows it is drawn.
+/// its own, so each one calls this as it opens, before it draws, and again
+/// when the interface turns around ([`turn`]). The system is asked for a
+/// symbol only when an icon that shows it is drawn.
 pub(crate) fn show<'a, W>(window: &'a W)
 where
     W: ComponentHandle,
     Icons<'a>: Global<'a, W>,
 {
-    roles::set(&Icons::get(window), symbol);
+    let right_to_left = is_right_to_left();
+    roles::set(&Icons::get(window), |names| symbol(names, right_to_left));
+}
+
+/// The interface of the main window turns around, and with it what is the
+/// system's there.
+pub(crate) fn turn(app: &crate::AppWindow) {
+    show(app);
 }
 
 /// Draw with what the user chose in the system's settings, and give a Mac's
@@ -133,11 +144,11 @@ fn from_the_run_loop(mode: &NSRunLoopMode, work: impl Fn() + 'static) {
 }
 
 /// The image of the newest of `names` that this system has.
-fn symbol(names: &'static [&'static str]) -> Image {
+fn symbol(names: &'static [&'static str], right_to_left: bool) -> Image {
     SYMBOLS.with_borrow_mut(|symbols| {
         symbols
-            .entry(names)
-            .or_insert_with(|| system_symbols::image(names, NATURAL_SIZE))
+            .entry((names, right_to_left))
+            .or_insert_with(|| system_symbols::image(names, NATURAL_SIZE, right_to_left))
             .clone()
     })
 }
@@ -150,7 +161,7 @@ fn symbol_name(image: &Image) -> Option<&'static str> {
         let mut symbols = symbols.iter();
         symbols
             .find(|(_, shown)| *shown == image)
-            .map(|(names, _)| *names)
+            .map(|((names, _), _)| *names)
     })?;
     system_symbols::newest(names)
 }
@@ -161,6 +172,7 @@ mod tests {
     use crate::AppWindow;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, WindowAdapter};
+    use std::cmp::Ordering;
     use std::rc::Rc;
 
     struct Headless(Rc<MinimalSoftwareWindow>);
@@ -195,6 +207,28 @@ mod tests {
         // Icons with the same symbol show one image, and so does a window
         // that opens later.
         assert!(icons.get_archive_filled() == shown);
-        assert!(symbol(&["archivebox"]) == shown);
+        assert!(symbol(&["archivebox"], false) == shown);
+
+        // From right to left the system turns those with a direction around.
+        // Most of an arrow's ink is in its head.
+        let left_against_right = |arrow: Image| {
+            let pixels = arrow.to_rgba8_premultiplied().unwrap();
+            let line = NATURAL_SIZE as usize;
+            let ink = |left: bool| {
+                let side = pixels.as_slice().iter().enumerate();
+                side.filter(|(at, _)| (at % line < line / 2) == left)
+                    .map(|(_, pixel)| u32::from(pixel.a))
+                    .sum::<u32>()
+            };
+            ink(true).cmp(&ink(false))
+        };
+        let arrow = || left_against_right(icons.get_arrow_left());
+        assert_eq!(arrow(), Ordering::Greater);
+        i_slint_core::mirroring::with_direction(true, || show(&app));
+        assert_eq!(arrow(), Ordering::Less);
+        let archive = icons.get_archive().to_rgba8_premultiplied().unwrap();
+        assert!(archive.as_slice() == pixels.as_slice());
+        show(&app);
+        assert_eq!(arrow(), Ordering::Greater);
     }
 }

@@ -1887,6 +1887,9 @@ fn apply_language_from(app: &AppWindow, preference: &str, offered: &[&'static st
     direction::apply(&app.global(), ui_language::reads_right_to_left(selected));
     composer::direction_changed();
     quick_reply::replies_changed();
+    // What the system shows in the window turns around with it.
+    #[cfg(system_symbols)]
+    look::apple::turn(app);
     number_format::set_language(selected, preference);
     spelling::apply_display_language(language_mode);
     sidebar_model::reload_mailbox_names(app);
