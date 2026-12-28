@@ -34,7 +34,7 @@ slint::slint! {
     export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     export { SearchChoice } from "../ui/components/search-picker.slint";
     export { ComposerUi }
-    export { ComposeAttachment, ComposeLink } from "../ui/models.slint";
+    export { ComposeAttachment, ComposeLink, SendCheckFiles } from "../ui/models.slint";
 
     export component Message inherits Window {
         in property <bool> compact;
@@ -512,6 +512,30 @@ fn a_question_after_a_chosen_time_has_the_keyboard() {
             _ => composer.get_subject(),
         };
         assert_eq!(typed, "a", "{asks}");
+    }
+}
+
+/// Asking for a file or for the original again in the question before sending
+/// leaves the message open, and typing goes on in the text.
+#[test]
+fn the_text_has_the_cursor_once_a_file_is_asked_for_again() {
+    let writing = Writing::new("forward");
+    let composer = writing.ui.global::<ComposerUi>();
+    composer.set_send_check_files(SendCheckFiles {
+        count: 1,
+        names: "plan.pdf".into(),
+        retry: true,
+        ..Default::default()
+    });
+    for asks in ["files", "original"] {
+        composer.set_body("".into());
+        composer.set_send_check(asks.into());
+        composer.set_send_check_open(true);
+        writing.settle();
+        writing.click("Try again");
+        assert!(!composer.get_send_check_open(), "{asks}");
+        writing.key("a");
+        assert_eq!(composer.get_body(), "a", "{asks}");
     }
 }
 

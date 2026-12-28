@@ -47,7 +47,7 @@ Flectar Mail का अपना एक लुक है, जो ऊपर क�
   <thead>
     <tr>
       <th width="50%">Windows जैसा लुक</th>
-      <th width="50%">Material जैसा लुक</th>
+      <th width="50%">Material जैसा लुक, टैबलेट पर</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail का अपना एक लुक है, जो ऊपर क�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Material जैसे लुक में Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="टैबलेट पर Material जैसे लुक में Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>

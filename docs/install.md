@@ -114,7 +114,9 @@ anywhere else, such as one in a temporary folder.
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
 [Microsoft Store package](microsoft-store.md) is built with every release and
-is not published in the Store yet.
+is not published in the Store yet. Administrators can
+[build and sign an MSIX bundle](windows-deployment.md) for Intune or a
+Group Policy logon script.
 
 On macOS, the PDF preview runs in a sandbox that can't read the installed
 fonts. PDFs that don't embed their fonts are drawn with built-in fonts

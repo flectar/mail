@@ -1537,7 +1537,8 @@ export component EmailComposer inherits Rectangle {
                         accessible-action-default => { root.quote-expanded = !root.quote-expanded; }
                     }
 
-                    IconButton {
+                    // Its text can only be edited once it is here.
+                    if !root.missing.original : IconButton {
                         x: parent.width - 72px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
@@ -1749,7 +1750,11 @@ export component EmailComposer inherits Rectangle {
             if !root.signature-mode && !root.short : ComposerMissing {
                 compact: root.compact;
                 missing: root.missing;
-                retry => { root.retry-files(); }
+                // The button goes away once the files are here.
+                retry => {
+                    root.retry-files();
+                    root.leave-tool();
+                }
             }
 
             if !root.signature-mode && !root.short : ComposerPhotos {
@@ -1825,11 +1830,14 @@ export component EmailComposer inherits Rectangle {
     }
 
     // What sending asks first (#236): to send without files that aren't here
-    // (#1608), without a subject, or without the file the message mentions.
+    // (#1608), without the original's text, without a subject, or without the file the
+    // message mentions.
     send-check-dialog := ConfirmationDialog {
         // While a file may still come, asking for it again is the main answer.
-        private property <bool> files-may-come: root.send-check == "files" && root.send-check-files.retry;
-        private property <string> without: @tr("Send without it" | "Send without them" % root.send-check-files.count);
+        private property <bool> files-may-come: (root.send-check == "files" || root.send-check == "original") && root.send-check-files.retry;
+        private property <string> without: root.send-check == "original"
+            ? @tr("the original message" => "Send without it")
+            : @tr("Send without it" | "Send without them" % root.send-check-files.count);
         z: 1000;
         x: 0px;
         y: 0px;
@@ -1837,9 +1845,12 @@ export component EmailComposer inherits Rectangle {
         height: parent.height;
         open <=> root.send-check-open;
         title: root.send-check == "files" ? @tr("Send without this file?" | "Send without these {n} files?" % root.send-check-files.count)
+            : root.send-check == "original" ? @tr("Send without the original message?")
             : root.send-check == "subject" ? @tr("Send without a subject?") : @tr("Did you mean to attach a file?");
         description: root.send-check == "files"
             ? @tr("It couldn't be added to the message." | "They couldn't be added to the message." % root.send-check-files.count)
+            : root.send-check == "original"
+            ? @tr("It couldn't be added to your message.")
             : root.send-check == "subject"
             ? @tr("People see the subject first, in their list of mail.")
             : @tr("The message mentions “{}”, but has no file attached.", root.send-check-keyword);
@@ -1847,21 +1858,25 @@ export component EmailComposer inherits Rectangle {
             : root.send-check-files.more == 0 ? root.send-check-files.names
             : root.send-check-files.names + "\n" + @tr("+{n} more" | "+{n} more" % root.send-check-files.more);
         confirm-label: self.files-may-come ? @tr("Try again")
-            : root.send-check == "files" ? self.without
+            : root.send-check == "files" || root.send-check == "original" ? self.without
             : root.send-check == "subject" ? @tr("Send without subject") : @tr("Send anyway");
         cancel-label: root.send-check == "subject" ? @tr("Add a subject") : @tr("Cancel");
         alternative-label: self.files-may-come ? self.without : "";
         action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
         destructive: false;
         safe-default: true;
-        icon: root.send-check == "subject"
+        icon: root.send-check == "subject" || root.send-check == "original"
             ? Icons.alert-circle
             : Icons.paperclip;
         dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
         body-color: root.body-color;
         muted-color: root.muted-color;
-        confirmed => { root.answer-send-check(self.files-may-come ? "retry" : "send"); }
+        confirmed => {
+            // Asked for again, the message stays open.
+            if self.files-may-come { root.leave-question(); }
+            root.answer-send-check(self.files-may-come ? "retry" : "send");
+        }
         cancelled => {
             if root.send-check == "subject" {
                 subject-row.focus-subject();

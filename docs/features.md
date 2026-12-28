@@ -1603,6 +1603,12 @@ original's images, and a message edited as new keeps its images and
 formatting, also when another app wrote it. Images and attachments can take up
 to 25 MB in all, the size most mail servers accept.
 
+A reply or forward can start before all of the original has loaded. Its text
+goes in once it's here, and a message sent sooner waits a few seconds for it.
+When that takes longer, or the original can't be downloaded, Flectar Mail asks
+before it sends the message without it. A draft saved without it gets it the
+next time you open it.
+
 A selected image gets a bar of its own. **Size** makes it small, medium or large,
 or its own size again, and only changes how wide it shows, so the file goes
 out as it is. **Alt text** gives the words screen readers read in its place,
@@ -2537,7 +2543,7 @@ which other mail apps can import.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../resources/screenshots/desktop-storage-light.png">
-  <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, database snapshot, and account backup controls">
+  <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, and a database snapshot">
 </picture>
 
 ## Log and diagnostics
@@ -2561,7 +2567,7 @@ It is in `flectar-mail.log`, with the part before that in
 - **macOS**: `~/Library/Logs/Flectar Mail`
 - **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
   `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
-  for a new install from the Microsoft Store
+  for a new install from the Microsoft Store or a managed package
 
 Each file holds up to 512 KB and about a week. Deleting all data in Settings →
 Storage deletes them as well. On Linux and macOS, the app shows warnings and

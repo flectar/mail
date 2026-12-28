@@ -47,7 +47,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
   <thead>
     <tr>
       <th width="50%">Windows 风格</th>
-      <th width="50%">Material 风格</th>
+      <th width="50%">平板电脑上的 Material 风格</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Material 风格的 Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="平板电脑上 Material 风格的 Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>

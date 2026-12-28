@@ -46,11 +46,11 @@
       <caption>Minimal desktop inbox in the dark theme</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
+      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
       <caption>Compact mobile inbox in the light theme</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
+      <image type="source" width="1206" height="2622">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
       <caption>Compact mobile inbox in the dark theme</caption>
     </screenshot>
   </screenshots>

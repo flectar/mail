@@ -58,7 +58,7 @@ tiene un solo estilo, que fija una
   <thead>
     <tr>
       <th width="50%">Estilo Windows</th>
-      <th width="50%">Estilo Material</th>
+      <th width="50%">Estilo Material, en una tableta</th>
     </tr>
   </thead>
   <tbody>
@@ -74,7 +74,7 @@ tiene un solo estilo, que fija una
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail con el estilo Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail en una tableta con el estilo Material" width="100%">
         </picture>
       </td>
     </tr>

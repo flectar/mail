@@ -1,8 +1,8 @@
 # macOS signing and notarization
 
 From 0.1.0-beta.2 on, release builds of the macOS app are signed with Flectar's
-Developer ID and notarized by Apple. Forks and runs dispatched on other
-branches can't see the credentials below, so their app keeps the ad-hoc
+Developer ID and notarized by Apple. Runs dispatched on other branches
+can't see the credentials below, so their app keeps the ad-hoc
 signature that `scripts/package-macos.sh` gives it. Pull requests build no macOS
 app, and of the nightly runs only Sunday's does, without signing it.
 
@@ -268,11 +268,16 @@ again. Never add these secrets by hand.
 | `FLECTAR_MACOS_NOTARY_KEY_BASE64` | Secret | Base64 of `AuthKey_<key ID>.p8` |
 | `FLECTAR_MACOS_TEAM_ID` | Repository variable | The Team ID read from the certificate |
 
-The job signs only when all six are set, and fails when only some are. The
-certificate must carry the Team ID in `FLECTAR_MACOS_TEAM_ID`. That one is a
-repository variable, not an environment one. Where it is set, a release fails
-unless all five secrets are there, so this repository can't ship an ad-hoc
-build by accident. Forks don't have it and keep the ad-hoc build.
+On a tag, release preflight stops immediately if the repository variable
+`FLECTAR_MACOS_TEAM_ID` is empty. The certificate must belong to that team.
+The `macos-release` jobs require all six settings. A manual run on `main`
+can keep the ad-hoc builds if all six are absent.
+
+After repairing the settings, rerun the failed preflight or both
+`macos-release` jobs, as appropriate. Rerunning the publication job alone
+would reuse the old files. Before staging any download,
+`scripts/prepare-release.py` checks that both signing jobs recorded
+`developer-id` after checking the ZIP and disk image.
 
 ## Renewal and loss
 

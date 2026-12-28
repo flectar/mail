@@ -47,7 +47,7 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
   <thead>
     <tr>
       <th width="50%">Style Windows</th>
-      <th width="50%">Style Material</th>
+      <th width="50%">Style Material, sur tablette</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail dans le style Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail sur tablette dans le style Material" width="100%">
         </picture>
       </td>
     </tr>
