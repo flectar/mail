@@ -531,6 +531,39 @@ impl GmailApi {
         Ok((messages, next))
     }
 
+    /// The ids on a page of up to `size` messages that Gmail finds for
+    /// `query`, only those with `label` if one is given, with the mailbox API
+    /// at `base`, and where the next page starts.
+    async fn search_page(
+        &self,
+        base: &str,
+        query: &str,
+        size: usize,
+        label: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let mut url = format!("{base}/messages?maxResults={size}&q={}", urlencode(query));
+        if let Some(label) = label {
+            // Without this, Gmail can leave out mail in Spam and Trash.
+            url.push_str("&includeSpamTrash=true&labelIds=");
+            url.push_str(&urlencode(label));
+        }
+        if let Some(token) = page_token {
+            url.push_str("&pageToken=");
+            url.push_str(&urlencode(token));
+        }
+        let response = self.get_json(&url, cost::MESSAGES_LIST).await?;
+        let ids = response
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        Ok((ids, gmail_page_token(&response)?))
+    }
+
     /// Find a previously accepted send by its stable RFC 5322 Message-ID. This
     /// closes the ambiguous timeout window around drafts.send: on retry we can
     /// prove Gmail already placed the message in Sent instead of sending a
@@ -6823,23 +6856,17 @@ async fn search_server(
     let mut token = cursor.page_token.clone().filter(|token| !token.is_empty());
     let mut ids = Vec::new();
     let mut missing = Vec::new();
-    for _ in 0..SERVER_SEARCH_PAGES {
-        let mut url = format!("{base}/messages?maxResults={limit}&q={}", urlencode(&query));
-        if let Some(token) = &token {
-            url.push_str("&pageToken=");
-            url.push_str(&urlencode(token));
+    let mut resources = Vec::new();
+    // The mail to leave out that Gmail finds all the same.
+    let mut passed: Option<HashSet<String>> = None;
+    for turn in 1..=SERVER_SEARCH_PAGES {
+        let (mut page, next) = api
+            .search_page(base, &query, limit, None, token.as_deref())
+            .await?;
+        token = next;
+        if let Some(passed) = &passed {
+            page.retain(|id| !passed.contains(id));
         }
-        let response = api.get_json(&url, cost::MESSAGES_LIST).await?;
-        let page = response
-            .get("messages")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|message| message.get("id").and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        token = gmail_page_token(&response)?;
         let wanted = page.clone();
         missing.extend(
             ctx.db
@@ -6855,15 +6882,26 @@ async fn search_server(
                 .await?,
         );
         ids.extend(page);
-        if token.is_none() || missing.len() >= limit {
+        let last = token.is_none() || turn == SERVER_SEARCH_PAGES;
+        if !last && resources.len() + missing.len() < limit {
+            continue;
+        }
+        let mut fetched = Vec::with_capacity(missing.len());
+        for chunk in missing.chunks(BATCH_SIZE) {
+            fetched.extend(api.batch_metadata_at(batch, chunk).await?);
+        }
+        missing.clear();
+        let before = fetched.len();
+        fetched.retain(|resource| !hidden.hide(&label_ids(resource).collect()));
+        let none_hidden = fetched.len() == before;
+        resources.extend(fetched);
+        if last || none_hidden || resources.len() >= limit || passed.is_some() {
             break;
         }
+        // Mail to leave out must not use up the page. Its labels tell which
+        // it is for much less of the quota than each message's metadata.
+        passed = Some(hidden.passed(api, base, &query).await?);
     }
-    let mut resources = Vec::with_capacity(missing.len());
-    for chunk in missing.chunks(BATCH_SIZE) {
-        resources.extend(api.batch_metadata_at(batch, chunk).await?);
-    }
-    resources.retain(|resource| !hidden.hide(&label_ids(resource).collect()));
     if !resources.is_empty() {
         // Found mail notifies of nothing, isn't new mail for rules, and
         // leaves the rest of its conversation as it is.
@@ -9239,6 +9277,118 @@ mod search_tests {
             " (in:inbox OR in:sent OR in:drafts OR in:trash OR in:spam)"
         );
         assert!(archive.hide(&labels(&["Label_1"])) && !archive.hide(&labels(&["INBOX"])));
+    }
+
+    /// Gmail can't be asked by name to leave out a label without a letter. Its
+    /// matches use up no page, so an agent can't tell that there are any.
+    #[tokio::test]
+    async fn hidden_mail_that_gmail_finds_uses_up_no_page() {
+        let (_dir, ctx, config) = gmail_account().await;
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "access".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path) VALUES (6, 1, '🔒');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id)
+                       VALUES (1, 'Label_1', '🔒', 6);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // m30 to m3 have the label. Only "invoice" finds m2 and m1 too.
+        let (origin, requests) = stand_in(|(_, target, body)| {
+            if target.starts_with("/batch/") {
+                let (content_type, mut answer) = batch_answer(body);
+                for day in 3..=30 {
+                    let plain = found(&format!("m{day}"));
+                    let mut labeled = plain.clone();
+                    labeled["labelIds"] = json!(["INBOX", "Label_1"]);
+                    answer = answer.replace(&plain.to_string(), &labeled.to_string());
+                }
+                return (content_type, answer);
+            }
+            let url = url::Url::parse(&format!("http://gmail.example{target}")).unwrap();
+            let asked = |name: &str| {
+                let mut pairs = url.query_pairs();
+                pairs.find_map(|(key, value)| (key == name).then(|| value.into_owned()))
+            };
+            let oldest = match asked("q").unwrap().as_str() {
+                "invoice -in:spam" => 1,
+                "secret -in:spam" => 3,
+                query => panic!("{query}"),
+            };
+            let matches = match asked("labelIds").as_deref() {
+                None => (oldest..=30).rev().collect::<Vec<_>>(),
+                Some("Label_1") => (3..=30).rev().collect(),
+                Some("SPAM") => Vec::new(),
+                Some(label) => panic!("{label}"),
+            };
+            // Gmail can give fewer ids than asked for.
+            let size = asked("maxResults")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+                .min(20);
+            let start = asked("pageToken").map_or(0, |token| token.parse::<usize>().unwrap());
+            let end = matches.len().min(start + size);
+            let ids = matches[start..end]
+                .iter()
+                .map(|day| json!({"id": format!("m{day}")}));
+            let mut page = json!({"messages": ids.collect::<Vec<_>>()});
+            if end < matches.len() {
+                page["nextPageToken"] = json!(end.to_string());
+            }
+            ("application/json".into(), page.to_string())
+        })
+        .await;
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        let (base, batch) = (
+            format!("{origin}/gmail/v1/users/me"),
+            format!("{origin}/batch/gmail/v1"),
+        );
+        let cursor = ServerSearchCursor {
+            left_out: vec![2, 6],
+            ..ServerSearchCursor::default()
+        };
+        let search = async |query: &str| {
+            let tree = crate::search::parse(query).tree.unwrap();
+            let endpoints = (base.as_str(), batch.as_str());
+            search_server(&ctx, &config, &api, endpoints, &tree, &cursor, 2)
+                .await
+                .unwrap()
+        };
+
+        // As for words that nothing has.
+        let secret = search("secret").await;
+        assert!(secret.message_ids.is_empty() && secret.next.is_none());
+        let invoices = search("invoice").await;
+        assert_eq!(invoices.message_ids.len(), 2);
+        assert_eq!(invoices.next, None);
+        let stored = ctx.db.read(|conn| {
+            let mut stored = conn.prepare("SELECT gm_msgid FROM messages ORDER BY gm_msgid")?;
+            let stored = stored.query_map([], |row| row.get(0))?;
+            Ok(stored.collect::<rusqlite::Result<Vec<String>>>()?)
+        });
+        assert_eq!(stored.await.unwrap(), ["m1", "m2"]);
+        // The metadata of one page told of the label, once for each search.
+        let requests = requests.lock().unwrap();
+        let fetched = requests
+            .iter()
+            .flat_map(|(_, _, body)| body.lines())
+            .filter(|line| line.starts_with("GET /gmail/v1/users/me/messages/"))
+            .count();
+        assert_eq!(fetched, 2 + 2 + 2);
     }
 
     /// Does the commands of the account's reader with Gmail at `origin`. The

@@ -238,7 +238,7 @@ impl Core {
                 next: None,
             });
         };
-        // The searches keep no mail of these folders here, and don't count it.
+        // The searches keep no mail of these folders here, and go on past it.
         cursor.left_out = hidden.iter().map(|folder| folder.id).collect();
 
         let page: ServerSearchPage = self

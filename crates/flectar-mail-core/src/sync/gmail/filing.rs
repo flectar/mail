@@ -80,6 +80,9 @@ fn is_archived(labels: &BTreeSet<String>) -> bool {
 /// any length.
 const LABEL_NAMES_ASKED: usize = 1500;
 
+/// How many ids to ask for on a page, the most that Gmail gives.
+const IDS_ASKED: usize = 500;
+
 /// The labels on Gmail of the folders that a search leaves out. A message with
 /// one of them stays out, whatever other label it has.
 pub(super) struct HiddenLabels {
@@ -88,7 +91,8 @@ pub(super) struct HiddenLabels {
     /// Archive is left out too, which has no label.
     archive: bool,
     /// What to add to a search so that Gmail leaves them out. Gmail searches
-    /// for labels by name, and this can't write every name as Gmail does, so
+    /// for labels by name, and this can't name every label, nor write every
+    /// name as Gmail does. [`Self::passed`] finds what gets through, and
     /// [`Self::hide`] has the last word.
     pub(super) query: String,
 }
@@ -115,9 +119,6 @@ impl HiddenLabels {
             .partition(|(_, _, folder_id)| left_out.contains(folder_id));
 
         let mut query = String::new();
-        if archive {
-            query.push_str(" (in:inbox OR in:sent OR in:drafts OR in:trash OR in:spam)");
-        }
         for role in hidden.iter().filter_map(|(id, ..)| system_role(id)) {
             query.push_str(&format!(" -in:{role}"));
         }
@@ -142,11 +143,46 @@ impl HiddenLabels {
             }
         }
         query.push_str(&names);
+        if archive {
+            query.push_str(" (in:inbox OR in:sent OR in:drafts OR in:trash OR in:spam)");
+        }
         Ok(Self {
             ids: hidden.into_iter().map(|(id, ..)| id).collect(),
             archive,
             query,
         })
+    }
+
+    /// The mail with one of the labels that Gmail finds for `query` all the
+    /// same, by the labels' ids: up to [`SERVER_SEARCH_PAGES`] pages for each.
+    pub(super) async fn passed(
+        &self,
+        api: &GmailApi,
+        base: &str,
+        query: &str,
+    ) -> Result<HashSet<String>> {
+        let searches = self.ids.iter().cloned().map(|label| async move {
+            let mut found = Vec::new();
+            let mut token = None;
+            for _ in 0..SERVER_SEARCH_PAGES {
+                let (ids, next) = api
+                    .search_page(base, query, IDS_ASKED, Some(&label), token.as_deref())
+                    .await?;
+                found.extend(ids);
+                token = next;
+                if token.is_none() {
+                    break;
+                }
+            }
+            Ok::<_, CoreError>(found)
+        });
+        // As many requests at once as Gmail makes of a batch.
+        let mut searches = stream::iter(searches).buffer_unordered(BATCH_SIZE);
+        let mut passed = HashSet::new();
+        while let Some(found) = searches.next().await {
+            passed.extend(found?);
+        }
+        Ok(passed)
     }
 
     /// Whether mail with `labels` is left out.
