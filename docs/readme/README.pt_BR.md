@@ -47,7 +47,7 @@ O Flectar Mail tem um estilo próprio, o da imagem acima e das outras imagens de
   <thead>
     <tr>
       <th width="50%">Estilo Windows</th>
-      <th width="50%">Estilo Material</th>
+      <th width="50%">Estilo Material, no tablet</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ O Flectar Mail tem um estilo próprio, o da imagem acima e das outras imagens de
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail no estilo Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail no tablet no estilo Material" width="100%">
         </picture>
       </td>
     </tr>
@@ -210,6 +210,7 @@ Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e
 | [Janela sem moldura](../features.md#frameless-window) | Controles de janela na barra de ferramentas que mantêm o comportamento de cada plataforma. |
 | [Calendário, contatos e arquivos](../features.md#calendar-contacts-and-files) | Sincronização CalDAV e CardDAV, arquivos JMAP e WebDAV, pesquisa de anexos, arquivos offline e pré-visualizações. |
 | [Assinaturas e OpenPGP](../features.md#signatures-and-openpgp) | Assinaturas com nome, além de assinatura e criptografia OpenPGP/MIME no desktop por meio do GnuPG. |
+| [Tradução](../features.md#translation) | Traduz mensagens com o serviço que você escolher, como o Google Tradutor por meio da [Cloud Translation API](https://cloud.google.com/translate). |
 | [Armazenamento e backups](../features.md#storage-and-backups) | Espaço usado por tipo, instantâneos dos bancos de dados, backups das contas e regras de remoção de e-mails POP3 do servidor. |
 | [Importação de contas e e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` do Outlook, maildir, Apple Mail e arquivos ZIP. |
 | [Renderização HTML](../features.md#html-rendering) | O HTML dos e-mails é renderizado em Rust com o Blitz, na CPU ou na GPU. |

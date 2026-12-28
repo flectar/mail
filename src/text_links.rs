@@ -4,15 +4,17 @@
 
 use std::ops::Range;
 
+use flectar_mail_core::calendar_subscriptions;
 use linkify::{LinkFinder, LinkKind};
 use slint::{ComponentHandle, StyledText};
 
 use crate::{AppWindow, TextLinks};
 
-/// The web and email addresses in `text`, each with where it is and what it
-/// opens. An address without a scheme links only when it starts with "www.",
-/// so names such as "file.txt" stay text, and one the app doesn't open, such
-/// as a web address that hides its site, stays text too.
+/// The web and email addresses in `text`, and those of calendars (webcal),
+/// each with where it is and what it opens. An address without a scheme links
+/// only when it starts with "www.", so names such as "file.txt" stay text, and
+/// one the app doesn't open, such as a web address that hides its site, stays
+/// text too.
 pub(crate) fn links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
     let mut finder = LinkFinder::new();
     finder.url_must_have_scheme(false);
@@ -28,6 +30,10 @@ fn target(link: &str, kind: &LinkKind) -> Option<String> {
         LinkKind::Email => format!("mailto:{link}"),
         LinkKind::Url if lower.starts_with("https://") || lower.starts_with("http://") => {
             link.to_owned()
+        }
+        LinkKind::Url if calendar_subscriptions::is_link(link) => {
+            let url = url::Url::parse(link).ok()?;
+            return (!crate::renderer::hides_its_site(&url)).then(|| link.to_owned());
         }
         LinkKind::Url if lower.starts_with("www.") => format!("https://{link}"),
         _ => return None,
@@ -159,6 +165,10 @@ mod tests {
                 "https://www.example.org",
                 "mailto:pat@example.com",
             ]
+        );
+        assert_eq!(
+            targets("Games: webcal://league.example/home.ics, webcal://a:b@league.example/b.ics"),
+            ["webcal://league.example/home.ics"]
         );
         // Only web addresses link, whatever else is written as a link.
         assert!(targets("javascript:alert(1) ftp://example.com file:///etc").is_empty());

@@ -5,7 +5,9 @@
 //! language changes. This also prevents background workers from formatting
 //! user-facing English before an update reaches the UI thread.
 
-use crate::{AccountFormStatus, AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
+use crate::{
+    AccountFormStatus, AppWindow, ComposerUi, I18n, LocalizedMessage, MessageTemplate, Notice,
+};
 use slint::{ComponentHandle, SharedString};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -131,6 +133,13 @@ impl ComposerUi<'_> {
     /// Whether `message` is what the message's notice says now.
     pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
         self.get_message() == message.as_slint()
+    }
+}
+
+impl MessageTemplate<'_> {
+    /// Why the template made from a message couldn't be saved, or nothing.
+    pub(crate) fn set_reason(&self, message: UiMessage) {
+        self.set_error(message.as_slint());
     }
 }
 

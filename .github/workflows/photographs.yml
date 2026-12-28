@@ -19,7 +19,7 @@ jobs:
   photographs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -30,11 +30,25 @@ jobs:
             package: windows-arm64.zip
             app: flectar-mail.exe
             requirements: requirements-windows.txt
+            system: windows
+            pictures: ""
           - name: Mac
+            runner: macos-26-intel
+            package: macos-x64.zip
+            app: Flectar Mail.app
+            requirements: requirements-mac.txt
+            system: mac
+            pictures: >-
+              desktop frameless/macos desktop-minimal desktop-tabs desktop-thread desktop-profiles desktop-teal desktop-green
+              desktop-purple desktop-calendar desktop-contacts desktop-files desktop-storage
+          # The Apple-style look follows macOS 27. GitHub has few of these.
+          - name: Mac with the Apple-style look
             runner: xcode-27
             package: macos-arm64.zip
             app: Flectar Mail.app
             requirements: requirements-mac.txt
+            system: mac
+            pictures: looks/apple
     defaults:
       run:
         shell: bash
@@ -68,10 +82,155 @@ jobs:
         env:
           APP: ${{ matrix.app }}
           REQUIREMENTS: ${{ matrix.requirements }}
+          SYSTEM: ${{ matrix.system }}
+          PICTURES: ${{ matrix.pictures }}
           PYTHONUTF8: "1"
         run: |
+          read -ra pictures <<< "$PICTURES"
           python -m pip install --quiet --require-hashes --only-binary :all: -r "scripts/photographs/$REQUIREMENTS"
-          python -u scripts/photographs/photograph.py "target/release-package/app/$APP" target/photographs
+          python -u scripts/photographs/photograph.py "target/release-package/app/$APP" target/photographs "$SYSTEM" "${pictures[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: photographs-${{ matrix.name }}
+          path: target/photographs
+          if-no-files-found: error
+
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GNOME
+            system: gnome
+            image: registry.fedoraproject.org/fedora:latest
+            package: linux-x64.rpm
+          - name: KDE
+            system: kde
+            image: registry.fedoraproject.org/fedora:latest
+            package: linux-x64.rpm
+          - name: Omarchy
+            system: omarchy
+            image: docker.io/library/archlinux:latest
+            package: linux-x64.AppImage
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Get the released app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          mkdir -p target/release-package
+          cd target/release-package
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*-$PACKAGE" --pattern SHA256SUMS
+          grep -- "-$PACKAGE\$" SHA256SUMS | tee package.sha256
+          sha256sum --check package.sha256
+          if [[ "$PACKAGE" == *.AppImage ]]; then
+            chmod +x ./*.AppImage
+            ./*.AppImage --appimage-extract > /dev/null
+            mv squashfs-root app
+          else
+            mv ./*.rpm app.rpm
+          fi
+      - name: Get Omarchy's newest release
+        if: matrix.system == 'omarchy'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api repos/basecamp/omarchy/releases/latest --jq .tag_name)
+          git clone --quiet --depth 1 --branch "$release" https://github.com/basecamp/omarchy target/omarchy
+          echo "OMARCHY_PATH=/work/target/omarchy" >> "$GITHUB_ENV"
+      - name: Get a graphics device without hardware
+        if: matrix.system != 'gnome'
+        run: |
+          sudo modprobe vgem
+          sudo modprobe vkms
+          sudo chmod a+rw /dev/dri/*
+      - name: Take the photographs
+        env:
+          SYSTEM: ${{ matrix.system }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          app=target/release-package/app
+          [[ -d "$app" ]] || app+=.rpm
+          mkdir -p target/photographs
+          docker pull --quiet "$IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee target/photographs/image.txt
+          # The desktops read pictures in a sandbox of their own, which Ubuntu keeps them from making.
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ "$SYSTEM" == gnome ]]; then
+            # GNOME needs no graphics device, only that sandbox and the demo's day.
+            allowed=(--cap-add SYS_TIME --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+          else
+            allowed=(--privileged -v /dev:/dev)
+          fi
+          # What a desktop leaves running ends with the container.
+          timeout 1800 docker run --rm --init "${allowed[@]}" --shm-size=2g -v "$PWD:/work" -w /work \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e OMARCHY_PATH "$IMAGE" \
+            scripts/photographs/linux-machine.sh "$SYSTEM" "$app" target/photographs
+      - if: always()
+        run: sudo chmod -R a+rX target/photographs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: photographs-${{ matrix.name }}
+          path: target/photographs
+          if-no-files-found: error
+
+  android:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Android phone
+            system: android
+          - name: Android tablet
+            system: tablet
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Get the released app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p target/release-package
+          cd target/release-package
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-android-arm64.apk' --pattern SHA256SUMS
+          grep -- '-android-arm64.apk$' SHA256SUMS | tee package.sha256
+          sha256sum --check package.sha256
+          mv ./*-android-arm64.apk app.apk
+      - name: Get Android's emulator
+        run: |
+          sudo chmod a+rw /dev/kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # The licenses are accepted on GitHub's machines.
+          # A download comes damaged now and then.
+          for try in 1 2 3; do
+            "$tools/sdkmanager" --install emulator platform-tools 'system-images;android-36;google_apis;x86_64' > /dev/null && break
+            [[ "$try" != 3 ]] || exit 1
+            sleep 20
+          done
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Take the photographs
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          python -m pip install --quiet --require-hashes --only-binary :all: -r scripts/photographs/requirements-linux.txt
+          python -u scripts/photographs/photograph.py target/release-package/app.apk target/photographs "$SYSTEM"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

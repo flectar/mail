@@ -2292,6 +2292,7 @@ name = "flectar-mail-ohos"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "cc",
  "flectar-mail",
  "libc",
  "qrcode",

@@ -80,6 +80,9 @@ Email lets users exchange messages and content, so answer yes there.
 > Remote images are blocked until you allow them, so tracking pixels can't
 > report when you read a message.
 >
+> You can translate messages with a service you choose, such as Google
+> Translate through the Cloud Translation API.
+>
 > Email is never opened in a web view. A Rust-native pipeline renders its HTML
 > and CSS without running email scripts. Rendering email without a browser
 > engine is new territory, so complex messages may not render correctly yet
@@ -108,7 +111,9 @@ welcome screen. Create a mailbox for the review, and put its address,
 password and IMAP and SMTP servers in the notes. Tell testers to add it with
 **IMAP** under **Connect a mail account** on the welcome screen.
 
-## How the Store build differs
+## How packaged builds differ
+
+These changes also apply to [managed packages](windows-deployment.md).
 
 - **Start at sign-in** uses the package's startup task, which appears under
   **Settings > Apps > Startup**. Packaged apps can't use the `Run` registry key
@@ -117,7 +122,7 @@ password and IMAP and SMTP servers in the notes. Tell testers to add it with
 - **App data** of a new install stays in
   `%LOCALAPPDATA%\Packages\<package family name>\LocalCache`, which Windows
   removes when the app is uninstalled. On a PC that already ran the installer
-  or ZIP build, the Store build picks up that build's data instead.
-- **Updates** come from the Store.
+  or ZIP build, the packaged app can use the existing data.
+- **Updates** come from the Store or the organization that deploys the package.
 - **App icon** colors aren't offered, because the taskbar and Start menu show
   the icons the package's manifest names.

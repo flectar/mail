@@ -313,6 +313,17 @@ pub fn any(conn: &Connection) -> Result<bool> {
     )
 }
 
+/// Whether there is a shared send, or a file of one to remove from Flectar
+/// Mail Sync's storage.
+pub fn anything_left(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM synced_sends)
+             OR EXISTS (SELECT 1 FROM synced_send_files_gone)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Take on what another device says about a shared send. Which send this
 /// device holds for it, and whether it may send it, stay as they are.
 pub fn put_shared(conn: &Connection, sync_id: &str, shared: &Shared, now_ms: i64) -> Result<()> {
@@ -505,7 +516,11 @@ pub fn prune_finished(conn: &Connection, before: i64) -> Result<usize> {
     let finished = statement
         .query_map(params![before], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The deletion of a cancelled one goes up all the same: where the cancel
+    // couldn't, it is what stops the message on the other devices.
+    let ended = "SELECT sync_id FROM synced_sends WHERE sync_id = ?1 AND state <> 'cancelled'";
     for sync_id in &finished {
+        crate::device_sync::leave_unreadable(conn, ended, params![sync_id])?;
         delete(conn, sync_id)?;
     }
     Ok(finished.len())

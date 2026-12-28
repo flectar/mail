@@ -7,7 +7,7 @@ use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
     CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n, calendar_colors,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -36,7 +36,8 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
-    pub(crate) color_index: i32,
+    /// The color it shows in while it is in no calendar known here.
+    pub(crate) color: slint::Color,
     pub(crate) all_day: bool,
     pub(crate) account_id: i64,
     pub(crate) calendar_id: Option<i64>,
@@ -175,6 +176,9 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) provider: &'static str,
     pub(crate) name: String,
     pub(crate) color: String,
+    /// The user chose the color here, and the calendar's server doesn't have
+    /// it.
+    pub(crate) color_here: bool,
     pub(crate) read_only: bool,
     pub(crate) enabled: bool,
     pub(crate) is_default: bool,
@@ -264,6 +268,19 @@ impl LocalCalendarState {
         event.calendar_id.is_some() && self.is_someone_elses(event.account_id)
     }
 
+    /// Take the events read in the background for `month` and `date`, unless
+    /// the calendar has moved on since and read its own.
+    pub(crate) fn take_events(
+        &mut self,
+        month: NaiveDate,
+        date: NaiveDate,
+        events: Vec<LocalCalendarEvent>,
+    ) {
+        if self.visible_month == month && self.selected_date == date {
+            self.events = events;
+        }
+    }
+
     pub(crate) fn navigate(&mut self, scope: &str, direction: i32) {
         if scope == "month" || matches!(self.view_mode.as_str(), "month" | "agenda") {
             self.visible_month = shift_month(self.visible_month, direction);
@@ -271,19 +288,21 @@ impl LocalCalendarState {
                 self.selected_date = self.visible_month;
             }
         } else {
-            self.selected_date += ChronoDuration::days(i64::from(direction) * 7);
+            let days = if self.view_mode == "day" { 1 } else { 7 };
+            self.selected_date += ChronoDuration::days(i64::from(direction) * days);
             self.visible_month = first_of_month(self.selected_date);
         }
     }
 
     pub(crate) fn set_view(&mut self, view: &str) {
         self.view_mode = match view {
+            "day" => "day",
             "month" => "month",
             "agenda" => "agenda",
             _ => "week",
         }
         .to_owned();
-        if self.view_mode == "week" {
+        if matches!(self.view_mode.as_str(), "day" | "week") {
             self.visible_month = first_of_month(self.selected_date);
         } else if first_of_month(self.selected_date) != self.visible_month {
             self.selected_date = self.visible_month;
@@ -304,7 +323,10 @@ pub(crate) fn calendar_accounts(accounts: &[Account]) -> Vec<LocalCalendarAccoun
         .collect()
 }
 
-pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSource> {
+/// The calendars of the accounts, then the subscriptions, which belong to
+/// none.
+pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalendarSource> {
+    calendars.sort_by_key(|calendar| calendar.kind == CalendarConnectionKind::Subscription);
     calendars
         .into_iter()
         .map(|calendar| LocalCalendarSource {
@@ -319,9 +341,11 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
                 CalendarConnectionKind::Generic => "generic",
                 CalendarConnectionKind::Jmap => "jmap",
                 CalendarConnectionKind::Exchange => "exchange",
+                CalendarConnectionKind::Subscription => "subscription",
             },
             name: calendar.display_name.unwrap_or_default(),
             color: calendar.color.unwrap_or_default(),
+            color_here: calendar.color_here,
             read_only: calendar.read_only,
             enabled: calendar.enabled,
             is_default: calendar.is_default,
@@ -511,39 +535,6 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
-/// Map arbitrary provider colors onto the four event palettes currently used
-/// by the Slint calendar. This keeps Google's Birthdays/holiday colors
-/// visually consistent instead of assigning colors from database row ids.
-pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
-    let parsed = color
-        .strip_prefix('#')
-        .filter(|hex| hex.len() >= 6)
-        .and_then(|hex| u32::from_str_radix(&hex[..6], 16).ok());
-    let Some(rgb) = parsed else {
-        return i32::try_from(fallback_id.rem_euclid(4)).unwrap_or_default();
-    };
-    let sample = (
-        ((rgb >> 16) & 0xff) as i32,
-        ((rgb >> 8) & 0xff) as i32,
-        (rgb & 0xff) as i32,
-    );
-    const PALETTE: [(i32, i32, i32); 4] = [
-        (52, 120, 246),
-        (139, 92, 246),
-        (232, 121, 36),
-        (38, 162, 105),
-    ];
-    PALETTE
-        .iter()
-        .enumerate()
-        .min_by_key(|entry| {
-            let (red, green, blue) = *entry.1;
-            (sample.0 - red).pow(2) + (sample.1 - green).pow(2) + (sample.2 - blue).pow(2)
-        })
-        .map(|(index, _)| index as i32)
-        .unwrap_or_default()
-}
-
 pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
     let start = if event.all_day {
         Utc.timestamp_millis_opt(event.starts_at)
@@ -591,8 +582,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
-            .unwrap_or_default(),
+        color: calendar_colors::on_this_device(),
         all_day: event.all_day,
         account_id: event.account_id,
         calendar_id: event.calendar_id,
@@ -621,15 +611,14 @@ pub(crate) fn refresh_calendar_events(
     state: &mut LocalCalendarState,
     accounts: &[Account],
 ) -> Result<(), String> {
-    let (start_ms, end_ms) = calendar_range_millis(state.visible_month)?;
     let (events, calendars, hidden) = runtime.block_on(async {
         tokio::join!(
-            core.load_events(start_ms, end_ms),
+            load_shown_events(core, state.visible_month, state.selected_date),
             core.load_calendars(None),
             core.hidden_calendars(),
         )
     });
-    state.events = events?.into_iter().map(core_calendar_event).collect();
+    state.events = events?;
     state.accounts = calendar_accounts(accounts);
     state.sources = calendar_sources(calendars?);
     state.agenda_hidden = hidden?;
@@ -668,12 +657,51 @@ pub(crate) fn filter_calendar(
     apply_calendar(app, state, Local::now().date_naive());
 }
 
-pub(crate) fn calendar_range_millis(visible_month: NaiveDate) -> Result<(i64, i64), String> {
+/// The events around `visible_month`, and those around `selected_date` where
+/// the small month was turned away from the day or week that shows. Nothing
+/// between the two is read, which can be years.
+pub(crate) async fn load_shown_events(
+    core: &crate::mail::CoreMailSource,
+    visible_month: NaiveDate,
+    selected_date: NaiveDate,
+) -> Result<Vec<LocalCalendarEvent>, String> {
+    let month = calendar_range(visible_month);
+    // The week the day is in, whatever day weeks start on, and a day more.
+    let shown = (
+        selected_date - ChronoDuration::days(7),
+        selected_date + ChronoDuration::days(8),
+    );
+    let (start_ms, end_ms) = range_millis(month)?;
+    let mut events = core.load_events(start_ms, end_ms).await?;
+    if shown.0 < month.0 || shown.1 > month.1 {
+        let (start_ms, end_ms) = range_millis(shown)?;
+        // A long event or one near both is in the first list already.
+        let known: HashSet<_> = events
+            .iter()
+            .map(|event| (event.id, event.recurrence_id, event.starts_at))
+            .collect();
+        events.extend(
+            core.load_events(start_ms, end_ms)
+                .await?
+                .into_iter()
+                .filter(|event| !known.contains(&(event.id, event.recurrence_id, event.starts_at))),
+        );
+        events.sort_by_key(|event| event.starts_at);
+    }
+    Ok(events.into_iter().map(core_calendar_event).collect())
+}
+
+/// The days the events around a month are read for, the last one exclusive.
+fn calendar_range(visible_month: NaiveDate) -> (NaiveDate, NaiveDate) {
     let month_start = first_of_month(visible_month);
     // Eight days before the month grid's first week, whatever day weeks
     // start on: that week starts at most six days before the month.
     let range_start = month_start - ChronoDuration::days(14);
     let range_end = shift_month(month_start, 2) + ChronoDuration::days(8);
+    (range_start, range_end)
+}
+
+fn range_millis((range_start, range_end): (NaiveDate, NaiveDate)) -> Result<(i64, i64), String> {
     let start_ms = Local
         .from_local_datetime(&range_start.and_time(NaiveTime::MIN))
         .earliest()
@@ -717,8 +745,23 @@ fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> S
     if matches!(state.view_mode.as_str(), "month" | "agenda") {
         return formats.date(DateStyle::MonthYear, state.visible_month);
     }
+    if state.view_mode == "day" {
+        return formats.date(DateStyle::WeekdayMedium, state.selected_date);
+    }
     let start = start_of_week(state.selected_date, formats.first_weekday());
     formats.date_range(start, start + ChronoDuration::days(6))
+}
+
+/// Dates as the Day view's title writes them, one a line, for the toolbar to
+/// measure the widest: every weekday in every month, on days of two digits.
+fn date_samples(formats: &DateFormats) -> String {
+    (1..=12)
+        .flat_map(|month| {
+            (20..=28).filter_map(move |day| NaiveDate::from_ymd_opt(2026, month, day))
+        })
+        .map(|date| formats.date(DateStyle::WeekdayMedium, date))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -920,6 +963,8 @@ pub(crate) fn apply_agenda(
     let mut filters = vec![CalendarAgendaFilterRow {
         id: ON_THIS_DEVICE as i32,
         name: local_calendar_label(app),
+        color: calendar_colors::on_this_device(),
+        source: -1,
         checked: !state.agenda_hidden.contains(&ON_THIS_DEVICE),
         ..Default::default()
     }];
@@ -927,8 +972,10 @@ pub(crate) fn apply_agenda(
         state
             .sources
             .iter()
-            .filter(|source| source.enabled)
-            .map(|source| CalendarAgendaFilterRow {
+            .enumerate()
+            .filter(|(_, source)| source.enabled)
+            .map(|(index, source)| CalendarAgendaFilterRow {
+                source: index as i32,
                 id: i32::try_from(source.id).unwrap_or(i32::MAX),
                 name: if source.name.is_empty() {
                     app.global::<I18n>().invoke_ui_message_calendar(
@@ -940,14 +987,18 @@ pub(crate) fn apply_agenda(
                 } else {
                     source.name.clone().into()
                 },
-                account: state
-                    .accounts
-                    .iter()
-                    .find(|account| account.id == source.account_id)
-                    .map(|account| account.email.clone())
-                    .unwrap_or_default()
-                    .into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                account: if source.provider == "subscription" {
+                    app.global::<crate::CalendarSubscriptions>().get_published()
+                } else {
+                    state
+                        .accounts
+                        .iter()
+                        .find(|account| account.id == source.account_id)
+                        .map(|account| account.email.clone())
+                        .unwrap_or_default()
+                        .into()
+                },
+                color: calendar_colors::shown(&source.color, source.id),
                 checked: !state.agenda_hidden.contains(&source.id),
             }),
     );
@@ -1032,9 +1083,9 @@ fn event_row(
         },
         iso_date: event.date.format("%Y-%m-%d").to_string().into(),
         date_label: formats.date(DateStyle::WeekdayMedium, event.date).into(),
-        color_index: source
-            .map(|source| calendar_color_index(&source.color, source.id))
-            .unwrap_or(event.color_index),
+        color: source
+            .map(|source| calendar_colors::shown(&source.color, source.id))
+            .unwrap_or(event.color),
         all_day: event.all_day,
         provider: source
             .map(|source| source.provider)
@@ -1238,19 +1289,26 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     let month_row_lanes: Vec<_> = weeks.iter().map(|week| week.lanes).collect();
 
     let week_start = start_of_week(state.selected_date, formats.first_weekday());
+    // The Day view is the week's grid with one day.
+    let (first_day, days) = if state.view_mode == "day" {
+        (state.selected_date, 1)
+    } else {
+        (week_start, calendar_layout::WEEK)
+    };
     let strip_spans: Vec<_> = spans
         .iter()
         .copied()
         .filter(|(_, span)| span.in_day_strip())
         .collect();
-    let strip = calendar_layout::lay_out_row(&strip_spans, week_start);
+    let strip = calendar_layout::lay_out_row(&strip_spans, first_day, days);
     let week_bars = grid.bars(&strip, 0);
     let week_days = strip
         .from_lane
         .iter()
+        .take(days)
         .enumerate()
         .map(|(offset, more_from)| {
-            let date = week_start + ChronoDuration::days(offset as i64);
+            let date = first_day + ChronoDuration::days(offset as i64);
             CalendarWeekDay {
                 weekday: formats
                     .weekday(date.weekday().num_days_from_monday(), true)
@@ -1265,7 +1323,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             }
         })
         .collect::<Vec<_>>();
-    let timed_blocks = calendar_layout::lay_out_hours(&spans, week_start)
+    let timed_blocks = calendar_layout::lay_out_hours(&spans, first_day, days)
         .into_iter()
         .map(|block| CalendarTimedBlock {
             event: grid.event(block.event),
@@ -1324,8 +1382,8 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                 has_avatar: account_row.is_some_and(|row| row.has_avatar),
                 avatar_tone: account_row.map_or(-1, |row| row.avatar_tone),
                 provider: source.provider.into(),
-                color: source.color.clone().into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                color: calendar_colors::shown(&source.color, source.id),
+                color_here: source.color_here,
                 read_only: source.read_only,
                 enabled: source.enabled,
                 is_default: source.is_default,
@@ -1358,6 +1416,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     app.set_calendar_period_title(calendar_period_title(&formats, state).into());
+    app.set_calendar_date_samples(date_samples(&formats).into());
     app.set_calendar_week_label(format!("W{:02}", week_number(week_start)).into());
     app.set_calendar_selected_date(state.selected_date.format("%Y-%m-%d").to_string().into());
     app.set_calendar_selected_date_label(
@@ -1366,8 +1425,8 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     apply_hour_labels(app, &formats);
-    let in_week = (week_start..week_start + ChronoDuration::days(7)).contains(&today);
-    app.set_calendar_now_minutes(if in_week {
+    let shows_today = (first_day..first_day + ChronoDuration::days(days as i64)).contains(&today);
+    app.set_calendar_now_minutes(if shows_today {
         minute_of_day(Local::now().time())
     } else {
         -1
@@ -1376,7 +1435,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
 }
 
 /// Move the current time in the calendar on screen: the agenda's row, or the
-/// week's line while the week is today's.
+/// line in the week or day while it has today.
 pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: NaiveDateTime) {
     if app.get_active_view() != "calendar" || app.get_render_suspended() {
         return;
@@ -1442,6 +1501,7 @@ mod tests {
             provider: "generic",
             name: format!("Calendar {id}"),
             color: String::new(),
+            color_here: false,
             read_only,
             enabled,
             is_default,
@@ -1503,6 +1563,33 @@ mod tests {
         assert!(targets[0].local);
     }
 
+    #[test]
+    fn subscriptions_come_after_the_calendars_of_the_accounts() {
+        let calendar = |id, account_id, kind| Calendar {
+            id,
+            account_id,
+            connection_id: id,
+            kind,
+            url: String::new(),
+            display_name: None,
+            color: None,
+            color_here: false,
+            read_only: false,
+            shared_in: false,
+            plain_events_only: false,
+            enabled: true,
+            is_default: false,
+            last_synced_at: None,
+        };
+        let sources = calendar_sources(vec![
+            calendar(1, 0, CalendarConnectionKind::Subscription),
+            calendar(3, 1, CalendarConnectionKind::Google),
+            calendar(2, 2, CalendarConnectionKind::Generic),
+        ]);
+        let ids: Vec<_> = sources.iter().map(|source| source.id).collect();
+        assert_eq!(ids, [3, 2, 1]);
+    }
+
     fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {
         let starts = date(day)
             .and_hms_opt((start / 60) as u32, (start % 60) as u32, 0)
@@ -1519,7 +1606,7 @@ mod tests {
             ),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
-            color_index: id.rem_euclid(4),
+            color: calendar_colors::shown("", i64::from(id)),
             all_day,
             account_id: 0,
             calendar_id: None,
@@ -1938,6 +2025,7 @@ mod tests {
             provider: "jmap",
             name: format!("Calendar {id}"),
             color: String::new(),
+            color_here: false,
             read_only: false,
             enabled: true,
             is_default,
@@ -2138,6 +2226,7 @@ mod tests {
             provider: "generic",
             name: "Work".into(),
             color: String::new(),
+            color_here: false,
             read_only: true,
             enabled: true,
             is_default: false,
@@ -2186,6 +2275,28 @@ mod tests {
         assert_eq!(state.view_mode, "week");
         state.navigate("period", 1);
         assert_eq!(state.selected_date.day(), 8);
+    }
+
+    #[test]
+    fn the_day_view_moves_by_a_day_and_follows_its_month() {
+        let mut state = LocalCalendarState::new(date(31));
+        state.set_view("day");
+        assert_eq!(state.view_mode, "day");
+        assert_eq!(state.selected_date, date(31));
+        state.navigate("period", 1);
+        let next = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        assert_eq!((state.selected_date, state.visible_month), (next, next));
+        state.navigate("period", -2);
+        assert_eq!(
+            (state.selected_date, state.visible_month),
+            (date(30), date(1))
+        );
+
+        // The small month beside it turns its pages without moving the day.
+        state.navigate("month", 2);
+        assert_eq!(state.selected_date, date(30));
+        state.set_view("day");
+        assert_eq!(state.visible_month, date(1));
     }
 
     struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
@@ -2267,14 +2378,6 @@ mod tests {
         assert_eq!(app.get_calendar_agenda_filter_count(), 1);
     }
 
-    #[test]
-    fn provider_colors_map_to_the_nearest_calendar_palette() {
-        assert_eq!(calendar_color_index("#4285f4", 9), 0);
-        assert_eq!(calendar_color_index("#f6bf26", 9), 2);
-        assert_eq!(calendar_color_index("#33b679", 9), 3);
-        assert_eq!(calendar_color_index("not-a-color", 9), 1);
-    }
-
     /// An event over several days shows on each of them in every view, also
     /// when it began in an earlier week (#394).
     #[test]
@@ -2316,6 +2419,44 @@ mod tests {
         assert_eq!(week_days[6].events.row_count(), 0);
         assert_eq!(app.get_calendar_selected_day_events().row_count(), 2);
         assert!(app.get_calendar_selected_date_has_events());
+
+        state.set_view("day");
+        apply_calendar(&app, &state, date(14));
+        let bars: Vec<_> = app.get_calendar_week_bars().iter().collect();
+        assert_eq!(
+            bars.iter()
+                .map(|bar| (
+                    bar.column,
+                    bar.span,
+                    bar.continues_before,
+                    bar.continues_after
+                ))
+                .collect::<Vec<_>>(),
+            [(0, 1, true, true)]
+        );
+        let blocks: Vec<_> = app
+            .get_calendar_timed_blocks()
+            .iter()
+            .map(|block| (block.column, block.start_minutes, block.end_minutes))
+            .collect();
+        assert_eq!(blocks, [(0, 0, 60)]);
+        let shown: Vec<_> = app.get_calendar_week_days().iter().collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].iso_date, "2026-10-14");
+        assert_eq!(shown[0].events.row_count(), 2);
+        assert_eq!(
+            app.get_calendar_period_title(),
+            date_format::current().date(DateStyle::WeekdayMedium, date(14))
+        );
+        let samples = app.get_calendar_date_samples();
+        assert!(
+            samples
+                .lines()
+                .any(|line| line == date_format::current().date(DateStyle::WeekdayMedium, date(21)))
+        );
+        assert!(app.get_calendar_now_minutes() >= 0);
+        apply_calendar(&app, &state, date(15));
+        assert_eq!(app.get_calendar_now_minutes(), -1);
 
         state.set_view("month");
         apply_calendar(&app, &state, date(14));
@@ -2391,6 +2532,7 @@ mod tests {
             provider: "generic",
             name: "Work".into(),
             color: String::new(),
+            color_here: false,
             read_only: false,
             enabled: true,
             is_default: false,
@@ -2500,6 +2642,7 @@ mod tests {
                     &core,
                     &[],
                     date(1),
+                    date(8),
                 ));
             state.keep_hidden(snapshot.hidden_calendars);
             let opened = std::mem::take(&mut state.agenda_hidden);
@@ -2521,6 +2664,82 @@ mod tests {
         state.agenda_hidden.insert(12);
         state.keep_hidden(None);
         assert_eq!(state.agenda_hidden, HashSet::from([12]));
+    }
+
+    /// The day on screen keeps its events, each once, as the small month beside
+    /// it is turned, and what lies between the two isn't read.
+    #[test]
+    fn the_shown_day_keeps_its_events_as_the_small_month_turns() {
+        let inbox = crate::reader_window_tests::inbox();
+        let core = inbox.state.borrow().core.clone().unwrap();
+        let runtime = &inbox.runtime;
+        let at = |date: NaiveDate| {
+            let noon = date.and_hms_opt(12, 0, 0).unwrap();
+            Local
+                .from_local_datetime(&noon)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
+        };
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        for (summary, start, end) in [
+            ("Review", day(3, 10), day(3, 10)),
+            ("Between", day(6, 10), day(6, 10)),
+            ("Later", day(10, 10), day(10, 10)),
+            ("Exhibition", day(3, 1), day(12, 1)),
+        ] {
+            runtime
+                .block_on(
+                    core.create_event(flectar_mail_core::models::CreateEventArgs {
+                        account_id: 0,
+                        calendar_id: None,
+                        summary: summary.into(),
+                        description: None,
+                        location: None,
+                        join_url: None,
+                        starts_at: at(start),
+                        ends_at: at(end) + 3_600_000,
+                        all_day: false,
+                        attendees: Vec::new(),
+                        url: None,
+                    }),
+                )
+                .unwrap();
+        }
+        let mut state = LocalCalendarState::new(day(3, 10));
+        state.set_view("day");
+        let mut shown = |turns| {
+            state.navigate("month", turns);
+            let events =
+                runtime.block_on(load_shown_events(&core, state.visible_month, day(3, 10)));
+            let mut titles: Vec<_> = events
+                .unwrap()
+                .into_iter()
+                .map(|event| event.title)
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(shown(0), ["Exhibition", "Review"]);
+        assert_eq!(shown(7), ["Exhibition", "Later", "Review"]);
+    }
+
+    /// Events read in the background for another day don't replace those of the
+    /// day on screen, also when the small month is back where it was.
+    #[test]
+    fn events_read_for_another_day_are_not_taken() {
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let mut state = LocalCalendarState::new(day(3, 10));
+        state.selected_date = day(9, 10);
+        state.events = vec![event(1, 10, 600, 60, false)];
+        let ids = |state: &LocalCalendarState| -> Vec<i32> {
+            state.events.iter().map(|event| event.id).collect()
+        };
+        let read = vec![event(2, 10, 600, 60, false)];
+        state.take_events(day(3, 1), day(3, 10), read.clone());
+        assert_eq!(ids(&state), [1]);
+        state.take_events(day(3, 1), day(9, 10), read);
+        assert_eq!(ids(&state), [2]);
     }
 
     /// Switched on in the sidebar, a calendar shows, also if the filter hid
@@ -2662,7 +2881,13 @@ mod tests {
         apply_calendar(&app, &state, today);
         let title = app.global::<crate::AppTheme>().get_title().to_argb_u8();
         let without = draw(-1);
-        let is_ink = |p: &slint::Rgb8Pixel| (p.r, p.g, p.b) == (title.red, title.green, title.blue);
+        // How far the pixel is from the title's color. Where a letter covers
+        // all but a hundredth of it, the ground decides how that rounds.
+        let off_ink = |p: &slint::Rgb8Pixel| {
+            let red = p.r.abs_diff(title.red);
+            red.max(p.g.abs_diff(title.green))
+                .max(p.b.abs_diff(title.blue))
+        };
         for minutes in (600..630).step_by(3) {
             let with = draw(minutes);
             assert!(with != without);
@@ -2670,7 +2895,7 @@ mod tests {
                 without
                     .iter()
                     .zip(&with)
-                    .all(|(before, after)| !is_ink(before) || is_ink(after)),
+                    .all(|(before, after)| off_ink(before) > 0 || off_ink(after) <= 1),
                 "at minute {minutes}"
             );
         }

@@ -1,0 +1,71 @@
+name: Managed Windows package
+
+# Test the administrator's path with published binaries, without rebuilding
+# the app or using a release certificate.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/managed-msix.yml"
+      - "scripts/build-msix.py"
+      - "scripts/release-metadata.py"
+      - "scripts/install-managed-msix.ps1"
+      - "scripts/test-msix.ps1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: managed-msix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  managed-msix:
+    name: Install and update the managed MSIX bundle
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      RELEASE: 0.1.0-beta.2
+      PUBLISHER: CN=Flectar Mail package test
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Verify the release and package x64 and arm64 together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python -I scripts/build-msix.py managed --version $env:RELEASE
+          --publisher $env:PUBLISHER --publisher-display-name "Example & Co"
+          target/managed.msixbundle
+      - name: Prepare the setup installer and a lower version for the update test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python -I {0}
+        run: |
+          import os, runpy, zipfile
+          from pathlib import Path
+          msix = runpy.run_path("scripts/build-msix.py")
+          release = os.environ["RELEASE"]
+          target = Path("target")
+          setup = target / f"flectar-mail-{release}-windows-x64-setup.exe"
+          archive = target / f"flectar-mail-{release}-windows-x64.zip"
+          msix["download_verified"](release, target, [setup, archive])
+          setup.rename(target / "setup.exe")
+          # Change only the test package version, using the same verified executable.
+          earlier = "1.100.1001.0"
+          text = msix["managed_manifest"](msix["manifest"](earlier, "x64"),
+                                          os.environ["PUBLISHER"], "Example & Co")
+          package = target / "earlier.msix"
+          with zipfile.ZipFile(archive) as source:
+              msix["pack"](source, text, package)
+          msix["bundle"](earlier, [package], target / "earlier.msixbundle")
+      - name: Update an open app and move an existing installation to the package
+        shell: powershell
+        run: >-
+          ./scripts/test-msix.ps1 -Package target/managed.msixbundle
+          -Earlier target/earlier.msixbundle -Setup target/setup.exe

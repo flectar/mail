@@ -1,16 +1,18 @@
 //! Mail attachment metadata and an independent dialog session. Files and Mail
 //! share bounded decoders/PDF workers; opening Mail never changes Files state.
-use crate::document_preview::{Preview, image_thumbnail, preview};
+use crate::document_preview::{Preview, PreviewKind, image_thumbnail, preview, preview_kind};
+use crate::documents::{DocumentFuture, run_request};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
-use crate::reader_host::{ReaderKey, ReaderRef};
-use crate::ui_message::translated;
+use crate::reader_host::{ReaderHost, ReaderKey, ReaderRef};
+use crate::ui_message::{UiMessage, translated};
 use crate::{
-    EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
+    AppWindow, EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments,
+    mail::MailMessage,
 };
-use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
     sync::{
@@ -33,6 +35,9 @@ pub(crate) fn set_unnamed_message(words: &str) {
 
 #[cfg(mobile)]
 static SUSPEND: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+/// A phone shows one of the dialogs that save a file at a time.
+#[cfg(mobile)]
+static SAVE_DIALOG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[cfg(mobile)]
 pub(crate) fn suspend() {
     if let Some(suspend) = SUSPEND.get() {
@@ -115,19 +120,8 @@ fn thumbnail_ids(
 }
 
 fn thumbnail_candidate(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
-    let media = attachment
-        .mime_type
-        .as_deref()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim();
     attachment.size.is_none_or(|size| size <= 4 * 1024 * 1024)
-        && media
-            .get(..6)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
-        && !media.eq_ignore_ascii_case("image/svg+xml")
+        && kind_of_preview(attachment) == Some(PreviewKind::Image)
 }
 
 async fn read_preview_bytes(file: tokio::fs::File, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -166,7 +160,7 @@ fn attachment_rows(
             MailAttachment {
                 id: a.id.to_string().into(),
                 name: name.as_ref().into(),
-                previewable: previewable(&name, &media),
+                previewable: kind_of_preview(a).is_some(),
                 kind: file_kind(&name, &media).into(),
                 detail: media.into(),
                 thumbnail: Default::default(),
@@ -189,7 +183,7 @@ pub(crate) fn list_attachment(
         stem: stem.into(),
         extension: extension.into(),
         kind: file_kind(&name, &media).into(),
-        previewable: previewable(&name, &media),
+        previewable: kind_of_preview(attachment).is_some(),
     }
 }
 
@@ -207,11 +201,13 @@ fn media_type(attachment: &flectar_mail_core::models::AttachmentMeta) -> String 
     media_essence(attachment.mime_type.as_deref().unwrap_or(""))
 }
 
-fn previewable(name: &str, media: &str) -> bool {
-    crate::document_preview::declared_pdf(media, name)
-        || media.starts_with("image/")
-        || media.starts_with("text/")
-        || matches!(media, "application/json" | "application/xml")
+/// How a file previews, if it does: the card, the chip, the thumbnail and the
+/// preview itself all go by this.
+fn kind_of_preview(attachment: &flectar_mail_core::models::AttachmentMeta) -> Option<PreviewKind> {
+    preview_kind(
+        attachment.mime_type.as_deref().unwrap_or(""),
+        attachment.filename.as_deref().unwrap_or(""),
+    )
 }
 
 /// How often an open session is checked against the message and profile shown.
@@ -254,6 +250,276 @@ fn close(ui: &MailAttachments<'_>, generation: &AtomicU64, session: &RefCell<Ses
     ui.set_is_image(false);
 }
 
+/// How long a file is on its way before an open preview says so. The notice at
+/// the foot of the window waits as long.
+const SAVING_LINE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The downloads of a reader. They run apart from its preview, and go on when
+/// another message opens.
+struct Downloads {
+    runtime: tokio::runtime::Handle,
+    documents: Arc<dyn crate::documents::DocumentProvider>,
+    /// Makes a file the one that the preview's dialog is about.
+    hold: HoldFile,
+    /// The files on their way or in the system's dialog, by their profile's
+    /// core, so that a double click asks for one place.
+    running: RefCell<HashSet<(usize, i64)>>,
+    /// How many of the system's dialogs are open.
+    asking: Cell<usize>,
+    /// The line that told of a failure in the preview, after the one it
+    /// replaced. It goes once the next download starts.
+    failure: RefCell<Option<(slint::SharedString, slint::SharedString)>>,
+    /// The dialog that shows only such a line, and no preview.
+    failure_alone: Cell<Option<i32>>,
+}
+
+impl Downloads {
+    /// Put back the preview's own line if it still tells of a failure.
+    fn forget_failure(&self, ui: &MailAttachments<'_>) {
+        if let Some((before, line)) = self.failure.take()
+            && ui.get_status() == line
+        {
+            ui.set_status(before);
+        }
+    }
+
+    /// Tell of a failure in the line of the preview's dialog.
+    fn tell(&self, ui: &MailAttachments<'_>, line: slint::SharedString) {
+        *self.failure.borrow_mut() = Some((ui.get_status(), line.clone()));
+        ui.set_status(line);
+    }
+}
+
+type HoldFile = Box<
+    dyn Fn(&ReaderRef, &Arc<flectar_mail_core::Core>, &flectar_mail_core::models::AttachmentMeta),
+>;
+
+/// A file that the user saves.
+struct Download {
+    core: Arc<flectar_mail_core::Core>,
+    file: flectar_mail_core::models::AttachmentMeta,
+    /// As the reader lists it.
+    name: String,
+    host: ReaderHost,
+    app: slint::Weak<AppWindow>,
+    /// The preview that was open: how the file goes is told in it, as it covers
+    /// the notice at the foot of the window.
+    preview: Option<i32>,
+    downloads: Rc<Downloads>,
+    key: (usize, i64),
+}
+
+impl Download {
+    /// The preview the file was saved from, if that is still open.
+    fn with_preview(&self, tell: impl FnOnce(&MailAttachments<'_>)) -> bool {
+        let Some(reader) = self.host.upgrade() else {
+            return false;
+        };
+        let ui = reader.global::<MailAttachments>();
+        let open = ui.get_open() && self.preview == Some(ui.get_revision());
+        if open {
+            tell(&ui);
+        }
+        open
+    }
+
+    fn words(&self, message: &UiMessage) -> slint::SharedString {
+        self.app
+            .upgrade()
+            .map(|app| translated(&app, message))
+            .unwrap_or_default()
+    }
+
+    /// Say in the open preview that the file is on its way, if that takes a
+    /// while. Returns what puts back the line that was there.
+    fn say_if_slow(self: &Rc<Self>) -> impl FnOnce() + use<> {
+        let line = Rc::new(RefCell::new(None));
+        let timer = slint::Timer::default();
+        if self.preview.is_some() {
+            let (download, line) = (Rc::clone(self), Rc::clone(&line));
+            timer.start(slint::TimerMode::SingleShot, SAVING_LINE_AFTER, move || {
+                let saving = download.words(&UiMessage::plain("Saving…"));
+                download.with_preview(|ui| {
+                    *line.borrow_mut() = Some((ui.get_status(), saving.clone()));
+                    ui.set_status(saving);
+                });
+            });
+        }
+        let download = Rc::clone(self);
+        move || {
+            drop(timer);
+            if let Some((before, saving)) = line.take() {
+                download.with_preview(|ui| {
+                    if ui.get_status() == saving {
+                        ui.set_status(before);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Tell of a failure in the open preview, or in the message's own window,
+    /// which has no notice. Returns it if it's for the main window's notice.
+    fn failed(&self, message: UiMessage) -> Option<UiMessage> {
+        let told = self.with_preview(|ui| self.downloads.tell(ui, self.words(&message)));
+        (!told && !self.tell_in_own_window(&message)).then_some(message)
+    }
+
+    /// Open the preview's dialog in the message's own window with the file's
+    /// name and the reason, unless another file previews there.
+    fn tell_in_own_window(&self, message: &UiMessage) -> bool {
+        let Some(reader) = self.host.upgrade() else {
+            return false;
+        };
+        let ui = reader.global::<MailAttachments>();
+        let previews =
+            ui.get_open() && self.downloads.failure_alone.get() != Some(ui.get_revision());
+        if reader.key() == ReaderKey::Main || previews {
+            return false;
+        }
+        (self.downloads.hold)(&reader, &self.core, &self.file);
+        name_file(&ui, &self.name);
+        ui.set_status("".into());
+        self.downloads.tell(&ui, self.words(message));
+        ui.set_open(true);
+        self.downloads.failure_alone.set(Some(ui.get_revision()));
+        true
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.downloads.running.borrow_mut().remove(&self.key);
+    }
+}
+
+/// Save `file`, which the reader lists as `name`, where the user picks. A
+/// winmail.dat opens as the files inside it, and an Outlook message file as the
+/// message it holds, which then list in its place (#257). One holding none is
+/// a file.
+fn download(
+    reader: &ReaderRef,
+    core: Arc<flectar_mail_core::Core>,
+    file: flectar_mail_core::models::AttachmentMeta,
+    name: String,
+    downloads: &Rc<Downloads>,
+) {
+    let key = (Arc::as_ptr(&core) as usize, file.id);
+    if !downloads.running.borrow_mut().insert(key) {
+        return;
+    }
+    let ui = reader.global::<MailAttachments>();
+    downloads.forget_failure(&ui);
+    let opens = file.holds_files;
+    let id = file.id;
+    let source = Arc::clone(&core);
+    let download = Rc::new(Download {
+        core,
+        file,
+        name,
+        host: reader.host(),
+        app: reader.app().as_weak(),
+        preview: ui.get_open().then(|| ui.get_revision()),
+        downloads: Rc::clone(downloads),
+        key,
+    });
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    // None once the user chose Cancel, or if other files take its place.
+    let request: DocumentFuture<Option<std::path::PathBuf>> = Box::pin(async move {
+        let fetch = async {
+            if opens {
+                let inside = source.files_inside(id).await?;
+                if inside.iter().any(|inside| inside.id != id) {
+                    return Ok(None);
+                }
+            }
+            source.get_attachment(id).await.map(Some)
+        };
+        let fetched: flectar_mail_core::error::Result<_> = tokio::select! {
+            biased;
+            _ = &mut stopped, if !opens => Ok(None),
+            path = fetch => path,
+        };
+        fetched
+            .map(|path| path.map(Into::into))
+            .map_err(|error| error.to_string())
+    });
+    // From its server this can take a while.
+    let number = if opens {
+        crate::undo::working();
+        None
+    } else {
+        Some(crate::undo::saving(stop))
+    };
+    let unsay_saving = download.say_if_slow();
+    run_request(&downloads.runtime, request, move |path| {
+        unsay_saving();
+        let (path, failed) = match path {
+            Ok(path) => (path, None),
+            Err(error) if opens => (
+                None,
+                download.failed(UiMessage::failed("The file could not be read: {}", error)),
+            ),
+            Err(error) => (None, download.failed(not_saved(&error))),
+        };
+        match number {
+            Some(number) => {
+                let told = failed.map(|text| crate::undo::Ended {
+                    text,
+                    note: UiMessage::EMPTY,
+                    stays: true,
+                });
+                crate::undo::ended(number, told.into_iter().collect());
+            }
+            None => {
+                crate::undo::worked();
+                if let (Some(failed), Some(app)) = (failed, download.app.upgrade()) {
+                    crate::undo::warn(&app, failed);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return;
+        };
+        let documents = Arc::clone(&download.downloads.documents);
+        let core = Arc::clone(&download.core);
+        let name = crate::documents::safe_name(&download.name, download.file.mime_type.as_deref());
+        let request: DocumentFuture<bool> = Box::pin(async move {
+            #[cfg(mobile)]
+            let _turn = SAVE_DIALOG.lock().await;
+            let dialog = crate::documents::download_dialog_for(&core).await;
+            documents.export_with(path, name, dialog).await
+        });
+        let asking = &download.downloads.asking;
+        asking.set(asking.get() + 1);
+        let runtime = download.downloads.runtime.clone();
+        run_request(&runtime, request, move |saved| {
+            let asking = &download.downloads.asking;
+            asking.set(asking.get() - 1);
+            if let Err(error) = saved
+                && let Some(failed) = download.failed(not_saved(&error))
+                && let Some(app) = download.app.upgrade()
+            {
+                crate::undo::warn(&app, failed);
+            }
+        });
+    });
+}
+
+/// Name the file that the preview's dialog is about, and empty the dialog.
+fn name_file(ui: &MailAttachments<'_>, name: &str) {
+    ui.set_name(name.into());
+    ui.set_pages(0);
+    ui.set_image(Default::default());
+    ui.set_text("".into());
+    ui.set_is_image(false);
+    ui.set_revision(ui.get_revision().wrapping_add(1));
+}
+
+fn not_saved(error: &str) -> UiMessage {
+    UiMessage::failed("Could not save the file: {}", error)
+}
+
 /// Attachments for a reader: the files of the message it shows, their
 /// thumbnails, and the dialog that previews one. Each reader's window has its
 /// own, so a preview in one doesn't close another's.
@@ -273,12 +539,11 @@ pub(crate) fn register(
     let key = reader.key();
     #[cfg(mobile)]
     {
-        use slint::ComponentHandle;
         let weak = reader.app().as_weak();
         let _ = SUSPEND.set(Box::new(move || {
             let _ = weak.upgrade_in_event_loop(|app| {
                 app.global::<MailAttachments>()
-                    .invoke_command("close".into(), "".into())
+                    .invoke_command("suspend".into(), "".into())
             });
         }));
     }
@@ -475,6 +740,39 @@ pub(crate) fn register(
     });
     let state = inbox.clone();
     let handle = runtime.clone();
+    // The file the dialog is about, and what ends the dialog with its message.
+    let hold = {
+        let (session, context) = (session.clone(), context.clone());
+        Rc::new(
+            move |core: &Arc<flectar_mail_core::Core>,
+                  message: i32,
+                  selected: &flectar_mail_core::models::AttachmentMeta| {
+                session.borrow_mut().selected = Some(selected.clone());
+                *context.borrow_mut() = Some((core.clone(), message));
+                if !watch.running() {
+                    let check = check.clone();
+                    watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
+                }
+            },
+        )
+    };
+    let hold_file = hold.clone();
+    let downloads = Rc::new(Downloads {
+        runtime: runtime.clone(),
+        documents,
+        hold: Box::new(
+            move |reader: &ReaderRef,
+                  core: &Arc<flectar_mail_core::Core>,
+                  file: &flectar_mail_core::models::AttachmentMeta| {
+                let message = reader.global::<EmailReader>().get_message_id();
+                hold_file(core, message, file);
+            },
+        ),
+        running: RefCell::default(),
+        asking: Cell::new(0),
+        failure: RefCell::default(),
+        failure_alone: Cell::default(),
+    });
     let pending_thumbnails = thumbnail_pending.clone();
     reader
         .global::<MailAttachments>()
@@ -483,8 +781,12 @@ pub(crate) fn register(
                 return;
             };
             let ui = reader.global::<MailAttachments>();
-            if action == "close" {
-                close(&ui, &generation, &session);
+            // A phone lets go of a preview when the app leaves the screen, but
+            // not when that is for the dialog that saves a file.
+            if action == "close" || action == "suspend" {
+                if action == "close" || downloads.asking.get() == 0 {
+                    close(&ui, &generation, &session);
+                }
                 return;
             }
             let Some(core) = state.borrow().core.as_ref().map(|core| core.file_core()) else {
@@ -566,6 +868,17 @@ pub(crate) fn register(
                 }
                 return;
             }
+            // As the list names it. Only this thread has the words for a message
+            // without a name.
+            let name = file_name(&selected).into_owned();
+            if action == "download" || action == "download-current" {
+                core.ask_for_credentials_again();
+                if downloads.failure_alone.take() == Some(ui.get_revision()) {
+                    close(&ui, &generation, &session);
+                }
+                download(&reader, core, selected, name, &downloads);
+                return;
+            }
             if ui.get_busy() {
                 return;
             }
@@ -573,31 +886,15 @@ pub(crate) fn register(
             if action == "page" && page >= ui.get_pages().max(0) as u32 {
                 return;
             }
-            if !matches!(
-                action.as_str(),
-                "preview" | "download" | "download-current" | "page"
-            ) {
+            if !matches!(action.as_str(), "preview" | "page") {
                 return;
             }
             let revision = generation.fetch_add(1, Ordering::SeqCst) + 1;
             let data = session.borrow().document.clone();
-            session.borrow_mut().selected = Some(selected.clone());
-            *context.borrow_mut() = Some((core.clone(), message));
-            if !watch.running() {
-                let check = check.clone();
-                watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
-            }
-            // As the list names it. Only this thread has the words for a message
-            // without a name.
-            let name = file_name(&selected).into_owned();
+            hold(&core, message, &selected);
             if action != "page" {
                 core.ask_for_credentials_again();
-                ui.set_name(name.as_str().into());
-                ui.set_pages(0);
-                ui.set_image(Default::default());
-                ui.set_text("".into());
-                ui.set_is_image(false);
-                ui.set_revision(ui.get_revision().wrapping_add(1));
+                name_file(&ui, &name);
                 session.borrow_mut().document = None;
             }
             ui.set_open(true);
@@ -605,7 +902,6 @@ pub(crate) fn register(
             ui.set_status("".into());
             let window = host.clone();
             let sender = sender.clone();
-            let documents = documents.clone();
             let task = handle.spawn(async move {
                 let result: Result<Option<Preview>, String> = async {
                     if action == "page" {
@@ -628,8 +924,7 @@ pub(crate) fn register(
                     {
                         return Ok(None);
                     }
-                    let download = action == "download" || action == "download-current";
-                    if !download && selected.size.is_some_and(|size| size > 16 * 1024 * 1024) {
+                    if selected.size.is_some_and(|size| size > 16 * 1024 * 1024) {
                         return Err(
                             "This attachment is too large to preview. Download it to view locally."
                                 .into(),
@@ -639,17 +934,6 @@ pub(crate) fn register(
                         .get_attachment(selected.id)
                         .await
                         .map_err(|e| e.to_string())?;
-                    if download {
-                        let dialog = crate::documents::download_dialog_for(&core).await;
-                        documents
-                            .export_with(
-                                path.into(),
-                                crate::documents::safe_name(&name, selected.mime_type.as_deref()),
-                                dialog,
-                            )
-                            .await?;
-                        return Ok(None);
-                    }
                     let file = tokio::fs::File::open(path)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -662,10 +946,7 @@ pub(crate) fn register(
                     }
                     preview(
                         bytes,
-                        selected
-                            .mime_type
-                            .as_deref()
-                            .unwrap_or("application/octet-stream"),
+                        selected.mime_type.as_deref().unwrap_or(""),
                         selected.filename.as_deref().unwrap_or(""),
                     )
                     .await
@@ -682,6 +963,8 @@ pub(crate) fn register(
         });
 }
 
+#[cfg(all(test, desktop))]
+mod download_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +1097,39 @@ mod tests {
         assert!(!thumbnail_candidate(&files[0]));
         assert!(thumbnail_candidate(&files[1]));
         assert!(!rows[1].has_thumbnail);
+    }
+
+    /// Some mail systems send every file as application/octet-stream (#1860).
+    #[test]
+    fn a_photo_without_its_type_is_offered_as_a_photo() {
+        use flectar_mail_core::models::AttachmentMeta;
+        let file = |filename: &str, mime_type: Option<&str>| AttachmentMeta {
+            id: 1,
+            filename: Some(filename.into()),
+            mime_type: mime_type.map(str::to_owned),
+            size: Some(42),
+            is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
+        };
+        let generic = Some("application/octet-stream");
+        for (file, previews, thumbnail) in [
+            (file("photo.jpg", generic), true, true),
+            (file("photo.jpg", Some("application/x-jpg")), true, true),
+            (file("PHOTO.PNG", None), true, true),
+            (file("notes.txt", generic), true, false),
+            (file("report.pdf", generic), true, false),
+            (file("site.zip", generic), false, false),
+            (file("photo.jpg", Some("application/zip")), false, false),
+            (file("drawing.svg", Some("image/svg+xml")), false, false),
+        ] {
+            let shown = (&file.filename, &file.mime_type);
+            assert_eq!(list_attachment(&file).previewable, previews, "{shown:?}");
+            assert_eq!(thumbnail_candidate(&file), thumbnail, "{shown:?}");
+            let rows = attachment_rows(std::slice::from_ref(&file), true);
+            assert_eq!(rows[0].previewable, previews, "{shown:?}");
+        }
     }
 
     /// A message forwarded inside another shows in the body and is a file

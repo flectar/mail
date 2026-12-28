@@ -123,6 +123,23 @@ pub(super) fn email_viewport_size(host: &ReaderRef) -> (f32, f32) {
     }
 }
 
+/// The text `html` would show in this reader, while that shows something else.
+/// Laid out by a renderer of its own, so what is shown stays as it is and
+/// nothing is loaded.
+pub(super) fn text_shown(host: &ReaderRef, html: &str) -> Option<String> {
+    let mut renderer = GpuEmailRenderer::default();
+    renderer.set_appearance(crate::message_appearance::EmailAppearance::of(
+        &host.colors(),
+    ));
+    let (width, height) = email_viewport_size(host);
+    renderer.prepare_for(width, height, host.window().scale_factor());
+    renderer
+        .prepare_email_html(html, false)
+        .inspect_err(|error| tracing::warn!(%error, "a message's own text could not be read"))
+        .ok()
+        .map(|email| email.plain_text.clone())
+}
+
 /// Remove every actionable part of the previous body on empty/error transitions.
 /// Source and fallback text are owned by the caller and remain readable.
 pub(super) fn clear_reader_projection(host: &ReaderRef) {
@@ -146,6 +163,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     crate::sender_contact::clear(host);
     crate::invitation::clear(host);
     crate::read_receipts::clear(host);
+    crate::refused_recipients::clear(host);
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
@@ -336,11 +354,10 @@ pub(super) fn apply_email(
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());
-    let draft = email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT";
     let own = crate::sender_contact::own_addresses();
     // No one is offered from a draft, nor from the list's row that stands in
     // for the message while its conversation loads.
-    let withheld = draft || !crate::sender_contact::loaded(host, &email);
+    let withheld = email.is_unsent() || !crate::sender_contact::loaded(host, &email);
     ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
@@ -362,6 +379,7 @@ pub(super) fn apply_email(
     crate::text_encoding::project(host, &email);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
+    crate::refused_recipients::project(host, &email);
     crate::quick_reply::project(host, &email);
     crate::translation::project(host, &email);
     crate::ai_features::project(host, &email);
