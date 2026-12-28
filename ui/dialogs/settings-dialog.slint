@@ -5346,8 +5346,8 @@ export component SettingsDialog inherits Rectangle {
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
-                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]
-                                    : ["previous-message", "next-message", "open-message", "select-message", "switch-pane"] : ShortcutRow {
+                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane", "switch-pane-back"]
+                                    : ["previous-message", "next-message", "open-message", "select-message", "switch-pane", "switch-pane-back"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;

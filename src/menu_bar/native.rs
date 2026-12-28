@@ -518,9 +518,9 @@ impl Bar {
             return item.is_some_and(leaves) && menus();
         }
         // The keys people gave items themselves are the menus'.
-        let mut given = self.items.iter().filter_map(Item::given_key);
-        if given.any(|key| key.matches(&press)) {
-            return menus();
+        let given = |item: &&Item| item.given_key().is_some_and(|key| key.matches(&press));
+        if let Some(item) = self.items.iter().find(given) {
+            return folders_have_keys(front, &item.id) || menus();
         }
         hold(front.window(), &press);
         let done = match item {
@@ -540,7 +540,7 @@ impl Bar {
                 front.key_pressed();
                 if send(front.window(), &press.text, event.isARepeat()) {
                     self.show_done(item);
-                } else {
+                } else if !folders_have_keys(front, &item.id) {
                     item.choose();
                 }
                 true

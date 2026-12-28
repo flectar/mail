@@ -116,6 +116,7 @@ import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
+export { SidebarNavigation, SidebarTarget } from "models.slint";
 export { MessageDetails, MessagePerson, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
@@ -1951,9 +1952,11 @@ export component AppWindow inherits Window {
     // so a screen kept from the last run holds its place until the store is
     // open.
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
-    // These open from Settings and from elsewhere, and the focus goes back to
-    // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
+    // These open from Settings and from elsewhere, such as the folders, and the
+    // focus goes back to the control that opened them. Settings takes it where
+    // that is gone. The question before a folder is deleted does so itself.
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message
+        || (root.folder-dialog-open && root.folder-dialog-mode != "delete");
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {
@@ -3062,12 +3065,16 @@ export component AppWindow inherits Window {
                 ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
-                root.mail-at-rest = self.at-rest;
                 if root.mail-comes-back {
                     root.mail-comes-back = false;
                     self.take-place(root.mail-keys-place, root.mail-cursor-id, root.mail-cursor-ring,
                         root.mail-past-header, root.mail-heading-hidden);
+                } else {
+                    // Back from the calendar, the keys are where a new view
+                    // has them, whatever the last one noted.
+                    self.note-keys();
                 }
+                root.mail-at-rest = self.at-rest;
             }
             keys-place <=> root.mail-keys-place;
             cursor-ring <=> root.mail-cursor-ring;

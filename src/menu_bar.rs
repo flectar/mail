@@ -839,6 +839,40 @@ fn keys(writing: bool, tabs: bool) -> Vec<(&'static str, Chord)> {
     keys
 }
 
+/// Whether an item's key does nothing, as the folders have the keyboard and it
+/// would act on the open or the checked mail (#1902). On other systems such
+/// keys belong to the list and the message. A click on the item still works.
+fn folders_have_keys(front: &Front, id: &str) -> bool {
+    let acts_on_mail = matches!(
+        id,
+        "open-message-in-window"
+            | "print"
+            | "find"
+            | "edit-draft"
+            | "reply"
+            | "reply-all"
+            | "reply-list"
+            | "forward"
+            | "forward-attachment"
+            | "edit-as-new"
+            | "toggle-read"
+            | "toggle-star"
+            | "move-to"
+            | "copy-to"
+            | "archive"
+            | "spam"
+            | "trash"
+            | "message-source"
+            | "save-eml"
+            | "select-all"
+    );
+    acts_on_mail
+        && front.main().is_some_and(|app| {
+            app.get_active_view() == "mail"
+                && app.global::<MenuCommands>().get_folders_have_keys()
+        })
+}
+
 /// Whether an item's key works on text while the cursor is in some. The
 /// window then has it in order with what is typed, through the input method.
 fn works_on_text(id: &str) -> bool {

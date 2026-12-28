@@ -1475,6 +1475,10 @@ impl Tabs {
         if show {
             // The list scrolls back once its rows are laid out.
             request_list_restore(app, scroll.list, view);
+            // It is another list than the last tab's, also of the same
+            // mailbox, so the cursor there isn't for it.
+            let list = app.global::<TabsUi>();
+            list.set_list_replaced(list.get_list_replaced().wrapping_add(1));
             app.set_active_view("mail".into());
             let result = match conversation {
                 // Showing a background tab opens its conversation, which marks
@@ -3592,6 +3596,28 @@ mod tests {
         tabs.activate(1);
         assert_eq!(tabs.context.state.borrow().scope, Scope::UNIFIED_INBOX);
         assert_eq!(app.global::<TabsUi>().get_list_restore(), 0.0);
+    }
+
+    /// The cursor in one tab's list could be out of view in another's, so the
+    /// list starts without one in a tab of the same mailbox too.
+    #[test]
+    fn a_tab_of_the_same_mailbox_has_a_list_of_its_own() {
+        let (app, context, _dir, _) = headless();
+        let tabs = Tabs::new(&app, context);
+        let place = Place {
+            scroll: Scroll {
+                list: 900.0,
+                reader: 0.0,
+            },
+            ..mail(Scope::UNIFIED_INBOX)
+        };
+        let title = MailTitle::Text("Inbox".into());
+        tabs.strip.borrow_mut().open(place, title, None);
+        let ui = app.global::<TabsUi>();
+        let lists = ui.get_list_replaced();
+        tabs.activate(1);
+        assert_eq!(ui.get_list_replaced(), lists + 1);
+        assert_eq!(ui.get_list_restore(), 900.0);
     }
 
     /// The list a tab was still loading is dropped as another tab shows, thus

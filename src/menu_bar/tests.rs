@@ -166,6 +166,45 @@ fn named_keys_have_the_text_of_the_side_they_go_to() {
     assert_eq!(shown_key("\u{7f}"), "\u{7f}");
 }
 
+/// A key does nothing to the open message while a folder has the ring, and a
+/// click in the menu still does (#1902).
+#[test]
+fn keys_leave_mail_alone_while_the_folders_have_the_keyboard() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let commands = app.global::<MenuCommands>();
+    let left_alone = |id| folders_have_keys(&front, id);
+    assert!(!left_alone("trash"));
+    commands.set_folders_have_keys(true);
+    for id in [
+        "trash",
+        "archive",
+        "spam",
+        "toggle-read",
+        "move-to",
+        "reply",
+        "select-all",
+    ] {
+        assert!(left_alone(id), "{id}");
+        assert!(menus.command(Some(&front), id).is_some(), "{id}");
+    }
+    for id in [
+        "compose",
+        "search",
+        "check-all-mail",
+        "next-tab",
+        "undo",
+        "sidebar",
+        "quit",
+    ] {
+        assert!(!left_alone(id), "{id}");
+    }
+    // Another view has no such folders.
+    app.set_active_view("calendar".into());
+    assert!(!left_alone("trash"));
+}
+
 #[test]
 fn message_commands_follow_the_mail_they_act_on() {
     let (inbox, menus, front) = open_app();

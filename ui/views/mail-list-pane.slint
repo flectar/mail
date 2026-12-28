@@ -502,6 +502,7 @@ export component MailListPane inherits FocusScope {
     in property <bool> group_mail_by_date: true;
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
+    in property <string> profile-id;
     in property <MailboxRole> scope_role: MailboxRole.none;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -583,6 +584,24 @@ export component MailListPane inherits FocusScope {
     // follows them.
     out property <bool> bars-hidden: bars-scroll.hidden;
     private property <int> keyboard-entry-index: -1;
+    // Names the list that shows: the profile, mailbox, search and filter, and
+    // the last tab that came back to its place.
+    private property <string> list-name: root.profile-id + "\n" + root.selected_scope + "\n" + root.search_query + "\n"
+        + root.search_filter + "\n" + TabsUi.list-restore-request;
+    // The folders opened this list from the keyboard. It shows the cursor once,
+    // as soon as it is there (#1902). No other list does, and none after a key
+    // or a click has moved on.
+    private property <string> cursor-asked-for;
+    changed list-name => { if self.list-name != self.cursor-asked-for { self.cursor-asked-for = ""; } }
+    // After all that the new list changes, which takes the cursor away.
+    Timer {
+        interval: 0ms;
+        running: root.cursor-asked-for != "" && root.cursor-asked-for == root.list-name && list-keyboard.has-focus && !root.loading;
+        triggered => {
+            root.forget-cursor();
+            root.move-cursor("current", 1, false);
+        }
+    }
     // The list shows the cursor's row, as nothing has scrolled it since.
     private property <bool> cursor-in-view;
     // Message rows share one height, so the keyboard knows how many a page has.
@@ -666,7 +685,10 @@ export component MailListPane inherits FocusScope {
 
     function move-cursor(movement: string, step: int, preview: bool) {
         // Moving by keyboard ends a shown tab's scroll restore.
-        if movement != "current" { TabsUi.list-restore = -1px; }
+        if movement != "current" {
+            TabsUi.list-restore = -1px;
+            root.forget-cursor();
+        }
         root.place-cursor(movement, step);
         if root.keyboard-email-id < 0 { return; }
         root.reveal-cursor();
@@ -680,6 +702,7 @@ export component MailListPane inherits FocusScope {
     // chosen, as it could be out of view, and Delete acts on it.
     public function focus-list(show-focus: bool) {
         list-keyboard.focus();
+        if root.cursor-asked-for != "" { return; }
         if show-focus {
             root.move-cursor("current", 1, false);
         } else {
@@ -687,6 +710,15 @@ export component MailListPane inherits FocusScope {
             root.place-cursor("kept", 1);
         }
     }
+
+    // For a mailbox opened from the folders, whose list can still be to come.
+    // It starts at its top, also when a tab was still going back to its place
+    // in the same mailbox.
+    public function ask-for-cursor() {
+        TabsUi.list-restore = -1px;
+        root.cursor-asked-for = root.list-name;
+    }
+    public function forget-cursor() { root.cursor-asked-for = ""; }
 
     // The mail view is new, or the window's layout changed around the list. It
     // goes on from the open message, which reading on can have moved away from
@@ -968,6 +1000,7 @@ export component MailListPane inherits FocusScope {
     }
 
     function pointer-focus(id: int) {
+        root.forget-cursor();
         root.keyboard-email-id = id;
         root.cursor-in-view = true;
         root.focus-list(false);
@@ -1655,7 +1688,10 @@ export component MailListPane inherits FocusScope {
                             // Tab goes to the cursor's row. Back from another window
                             // or a menu, the list stays where it was scrolled to.
                             changed has-focus => {
-                                if !self.has-focus { return; }
+                                if !self.has-focus {
+                                    root.forget-cursor();
+                                    return;
+                                }
                                 if self.reached-by-tab { root.move-cursor("current", 1, false); }
                                 else { root.place-cursor("kept", 1); }
                             }
