@@ -490,6 +490,7 @@ fn activity_row(
         "list_labels" => UiMessage::plain("Listed labels"),
         "list_messages" => UiMessage::plain("Listed messages"),
         "search_messages" => UiMessage::plain("Searched messages"),
+        "search_mail_server" => UiMessage::plain("Searched mail servers"),
         "read_message" => UiMessage::plain("Read a message"),
         "save_attachment" => UiMessage::plain("Saved an attachment"),
         "read_conversation" => UiMessage::plain("Read a conversation"),

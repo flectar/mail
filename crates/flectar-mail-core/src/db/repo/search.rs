@@ -1089,6 +1089,20 @@ pub fn scoped_message_page(
     message_page(conn, fts_join, where_clauses, bind, cursor, limit)
 }
 
+/// The messages in `q.found` that the scope of `q` has and that still match
+/// what this device can check, newest first. Unlike in a list, the other
+/// messages that match `q` stay out.
+pub fn found_page(conn: &Connection, q: &ParsedQuery) -> Result<Vec<MessageSummary>> {
+    let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    let Some(found) = match_clause(q, Vec::new(), &mut bind) else {
+        return Ok(Vec::new());
+    };
+    let mut where_clauses = vec!["m.thread_id IS NOT NULL".to_owned(), found];
+    append_account_clauses(q, &mut where_clauses, &mut bind);
+    let limit = i64::try_from(q.found.len()).unwrap_or(i64::MAX - 1);
+    Ok(message_page(conn, "", where_clauses, bind, None, limit)?.messages)
+}
+
 /// One page of the messages that meet `where_clauses`, newest first, from
 /// past `cursor`, and where the next page starts.
 fn message_page(

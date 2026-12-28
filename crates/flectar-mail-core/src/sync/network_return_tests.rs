@@ -215,7 +215,7 @@ async fn the_reader_replaces_a_dead_connection_before_the_account_s_turn() {
         let (complete, found) = oneshot::channel();
         tx.try_send(PriorityFetchCmd::Search {
             tree: crate::search::parse("lunch").tree.unwrap(),
-            cursor: ServerSearchCursor::default(),
+            cursor: Box::default(),
             limit: 10,
             complete,
         })

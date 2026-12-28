@@ -324,7 +324,7 @@ pub(crate) enum PriorityFetchCmd {
     /// Search the account's server past the mail kept here.
     Search {
         tree: crate::search::Expr,
-        cursor: ServerSearchCursor,
+        cursor: Box<ServerSearchCursor>,
         limit: usize,
         complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
     },
@@ -350,6 +350,20 @@ pub(crate) enum BodyFetch {
 pub(crate) struct ServerHits {
     pub message_ids: Vec<i64>,
     pub next: Option<ServerSearchCursor>,
+}
+
+/// Runs `search` while somebody waits for its answer on `complete`. It stops,
+/// or doesn't start, once nobody does, so that the reader goes on with the
+/// messages and files that others wait for. `None` then.
+pub(crate) async fn while_awaited<Found, Answer>(
+    complete: &mut oneshot::Sender<Answer>,
+    search: impl std::future::Future<Output = Found>,
+) -> Option<Found> {
+    tokio::select! {
+        biased;
+        () = complete.closed() => None,
+        found = search => Some(found),
+    }
 }
 
 /// How long a server search may take, a slow server's whole folder list
@@ -513,7 +527,7 @@ impl AccountHandle {
             std::time::Duration::from_secs(10),
             self.body_tx.send(PriorityFetchCmd::Search {
                 tree,
-                cursor,
+                cursor: Box::new(cursor),
                 limit,
                 complete: tx,
             }),
@@ -1223,10 +1237,14 @@ async fn run_body_fetcher(
                 tree,
                 cursor,
                 limit,
-                complete,
+                mut complete,
             } => {
                 let mut result = Err(CoreError::Other("the server search did not run".into()));
                 for _ in 0..2 {
+                    // Nobody waits for it any more, so the session stays.
+                    if complete.is_closed() {
+                        break;
+                    }
                     if session.is_none() {
                         match connect(&ctx, &config).await {
                             Ok(value) => session = Some(value),
@@ -1240,8 +1258,15 @@ async fn run_body_fetcher(
                     let Some(active_session) = session.as_mut() else {
                         break;
                     };
-                    match search_server(&ctx, &config, active_session, &tree, &cursor, limit).await
-                    {
+                    let search =
+                        search_server(&ctx, &config, active_session, &tree, &cursor, limit);
+                    let Some(found) = while_awaited(&mut complete, search).await else {
+                        // The server can still answer the command that the
+                        // search stopped in.
+                        session = None;
+                        break;
+                    };
+                    match found {
                         Ok(hits) => {
                             result = Ok(hits);
                             break;
@@ -5745,8 +5770,8 @@ struct FolderMatches {
     /// Those not kept here, newest UID first and a page of them at most, each
     /// with when the server got it.
     queue: std::collections::VecDeque<(u32, i64)>,
-    /// The server matched more of those than the queue holds.
-    truncated: bool,
+    /// The newest match that the page has no room for.
+    rest: Option<u32>,
     /// Those kept here, as (UID, message id), newest first.
     kept: Vec<(u32, i64)>,
 }
@@ -5784,16 +5809,28 @@ async fn search_server(
     };
     let scope = server::search_folders(tree);
     let account_id = config.id;
-    let (folders, archived) = ctx
+    let (listed, archived, detected_roles) = ctx
         .db
         .read(move |conn| {
-            let folders = repo::folders::list(conn, Some(account_id))?;
-            Ok((folders, repo::folders::archived(conn, account_id)?))
+            Ok((
+                repo::folders::list(conn, Some(account_id))?,
+                repo::folders::archived(conn, account_id)?,
+                repo::folders::detected_roles(conn, account_id)?,
+            ))
         })
         .await?;
-    let folders = folders
+    let (mut left_out, listed): (Vec<_>, Vec<_>) = listed
         .into_iter()
         .filter(|folder| folder.selectable)
+        .partition(|folder| cursor.left_out.contains(&folder.id));
+    // Each message is in All Mail, so that doesn't leave out the copies. The
+    // user can give it another role.
+    left_out.retain(|folder| {
+        folder.role.as_deref() != Some(roles::ALL)
+            && detected_roles.get(&folder.id).map(String::as_str) != Some(roles::ALL)
+    });
+    let mut folders = listed
+        .into_iter()
         .filter(|folder| match &scope {
             Folders::Roles(roles) => {
                 let role = folder.role.as_deref();
@@ -5804,6 +5841,12 @@ async fn search_server(
             Folders::Usual => !matches!(folder.role.as_deref(), Some("trash" | "spam")),
         })
         .collect::<Vec<_>>();
+    // A message is kept in the first folder that gives it. For an agent, All
+    // Mail comes last and keeps only what this page found in no other folder.
+    // A search of the user keeps the order of the folders.
+    if !cursor.left_out.is_empty() {
+        folders.sort_by_key(|folder| folder.role.as_deref() == Some(roles::ALL));
+    }
 
     // One UID SEARCH covers one folder.
     let mut matches = Vec::with_capacity(folders.len());
@@ -5820,7 +5863,7 @@ async fn search_server(
                 tracing::debug!(account_id, folder = %folder.path, %reply, "search skips a folder");
                 matches.push(FolderMatches {
                     queue: Default::default(),
-                    truncated: false,
+                    rest: None,
                     kept: Vec::new(),
                 });
                 continue;
@@ -5829,6 +5872,13 @@ async fn search_server(
         }
         let mut uids = imap::uid_search_matching(session, &criteria, literals).await?;
         uids.retain(|uid| below.is_none_or(|below| *uid < below));
+        // Each match is looked for in the folders left out, so a page has no
+        // more of a folder than it can show.
+        let mut rest = None;
+        if !left_out.is_empty() {
+            rest = uids.get(limit).copied();
+            uids.truncate(limit);
+        }
         let folder_id = folder.id;
         let wanted = uids.clone();
         let kept_ids = ctx
@@ -5843,7 +5893,7 @@ async fn search_server(
             .into_iter()
             .filter(|uid| !kept_ids.contains_key(uid))
             .collect::<Vec<_>>();
-        let truncated = missing.len() > limit;
+        let rest = missing.get(limit).copied().or(rest);
         missing.truncate(limit);
         let dates = if missing.is_empty() {
             HashMap::new()
@@ -5858,11 +5908,7 @@ async fn search_server(
             .into_iter()
             .filter_map(|uid| Some((uid, dates.get(&uid)?.unwrap_or_default())))
             .collect();
-        matches.push(FolderMatches {
-            queue,
-            truncated,
-            kept,
-        });
+        matches.push(FolderMatches { queue, rest, kept });
     }
 
     // The newest new mail of every folder's, one page of it. Each folder
@@ -5887,32 +5933,22 @@ async fn search_server(
     }
 
     // What the page passed in each folder: all of it once nothing new is
-    // left there, else down to the last new message it took. The matches
-    // kept here among that come with the page.
+    // left there, else down to the next new message, which it didn't take.
+    // The matches kept here among that come with the page, also when it took
+    // nothing new there: they can be the newest of all.
     let mut message_ids = Vec::new();
     let mut below = cursor.below.clone();
     let mut more = false;
     for ((folder, found), uids) in folders.iter().zip(&matches).zip(&taken) {
-        let exhausted = found.queue.is_empty() && !found.truncated;
-        more |= !exhausted;
-        let lowest = if exhausted {
-            found
-                .kept
-                .iter()
-                .map(|(uid, _)| *uid)
-                .chain(uids.iter().copied())
-                .min()
-        } else {
-            uids.last().copied()
-        };
-        let Some(lowest) = lowest else { continue };
-        message_ids.extend(
-            found
-                .kept
-                .iter()
-                .filter(|(uid, _)| *uid >= lowest)
-                .map(|(_, message_id)| *message_id),
-        );
+        let next = found.queue.front().map(|(uid, _)| *uid).or(found.rest);
+        more |= next.is_some();
+        let kept = found
+            .kept
+            .iter()
+            .filter(|(uid, _)| next.is_none_or(|next| *uid > next));
+        message_ids.extend(kept.clone().map(|(_, message_id)| *message_id));
+        let passed = kept.map(|(uid, _)| *uid).chain(uids.iter().copied());
+        let Some(lowest) = passed.min() else { continue };
         match below.iter_mut().find(|(id, _)| *id == folder.id) {
             Some((_, uid)) => *uid = (*uid).min(lowest),
             None => below.push((folder.id, lowest)),
@@ -5920,6 +5956,7 @@ async fn search_server(
     }
 
     // The new mail comes as its headers.
+    let mut new = Vec::new();
     for (folder, uids) in folders.iter().zip(taken) {
         if uids.is_empty() {
             continue;
@@ -5930,6 +5967,13 @@ async fn search_server(
             Err(error) => return Err(error),
         }
         let headers = imap::fetch_headers(session, &imap::normalized_uid_set(&uids)?).await?;
+        new.push((folder, headers));
+    }
+    if !left_out.is_empty() {
+        leave_out_copies(ctx, session, &left_out, &mut message_ids, &mut new).await?;
+    }
+    for (folder, headers) in new {
+        let uids = headers.iter().map(|header| header.uid).collect::<Vec<_>>();
         let (thread_ids, _) =
             store_headers(ctx, config, folder, headers, None, NewHeaders::Found).await?;
         let folder_id = folder.id;
@@ -5949,6 +5993,92 @@ async fn search_server(
             ..ServerSearchCursor::default()
         }),
     })
+}
+
+/// How many Message-IDs one search asks for, so that its line stays short
+/// enough for every server.
+const COPIES_ASKED: usize = 30;
+
+/// Takes the messages that are also in one of the folders `left_out` out of
+/// what a search found elsewhere: `kept`, the ids of those kept here, and
+/// `new`, the headers of the others. IMAP doesn't tell which folders a message
+/// is in, so this looks for the Message-IDs there. When a folder can't be
+/// searched, the whole search fails.
+async fn leave_out_copies(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    left_out: &[Folder],
+    kept: &mut Vec<i64>,
+    new: &mut [(&Folder, Vec<FetchedHeader>)],
+) -> Result<()> {
+    use crate::search::server::{self, ImapSearch};
+    use crate::search::{Expr, Filter};
+    let message_id = |header: &FetchedHeader| {
+        crate::mime::parse_header_block(&header.header_bytes)
+            .ok()
+            .and_then(|parsed| parsed.message_id)
+    };
+    // Every server takes these in a search.
+    let can_ask = |id: &str| !id.is_empty() && id.bytes().all(|byte| (b' '..=b'~').contains(&byte));
+    let asked = kept.clone();
+    let kept_ids = ctx
+        .db
+        .read(move |conn| {
+            let mut ids = HashMap::new();
+            for id in asked {
+                let row = repo::messages::get_row(conn, id)?;
+                ids.extend(row.and_then(|row| row.message_id).map(|found| (id, found)));
+            }
+            Ok(ids)
+        })
+        .await?;
+    let wanted = new
+        .iter()
+        .flat_map(|(_, headers)| headers.iter().filter_map(message_id))
+        .chain(kept_ids.values().cloned())
+        .filter(|id| can_ask(id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+
+    let mut copies = HashSet::new();
+    for folder in left_out {
+        if wanted.is_empty() {
+            break;
+        }
+        imap::select(session, &folder.path).await?;
+        for ids in wanted.chunks(COPIES_ASKED) {
+            let ids = ids.iter().cloned().map(Filter::MessageId).map(Expr::Filter);
+            let any = Expr::Or(ids.collect());
+            let ImapSearch::Criteria { criteria, .. } = server::imap(&any, &chrono::Local) else {
+                continue;
+            };
+            let uids =
+                imap::uid_search_matching(session, &criteria, imap::Literals::default()).await?;
+            if uids.is_empty() {
+                continue;
+            }
+            let headers = imap::fetch_headers(session, &imap::normalized_uid_set(&uids)?).await?;
+            let there = headers.iter().filter(|header| !header.flags.deleted);
+            copies.extend(there.filter_map(message_id));
+        }
+    }
+
+    // Without a Message-ID nothing tells if there is a copy. Such a message
+    // stays out too, unless only Spam and Trash are left out, as they are
+    // until the user shows them.
+    let user_hid = left_out
+        .iter()
+        .any(|folder| !matches!(folder.role.as_deref(), Some(roles::SPAM | roles::TRASH)));
+    let stays = |id: Option<&str>| match id {
+        Some(id) if can_ask(id) => !copies.contains(id),
+        _ => !user_hid,
+    };
+    kept.retain(|id| stays(kept_ids.get(id).map(String::as_str)));
+    for (_, headers) in new {
+        headers.retain(|header| stays(message_id(header).as_deref()));
+    }
+    Ok(())
 }
 
 /// One unit of backfill-pool work: a single folder's chunk of UIDs, pulled in

@@ -21,7 +21,7 @@ use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
     SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
-    wait_for_turn, wait_out_pause,
+    wait_for_turn, wait_out_pause, while_awaited,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
@@ -6518,14 +6518,16 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 tree,
                 cursor,
                 limit,
-                complete,
+                mut complete,
             } => {
                 let search = search_server(&ctx, &config, &mut session, &tree, &cursor, limit);
-                let result = large_step(search).await.map_err(|error| {
-                    session = None;
-                    error.to_string()
-                });
-                let _ = complete.send(result);
+                let search = while_awaited(&mut complete, large_step(search));
+                if let Some(result) = search.await {
+                    let _ = complete.send(result.map_err(|error| {
+                        session = None;
+                        error.to_string()
+                    }));
+                }
             }
         }
     }

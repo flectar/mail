@@ -12,7 +12,7 @@ use super::body_failures::BodyFailure;
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
     check_interval, current_settings, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    wait_out_pause, while_awaited,
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
@@ -3503,17 +3503,7 @@ struct HydratedBody {
 /// original when it carries a message its body shows (#455). Gmail's parts
 /// don't say which message a part belongs to, so such a message is read the
 /// way mail of every other kind of account is, and its files come from the
-/// original kept here.
-async fn hydrate(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    api: &GmailApi,
-    resource: &Value,
-) -> Result<HydratedBody> {
-    hydrate_at(ctx, config, api, GMAIL_API, resource, true).await
-}
-
-/// [`hydrate`] with the mailbox API at `base`.
+/// original kept here. The mailbox API is at `base`.
 ///
 /// `asked` is whether someone waits for the message. Gmail converts text to
 /// UTF-8 by the encoding it names, so what names a wrong one, or none, can
@@ -4116,6 +4106,17 @@ async fn hydrate_thread(
     api: &GmailApi,
     provider_thread_id: &str,
 ) -> Result<Vec<i64>> {
+    hydrate_thread_at(ctx, config, api, GMAIL_API, provider_thread_id).await
+}
+
+/// [`hydrate_thread`] with the mailbox API at `base`.
+async fn hydrate_thread_at(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    base: &str,
+    provider_thread_id: &str,
+) -> Result<Vec<i64>> {
     // Uploads, sends and passes go on beside this and never wait for it, so
     // the list can be older than what is here once it comes.
     let account_id = config.id;
@@ -4127,7 +4128,7 @@ async fn hydrate_thread(
         .into_iter()
         .filter_map(|(_, gm_msgid)| gm_msgid)
         .collect();
-    let mut thread = api.thread(provider_thread_id, true).await?;
+    let mut thread = api.thread_at(base, provider_thread_id, true).await?;
     let resources = thread
         .get_mut("messages")
         .and_then(Value::as_array_mut)
@@ -4156,7 +4157,7 @@ async fn hydrate_thread(
             continue;
         }
         let body = async {
-            let body = hydrate(ctx, config, api, &resource).await?;
+            let body = hydrate_at(ctx, config, api, base, &resource, true).await?;
             store_hydrated_body(ctx, config, provider_message_id, body).await
         };
         let thread_ids = match body.await {
@@ -6628,9 +6629,9 @@ async fn answer_reader_command(
             tree,
             cursor,
             limit,
-            complete,
+            mut complete,
         } => {
-            let result = while_not_paused(ctx, config.id, || {
+            let search = while_not_paused(ctx, config.id, || {
                 search_server(
                     ctx,
                     config,
@@ -6640,9 +6641,10 @@ async fn answer_reader_command(
                     &cursor,
                     limit,
                 )
-            })
-            .await;
-            let _ = complete.send(result);
+            });
+            if let Some(result) = while_awaited(&mut complete, search).await {
+                let _ = complete.send(result);
+            }
         }
         PriorityFetchCmd::Body(_) => {}
     }
@@ -7342,8 +7344,13 @@ mod tests {
             std::sync::Arc::new(crate::config::Paths::for_tests(dir.path())),
             credentials,
         );
-        let config = ctx
-            .db
+        let config = add_gmail_account(&ctx).await;
+        (dir, ctx, config)
+    }
+
+    /// Adds the account of [`gmail_account`] to an empty store.
+    pub(super) async fn add_gmail_account(ctx: &SyncCtx) -> AccountConfig {
+        ctx.db
             .write(|conn| {
                 crate::db::testutil::seed_account(conn);
                 conn.execute_batch(
@@ -7361,8 +7368,7 @@ mod tests {
                 Ok(repo::accounts::get_config(conn, 1)?.unwrap())
             })
             .await
-            .unwrap();
-        (dir, ctx, config)
+            .unwrap()
     }
 
     /// The mailing list's address is asked for and kept, for mail already
@@ -9181,6 +9187,207 @@ mod search_tests {
         let inbox = |subject: &str| (subject.to_owned(), Some(1));
         assert_eq!(first_found, [inbox("Invoice m3")]);
         assert_eq!(second_found, [inbox("Invoice m2"), inbox("Invoice m1")]);
+    }
+
+    /// Does the commands of the account's reader with Gmail at `origin`. The
+    /// reader itself asks only Google's own addresses.
+    async fn read_from(
+        origin: String,
+        ctx: SyncCtx,
+        config: AccountConfig,
+        mut commands: mpsc::Receiver<PriorityFetchCmd>,
+    ) {
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        let base = format!("{origin}/gmail/v1/users/me");
+        let batch = format!("{origin}/batch/gmail/v1");
+        let (ctx, config, api, base) = (&ctx, &config, &api, base.as_str());
+        while let Some(command) = commands.recv().await {
+            match command {
+                PriorityFetchCmd::Search {
+                    tree,
+                    cursor,
+                    limit,
+                    complete,
+                } => {
+                    let endpoints = (base, batch.as_str());
+                    let found =
+                        search_server(ctx, config, api, endpoints, &tree, &cursor, limit).await;
+                    let _ = complete.send(found.map_err(|error| error.to_string()));
+                }
+                PriorityFetchCmd::Body(message_id) => {
+                    read_bodies(ctx, config.id, vec![message_id], |thread_id| async move {
+                        hydrate_thread_at(ctx, config, api, base, &thread_id).await
+                    })
+                    .await;
+                }
+                PriorityFetchCmd::Attachment { .. } => panic!("no file was asked for"),
+            }
+        }
+    }
+
+    /// What an agent does for mail that is only in the Gmail account: it
+    /// searches here, searches Gmail page by page, and reads what that found.
+    /// Mail with a label that the user hides from agents stays out, also when
+    /// the user hides it between two pages.
+    #[tokio::test]
+    async fn an_agent_finds_and_reads_mail_that_is_only_in_the_gmail_account() {
+        use crate::accounts::credentials::DevelopmentFileCredentialStore;
+        use crate::agent_server_search::{AccountProgress, AgentServerPage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+            dir.path().join("credentials.json"),
+        ));
+        let core = crate::Core::start_mail_ui_with_credentials(
+            crate::config::Paths::for_tests(dir.path()),
+            credentials,
+        )
+        .await
+        .unwrap();
+        let ctx = core.sync_ctx();
+        let config = super::tests::add_gmail_account(&ctx).await;
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "access".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path) VALUES (6, 1, 'Private');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id)
+                       VALUES (1, 'Label_1', 'Private', 6);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // m2 has the label Private too, and m1 is in the archive.
+        let labeled = |id: &str| {
+            let mut message = found(id);
+            message["labelIds"] = match id {
+                "m1" => json!([]),
+                "m2" => json!(["INBOX", "Label_1"]),
+                _ => json!(["INBOX"]),
+            };
+            message
+        };
+        let (origin, requests) = stand_in(move |(_, target, body)| {
+            if target.starts_with("/batch/") {
+                let (content_type, mut answer) = batch_answer(body);
+                for id in ["m1", "m2", "m3"] {
+                    answer = answer.replace(&found(id).to_string(), &labeled(id).to_string());
+                }
+                return (content_type, answer);
+            }
+            let answer =
+                if let Some(thread) = target.strip_prefix("/gmail/v1/users/me/threads/thread-") {
+                    let id = thread.strip_suffix("?format=full").unwrap();
+                    let mut message = labeled(id);
+                    message["payload"]["body"] = json!({
+                        "size": 14, "data": URL_SAFE_NO_PAD.encode("Pay by Friday."),
+                    });
+                    json!({"id": format!("thread-{id}"), "messages": [message]})
+                } else {
+                    assert!(
+                        target.starts_with("/gmail/v1/users/me/messages?"),
+                        "{target}"
+                    );
+                    let ids = ["m3", "m2", "m1"]
+                        .map(|id| json!({"id": id, "threadId": format!("thread-{id}")}));
+                    json!({ "messages": ids })
+                };
+            ("application/json".into(), answer.to_string())
+        })
+        .await;
+        let (tx, _told) = mpsc::channel(8);
+        let (body_tx, commands) = mpsc::channel(4);
+        let reader = tokio::spawn(read_from(origin, ctx.clone(), config.clone(), commands));
+        core.handles.write().await.insert(
+            config.id,
+            crate::sync::engine::AccountHandle::for_test_workers(config.id, tx, body_tx, reader),
+        );
+
+        // The user hides Spam (2) and Private (6) from agents.
+        let readable = vec![1, 3, 4, 5];
+        let here = async || {
+            let page = core
+                .search_messages_in_folders(
+                    "invoice".into(),
+                    readable.clone(),
+                    readable.clone(),
+                    None,
+                    20,
+                )
+                .await
+                .unwrap();
+            let messages = page.messages.into_iter();
+            messages.map(|message| message.subject).collect::<Vec<_>>()
+        };
+        let search = async |last: Option<AgentServerPage>, readable: &[i64]| {
+            let accounts = match last {
+                Some(page) => page.next.unwrap(),
+                None => vec![(config.id, AccountProgress::default())],
+            };
+            let page = core
+                .agent_search_servers("invoice", accounts, readable.to_vec(), 1)
+                .await
+                .unwrap();
+            assert!(page.problems.is_empty(), "{:?}", page.problems);
+            page
+        };
+        let subjects = |page: &AgentServerPage| {
+            let messages = page.messages.iter();
+            messages
+                .map(|message| message.subject.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert!(here().await.is_empty());
+        let first = search(None, &readable).await;
+        assert_eq!(subjects(&first), ["Invoice m3"]);
+        let message_id = first.messages[0].id;
+        let second = search(Some(first), &readable).await;
+        assert_eq!(subjects(&second), ["Invoice m1"]);
+        assert!(second.next.is_none());
+        assert_eq!(here().await, ["Invoice m3", "Invoice m1"]);
+        let asked = requests.lock().unwrap()[0].1.clone();
+        assert!(
+            asked.ends_with("&q=in%3Aanywhere+-in%3Aspam+invoice"),
+            "{asked}"
+        );
+
+        // The first read starts the download of the text, and a later one has
+        // it.
+        let opened = core.stored_message(message_id).await.unwrap();
+        assert!(opened.text_body.is_none());
+        let text = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let read = core.stored_message(message_id).await.unwrap();
+                assert!(read.body_failure.is_none(), "{:?}", read.body_failure);
+                if read.body_state == "cached" {
+                    break read.text_body.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the text never came");
+        assert_eq!(text.trim(), "Pay by Friday.");
+
+        // Agents can read Private until the user hides it after a page.
+        let first = search(None, &[1, 3, 4, 5, 6]).await;
+        assert_eq!(subjects(&first), ["Invoice m3"]);
+        assert!(first.next.is_some());
+        let second = search(Some(first), &readable).await;
+        assert_eq!(subjects(&second), ["Invoice m1"]);
+        assert!(second.next.is_none());
     }
 }
 
@@ -11228,7 +11435,7 @@ mod body_retry_tests {
             &api,
             PriorityFetchCmd::Search {
                 tree,
-                cursor: ServerSearchCursor::default(),
+                cursor: Box::default(),
                 limit: 10,
                 complete: search_tx,
             },

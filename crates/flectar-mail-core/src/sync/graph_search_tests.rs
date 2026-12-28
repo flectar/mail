@@ -692,7 +692,7 @@ async fn opening_mail_does_not_wait_for_a_search() {
     let (complete, mut found) = oneshot::channel();
     tx.send(PriorityFetchCmd::Search {
         tree: crate::search::parse("plan").tree.unwrap(),
-        cursor: ServerSearchCursor::default(),
+        cursor: Box::default(),
         limit: 10,
         complete,
     })
@@ -796,7 +796,7 @@ async fn a_search_waits_when_the_server_asks_and_reports_a_refusal() {
         let (complete, answer) = oneshot::channel();
         tx.send(PriorityFetchCmd::Search {
             tree: crate::search::parse("plan").tree.unwrap(),
-            cursor: ServerSearchCursor::default(),
+            cursor: Box::default(),
             limit: 10,
             complete,
         })
