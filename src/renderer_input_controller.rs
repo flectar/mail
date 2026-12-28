@@ -93,6 +93,22 @@ fn show_as_text(host: &ReaderRef, error: String) {
     host.ui().set_text_mode(true);
 }
 
+/// The window of a reader was hidden, or shows again. A message can have been
+/// loaded meanwhile. It is fitted to the reader when it is painted, and only
+/// then are its zoom, its buttons and the frames of its pictures known.
+pub(super) fn reader_suspended(
+    host: &ReaderRef,
+    renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    suspended: bool,
+    gpu: bool,
+) {
+    if suspended {
+        release_email_tiles(host);
+    } else if !gpu {
+        repaint_reader(host, renderer, gpu);
+    }
+}
+
 fn repaint_reader(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>, gpu: bool) {
     if !gpu && let Err(error) = paint_reader(host, renderer) {
         show_as_text(host, error);

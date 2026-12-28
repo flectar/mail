@@ -3671,6 +3671,84 @@ fn a_hidden_window_brings_a_reply_back_as_it_showed() {
     assert!(!folds(&whole));
 }
 
+/// A message loaded while its window is hidden shows as one loaded in sight, in
+/// the main reader and in a window of its own.
+#[test]
+fn a_message_loaded_while_hidden_shows_whole_when_the_window_returns() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let ana = format!(
+        "<p>Tuesday!</p><img src='https://images.invalid/a.png' width='300' height='100'>\
+         <div style='width:1400px'>Timetable</div>\
+         <blockquote>{ben}</blockquote>"
+    );
+    let html = |html: &str| (Some(html.to_owned()), None);
+    let row = reply_row(&inbox, 0, "Re: Plan", [html(ben), html(&ana)]);
+    show(&inbox, &row);
+    let mut reply = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    assert!(reply.repeated_end.html.is_some());
+    let mut other = mail::fixture_messages().remove(0);
+    other.id = reply.id + 1;
+    other.html_part = true;
+    other.body_pending = false;
+    other.html = Some("<p>See you there.</p>".into());
+
+    let main = ReaderRef::main(app);
+    let detached = ReaderRef::Window {
+        window: ReaderWindow::new().unwrap(),
+        app: app.clone_strong(),
+        id: 1,
+    };
+    for host in [&main, &detached] {
+        // The end is folded in the colors it was compared in.
+        reply.repeated_end.look =
+            crate::message_appearance::EmailAppearance::of(&host.colors()).number();
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        renderer.borrow_mut().set_overlay_selection(true);
+        let open = |message: &MailMessage| {
+            apply_email(host, message.clone(), &renderer, false, false).unwrap();
+        };
+        let suspend = |suspended| {
+            renderer.borrow_mut().set_suspended(suspended);
+            reader_suspended(host, &renderer, suspended, false);
+        };
+        let reader = host.email();
+        let shows = || {
+            (
+                reader.get_quote(),
+                reader.get_images().iter().collect::<Vec<_>>(),
+                reader.get_zoom(),
+                reader.get_width_ratio(),
+            )
+        };
+        open(&reply);
+        let in_sight = shows();
+        assert!(in_sight.0.shown);
+        assert_eq!(in_sight.1.len(), 1);
+        assert!(in_sight.2 < 1.0, "{}", in_sight.2);
+
+        open(&other);
+        assert_eq!(shows(), (ReaderQuote::default(), Vec::new(), 1.0, 1.0));
+        suspend(true);
+        assert_eq!(host.ui().get_email_tiles().row_count(), 0);
+        open(&reply);
+        suspend(false);
+        assert_eq!(shows(), in_sight);
+        assert!(host.ui().get_email_tiles().row_count() > 0);
+    }
+}
+
 /// The draft that Drafts opened by itself can be sent before the window shows
 /// again, which then opens the draft there is by then.
 #[test]

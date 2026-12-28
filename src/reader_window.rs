@@ -1121,12 +1121,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    let host = reader.reader(&app);
-    if minimized {
-        release_email_tiles(&host);
-    } else {
-        let _ = paint_reader(&host, &reader.renderer);
-    }
+    reader_suspended(&reader.reader(&app), &reader.renderer, minimized, false);
 }
 
 /// The reader asks for a message of the conversation again, as "Reload

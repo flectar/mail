@@ -309,7 +309,7 @@ use mail_view_model::*;
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
 use renderer_input_controller::{
-    paint_margin_later, paint_reader, register_renderer_input_callbacks,
+    paint_margin_later, paint_reader, reader_suspended, register_renderer_input_callbacks,
 };
 use rich_compose::{ComposeSelection, RichComposeDocument};
 use settings_controller::register_settings_preference_callbacks;
@@ -10383,13 +10383,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             follow_clock();
         }
         composer::main_window_suspended(suspended);
-        if suspended {
-            release_email_tiles(&ReaderRef::main(&app));
-        } else if !use_wgpu
-            && let Err(error) = paint_reader(&ReaderRef::main(&app), &visibility_renderer)
-        {
-            app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
-        }
+        reader_suspended(
+            &ReaderRef::main(&app),
+            &visibility_renderer,
+            suspended,
+            use_wgpu,
+        );
     });
 
     // Memory pressure from the system: free what the screen doesn't need and
