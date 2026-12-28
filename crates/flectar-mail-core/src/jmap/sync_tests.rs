@@ -2547,9 +2547,15 @@ impl MockCalendars {
             let Some(identities) = &self.identities else {
                 return Err(json!({"type": "unknownMethod"}));
             };
+            // Its state changes as the identities do.
+            let state = format!("identities-{}", identities.len());
+            let list = match &args["ids"] {
+                Value::Null => identities.clone(),
+                _ => Vec::new(),
+            };
             return Ok(json!({
-                "accountId": "mail-account", "state": "identities-1",
-                "list": identities, "notFound": []
+                "accountId": "mail-account", "state": state,
+                "list": list, "notFound": []
             }));
         }
         if method == "CalendarEvent/query" {
@@ -12710,9 +12716,10 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     ]);
     let mock = server.start().await;
     calendars_offered(&ctx, &mock).await;
-    let scheduling = super::super::calendars::scheduling(&mock.place())
+    let (scheduling, state) = super::super::calendars::scheduling(&mock.place())
         .await
         .unwrap();
+    assert_eq!(state.as_deref(), Some("identities-4"));
     assert!(scheduling.auto_schedule);
     assert_eq!(scheduling.addresses, ["alias@test.dev", "me@test.dev"]);
     let gets = mock.calls("ParticipantIdentity/get");
@@ -12721,12 +12728,787 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     // A server that keeps no identities schedules for no one.
     for identities in [Some(Vec::new()), None] {
         calendars.lock().unwrap().identities = identities;
-        let scheduling = super::super::calendars::scheduling(&mock.place())
+        let (scheduling, _) = super::super::calendars::scheduling(&mock.place())
             .await
             .unwrap();
         assert!(!scheduling.auto_schedule);
         assert!(scheduling.addresses.is_empty());
     }
+    mock.task.abort();
+}
+
+/// The JMAP connection's settings, as its calendar task signs in with.
+async fn connection_config(ctx: &SyncCtx, connection: i64) -> repo::caldav::ConnectionConfig {
+    ctx.calendar_db
+        .read(move |conn| repo::caldav::get_connection(conn, connection))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// What the connection keeps of whom its server schedules for.
+async fn kept_scheduling(
+    ctx: &SyncCtx,
+    connection: i64,
+) -> Option<(crate::caldav::discovery::Scheduling, i64)> {
+    ctx.calendar_db
+        .read(move |conn| repo::caldav::scheduling(conn, connection))
+        .await
+        .unwrap()
+}
+
+/// Has the answer the connection keeps of its scheduling be `ago` old.
+async fn age_scheduling(ctx: &SyncCtx, connection: i64, ago: i64) {
+    ctx.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET schedule_checked_at = ?2 WHERE id = ?1",
+                rusqlite::params![connection, crate::models::now_ms() - ago],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+use crate::caldav::task::Asking;
+
+/// Asks the server of the connection `cfg` whom it schedules for, when that
+/// is due as `asking` says, as its calendar task does.
+async fn refresh(ctx: &SyncCtx, mock: &Mock, cfg: &repo::caldav::ConnectionConfig, asking: Asking) {
+    crate::caldav::task::refresh_jmap_scheduling(&ctx.calendar_db, cfg, &mock.place(), asking)
+        .await
+        .unwrap();
+}
+
+/// The user's identity on the server, that it schedules for.
+fn my_identity() -> Value {
+    json!({"id": "i1", "name": "Me", "calendarAddress": "mailto:me@test.dev", "isDefault": true})
+}
+
+/// A server that starts scheduling for the user, as when an administrator
+/// turns it on, is asked again well within the day that a positive answer
+/// is kept: an empty answer two hours old no longer holds.
+#[tokio::test]
+async fn a_jmap_server_that_scheduled_for_no_one_is_asked_again_within_the_day() {
+    const HOUR: i64 = 60 * 60 * 1_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let cfg = connection_config(&ctx, connection).await;
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    let (kept, _) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(!kept.auto_schedule);
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), 1);
+
+    calendars.lock().unwrap().identities = Some(vec![my_identity()]);
+    age_scheduling(&ctx, connection, 2 * HOUR).await;
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), 2);
+    let (kept, _) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(kept.auto_schedule, "the empty answer was kept for the day");
+    assert_eq!(kept.addresses, ["me@test.dev"]);
+    mock.task.abort();
+}
+
+/// A server whose participant identities changed may schedule for others
+/// than it said: a sync that finds them at another state has it asked
+/// again, however fresh its answer.
+#[tokio::test]
+async fn a_jmap_server_is_asked_again_when_its_participant_identities_change() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(vec![my_identity()]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let cfg = connection_config(&ctx, connection).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    let (kept, asked_at) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(kept.auto_schedule);
+    let asks = || {
+        mock.calls("ParticipantIdentity/get")
+            .iter()
+            .filter(|get| get["ids"].is_null())
+            .count()
+    };
+    assert_eq!(asks(), 1);
+
+    // Unchanged, a sync leaves the answer be, and so does the next cycle.
+    calendar_sync(&ctx, &mock, connection).await;
+    let probes = mock.calls("ParticipantIdentity/get");
+    let probe = probes.last().unwrap();
+    assert_eq!(probe["ids"], json!([]), "the sync asks only for the state");
+    assert_eq!(kept_scheduling(&ctx, connection).await.unwrap().1, asked_at);
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    assert_eq!(asks(), 1);
+
+    // Once the user's address is no longer among them, the answer is
+    // outdated. It holds until asked, and a meeting made meanwhile asks too,
+    // before it is left to a server that may not invite its guests.
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    calendar_sync(&ctx, &mock, connection).await;
+    let (kept, asked_at) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(kept.auto_schedule);
+    assert_eq!(asked_at, 0);
+    let to_ask = ctx
+        .calendar_db
+        .read(|conn| {
+            crate::caldav::task::to_ask_before_meeting(conn, 1, None, crate::models::now_ms())
+        })
+        .await
+        .unwrap();
+    assert_eq!(to_ask.map(|cfg| cfg.id), Some(connection));
+    // The next cycle asks, and the server is known to schedule for no one.
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    assert_eq!(asks(), 2);
+    let (kept, _) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(!kept.auto_schedule);
+    assert!(kept.addresses.is_empty());
+    mock.task.abort();
+}
+
+/// Before a meeting with guests is made, a server that said a few minutes
+/// ago or more that it schedules for no one is asked again, so that it,
+/// rather than this app's mail, invites them once it has started to.
+#[tokio::test]
+async fn a_jmap_server_that_scheduled_for_no_one_is_asked_again_before_a_meeting() {
+    const MINUTE: i64 = 60 * 1_000;
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let cfg = connection_config(&ctx, connection).await;
+    let to_ask = || async {
+        ctx.calendar_db
+            .read(|conn| {
+                crate::caldav::task::to_ask_before_meeting(conn, 1, None, crate::models::now_ms())
+            })
+            .await
+            .unwrap()
+            .map(|cfg| cfg.id)
+    };
+    // Not before the server first said.
+    assert_eq!(to_ask().await, None);
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    assert_eq!(to_ask().await, None, "it just said");
+
+    calendars.lock().unwrap().identities = Some(vec![my_identity()]);
+    age_scheduling(&ctx, connection, 10 * MINUTE).await;
+    // The cycle keeps the answer for longer, the meeting doesn't.
+    refresh(&ctx, &mock, &cfg, Asking::Cycle).await;
+    assert!(
+        !kept_scheduling(&ctx, connection)
+            .await
+            .unwrap()
+            .0
+            .auto_schedule
+    );
+    assert_eq!(to_ask().await, Some(connection));
+    refresh(&ctx, &mock, &cfg, Asking::NewMeeting).await;
+    let (kept, _) = kept_scheduling(&ctx, connection).await.unwrap();
+    assert!(kept.auto_schedule);
+    assert_eq!(kept.addresses, ["me@test.dev"]);
+    // Nor is a server that schedules asked again for a meeting.
+    age_scheduling(&ctx, connection, 10 * MINUTE).await;
+    assert_eq!(to_ask().await, None);
+    let asked = mock.calls("ParticipantIdentity/get").len();
+    refresh(&ctx, &mock, &cfg, Asking::NewMeeting).await;
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), asked);
+    // Nor one whose last sync was refused the password, or couldn't reach
+    // it, or was asked to wait: its calendar task tries again. A change the
+    // server refused is no reason to wait.
+    let last_error = |error: &'static str| {
+        let ctx = &ctx;
+        async move {
+            ctx.calendar_db
+                .write(move |conn| {
+                    conn.execute(
+                        "UPDATE calendar_connections
+                         SET auto_schedule = 0, schedule_addresses = '[]', last_error = ?2
+                         WHERE id = ?1",
+                        rusqlite::params![connection, error],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    };
+    last_error("needs_reauth").await;
+    age_scheduling(&ctx, connection, 10 * MINUTE).await;
+    assert_eq!(to_ask().await, None);
+    last_error("refused\njmap error: CalendarEvent/set refused: forbidden").await;
+    assert_eq!(to_ask().await, Some(connection));
+    mock.task.abort();
+}
+
+/// A meeting made with a guest in the calendar of a JMAP server that said
+/// ten minutes ago it schedules for no one, and has started to: as the
+/// meeting is made, the server is asked again, and it, not this app's mail,
+/// invites the guest. So is a guest that an edit adds.
+#[tokio::test]
+async fn a_meeting_asks_a_jmap_server_that_scheduled_for_no_one_whom_it_schedules_for() {
+    use crate::models::{CreateEventArgs, UpdateEventArgs};
+    const MINUTE: i64 = 60 * 1_000;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(vec![my_identity()]);
+    let mock = server.start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let core = crate::Core::start_mail_ui_with_credentials(Paths::for_tests(dir.path()), store)
+        .await
+        .unwrap();
+    let origin = mock.connected.base_url.clone();
+    core.db
+        .write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_url = ?1,
+                     username = 'reader@mail.example' WHERE id = 1",
+                [&origin],
+            )?;
+            let account = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &account)
+        })
+        .await
+        .unwrap();
+    credentials::store_async(
+        core.credentials.clone(),
+        1,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    let origin = mock.connected.base_url.clone();
+    let said_at = crate::models::now_ms() - 10 * MINUTE;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO calendar_connections
+                     (id, account_id, kind, base_url, remote_account_id,
+                      auto_schedule, schedule_addresses, schedule_checked_at)
+                 VALUES (1, 1, 'jmap', ?1, 'mail-account', 0, '[]', ?2)",
+                rusqlite::params![origin, said_at],
+            )?;
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, connection_id, url, is_default)
+                 VALUES (1, 1, 1, 'work', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let guest = |email: &str| crate::models::Address {
+        name: None,
+        email: email.into(),
+    };
+    let created = core
+        .create_event(CreateEventArgs {
+            account_id: 1,
+            calendar_id: None,
+            summary: "Review".into(),
+            description: None,
+            location: None,
+            join_url: None,
+            starts_at: 1_797_840_000_000,
+            ends_at: 1_797_843_600_000,
+            all_day: false,
+            attendees: vec![guest("guest@example.com")],
+            url: None,
+        })
+        .await
+        .unwrap();
+    let decided = |id: i64| {
+        let core = &core;
+        async move {
+            core.calendar_db
+                .read(move |conn| {
+                    let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                    let scheduling = repo::caldav::scheduling(conn, 1)?.unwrap().0;
+                    Ok((row.server_schedules, scheduling.addresses))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        decided(created.id).await,
+        (true, vec!["me@test.dev".to_owned()]),
+        "the server invites the guest"
+    );
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), 1);
+    // The invitations this app mailed.
+    let mailed = || {
+        let core = &core;
+        async move {
+            core.db
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM messages WHERE is_draft = 1",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(mailed().await, 0, "this app mails no invitation");
+
+    // A meeting saved alone, and the guest added later.
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_connections
+                 SET auto_schedule = 0, schedule_addresses = '[]', schedule_checked_at = ?1",
+                [said_at],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let alone = core
+        .create_event(CreateEventArgs {
+            account_id: 1,
+            calendar_id: None,
+            summary: "Retro".into(),
+            description: None,
+            location: None,
+            join_url: None,
+            starts_at: 1_797_840_000_000,
+            ends_at: 1_797_843_600_000,
+            all_day: false,
+            attendees: Vec::new(),
+            url: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls("ParticipantIdentity/get").len(),
+        1,
+        "no guest, no ask"
+    );
+    calendars.lock().unwrap().identities = Some(vec![my_identity()]);
+    core.update_event(UpdateEventArgs {
+        event_id: alone.id,
+        summary: "Retro".into(),
+        starts_at: alone.starts_at,
+        ends_at: alone.ends_at,
+        description: None,
+        location: None,
+        join_url: None,
+        all_day: false,
+        attendees: vec![guest("guest@example.com")],
+        notify: true,
+        occurrence: None,
+        series: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), 2);
+    assert_eq!(
+        decided(alone.id).await,
+        (true, vec!["me@test.dev".to_owned()])
+    );
+    assert_eq!(mailed().await, 0, "nor of the guest the edit added");
+
+    // A positive answer known to be outdated, as the server's identities
+    // changed, whose server can't be asked now: this app invites the guest
+    // and the server is asked not to, rather than leaving it to a server
+    // that may no longer schedule for the organizer. First while the
+    // connection's last sync couldn't reach it, then without a password.
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    let unreachable = |last_error: Option<&'static str>| {
+        let core = &core;
+        async move {
+            core.calendar_db
+                .write(move |conn| {
+                    conn.execute(
+                        "UPDATE calendar_connections
+                         SET auto_schedule = 1, schedule_addresses = '[\"me@test.dev\"]',
+                             schedule_checked_at = 0, last_error = ?1",
+                        [last_error],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let meeting = |summary: &'static str| {
+        let core = &core;
+        async move {
+            core.create_event(CreateEventArgs {
+                account_id: 1,
+                calendar_id: None,
+                summary: summary.into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: 1_797_840_000_000,
+                ends_at: 1_797_843_600_000,
+                all_day: false,
+                attendees: vec![guest("guest@example.com")],
+                url: None,
+            })
+            .await
+            .unwrap()
+            .id
+        }
+    };
+    unreachable(Some("offline")).await;
+    let planning = meeting("Planning").await;
+    assert_eq!(mock.calls("ParticipantIdentity/get").len(), 2, "held off");
+    assert!(!decided(planning).await.0, "this app invites the guest");
+    assert_eq!(mailed().await, 1);
+    unreachable(None).await;
+    credentials::delete_async(core.credentials.clone(), 1, Slot::Password)
+        .await
+        .unwrap();
+    let standup = meeting("Standup").await;
+    assert_eq!(
+        mock.calls("ParticipantIdentity/get").len(),
+        2,
+        "not signed in"
+    );
+    assert!(!decided(standup).await.0, "this app invites the guest");
+    assert_eq!(mailed().await, 2);
+    mock.task.abort();
+}
+
+/// A core whose account 1 reads its mail from the server of `mock` over
+/// JMAP and keeps its calendar there, in its default calendar 1 of
+/// connection 1, whose server said at `said_at` that it schedules for
+/// `scheduled_for`.
+async fn jmap_calendar_core(
+    dir: &tempfile::TempDir,
+    mock: &Mock,
+    scheduled_for: &'static [&'static str],
+    said_at: i64,
+) -> crate::Core {
+    let store = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let core = crate::Core::start_mail_ui_with_credentials(Paths::for_tests(dir.path()), store)
+        .await
+        .unwrap();
+    let origin = mock.connected.base_url.clone();
+    core.db
+        .write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_url = ?1,
+                     username = 'reader@mail.example' WHERE id = 1",
+                [&origin],
+            )?;
+            let account = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &account)
+        })
+        .await
+        .unwrap();
+    credentials::store_async(
+        core.credentials.clone(),
+        1,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    let origin = mock.connected.base_url.clone();
+    let addresses = serde_json::to_string(scheduled_for).unwrap();
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO calendar_connections
+                     (id, account_id, kind, base_url, remote_account_id,
+                      auto_schedule, schedule_addresses, schedule_checked_at, schedule_state)
+                 VALUES (1, 1, 'jmap', ?1, 'mail-account', ?2, ?3, ?4, 'identities-1')",
+                rusqlite::params![origin, addresses != "[]", addresses, said_at],
+            )?;
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, connection_id, url, is_default)
+                 VALUES (1, 1, 1, 'work', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core
+}
+
+/// The invitations, updates and cancellations the app of `core` mailed.
+async fn mailed_by(core: &crate::Core) -> i64 {
+    core.db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE is_draft = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Has the answer connection 1 keeps of whom its server schedules for be
+/// known to be outdated, as when its participant identities changed (see
+/// [`repo::caldav::identities_seen`]), and its last sync not reach it, so
+/// that it isn't asked again before a meeting.
+async fn outdated_and_unreachable(core: &crate::Core) {
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections
+                 SET schedule_checked_at = 0, last_error = 'offline' WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Once the answer of a JMAP server that scheduled for the organizer is
+/// known to be outdated, and it can't be asked again, it is no longer
+/// trusted to tell a meeting's guests of a change: this app tells them,
+/// and the server is asked not to, rather than no one telling them. A
+/// meeting's cancellation, a change to one of its occurrences, and an
+/// account that only receives mail, which can't tell them.
+#[tokio::test]
+async fn a_jmap_server_whose_answer_is_outdated_is_not_left_to_tell_the_guests() {
+    use crate::models::{CreateEventArgs, UpdateEventArgs};
+    const DAY: i64 = 24 * 60 * 60 * 1_000;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    let mock = server.start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let core = jmap_calendar_core(&dir, &mock, &["me@test.dev"], crate::models::now_ms()).await;
+    let meeting = |summary: &'static str, rrule: Option<&'static str>| {
+        let core = &core;
+        async move {
+            core.create_event_with_details(
+                CreateEventArgs {
+                    account_id: 1,
+                    calendar_id: None,
+                    summary: summary.into(),
+                    description: None,
+                    location: None,
+                    join_url: None,
+                    starts_at: 1_797_840_000_000,
+                    ends_at: 1_797_843_600_000,
+                    all_day: false,
+                    attendees: vec![crate::models::Address {
+                        name: None,
+                        email: "guest@example.com".into(),
+                    }],
+                    url: None,
+                },
+                crate::calendar::editor::EventEditorPatch {
+                    rrule: rrule.map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let server_schedules = |id: i64| {
+        let core = &core;
+        async move {
+            core.calendar_db
+                .read(move |conn| Ok(repo::calendar::sync_row_for(conn, id)?.unwrap()))
+                .await
+                .unwrap()
+                .server_schedules
+        }
+    };
+    // Made while the answer was current, the server invites the guests.
+    let review = meeting("Review", None).await;
+    let weekly = meeting("Weekly", Some("FREQ=DAILY;COUNT=3")).await;
+    assert!(server_schedules(review.id).await);
+    assert_eq!(mailed_by(&core).await, 0);
+    outdated_and_unreachable(&core).await;
+
+    // Its cancellation goes by this app's mail, and the server sends none.
+    core.delete_event(review.id, true).await.unwrap();
+    assert_eq!(mailed_by(&core).await, 1, "this app cancels it");
+    assert!(
+        !server_schedules(review.id).await,
+        "the server is asked not to"
+    );
+
+    // So does a change to one occurrence of a meeting on the server.
+    let weekly_id = weekly.id;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET caldav_href = 'e-weekly', dirty = 0, server_schedules = 0
+                 WHERE id = ?1",
+                [weekly_id],
+            )?;
+            conn.execute(
+                "DELETE FROM pending_actions WHERE kind = 'cal_put' AND payload = ?1",
+                [json!({"eventId": weekly_id}).to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let second = weekly.starts_at + DAY;
+    core.update_event(UpdateEventArgs {
+        event_id: weekly.id,
+        summary: "Weekly".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: second + 60 * 60 * 1_000,
+        ends_at: Some(second + 2 * 60 * 60 * 1_000),
+        all_day: false,
+        attendees: vec![crate::models::Address {
+            name: None,
+            email: "guest@example.com".into(),
+        }],
+        notify: true,
+        occurrence: Some(second),
+        series: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        mailed_by(&core).await,
+        2,
+        "this app tells of the moved occurrence"
+    );
+    let queued = core
+        .calendar_db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT payload FROM pending_actions WHERE kind = ?1 ORDER BY id DESC LIMIT 1",
+                [crate::caldav::task::OCCURRENCE_KIND],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let queued: Value = serde_json::from_str(&queued).unwrap();
+    assert_eq!(queued.get("schedule"), None, "{queued}");
+
+    // A change to the whole series made from that occurrence, whose own
+    // change still waits to go up: this app tells of it, and of the
+    // occurrence the copy keeps moved, the server of neither.
+    core.update_event(UpdateEventArgs {
+        event_id: weekly.id,
+        summary: "Weekly".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: second + 90 * 60 * 1_000,
+        ends_at: Some(second + 150 * 60 * 1_000),
+        all_day: false,
+        attendees: vec![crate::models::Address {
+            name: None,
+            email: "guest@example.com".into(),
+        }],
+        notify: true,
+        occurrence: Some(second),
+        series: true,
+    })
+    .await
+    .unwrap();
+    assert_eq!(mailed_by(&core).await, 3, "this app tells of the series");
+    assert!(
+        !server_schedules(weekly.id).await,
+        "the server is asked not to"
+    );
+    let occurrences = core
+        .calendar_db
+        .read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT payload FROM pending_actions WHERE kind = ?1")?;
+            let payloads = statement
+                .query_map([crate::caldav::task::OCCURRENCE_KIND], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(payloads)
+        })
+        .await
+        .unwrap();
+    assert!(occurrences.len() > 1, "{occurrences:?}");
+    for queued in &occurrences {
+        let queued: Value = serde_json::from_str(queued).unwrap();
+        assert_eq!(queued.get("schedule"), None, "{queued}");
+    }
+    let series_starts_at = core
+        .calendar_db
+        .read(move |conn| Ok(repo::calendar::get(conn, weekly_id)?.unwrap()))
+        .await
+        .unwrap()
+        .starts_at;
+
+    // An account that only receives mail can't tell the guests, so the
+    // meeting isn't changed for them to hear of it from no one.
+    core.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET settings_json = json_set(settings_json, '$.receivesOnly', json('true'))
+                 WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let moved = core
+        .update_event(UpdateEventArgs {
+            event_id: weekly.id,
+            summary: "Weekly".into(),
+            description: None,
+            location: None,
+            join_url: None,
+            starts_at: weekly.starts_at + 60 * 60 * 1_000,
+            ends_at: Some(weekly.starts_at + 2 * 60 * 60 * 1_000),
+            all_day: false,
+            attendees: vec![crate::models::Address {
+                name: None,
+                email: "guest@example.com".into(),
+            }],
+            notify: true,
+            occurrence: None,
+            series: false,
+        })
+        .await;
+    let refused = moved.expect_err("nothing changes that no one would tell of");
+    assert!(
+        refused.to_string().contains("only receives mail"),
+        "{refused}"
+    );
+    let kept = core
+        .calendar_db
+        .read(move |conn| Ok(repo::calendar::get(conn, weekly_id)?.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.starts_at, series_starts_at,
+        "the meeting stays as it was"
+    );
     mock.task.abort();
 }
 
