@@ -12,6 +12,7 @@ publish = false
 # search opt in explicitly; mail-only applications should never compile or
 # link an unused model runtime.
 default = []
+measure-backup = ["dep:age"]
 local-embeddings = [
     "dep:candle-core",
     "dep:candle-nn",
@@ -21,6 +22,7 @@ local-embeddings = [
 ]
 
 [dependencies]
+age = { version = "=0.13.0", default-features = false, optional = true }
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
 # float_roundtrip reads a float back exactly as it was written, so a

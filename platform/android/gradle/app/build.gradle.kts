@@ -71,6 +71,11 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("releaseFromEnvironment")
         }
+        create("measure") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks.add("release")
+        }
     }
 }
 

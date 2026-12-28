@@ -70,6 +70,7 @@ name = "flectar-mail"
 path = "src/desktop.rs"
 
 [features]
+measure-backup = ["flectar-mail-core/measure-backup"]
 # Desktop builds include both renderers. The saved runtime preference defaults
 # to CPU, which does not initialize WGPU. Minimal/mobile builds opt out below.
 default = ["remote-content", "gpu-renderer"]

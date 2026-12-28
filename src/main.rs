@@ -2535,6 +2535,8 @@ fn about_names_the_commit_of_the_build() {
 }
 
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "measure-backup")]
+    flectar_mail_core::measure_backup::retain_entry_points();
     #[cfg(desktop)]
     app_log::install();
     let startup_metrics = StartupMetrics::from_environment();

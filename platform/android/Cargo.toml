@@ -54,6 +54,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+measure-backup = ["flectar-mail/measure-backup"]
 # The app in the Material look. The package holds it as a second library
 # beside the app in Flectar Mail's own look
 # (scripts/build-android-libraries.sh).

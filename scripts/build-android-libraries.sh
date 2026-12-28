@@ -43,6 +43,7 @@ build() {
   local arguments=(--locked --manifest-path "$project_dir/platform/android/Cargo.toml"
     --target "$target" --lib)
   if [[ "$profile" == release ]]; then arguments+=(--release); fi
+  if [[ "${FLECTAR_MEASURE_BACKUP:-0}" == 1 ]]; then arguments+=(--features measure-backup); fi
   cargo build "${arguments[@]}" "$@"
 }
 

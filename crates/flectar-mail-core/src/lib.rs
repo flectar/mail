@@ -57,6 +57,8 @@ pub mod mail_security;
 pub mod mailto;
 mod mark_all_read;
 mod mbox;
+#[cfg(feature = "measure-backup")]
+pub mod measure_backup;
 pub mod message_links;
 pub mod mid_url;
 pub mod migration;
