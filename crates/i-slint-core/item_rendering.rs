@@ -568,6 +568,11 @@ pub trait RenderString: HasFont {
     fn line_limit(self: Pin<&Self>) -> Option<usize> {
         usize::try_from(self.max_lines()).ok().filter(|max_lines| *max_lines > 0)
     }
+    /// Whether each paragraph goes to the side its letters start from. Only a text without any
+    /// letters goes to the side of the `horizontal-alignment` property then.
+    fn follows_letters(self: Pin<&Self>) -> bool {
+        false
+    }
     /// Stroke brush, width and style. The style is baked into the shaped glyphs, so it lives
     /// here (rather than in `RenderText`) to keep measuring and drawing shaping-identical.
     fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle) {
