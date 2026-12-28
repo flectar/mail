@@ -1010,6 +1010,47 @@ async fn a_message_twice_in_one_batch_is_stored_once() {
     assert!(scratch.is_empty());
 }
 
+/// Both happen once for each group of messages.
+#[tokio::test]
+async fn an_import_counts_its_conversations_and_is_searchable() {
+    let (_directory, core) = core().await;
+    let folder = tempfile::tempdir().unwrap();
+    let reply = "In-Reply-To: <plan@example.org>\r\n";
+    write(
+        &folder.path().join("Box.mbox"),
+        mbox(&[
+            message("plan", "Plan", ""),
+            message("other", "Other", ""),
+            message("first", "Re: Plan", reply),
+            message("second", "Re: Plan", reply),
+        ]),
+    );
+    let source = scan_folder(folder.path()).unwrap();
+    let report = import(&core, &source, Destination::Local).await;
+    assert_eq!(report.imported, 4);
+    let (counts, found) = core
+        .db
+        .read(|conn| {
+            let counts = conn
+                .prepare("SELECT message_count FROM threads ORDER BY message_count")?
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut found = Vec::new();
+            for words in ["hello", "body:plan", "subject:other"] {
+                found.push(conn.query_row(
+                    "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?1",
+                    [words],
+                    |row| row.get::<_, i64>(0),
+                )?);
+            }
+            Ok((counts, found))
+        })
+        .await
+        .unwrap();
+    assert_eq!(counts, [1, 3]);
+    assert_eq!(found, [4, 3, 1]);
+}
+
 #[tokio::test]
 async fn originals_of_an_import_killed_before_its_transaction_go_at_the_next_start() {
     let (_directory, core) = core().await;

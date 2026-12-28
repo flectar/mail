@@ -1458,7 +1458,7 @@ async fn commit(
                         receipt_handled: false,
                     },
                 )?;
-                receipt_threads.extend(ingest::store_body(
+                receipt_threads.extend(ingest::store_body_unindexed(
                     tx,
                     imported.message_id,
                     &message.path.to_string_lossy(),
@@ -1509,6 +1509,8 @@ async fn commit(
                     thread_ids.push(thread_id);
                 }
             }
+            let stored = inserted.iter().map(|(_, message_id)| *message_id).collect();
+            repo::search::index_messages(tx, stored)?;
             Ok(Committed {
                 inserted,
                 had,
