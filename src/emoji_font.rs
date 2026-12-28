@@ -100,26 +100,48 @@ fn go_before_undrawn_emoji(fonts: &mut Collection, drawn: FamilyId) {
     }
 }
 
-/// The system's font for characters that are text unless they ask to be emoji, such as a heart
-/// (<https://www.unicode.org/reports/tr51/#Presentation_Style>). The fonts for text on Windows
-/// lack most of them.
-pub(crate) fn symbols(fonts: &mut Collection) -> Option<FamilyId> {
-    if cfg!(windows) {
-        fonts.family_id("Segoe UI Symbol")
-    } else {
-        None
-    }
+/// The system's fonts for characters that are text unless they ask to be emoji, such as a heart
+/// (<https://www.unicode.org/reports/tr51/#Presentation_Style>), in the order they are asked. The
+/// fonts for text on Windows and a Mac lack many of them.
+pub(crate) fn symbols(fonts: &mut Collection) -> Vec<FamilyId> {
+    symbols_on(std::env::consts::OS, fonts)
 }
 
-/// Look for characters no font for text has in the one for symbols. Its fallback is empty for
+/// The [`symbols`] of `system` that `fonts` has.
+///
+/// Windows has one font for all of them. macOS has several. These are the fonts `CTFontCreateForString` names for the symbols
+/// Helvetica Neue lacks: arrows are in Lucida Grande, stars and the sun in Hiragino Sans, hearts
+/// and check marks in Zapf Dingbats, the envelope in Menlo, and a watch that asks to be text in
+/// Apple Symbols. In this order most symbols come from the font it names.
+pub(crate) fn symbols_on(system: &str, fonts: &mut Collection) -> Vec<FamilyId> {
+    let names: &[&str] = match system {
+        "windows" => &["Segoe UI Symbol"],
+        "macos" => &[
+            "Lucida Grande",
+            "Hiragino Sans",
+            "Zapf Dingbats",
+            "Menlo",
+            "Apple Symbols",
+            "STIX Two Math",
+        ],
+        _ => &[],
+    };
+    names
+        .iter()
+        .filter_map(|name| fonts.family_id(name))
+        .collect()
+}
+
+/// Look for characters no font for text has in the ones for symbols. Its fallback is empty for
 /// characters of no script, and for these scripts names a font that was asked before.
 fn use_for_symbols(fonts: &mut Collection) {
-    let Some(symbols) = symbols(fonts) else {
+    let symbols = symbols(fonts);
+    if symbols.is_empty() {
         return;
-    };
+    }
     for script in [*b"Zyyy", *b"Latn", *b"Grek", *b"Cyrl"] {
         let key = FallbackKey::new(Script::from_bytes(script), None);
-        fonts.set_fallbacks(key, std::iter::once(symbols));
+        fonts.set_fallbacks(key, symbols.iter().copied());
     }
 }
 

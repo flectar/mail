@@ -2759,26 +2759,36 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         .collection
         .set_generic_families(GenericFamily::Monospace, mono_families.into_iter());
 
-    // Runs with only an unavailable named family resolve through script
-    // fallback. Cover Latin plus Common, which contains digits and punctuation.
-    for script in [*b"Latn", *b"Zyyy"] {
-        let key = FallbackKey::new(Script::from_bytes(script), None);
-        let mut fallbacks: Vec<_> = font_ctx.collection.fallback_families(key).collect();
-        fallbacks.retain(|family| *family != bundled_sans);
-        fallbacks.push(bundled_sans);
-        fallbacks.extend(crate::emoji_font::symbols(&mut font_ctx.collection));
-        font_ctx
-            .collection
-            .set_fallbacks(key, fallbacks.into_iter());
-    }
+    let symbols = crate::emoji_font::symbols(&mut font_ctx.collection);
+    fall_back_to(&mut font_ctx.collection, bundled_sans, &symbols);
 
     let han = han_fonts.map(|fonts| {
         crate::han_fallback::HanFallback::install_discovered(fonts, &mut font_ctx.collection)
     });
-    if let Some(symbols) = crate::emoji_font::symbols(&mut font_ctx.collection) {
-        crate::emoji_font::ask_last(&mut font_ctx.collection, [symbols]);
+    if !symbols.is_empty() {
+        crate::emoji_font::ask_last(&mut font_ctx.collection, symbols);
     }
     EmailFontCtx { font_ctx, han }
+}
+
+/// Runs with only an unavailable named family resolve through script
+/// fallback. Cover Latin plus Common, which contains digits and punctuation,
+/// with the bundled font, and what that lacks with the system's `symbols`.
+fn fall_back_to(
+    fonts: &mut parley::fontique::Collection,
+    bundled_sans: parley::fontique::FamilyId,
+    symbols: &[parley::fontique::FamilyId],
+) {
+    use parley::fontique::{FallbackKey, Script};
+
+    for script in [*b"Latn", *b"Zyyy"] {
+        let key = FallbackKey::new(Script::from_bytes(script), None);
+        let mut fallbacks: Vec<_> = fonts.fallback_families(key).collect();
+        fallbacks.retain(|family| *family != bundled_sans);
+        fallbacks.push(bundled_sans);
+        fallbacks.extend(symbols);
+        fonts.set_fallbacks(key, fallbacks.into_iter());
+    }
 }
 
 /// Render a complete message the way the reader paints it, using only the
@@ -3217,6 +3227,73 @@ mod tests {
             .generic_families(GenericFamily::SansSerif)
             .next();
         assert_eq!(first, Some(helvetica_neue));
+    }
+
+    #[test]
+    fn symbols_are_text_unless_they_are_or_ask_to_be_emoji() {
+        use parley::fontique::{
+            Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, GenericFamily,
+            SourceCache,
+        };
+        use std::sync::Arc;
+
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        let mut register = |name: &str, font: &'static [u8]| -> (FamilyId, u64) {
+            let blob = Blob::new(Arc::new(font) as _);
+            let id = blob.id();
+            let named = FontInfoOverride {
+                family_name: Some(name),
+                ..FontInfoOverride::default()
+            };
+            (collection.register_fonts(blob, Some(named))[0].0, id)
+        };
+        // The outline emoji font stands in for the system's fonts, as it has all these characters.
+        let (text, _) = register("Text", crate::compose_editor::UI_FONT_DATA);
+        let (color, in_color) = register("Apple Color Emoji", crate::emoji_font::NOTO_EMOJI);
+        let (last, _) = register("Apple Symbols", crate::emoji_font::NOTO_EMOJI);
+        let (first, as_text) = register("Zapf Dingbats", crate::emoji_font::NOTO_EMOJI);
+        collection.set_generic_families(GenericFamily::Emoji, [color].into_iter());
+
+        // In the order macOS asks them, without those that aren't installed.
+        let symbols = crate::emoji_font::symbols_on("macos", &mut collection);
+        assert_eq!(symbols, [first, last]);
+        super::fall_back_to(&mut collection, text, &symbols);
+        crate::emoji_font::ask_last(&mut collection, symbols);
+
+        let mut fonts = parley::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection,
+        };
+        let mut layouts = parley::LayoutContext::<[u8; 4]>::new();
+        // After letters of these scripts a symbol takes their fallback.
+        for before in ["", "a ", "愛", "ש ", "Да "] {
+            for (symbol, font) in [
+                ("❤", as_text),
+                ("❤\u{fe0e}", as_text),
+                ("❤\u{fe0f}", in_color),
+                ("✔", as_text),
+                ("✔\u{fe0f}", in_color),
+                ("☎", as_text),
+                ("⌚", in_color),
+                ("⌚\u{fe0e}", as_text),
+                ("⌚\u{fe0f}", in_color),
+            ] {
+                let shown = format!("{before}{symbol}");
+                let mut layout = layouts
+                    .ranged_builder(&mut fonts, &shown, 1.0, true)
+                    .build(&shown);
+                layout.break_all_lines(None);
+                let run = layout
+                    .lines()
+                    .flat_map(|line| line.runs())
+                    .find(|run| run.text_range().contains(&before.len()))
+                    .unwrap();
+                assert_eq!(run.font().data.id(), font, "the font of {shown:?}");
+            }
+        }
     }
 
     #[test]
