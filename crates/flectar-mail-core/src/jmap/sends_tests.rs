@@ -474,7 +474,8 @@ async fn busy_worker(core: &crate::Core) -> (mpsc::Receiver<SyncCmd>, mpsc::Rece
     (taken, wake)
 }
 
-/// Taking back a message that the server holds doesn't wait for the pass.
+/// Taking back a message that the server holds doesn't wait for the pass, though
+/// the worker has no room for another command.
 #[tokio::test]
 async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
     let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
@@ -484,6 +485,7 @@ async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
     .await;
     let send = held_send(&ctx, &config, &mock, draft).await;
     let (_taken, mut wake) = busy_worker(&core).await;
+    core.handles.read().await[&1].send(SyncCmd::SyncNow { complete: None });
     let cancel = async {
         asked(&mock, "Email/get", whole_page).await;
         core.unhold_send(send).await.unwrap();
