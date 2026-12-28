@@ -113,12 +113,14 @@ sentence then changes places with a number or a bracket next to it, and so does
 an English name in an Arabic one.
 
 It also puts every paragraph of a text field on the left, one in Arabic as well,
-although `start` is documented to depend on the direction of the text.
+although `start` is documented to depend on the direction of the text. The left
+arrow key goes to the letter before in every text, which is on the right in
+Arabic ([Slint #7841](https://github.com/slint-ui/slint/issues/7841)).
 
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-eight patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-nine patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -481,6 +483,27 @@ above there. The cursor of an empty text on the right is at the very edge, and t
 of a centered one in the very middle. It was the width of a space to the left,
 which is what the text library lays out for an empty text.
 
+`0063-arrow-keys-in-text-from-right-to-left.patch` moves the cursor of a
+`TextInput` to the side its arrow key points to. It only acts on a paragraph with
+letters that go from right to left, and on one without letters that goes with
+such a paragraph. Where an Arabic word stands in an English line, the gap between
+the two is beside two places in the text, and each of these is beside a second
+gap, so an arrow could go back and forth between them. Here each gap of a line
+has one place in the text and each place one gap. The gaps at both ends have the
+line's start and end, and one between two directions has the place in the text
+that the other is set into, as
+[in Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/TextLine.java).
+A selection is left at the end on the side of the arrow. With Shift an arrow goes
+on in the order of the text, so that each press selects one letter more or one
+less, as in Chrome, Safari and Firefox. Home, End and a press beside a line go to
+the line's own ends, and on a Mac so does Command with an arrow, by its side. By
+word the cursor goes on in the order of the text, which leads to the left in a
+paragraph from right to left, as in GTK and Qt. Between two paragraphs of
+different directions an arrow leads back to where it came from, as in GTK, Qt and
+Android. The keys that delete go on by the order of the letters. In a wrapped
+line with both directions the cursor also shows on the line it is in, where the
+text library took the one above or below.
+
 `0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
 breaks in the middle of what is pasted in a password field, as
 [HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
@@ -523,9 +546,10 @@ password without any, asks the font for emoji first for an emoji, glides after a
 times of patch 0032 can go before that, once a release has slint#15678 and its
 winit backend passes the time, which master doesn't yet, and GTK's measure and
 glide with slint#15680, though KDE's glide isn't in either), shows an interface
-from right to left, keeps the values of a translated text apart from its words
-and puts the paragraphs of a long text on their own side, remove the vendored
-crate, this directory, the three manifest patches, the root workspace exclusion,
-the `.gitattributes` entry, the verifier, its CI step, and its paragraph in
+from right to left, keeps the values of a translated text apart from its words,
+puts the paragraphs of a long text on their own side and moves the cursor to the
+side of its arrow key in text from right to left, remove the vendored crate,
+this directory, the three manifest patches, the root workspace exclusion, the
+`.gitattributes` entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

@@ -4,6 +4,7 @@
 //! From shaped paragraphs to a [`Layout`]: line breaking, alignment, and the elision and
 //! `max-lines` cuts, plus the queries the entry points ask of the result.
 
+use super::bidi_cursor::BidiLine;
 use super::shaping::{Brush, TextParagraph};
 use super::*;
 use crate::item_rendering::RenderString;
@@ -11,10 +12,7 @@ use crate::items::TextCursorAffinity;
 
 impl From<TextCursorAffinity> for parley::layout::Affinity {
     fn from(affinity: TextCursorAffinity) -> Self {
-        match affinity {
-            TextCursorAffinity::NextCharacter => Self::Downstream,
-            TextCursorAffinity::PreviousCharacter => Self::Upstream,
-        }
+        if affinity.is_before() { Self::Upstream } else { Self::Downstream }
     }
 }
 
@@ -202,6 +200,7 @@ pub(super) fn layout(
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
         goes_left = own_way(para).or(goes_left);
+        para.goes_left = goes_left == Some(true);
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
         if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
             // parley lays an empty text out as a space. It takes no room beside the cursor.
@@ -549,11 +548,17 @@ impl Layout {
             });
             return (end.unwrap_or(0), crate::items::TextCursorAffinity::PreviousCharacter);
         };
-        let cursor = parley::editing::Cursor::from_point(
-            &paragraph.layout,
-            pos.x,
-            (pos.y_length() - self.y_offset - paragraph.y).get(),
-        );
+        let y = (pos.y_length() - self.y_offset - paragraph.y).get();
+        // Beside the line is its start or its end, and not a side of the letter there
+        if paragraph.is_bidi()
+            && let Some((letter, _)) = parley::Cluster::from_point(&paragraph.layout, pos.x, y)
+        {
+            let line = BidiLine::new(letter.line(), paragraph);
+            if let Some(gap) = line.gap_beyond(pos.x) {
+                return line.cursor(gap);
+            }
+        }
+        let cursor = parley::editing::Cursor::from_point(&paragraph.layout, pos.x, y);
         (paragraph.range.start + cursor.index(), cursor.affinity().into())
     }
 
@@ -567,6 +572,14 @@ impl Layout {
             return PhysicalRect::new(PhysicalPoint::default(), PhysicalSize::new(1.0, 1.0));
         };
 
+        let cursor = (byte_offset.min(paragraph.range.end), affinity);
+        if let Some((_, line)) = paragraph.bidi_line(cursor) {
+            let (x, y) = (line.x(line.gap(cursor)), line.y());
+            return PhysicalRect::new(
+                PhysicalPoint::new(x, y.start + (self.y_offset + paragraph.y).get()),
+                PhysicalSize::new(cursor_width.get(), y.end - y.start),
+            );
+        }
         let local_offset = (byte_offset - paragraph.range.start).min(paragraph.range.len());
         let cursor = parley::editing::Cursor::from_byte_index(
             &paragraph.layout,
