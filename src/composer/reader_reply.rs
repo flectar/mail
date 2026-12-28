@@ -537,7 +537,7 @@ impl ComposeSession {
             }
             self.show_window();
             self.expect_window(&app);
-            open_composer(&host.ui());
+            open_composer(&host);
             self.apply_document(&host);
         } else {
             if let Some(blank) = in_app {
