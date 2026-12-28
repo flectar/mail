@@ -5,7 +5,7 @@ use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
 use crate::ui_message::{UiMessage, translated};
-use crate::{AppWindow, I18n, MessageDetails, ui_language};
+use crate::{AppWindow, I18n, MessageDetails};
 use slint::{ComponentHandle, Model};
 
 /// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
@@ -21,9 +21,8 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         "" => app.global::<I18n>().invoke_notification_no_subject().into(),
         subject => subject.to_owned(),
     };
-    let language = ui_language::normalized_language_preference(&app.get_language_mode());
     let head = head(
-        &ui_language::selected_language(language).replace('_', "-"),
+        &crate::number_format::language().replace('_', "-"),
         &subject,
         &crate::mail_render_projection::message_details(message, false, &[]),
         [

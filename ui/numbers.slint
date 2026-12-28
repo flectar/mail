@@ -1,6 +1,10 @@
-// Whole numbers written the way the UI language groups their digits. The
-// app formats them; without it, the digits show as they are.
+// Whole numbers written the way the UI language does. The app formats them;
+// without it, the digits show as they are.
 export global Numbers {
+    // With its digits grouped.
     pure callback count(int) -> string;
+    // A number that is a text already, such as a badge's.
+    pure callback digits(string) -> string;
     count(value) => { value }
+    digits(number) => { return number; }
 }

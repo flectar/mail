@@ -1406,6 +1406,17 @@ fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
 }
 
+/// Choose an offered language before the first frame, also on a first start,
+/// which has no settings, or when they can't be read. Slint's own choice can be
+/// a catalog still in progress, and it knows nothing of OpenHarmony's language.
+pub(crate) fn apply_initial_presentation(app: &AppWindow, settings: Option<Settings>) {
+    if let Some(settings) = settings {
+        apply_presentation(app, &settings, SettingsChange::Startup);
+    } else {
+        crate::apply_language(app, "system");
+    }
+}
+
 /// The settings the window shows mail with: its look, language and date
 /// formats, the mail list's rows, tabs and layout. Startup applies the saved
 /// ones before the window is first shown, so its first frame doesn't change
@@ -1429,6 +1440,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     if change == SettingsChange::Startup
         || app.get_language_mode().as_str()
             != crate::ui_language::normalized_language_preference(&settings.language)
+        || crate::number_format::region_changed(&settings.language)
     {
         crate::apply_language(app, &settings.language);
     } else if formats_changed {
