@@ -270,8 +270,8 @@ pub(super) fn archived(app: &AppWindow, archived: composer::Archived) {
     }
 }
 
-/// A message is out, but the conversation it answered wasn't archived: say why
-/// as Archive does, now or once the notice of something else is gone.
+/// A message is out, but the conversation it answered wasn't archived: say
+/// both, why as Archive does, now or once the notice of something else is gone.
 pub(super) fn stayed(app: &AppWindow, why: mail::Acted) {
     with_undo(|undo| {
         let free = undo.shown.borrow().is_none();
@@ -850,6 +850,15 @@ impl Undo {
         if shown != Shown::Failed && *self.shown.borrow() == Some(Shown::Failed) {
             self.untold.set(true);
         }
+        // So does why a conversation stayed.
+        if let Some(Shown::Stayed(why)) = self.shown.borrow().as_ref()
+            && shown != Shown::Stayed(why.clone())
+        {
+            let mut stayed = self.stayed.borrow_mut();
+            if !stayed.contains(why) {
+                stayed.insert(0, why.clone());
+            }
+        }
         let notice = app.global::<Notice>();
         notice.set_text(message);
         notice.set_note(UiMessage::EMPTY);
@@ -939,11 +948,18 @@ impl Undo {
             return;
         }
         // Each stays as long as the one Archive shows.
-        let (message, hide_after) = match &why {
+        let (reason, hide_after) = match &why {
             mail::Acted::NoArchive(address) => (no_archive(address), None),
             _ => (not_allowed_message(), Some(ANSWER_NOTICE_FOR)),
         };
-        self.show(app, shown, message, "", hide_after);
+        self.show(
+            app,
+            shown,
+            UiMessage::plain("Message sent."),
+            "",
+            hide_after,
+        );
+        app.global::<Notice>().set_note(reason);
     }
 
     /// The notice's Close button.

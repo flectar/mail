@@ -332,6 +332,12 @@ impl Reading {
         (notice.get_shown()).then(|| notice.get_message().key.to_string())
     }
 
+    /// That the message is out, and under it why the conversation stays.
+    fn is_out_but(&self, why: &str) -> bool {
+        self.told().as_deref() == Some("Message sent.")
+            && self.notice().get_note_message().key == why
+    }
+
     fn sends_from_the_field(&self) {
         self.type_in("Yes, please.");
         self.session();
@@ -354,8 +360,8 @@ fn a_missing_archive_folder_is_told_of_once_the_message_is_out() {
         reading.turn_once();
         reading.told().as_deref() != Some("Sending message…")
     });
-    assert_eq!(reading.told().as_deref(), Some(NO_ARCHIVE));
-    let said = notice.get_message();
+    assert!(reading.is_out_but(NO_ARCHIVE));
+    let said = notice.get_note_message();
     assert_eq!(said.argument, "fixture@example.test");
     assert_eq!(said.second_argument, "Archive");
     assert_eq!(notice.get_action(), "");
@@ -375,7 +381,7 @@ fn a_missing_archive_folder_is_told_of_without_time_to_undo() {
     assert!(main.get_sending());
     assert_eq!(reading.told(), None);
     reading.ends(IS_OUT, || !main.get_open());
-    assert_eq!(reading.told().as_deref(), Some(NO_ARCHIVE));
+    assert!(reading.is_out_but(NO_ARCHIVE));
     assert_eq!(reading.folder(), INBOX);
 }
 
@@ -395,19 +401,43 @@ fn a_missing_archive_folder_waits_for_another_notice() {
             && !crate::undo::sending_any()
     });
     assert_eq!(reading.told(), blocked);
+    let notice = reading.notice();
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but(NO_ARCHIVE));
+
+    crate::undo::blocked(app, "ana@example.org".into(), Vec::new());
     let same = crate::mail::Acted::NoArchive("fixture@example.test".into());
     crate::undo::stayed(app, same);
     crate::undo::stayed(app, crate::mail::Acted::NotAllowed);
     assert_eq!(reading.told(), blocked);
-
-    let notice = reading.notice();
     notice.invoke_dismiss();
-    assert_eq!(reading.told().as_deref(), Some(NO_ARCHIVE));
+    assert!(reading.is_out_but(NO_ARCHIVE));
     notice.invoke_dismiss();
-    let not_allowed = "You don't have permission to change this mail.";
-    assert_eq!(reading.told().as_deref(), Some(not_allowed));
+    assert!(reading.is_out_but("You don't have permission to change this mail."));
     notice.invoke_dismiss();
     assert_eq!(reading.told(), None);
+}
+
+/// First whom the message didn't reach, then why the conversation stays.
+#[test]
+fn a_missing_archive_folder_comes_after_those_the_server_refused() {
+    let reading = offered();
+    reading.no_archive();
+    reading.sends_from_the_field();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO refused_recipients (message_id, recipient, reason)
+         SELECT message_id, 'ana@example.test', '550 a' FROM pending_actions
+         WHERE kind = 'send';",
+    );
+    let notice = reading.notice();
+    reading.ends(IS_OUT, || {
+        reading.turn_once();
+        reading.told().as_deref() != Some("Sending message…")
+    });
+    assert_eq!(notice.get_action(), "edit-as-new");
+    notice.invoke_dismiss();
+    assert!(reading.is_out_but(NO_ARCHIVE));
 }
 
 /// The server hears of the archive when the message is due, and what it says
