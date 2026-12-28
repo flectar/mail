@@ -46,6 +46,7 @@ export { Updates } from "updates.slint";
 export { Diagnostics } from "diagnostics.slint";
 export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 export { DigitKey, LabelKeys } from "label-keys.slint";
+export { NumberKeys } from "components/number-keys.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -1580,6 +1581,7 @@ export component AppWindow inherits Window {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     // The index of new_mail_account_choices new mail starts from (#571).
     callback save_new_mail_account(int);
     callback save_mark_read(string);
@@ -2177,6 +2179,7 @@ export component AppWindow inherits Window {
     in-out property <string> compose_font: "default";
     // On the desktop, messages are written in a window of their own (#254).
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     in-out property <string> compose_text_size: "normal";
     in-out property <string> mark_read: "immediately";
     in-out property <string> message_view: "original";
@@ -3594,6 +3597,7 @@ export component AppWindow inherits Window {
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
+            compose_markdown <=> root.compose_markdown;
             new_mail_account_choices: root.new_mail_account_choices;
             new_mail_account_index <=> root.new_mail_account_index;
             compose_text_size <=> root.compose_text_size;
@@ -3722,6 +3726,7 @@ export component AppWindow inherits Window {
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
+            save_compose_markdown(enabled) => { root.save_compose_markdown(enabled); }
             save_new_mail_account(index) => { root.save_new_mail_account(index); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
             save_message_view(choice) => { root.save_message_view(choice); }

@@ -3,6 +3,7 @@ import { ComposeEditorTile } from "../models.slint";
 import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
+import { NumberKeys } from "number-keys.slint";
 import { TextPressArea } from "text-press-area.slint";
 
 // The same rich document and cosmic-text surface as the mail composer.
@@ -20,6 +21,8 @@ export global CalendarDescription {
     in-out property <float> viewport-height: 180;
     in-out property <float> scroll-y;
     in-out property <string> preedit;
+    // The key pressed last pastes.
+    in-out property <bool> pasting;
     in property <bool> bold;
     in property <bool> italic;
     in property <bool> underline;
@@ -213,12 +216,20 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                         scroll.content-y = min(0px,scroll.visible-height - (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px);
                     }
                 }
+                key-released(event) => {
+                    CalendarDescription.pasting = false;
+                    reject
+                }
                 key-pressed(event) => {
+                    CalendarDescription.pasting = (event.modifiers.control && !event.modifiers.alt)
+                        || event.modifiers.meta || event.text == Key.Insert;
                     if self.preedit-text != "" { return reject; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "k" { root.format("link"); return accept; }
+                    let block = NumberKeys.format(event);
+                    if block != "" { root.format(block); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text == "\\" { root.format("clear"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z" {
                         CalendarDescription.history(event.modifiers.shift ? "redo" : "undo");

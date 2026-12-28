@@ -149,6 +149,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "composeFont",
     "composeTextSize",
     "composeInWindow",
+    "composeMarkdown",
     "replyUnderMessage",
     "sendAndArchive",
     "emptyTrashAfterDays",

@@ -658,6 +658,7 @@ export component SettingsDialog inherits Rectangle {
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     in-out property <bool> compose_in_window: false;
+    in-out property <bool> compose_markdown: false;
     // Where new mail starts: the account the mail view shows, then each
     // account that sends (#571).
     in property <[string]> new_mail_account_choices;
@@ -844,6 +845,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_compose_markdown(bool);
     callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
@@ -1292,6 +1294,7 @@ export component SettingsDialog inherits Rectangle {
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
                 + " " + @tr("Send and archive")
+                + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
@@ -2846,6 +2849,19 @@ export component SettingsDialog inherits Rectangle {
                                             toggled(checked) => {
                                                 SendAndArchive.offered = checked;
                                                 SendAndArchive.set-offered(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Format Markdown as you type");
+                                            description: @tr("Turns marks such as **bold**, # Heading and [text](link) into formatting while you write.");
+                                            checked: root.compose_markdown;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                root.compose_markdown = checked;
+                                                root.save_compose_markdown(checked);
                                             }
                                         }
                                         if root.spelling_available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
