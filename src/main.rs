@@ -2933,7 +2933,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let (start_in_background, start_for_reader) = (false, false);
     let start_hidden = start_in_background || start_for_reader;
     #[cfg(target_os = "macos")]
-    menu_bar::install(&app);
+    {
+        menu_bar::install(&app);
+        window_controller::track_previous_app();
+    }
     // A window that stays hidden starts its GPU when it is first shown.
     #[cfg(desktop)]
     if start_hidden {

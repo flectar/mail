@@ -370,6 +370,21 @@ fn dock_icon_returns(hidden: &Cell<bool>, visible: bool) -> bool {
     hidden.replace(!visible) && visible
 }
 
+/// Whether a running application should be remembered as the target to hand
+/// keyboard focus back to when Flectar Mail hides its Dock icon on macOS.
+/// Only other running `Regular` applications qualify: Flectar Mail itself,
+/// terminated apps, and non-regular processes such as `loginwindow` or menu
+/// bar utilities do not.
+#[cfg(any(target_os = "macos", test))]
+fn should_remember_previous_app(is_self: bool, is_regular: bool, is_terminated: bool) -> bool {
+    !is_self && is_regular && !is_terminated
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn track_previous_app() {
+    macos::track_previous_app();
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn sync_dock_icon(app: &AppWindow) {
     let hide = should_hide_dock_icon(
@@ -996,7 +1011,10 @@ impl LaunchAtLogin {
 #[cfg(test)]
 mod tests {
     use super::BackgroundChoice::{HideDockIcon, Icon, KeepRunning, StartInBackground};
-    use super::{BackgroundSettings, dock_icon_returns, should_hide_dock_icon, tray_click_counts};
+    use super::{
+        BackgroundSettings, dock_icon_returns, should_hide_dock_icon, should_remember_previous_app,
+        tray_click_counts,
+    };
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
@@ -1061,6 +1079,14 @@ mod tests {
         let shown = [true, false, false, true, true, false, true]
             .map(|visible| dock_icon_returns(&hidden, visible));
         assert_eq!(shown, [false, false, false, true, false, false, true]);
+    }
+
+    #[test]
+    fn previous_app_tracking_only_remembers_other_running_regular_apps() {
+        assert!(should_remember_previous_app(false, true, false));
+        assert!(!should_remember_previous_app(true, true, false));
+        assert!(!should_remember_previous_app(false, false, false));
+        assert!(!should_remember_previous_app(false, true, true));
     }
 
     #[test]
