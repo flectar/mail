@@ -243,11 +243,13 @@ fn a_conversation_back_for_want_of_a_reply_goes_once_the_message_is_out() {
     let notice = reading.notice();
     assert_eq!((reading.sends(), reading.folder().as_str()), (1, INBOX));
     assert_eq!(notice.get_note_message().key, "");
+    // The conversation can go a moment before the notice says so.
     reading.ends(IS_OUT, || {
         reading.turn_once();
-        reading.folder() == ARCHIVE
+        notice.get_message().key != "Sending message…"
     });
     assert_eq!(notice.get_message().key, "{} conversations archived.");
+    assert_eq!(reading.folder(), ARCHIVE);
     assert_eq!(notice.get_action(), "undo");
     reading.until(|| !reading.listed());
 }
