@@ -23,6 +23,31 @@ pub(crate) const BACKGROUND_ARGUMENT: &str = "--background";
 /// back there, whatever a sign-in launch does (platform/windows/installer.iss).
 pub(crate) const TRAY_ARGUMENT: &str = "--in-tray";
 
+/// The only argument of the agent macOS runs at sign-in. That process opens
+/// the app with [`BACKGROUND_ARGUMENT`] and ends.
+#[cfg(target_os = "macos")]
+const SIGN_IN_ARGUMENT: &str = "--sign-in";
+
+/// Run as macOS's sign-in agent when launched as one, and return its exit
+/// code.
+///
+/// macOS ends the agent's process when the agent is unregistered, so the app
+/// can't be that process: turning "Start automatically" off would close it.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_agent_if_requested() -> Option<i32> {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != SIGN_IN_ARGUMENT || arguments.next().is_some() {
+        return None;
+    }
+    Some(match agent::open_app() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("could not open Flectar Mail at sign-in: {error}");
+            1
+        }
+    })
+}
+
 /// Whether this installation can register a sign-in entry.
 pub(crate) fn supported() -> bool {
     imp::supported()
@@ -683,6 +708,69 @@ mod registry {
             );
             assert_eq!(command_executable("\"unterminated"), None);
         }
+    }
+}
+
+/// The process macOS runs at sign-in.
+#[cfg(target_os = "macos")]
+mod agent {
+    use super::BACKGROUND_ARGUMENT;
+    use block2::RcBlock;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+    use std::{io, sync::mpsc, time::Duration};
+
+    /// How long macOS may take to say whether the app opened. The agent ends
+    /// then, whatever became of the app.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Open the app this process belongs to as macOS opens any other. A
+    /// running app stays as it is: registering the agent runs it at once,
+    /// while the user has Settings open.
+    pub(super) fn open_app() -> io::Result<()> {
+        let bundle = NSBundle::mainBundle();
+        let identifier = bundle
+            .bundleIdentifier()
+            .ok_or_else(|| io::Error::other("the program is not in an app"))?;
+        let own = NSRunningApplication::currentApplication();
+        if NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
+            .iter()
+            .any(|app| app != own)
+        {
+            return Ok(());
+        }
+        let configuration = NSWorkspaceOpenConfiguration::configuration();
+        configuration.setArguments(&NSArray::from_retained_slice(&[NSString::from_str(
+            BACKGROUND_ARGUMENT,
+        )]));
+        // The app comes to the front by itself if it shows its window.
+        configuration.setActivates(false);
+        configuration.setAddsToRecentItems(false);
+        configuration.setPromptsUserIfNeeded(false);
+        // Without this, macOS could take this process for the app and open
+        // nothing.
+        configuration.setCreatesNewApplicationInstance(true);
+        let (sender, opened) = mpsc::channel();
+        let finished = RcBlock::new(
+            move |_app: *mut NSRunningApplication, error: *mut NSError| {
+                // SAFETY: AppKit passes a valid error or null.
+                let error = unsafe { error.as_ref() };
+                let _ = sender.send(match error {
+                    Some(error) => Err(error.localizedDescription().to_string()),
+                    None => Ok(()),
+                });
+            },
+        );
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+            &bundle.bundleURL(),
+            &configuration,
+            Some(&finished),
+        );
+        // The block runs on a queue of AppKit's, not on this thread.
+        opened
+            .recv_timeout(PATIENCE)
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+            .map_err(io::Error::other)
     }
 }
 
