@@ -121,7 +121,7 @@ fn show(
     let names = listed
         .folders
         .iter()
-        .map(|folder| folder_name(&folder.names, &inbox))
+        .map(|folder| crate::direction::path(&folder_name(&folder.names, &inbox)))
         .collect::<Vec<_>>();
     let position = |id: i64| listed.folders.iter().position(|folder| folder.id == id);
     let rows = listed
@@ -133,7 +133,7 @@ fn show(
                 None => UiMessage::plain("No folder"),
             };
             let choices = std::iter::once(translated(app, &suggestion))
-                .chain(names.iter().map(|name| SharedString::from(name.as_str())))
+                .chain(names.iter().cloned())
                 .collect::<Vec<_>>();
             FolderRoleRow {
                 role: role.role.as_str().into(),

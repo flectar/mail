@@ -326,6 +326,15 @@ impl PlannedAttachment {
     }
 }
 
+/// Whether `c` is one of Unicode's bidirectional controls, which turn the
+/// text after them around or keep it apart and don't show.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// `text` without Unicode's bidirectional controls (its `Bidi_Control`
 /// characters). They make a name read as something else, with a
 /// right-to-left override `invoice_\u{202E}fdp.exe` shows as
@@ -333,12 +342,6 @@ impl PlannedAttachment {
 /// the bidirectional algorithm orders their letters by itself. Joiners stay,
 /// as Persian text and emoji need them.
 pub fn without_bidi_controls(text: &str) -> std::borrow::Cow<'_, str> {
-    fn is_bidi_control(c: char) -> bool {
-        matches!(
-            c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
-    }
     if text.contains(is_bidi_control) {
         text.chars()
             .filter(|&c| !is_bidi_control(c))

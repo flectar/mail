@@ -670,17 +670,16 @@ impl Item for FocusScope {
         self: Pin<&Self>,
         event: &InternalKeyEvent,
         _window_adapter: &Rc<dyn WindowAdapter>,
-        _self_rc: &ItemRc,
+        self_rc: &ItemRc,
     ) -> KeyEventResult {
+        let key_event = self_rc.mirror_arrow_key(&event.key_event);
         let r = match event.event_type {
-            KeyEventType::KeyPressed => Self::FIELD_OFFSETS
-                .capture_key_pressed()
-                .apply_pin(self)
-                .call(&(event.key_event.clone(),)),
-            KeyEventType::KeyReleased => Self::FIELD_OFFSETS
-                .capture_key_released()
-                .apply_pin(self)
-                .call(&(event.key_event.clone(),)),
+            KeyEventType::KeyPressed => {
+                Self::FIELD_OFFSETS.capture_key_pressed().apply_pin(self).call(&(key_event,))
+            }
+            KeyEventType::KeyReleased => {
+                Self::FIELD_OFFSETS.capture_key_released().apply_pin(self).call(&(key_event,))
+            }
             KeyEventType::UpdateComposition | KeyEventType::CommitComposition => {
                 EventResult::Reject
             }
@@ -719,7 +718,7 @@ impl Item for FocusScope {
                     Self::FIELD_OFFSETS
                         .key_pressed()
                         .apply_pin(self)
-                        .call(&(event.key_event.clone(),))
+                        .call(&(self_rc.mirror_arrow_key(&event.key_event),))
                 }
             }
             KeyEventType::KeyReleased => {
@@ -734,7 +733,7 @@ impl Item for FocusScope {
                     Self::FIELD_OFFSETS
                         .key_released()
                         .apply_pin(self)
-                        .call(&(event.key_event.clone(),))
+                        .call(&(self_rc.mirror_arrow_key(&event.key_event),))
                 }
             }
             KeyEventType::UpdateComposition | KeyEventType::CommitComposition => {

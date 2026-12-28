@@ -80,6 +80,14 @@ the left of the ones before it. Upstream has this as
 when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
 without it.
 
+## Long words
+
+Patch 0007 draws all of a word that is longer than a row and runs against
+the direction of its paragraph, as a long link in an Arabic message does.
+The row such a word starts on got the wrong end and stayed empty. Drop the
+patch when `a_long_link_in_an_arabic_paragraph_is_drawn_whole` passes
+without it.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,

@@ -1,5 +1,6 @@
 // Shared UI-facing data types live outside app.slint so feature components can
 // consume the same models without depending on the application window.
+import { UiDirection } from "direction.slint";
 import { MailLimits } from "mail-limits.slint";
 
 export struct LocalizedMessage {
@@ -785,7 +786,8 @@ export struct CalendarSourceRow {
 // capitals, such as "PDF", or empty without one, and `size` is written the
 // way the UI's language writes sizes.
 export struct ComposeAttachment {
-    name: string,
+    stem: string,
+    extension: string,
     format: string,
     size: string,
 }
@@ -794,7 +796,8 @@ export struct ComposeAttachment {
 // `attached` file of the forwarded message, which couldn't be fetched: `why` says
 // "sign-in", "unreachable", "failed" or "gone".
 export struct ComposeLink {
-    name: string,
+    stem: string,
+    extension: string,
     detail: string,
     failed: bool,
     attached: bool,
@@ -946,7 +949,7 @@ export global EmailReader {
     pure callback email-within(address: string, room: int) -> string;
     // That entry's title with `room` for the address.
     public pure function reply-list-title(room: int) -> string {
-        return @tr("Reply to {}", root.email-within(root.reply-list, room));
+        return @tr("Reply to {}", UiDirection.address-label(root.email-within(root.reply-list, room)));
     }
     callback ensure-body(int);
     // Ask again for the body of the message with this id.
@@ -1019,6 +1022,9 @@ export global EmailReader {
 export struct MailAttachment {
     id: string,
     name: string,
+    // The same name in the parts that a card shows, as for ListAttachment.
+    stem: string,
+    extension: string,
     detail: string,
     previewable: bool,
     // pdf, document, spreadsheet, presentation, image, video, audio,
@@ -1041,7 +1047,9 @@ export global MailAttachments {
     callback view-changed();
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
-    in-out property <string> name;
+    in property <string> stem;
+    in property <string> extension;
+    out property <string> name: root.stem + root.extension;
     in-out property <string> status;
     in-out property <image> image;
     in-out property <string> text;

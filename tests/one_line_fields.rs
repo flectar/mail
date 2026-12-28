@@ -25,6 +25,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { LineEdit } from "../ui/components/controls.slint";
     import { ComposerSubject } from "../ui/components/composer-fields.slint";
+    export { UiDirection } from "../ui/design-system.slint";
     export { WindowChrome } from "../ui/window-chrome.slint";
 
     export component FieldsHarness inherits Window {
@@ -121,12 +122,18 @@ fn type_keys(ui: &FieldsHarness, text: &str) {
 /// that part is.
 fn caret(ui: &FieldsHarness, field: &ItemRc) -> (f32, f32) {
     let input = field.downcast::<TextInput>().unwrap();
-    let input = input.as_pin_ref();
+    let offset = input.as_pin_ref().cursor_position_byte_offset();
+    caret_at(ui, field, offset as usize)
+}
+
+/// The same for a caret at `offset` in the text.
+fn caret_at(ui: &FieldsHarness, field: &ItemRc, offset: usize) -> (f32, f32) {
+    let input = field.downcast::<TextInput>().unwrap();
     let adapter = WindowInner::from_pub(ui.window()).window_adapter();
     let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
-        input,
+        input.as_pin_ref(),
         field,
-        input.cursor_position_byte_offset() as usize,
+        offset,
         TextCursorAffinity::NextCharacter,
     );
     let view = field
@@ -285,6 +292,75 @@ fn a_field_without_the_keyboard_shows_the_start_of_its_text() {
         caret_shows(&ui, &field);
         assert!((field.geometry().origin.x - typed_at).abs() < 1., "{label}");
     }
+}
+
+/// Turns the interface around, as the app does (src/direction.rs).
+fn turn(ui: &FieldsHarness, right_to_left: bool) {
+    let direction = ui.global::<UiDirection>();
+    direction.on_starts_far(move |text| !text.is_empty() && is_hebrew(&text) != right_to_left);
+    direction.set_right_to_left(right_to_left);
+    i_slint_core::mirroring::set_right_to_left(right_to_left);
+}
+
+fn is_hebrew(text: &str) -> bool {
+    text.starts_with(|letter: char| matches!(letter, 'א'..='ת'))
+}
+
+/// A text starts at its own side, whichever way the interface goes.
+#[test]
+fn a_field_shows_the_start_of_a_text_in_either_direction() {
+    let (ui, _) = shown_harness();
+    let hebrew = "סיכום הפגישה ".repeat(6);
+    for (right_to_left, text) in [
+        (false, LONG),
+        (false, hebrew.trim_end()),
+        (true, LONG),
+        (true, hebrew.trim_end()),
+    ] {
+        turn(&ui, right_to_left);
+        ui.set_subject("".into());
+        let field = focused(&ui, "Subject");
+        // The caret can be drawn just inside the edge that a text starts at.
+        let shows = |offset: usize| {
+            let (caret, view) = caret_at(&ui, &field, offset);
+            (-1. ..=view).contains(&caret)
+        };
+        if is_hebrew(text) == right_to_left {
+            // The first word, in the language of the interface.
+            press(&ui, "a");
+            press(&ui, Key::Backspace);
+            compose(&ui, text);
+            assert!(shows(text.len()), "{right_to_left} {text}");
+            compose(&ui, "");
+        }
+        for character in text.chars() {
+            press(&ui, character.to_string());
+            assert!(shows(ui.get_subject().len()), "{right_to_left} {text}");
+        }
+        assert!(!shows(0), "{right_to_left} {text} isn't too long");
+        compose(&ui, "אבג");
+        assert!(shows(text.len()), "{right_to_left} {text}");
+        compose(&ui, "");
+        let typed_at = field.geometry().origin.x;
+
+        focused(&ui, "Name");
+        slint::platform::update_timers_and_animations();
+        assert!(shows(0), "{right_to_left} {text} hides its start");
+        assert!(!shows(text.len()), "{right_to_left} {text}");
+        // The caret is where it was once the keyboard is back.
+        focused(&ui, "Subject");
+        slint::platform::update_timers_and_animations();
+        assert!(shows(text.len()), "{right_to_left} {text}");
+        assert!((field.geometry().origin.x - typed_at).abs() < 3.);
+
+        // Nobody has touched this one, whose caret is in front of its text.
+        ui.set_subject("".into());
+        focused(&ui, "Name");
+        ui.set_subject(text.into());
+        slint::platform::update_timers_and_animations();
+        assert!(shows(0), "{right_to_left} {text}");
+    }
+    turn(&ui, false);
 }
 
 /// Another window comes to the front, or this one returns.

@@ -129,6 +129,8 @@ fn attachments_end_above_the_message_actions() {
             .map(|n| MailAttachment {
                 id: n.to_string().into(),
                 name: format!("File {n}.pdf").into(),
+                stem: format!("File {n}").into(),
+                extension: ".pdf".into(),
                 detail: "PDF · 1 MB".into(),
                 kind: "pdf".into(),
                 ..Default::default()

@@ -1,0 +1,59 @@
+name: Interface tests without the app
+
+# Temporary, on a throwaway branch.
+on:
+  push:
+    branches:
+      - "tmp/ui-tests-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  # The name and the environment are those of the test job, for its cache.
+  quality:
+    name: Changed tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      # This commit itself.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - run: CRATES=image bash probe/ui-tests.sh
+      - name: The unit tests of our copy of Slint's core
+        if: success() || failure()
+        run: |
+          mkdir -p out
+          find crates/i-slint-core crates/i-slint-backend-winit -name '*.rs' -exec touch {} +
+          bash probe/core-unit-tests.sh popup_back "$PWD/core-tests"
+          timeout 600 ./core-tests > out/core-tests.txt 2>&1 || failed=1
+          grep -E 'FAILED|failed|panicked|test result' out/core-tests.txt | head -60
+          exit ${failed:-0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: changed-tests
+          path: out/
+          retention-days: 2

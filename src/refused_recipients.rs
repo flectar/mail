@@ -3,16 +3,27 @@
 
 use super::*;
 use crate::mail::MailMessage;
-use flectar_mail_core::{link_safety::shown_email, models::RefusedRecipient};
+use flectar_mail_core::{display, link_safety::shown_email, models::RefusedRecipient};
+use slint::SharedString;
 
 /// The most addresses the notice names. The open message has all of them.
 const NAMED: usize = 3;
+
+fn address(one: &RefusedRecipient) -> String {
+    display::address(&shown_email(&one.email)).into_owned()
+}
+
+/// Several of them in a row.
+fn row(addresses: &[String]) -> SharedString {
+    let addresses = addresses.iter().map(String::as_str).collect::<Vec<_>>();
+    crate::direction::join(&addresses, ", ")
+}
 
 /// One block for each reason, in the order the reasons first come up.
 fn groups(refused: &[RefusedRecipient]) -> Vec<RefusedForReason> {
     let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
     for one in refused {
-        let name = shown_email(&one.email);
+        let name = address(one);
         match groups.iter_mut().find(|(reason, _)| *reason == one.reason) {
             Some((_, names)) => names.push(name),
             None => groups.push((&one.reason, vec![name])),
@@ -21,7 +32,7 @@ fn groups(refused: &[RefusedRecipient]) -> Vec<RefusedForReason> {
     groups
         .into_iter()
         .map(|(reason, names)| RefusedForReason {
-            names: names.join(", ").into(),
+            names: row(&names),
             reason: undo::shown_words(reason, undo::MAX_WORDS).into(),
         })
         .collect()
@@ -29,14 +40,9 @@ fn groups(refused: &[RefusedRecipient]) -> Vec<RefusedForReason> {
 
 /// What the notice says. It gives the reason when that is the same for all.
 pub(super) fn notice(refused: &[RefusedRecipient]) -> UiMessage {
-    let mut names = refused
-        .iter()
-        .take(NAMED)
-        .map(|one| shown_email(&one.email))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut names = row(&refused.iter().take(NAMED).map(address).collect::<Vec<_>>());
     if refused.len() > NAMED {
-        names.push('…');
+        names.push_str("…");
     }
     match groups(refused).as_slice() {
         [only] if !only.reason.is_empty() => {

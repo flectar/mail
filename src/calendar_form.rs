@@ -8,6 +8,7 @@ use crate::{
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
 use flectar_mail_core::models::Address;
+use i_slint_core::mirroring::is_right_to_left;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
@@ -802,7 +803,7 @@ impl CalendarForm {
         ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
         ui.set_active_align(marks.align.name().into());
         ui.set_active_direction(marks.direction.name().into());
-        ui.set_auto_align_right(marks.auto_align_right);
+        ui.set_auto_align_right(marks.auto_aligns_right(is_right_to_left()));
         ui.set_active_link(self.document.active_link().unwrap_or_default().into());
         self.render(app);
     }

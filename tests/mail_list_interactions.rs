@@ -26,6 +26,7 @@ slint::slint! {
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component DesktopListHarness inherits Window {
         preferred-width: 397px;
@@ -618,6 +619,9 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
             && role.is_none_or(|role| item.accessible_role() == role)
             && item
                 .accessible_string_property(AccessibleStringProperty::Label)
+                // From right to left marks keep a value apart from the words
+                // around it.
+                .map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""))
                 .as_deref()
                 == Some(label)
         {
@@ -1050,6 +1054,34 @@ fn file_chip_previews_instead_of_opening_the_message() {
     // The rest of the row still opens the message.
     click(ui.window(), x + width / 2.0, y - 24.0);
     assert_eq!(opened.get(), 9);
+}
+
+/// The file is on the row's other side then, and the buttons over the row are
+/// in the opposite order. Each still acts on its message.
+#[test]
+fn a_row_works_from_right_to_left() {
+    let list = receipt_list(receipt(true), 2, Vec::new());
+    let window = list.ui.window();
+    i_slint_core::mirroring::set_right_to_left(true);
+    list.ui.global::<UiDirection>().set_right_to_left(true);
+    settle(&list.window, Duration::ZERO);
+
+    let (left, top, width, height) = bounds(&with_id(window, "mail-row-9").unwrap());
+    let (x, y) = button_center(window, "Preview Receipt-0818.pdf, 1 more file");
+    assert!(x > left + width / 2.0);
+    click(window, x, y);
+    assert_eq!(
+        list.file_commands.take(),
+        [("preview-listed".to_owned(), "101".to_owned())]
+    );
+    hover(window, left + width / 2.0, top + height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    let star = button_center(window, "Star message");
+    let trash = button_center(window, "Move to trash");
+    assert!(star.0 > trash.0 && trash.0 < left + width / 2.0);
+    click(window, star.0, star.1);
+    assert_eq!(list.row_actions.take(), [(9, "star".to_owned())]);
+    assert_eq!(list.opened.get(), -1);
 }
 
 #[test]
@@ -2032,6 +2064,46 @@ fn columns_move_resize_and_hide_from_their_heads() {
     let (x, ..) = bounds(&head(window, "Date").expect("the date's head"));
     drag(&list, x - 4.0, middle, -20.0);
     assert_eq!(took(), ["resize date 140", "resized"]);
+}
+
+/// Then they are in the opposite order, and go where an arrow key points, the
+/// menu says and the pointer takes them.
+#[test]
+fn columns_move_and_resize_from_right_to_left() {
+    use slint::platform::Key;
+    let (list, asked) = table();
+    let window = list.ui.window();
+    i_slint_core::mirroring::set_right_to_left(true);
+    list.ui.global::<UiDirection>().set_right_to_left(true);
+    settle(&list.window, Duration::ZERO);
+    let took = || std::mem::take(&mut *asked.borrow_mut());
+    let place = |column| {
+        let (x, y, width, height) = bounds(&head(window, column).expect("the column's head"));
+        (x, x + width / 2.0, x + width, y + height / 2.0)
+    };
+    let (sender_left, sender, _, y) = place("Sender");
+    let (_, date, date_right, _) = place("Date");
+    assert!(date_right < sender_left, "{date_right}, {sender_left}");
+
+    click(window, sender, y);
+    settle(&list.window, Duration::ZERO);
+    press(&list, Some(Key::Control), Key::LeftArrow);
+    assert_eq!(took(), ["move sender 1"]);
+    press(&list, None, Key::LeftArrow);
+    press(&list, Some(Key::Shift), Key::LeftArrow);
+    assert_eq!(took(), ["resize date 136", "resized"]);
+    press(&list, None, Key::Return);
+    choose(&list, "Move left");
+    assert_eq!(took(), ["move date 1"]);
+
+    // A column's line is on the side of the subject.
+    drag(&list, sender_left - 4.0, y, -30.0);
+    assert_eq!(took(), ["resize sender 150", "resized"]);
+    drag(&list, date_right + 4.0, y, 20.0);
+    assert_eq!(took(), ["resize date 140", "resized"]);
+    drag_head(&list, sender, y, date);
+    release(&list, date, y);
+    assert_eq!(took(), ["move sender 2"]);
 }
 
 /// Also where the columns need more than there is, and show with less than

@@ -130,6 +130,20 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     assert!(!question.get_open());
     assert_eq!(opened_urls.lock().unwrap().len(), 4);
+    // Keep the IDN's isolated label out of both choices and the clipboard.
+    let destination = "https://مثال.مصر/a%2Fb?b=1#c";
+    let label = reader.invoke_shown_address(destination.into());
+    assert!(label.contains('\u{2066}'));
+    reader.set_context_link(destination.into());
+    reader.invoke_open_link(reader.get_context_link(), "https://team.example.org".into());
+    assert!(question.get_open());
+    assert_eq!(question.get_link_site(), "مثال.مصر");
+    question.set_open(false);
+    question.invoke_go(false);
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some(destination)
+    );
     let requests = Rc::new(RefCell::new(Vec::new()));
     let requests2 = requests.clone();
     app.global::<EmailReader>()
@@ -139,6 +153,14 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let state = Rc::new(RefCell::new(state));
     register_settings_preference_callbacks(&app, &state, runtime.handle());
     render_current(&app, &state, runtime.handle()).unwrap();
+    reader.set_context_link(destination.into());
+    renderer_input_controller::copy_text(
+        &ReaderRef::main(&app),
+        reader.get_context_link().to_string(),
+    );
+    slint::platform::update_timers_and_animations();
+    assert_eq!(clipboard.borrow().as_str(), destination);
+    reader.set_context_link("".into());
     assert_eq!(requests.borrow().last(), Some(&ids[0]));
     let sidebar = app.get_sidebar_rows();
     assert!(sidebar.row_count() > 0);
@@ -596,7 +618,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     // bitmap verifies fit on resize and manual zoom preservation without a
     // network dependency or loading a native PDF library in this UI test.
     let attachments = app.global::<MailAttachments>();
-    attachments.set_name("Project overview.pdf".into());
+    attachments.set_stem("Project overview".into());
+    attachments.set_extension(".pdf".into());
     let mut page_pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(2400, 1600);
     for (index, pixel) in page_pixels.make_mut_slice().iter_mut().enumerate() {
         *pixel = slint::Rgba8Pixel::new(

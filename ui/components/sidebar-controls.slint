@@ -14,6 +14,8 @@ import { TypeScale } from "../typography.slint";
 import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
 import { Icons } from "../look.slint";
+import { Numbers } from "../numbers.slint";
+import { UiDirection } from "../direction.slint";
 
 component SidebarIcon {
     in property <image> icon;
@@ -347,7 +349,7 @@ export component SidebarItem inherits SidebarRowSurface {
         y: (root.row-height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
-        text: root.count;
+        text: Numbers.digits(root.count);
         tone: root.selected ? "accent" : "neutral";
     }
 
@@ -392,7 +394,7 @@ export component SidebarItem inherits SidebarRowSurface {
                 { id: "new-label", title: @tr("New nested label"), group: 1, hidden: !(root.label-manageable && root.label-can-create-child) },
                 {
                     id: "rename-label",
-                    title: root.label-is-global ? @tr("Rename global label") : @tr("Rename label in {}", root.label-account-name),
+                    title: root.label-is-global ? @tr("Rename global label") : @tr("Rename label in {}", UiDirection.person-label(root.label-account-name)),
                     group: 1,
                     hidden: !root.label-manageable,
                 },
@@ -400,7 +402,7 @@ export component SidebarItem inherits SidebarRowSurface {
                 { id: "hide-label", title: @tr("Hide label"), group: 1, hidden: !root.label-can-hide },
                 {
                     id: "delete-label",
-                    title: root.label-is-global ? @tr("Delete global label") : @tr("Delete label from {}", root.label-account-name),
+                    title: root.label-is-global ? @tr("Delete global label") : @tr("Delete label from {}", UiDirection.person-label(root.label-account-name)),
                     group: 1,
                     hidden: !root.label-manageable,
                 },
@@ -675,7 +677,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         y: (parent.height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
-        text: root.count;
+        text: Numbers.digits(root.count);
     }
 
     private property <bool> heading-menu-enabled: root.interactive && root.account-menu;

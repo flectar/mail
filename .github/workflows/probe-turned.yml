@@ -1,0 +1,71 @@
+name: The interface tests, turned around
+
+# Temporary, on a throwaway branch.
+on:
+  push:
+    branches:
+      - "tmp/rtl-turned"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  turned:
+    name: Turned tests
+    timeout-minutes: 150
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: tmp/rtl-work
+      - run: git log -1 --format='tried %H %s %cI'
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+      # First each test as it is, with the whole interface turned around. What fails there is tried again with that
+      # test's own assumptions turned around too, one after the other.
+      - name: Run the interface tests from right to left
+        run: |
+          python3 probe/turned/turn.py crates/i-slint-core ui
+          mkdir -p out
+          run() {
+            name=$1; shift
+            cargo nextest run -p flectar-mail --tests --locked --no-fail-fast --status-level fail "$@" > "out/$name.txt" 2>&1 || true
+            echo "$name: $(grep -a 'Summary' "out/$name.txt" | tail -1)"
+          }
+          TURNED="" run plain
+          last=plain
+          for assumptions in marks marks,pointer marks,pointer,keys pointer; do
+            python3 probe/turned/failed.py "out/$last.txt" > out/filter.txt
+            [ -s out/filter.txt ] || break
+            TURNED=$assumptions run "$assumptions" -E "$(cat out/filter.txt)"
+            last=$assumptions
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: turned
+          path: out/
+          retention-days: 2

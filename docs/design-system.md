@@ -500,6 +500,81 @@ what stands beside the sidebar reads that.
   has moved the cursor and `input_method::show_keyboard_again` when the finger
   lifts.
 
+## Right to left
+
+In a language that reads from right to left, such as Arabic, the whole interface
+is the other way around. The sidebar is on the right, a row starts there with its
+avatar, and the arrow back points to the right. A `.slint` file needs nothing for
+it. It is written from left to right, and our copy of Slint changes the sides
+over in one place, from which it draws, finds what is under the pointer and tells
+screen readers where things are (`crates/i-slint-core/mirroring.rs`).
+[WPF](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/bidirectional-features-in-wpf-overview)
+and [Windows' own mirrored windows](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#window-layout-and-mirroring)
+work the same way. So in a `.slint` file `x: 0px`, `left` and `padding-left` are
+the side where the interface starts, and `right` is where it ends. The pointer's
+place, `absolute-position`, where a popup opens and how far something is scrolled
+count from the start too. In a `FocusScope` the arrow key to the right is the one
+that leads on. A `TextInput` hands its `key-pressed` the key that was pressed,
+since the arrows move its cursor by the side they point to, and a `@keys` shortcut
+is the key it names.
+
+The interface goes the way its language does (`src/direction.rs`). The app offers
+no language yet that reads from right to left. Until it does,
+`FLECTAR_RIGHT_TO_LEFT=1` turns the app around in any language. A test calls
+`i_slint_core::mirroring::set_right_to_left` and sets `UiDirection.right-to-left`
+(`turn` in `tests/right_to_left.rs`). The labels it then looks for can have the
+marks that `@tr` puts around a value, so it drops those before it compares (`find`
+there). `tests/text_fit.rs` lays every screen out in both directions and fails when
+an element isn't where a mirror would show it. It compares places alone, so look
+at a picture for the side of a text in its place and for what a `Path`, a shadow
+or an image draws.
+
+What still takes a thought:
+
+- An email's page, code and any text that the Rust code lays out count from the
+  left in every language. Put them in a part of
+  `ui/components/left-to-right.slint`, whose inside keeps its sides, with the
+  pointer's place and the arrow keys. A menu is always the interface's, so
+  declare it outside such a part.
+- Leave a text's `horizontal-alignment` as it is, or take `start`. A label and a
+  field of one line then stand where the interface starts. In a field of several
+  lines each paragraph stands on the side its letters start from, and an empty
+  line on the side of the one above. A text that someone wrote, such as an event's
+  description, does the same inside a `LeftToRight` if it wraps.
+- An icon with a direction, such as an arrow or a reply, is drawn the other way
+  around, and an icon of a thing, such as a clock, isn't. Views name both as
+  `Icons.reply`. Add such an icon to `DIRECTIONAL` in `scripts/check-looks.py`,
+  whose `--fix` writes the reflection into the icon set's `rtl` folder. Apple's
+  symbols turn by themselves where their names say so (see Looks).
+- A name can be written the other way around than the line it is in. `@tr` keeps
+  each value apart from the words around it, with marks that nobody sees. For a
+  line without words, such as a sender and a subject with a dot between them,
+  take `UiDirection.join`. `UiDirection.person-label` shows a name with its
+  address, and `UiDirection.address-label` an address, a link or a host, whose
+  parts would change places otherwise. Rust hands these to the interface as they
+  are. It puts a line of several parts together with `direction::join`, a
+  folder's place with `direction::path` and a list of people with
+  `direction::people`. Only what is shown has the marks. What is compared,
+  copied, edited, printed or sent has none, and takes `translated_unmarked` or
+  `UiDirection.unmarked` for a translated text.
+- Most Arabic countries have digits of their own. `Numbers.count` writes a number
+  with those of the language, and `Numbers.digits` one that is a text already.
+  The `{n}` of `@tr` needs neither. A port, a version or a code to type stays as
+  it is.
+- A shortcut in a line with other text is `KeyboardKeys.text-in-line`, since the
+  signs on an Apple keyboard would change places with it.
+- `FileName` shows a file's name. Its type stays in view and comes after the name
+  in every language.
+- What the system draws goes the way the app does where that is possible, as for
+  menus, alerts on an iPhone, the sidebar on a Mac and the title bar on Windows.
+  A question on a Mac, the buttons of its windows and a file dialog go the way of
+  the system's own language. A place that Rust gives the system, such as where a
+  menu opens, goes through `direction::from_the_left`.
+- A `Path`, the pixels of a picture and a shadow's offset stay as they are.
+- `UiDirection.right-to-left` tells a view which way the interface goes. Few need
+  it, such as a `Path` that points to a side, a text without letters, a label that
+  names a side and a place that counts from the left in Rust.
+
 ## Looks
 
 A control is in two parts. The control, in `ui/components/`, is what views use:
@@ -779,7 +854,10 @@ Apple licenses those to an app for the system it runs on, so the build holds
 none of them, and the system draws each one while the app runs.
 `ui/looks/apple/symbols.tsv` names the symbol of each role and the SF Symbols
 release that added it. A symbol newer than the oldest systems the app runs on
-names an older one after it, which those systems show. The look's `Icons` are
+names an older one after it, which those systems show. An icon with a direction
+takes the symbol named by it, `chevron.backward` and not `chevron.left`. The
+system [turns the first around](https://developer.apple.com/design/human-interface-guidelines/right-to-left)
+from right to left and leaves the second as it is. The look's `Icons` are
 inputs, which its `host.slint` hands the Rust code, and `src/look/apple.rs`
 sets each one, in every window that opens, to an image the system draws at
 exactly the pixels the icon takes (`src/platform/system_symbols`). Slint asks
@@ -800,12 +878,13 @@ symbols for its dark appearance, the printer and the half-filled circle among
 them. A Mac chooses between the two as it draws and iOS as it makes the image.
 Since an image keeps what it drew, the app has every symbol drawn as under the
 light appearance, whichever is current, and those few show their light drawing
-in the dark theme too. The look's own drawings are its icons on other systems.
-`scripts/check-looks.py` checks the table against the roles and the releases,
-and its `--fix` writes `src/look/apple/roles.rs` from it. Whether a name is a
-symbol only an Apple system can say, and an icon whose name the system doesn't
-know shows nothing, so CI's macOS job asks the system for every name in the
-table with `scripts/check-system-symbols.swift`.
+in the dark theme too. Every symbol is drawn in the direction of the app's
+language, which can be another than the system's. The look's own drawings are its
+icons on other systems. `scripts/check-looks.py` checks the table against the
+roles and the releases, and its `--fix` writes `src/look/apple/roles.rs` from it.
+Whether a name is a symbol only an Apple system can say, and an icon whose name
+the system doesn't know shows nothing, so CI's macOS job asks the system for
+every name in the table with `scripts/check-system-symbols.swift`.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
@@ -1398,6 +1477,8 @@ it so. Each came from comparing the generated code, which
   which grew the generated UI by a quarter and ran the release build out of
   memory. The control's face carries them instead (see Looks), as for `Button`,
   `LineEdit` and the others, so Slint builds the control once.
+- Don't ask for the language's direction to place something. Slint turns the
+  place around by itself (see Right to left), and it would end up where it was.
 - Don't draw a control in its own file, name an icon by its file, or draw a
   card or a menu's box by hand. The look has a face, a role or a surface for
   each (see Looks).
