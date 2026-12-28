@@ -559,7 +559,11 @@ jobs:
           CARGO_TARGET_DIR: target
           # The program only stores and loads credentials, so it needs neither
           # optimization, which takes ten minutes for the core, nor debug info.
+          # It leaves debug assertions out as a release does: with them the
+          # core first looks for a development build's credentials file, and no
+          # other job of an ordinary pull request compiles the core without.
           CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
         run: |
           cp ../../../Cargo.lock .
           cargo build
