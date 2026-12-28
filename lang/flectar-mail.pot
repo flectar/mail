@@ -3866,6 +3866,16 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+#: ui/device-sync.slint
+msgid "Could not save the file: {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/import-dialog.slint
+msgid "The file could not be read: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Attachment removed."
 msgstr ""
 
@@ -3889,6 +3899,12 @@ msgstr[1] ""
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3979,6 +3995,16 @@ msgstr ""
 msgid ""
 "{} is no longer shared with you. Unsent messages that were only on this "
 "device are now in Drafts. One of them may have been sent already."
+msgstr ""
+
+#: ui/app.slint
+#: ui/refused-recipients.slint
+msgid "Not delivered to {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/refused-recipients.slint
+msgid "Not delivered to {}: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -7166,6 +7192,10 @@ msgid "Next period"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "Day"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Week"
 msgstr ""
 
@@ -7616,6 +7646,24 @@ msgid "Remove link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Loading the original message…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid ""
+"The original message couldn't be downloaded. Check the connection and try "
+"again."
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "The original message couldn't be downloaded. Try again later."
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "The original message is no longer available."
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "One file couldn't be downloaded. Check the connection and try again."
 msgid_plural ""
 "{n} files couldn't be downloaded. Check the connection and try again."
@@ -7898,6 +7946,7 @@ msgid "Edit draft"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/components/notice-toast.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Edit as new"
@@ -8210,6 +8259,11 @@ msgid "Add the quoted text back"
 msgstr ""
 
 #: ui/components/email-composer.slint
+msgctxt "the original message"
+msgid "Send without it"
+msgstr ""
+
+#: ui/components/email-composer.slint
 msgid "Send without it"
 msgid_plural "Send without them"
 msgstr[0] ""
@@ -8220,6 +8274,10 @@ msgid "Send without this file?"
 msgid_plural "Send without these {n} files?"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/email-composer.slint
+msgid "Send without the original message?"
+msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "Send without a subject?"
@@ -8234,6 +8292,10 @@ msgid "It couldn't be added to the message."
 msgid_plural "They couldn't be added to the message."
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/email-composer.slint
+msgid "It couldn't be added to your message."
+msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "People see the subject first, in their list of mail."
@@ -10681,10 +10743,6 @@ msgid "Save as file"
 msgstr ""
 
 #: ui/device-sync.slint
-msgid "Could not save the file: {}"
-msgstr ""
-
-#: ui/device-sync.slint
 msgid "I saved it"
 msgstr ""
 
@@ -11725,10 +11783,6 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature larger than 32 KB was not imported."
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "The file could not be read: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -18138,11 +18192,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain, and the sender isn't verified. Reply to {}"
-msgstr ""
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Replies go to {}"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.

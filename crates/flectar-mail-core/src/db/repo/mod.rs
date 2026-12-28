@@ -32,6 +32,7 @@ pub mod local;
 pub mod messages;
 pub mod notifications;
 pub mod pop3;
+pub mod refused_recipients;
 pub mod reply_reminders;
 pub mod returned_receipts;
 pub mod rights;

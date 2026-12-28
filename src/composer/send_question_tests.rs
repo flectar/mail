@@ -2,7 +2,7 @@
 //! now, or at the time picked for the message.
 
 use super::kept_drafts_tests::{drafts, setup_with_core};
-use super::tests::{Setup, on_screen, press, press_key, settle};
+use super::tests::{Setup, on_screen, pick_time, press, press_key, settle};
 use super::*;
 use slint::platform::Key;
 
@@ -41,7 +41,7 @@ impl Asked {
     }
 
     fn schedule(&self, at: Time) {
-        self.session.time_picked(TimeFor::Send, Some(at));
+        pick_time(&self.session, TimeFor::Send, Some(at));
         settle(self.setup.app.window());
     }
 
@@ -162,7 +162,7 @@ fn attach_files_forgets_the_picked_time() {
 fn a_reminder_stays_as_it_was_set() {
     let asked = Asked::message();
     let remind = in_two_days() + chrono::Duration::days(3);
-    asked.session.time_picked(TimeFor::Remind, Some(remind));
+    pick_time(&asked.session, TimeFor::Remind, Some(remind));
     let shown = asked.ui().get_remind_time();
     asked.schedule(in_two_days());
     asked.answer("Send without subject");
@@ -208,12 +208,10 @@ fn a_picker_left_without_a_time_tells_the_composer() {
 fn a_time_that_passed_is_asked_for_again() {
     let asked = Asked::message();
     asked.schedule(in_two_days());
-    let question = asked.session.send_question.get().unwrap();
     let passed = chrono::Local::now() - chrono::Duration::minutes(1);
-    asked.session.send_question.set(Some(SendQuestion {
-        send_at: Some(passed.timestamp_millis()),
-        ..question
-    }));
+    let mut question = asked.session.send_question.borrow_mut();
+    question.as_mut().unwrap().send.send_at = Some(passed.timestamp_millis());
+    drop(question);
     asked.setup.composers.network_back();
     asked.answer("Send without subject");
     assert!(

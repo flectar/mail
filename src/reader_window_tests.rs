@@ -1998,7 +1998,8 @@ fn an_unsent_reply_leaves_its_conversation_to_the_mail() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&row, None))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.message_id, 1);
 }
 
@@ -2223,7 +2224,7 @@ fn a_reply_that_may_be_out_opens_from_the_inbox() {
     let marked = messages.iter().filter(|message| message.is_unsent_draft());
     assert!(marked.map(|message| message.id).eq([4]));
     let source = inbox.core.load_compose_source(&row, None);
-    let source = inbox.runtime.block_on(source).unwrap();
+    let source = inbox.runtime.block_on(source).unwrap().source;
     assert_eq!(source.message_id, 1);
 
     // Thrown away, it leaves the conversation to the mail.
@@ -4145,7 +4146,8 @@ fn reply_to_list_answers_older_mail_from_its_kept_original() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&listed, Some(3)))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.reply_list.as_deref(), Some(list));
 
     // A message that isn't to the list, and one's own to it, which Reply

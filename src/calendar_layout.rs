@@ -1,5 +1,6 @@
 //! Where events sit in the calendar's day grids: the bars of the month view
 //! and of the week view's all-day strip, and the boxes in the week's hours.
+//! The Day view is the week view with one day.
 //!
 //! An event lasting several days is drawn as one bar per week row, cut where
 //! the row ends. Bars stack in lanes, each taking the first lane that is free
@@ -98,10 +99,10 @@ pub(crate) struct Row {
     pub(crate) from_lane: [Vec<usize>; WEEK],
 }
 
-/// Lay the events out in the week that starts on `row_start`. Each event
-/// comes with the caller's key for it.
-pub(crate) fn lay_out_row(events: &[(usize, EventSpan)], row_start: NaiveDate) -> Row {
-    let row_end = row_start + Duration::days(WEEK as i64 - 1);
+/// Lay the events out in the row of `days`, a week at most, that starts on
+/// `row_start`. Each event comes with the caller's key for it.
+pub(crate) fn lay_out_row(events: &[(usize, EventSpan)], row_start: NaiveDate, days: usize) -> Row {
+    let row_end = row_start + Duration::days(days as i64 - 1);
     let mut bars: Vec<(Bar, &EventSpan)> = events
         .iter()
         .filter(|(_, span)| span.first_day() <= row_end && span.last_day() >= row_start)
@@ -171,7 +172,7 @@ pub(crate) fn lay_out_weeks(
     weeks: usize,
 ) -> Vec<Row> {
     (0..weeks)
-        .map(|week| lay_out_row(events, first_day + Duration::weeks(week as i64)))
+        .map(|week| lay_out_row(events, first_day + Duration::weeks(week as i64), WEEK))
         .collect()
 }
 
@@ -202,12 +203,16 @@ impl Block {
     }
 }
 
-/// Lay out the week's events that go in its hours (see
-/// [`EventSpan::in_day_strip`]), one box per day each covers.
-pub(crate) fn lay_out_hours(events: &[(usize, EventSpan)], week_start: NaiveDate) -> Vec<Block> {
+/// Lay out the events that go in the hours (see [`EventSpan::in_day_strip`])
+/// of the `days` from `first_day`, one box per day each covers.
+pub(crate) fn lay_out_hours(
+    events: &[(usize, EventSpan)],
+    first_day: NaiveDate,
+    days: usize,
+) -> Vec<Block> {
     let mut blocks = Vec::new();
-    for column in 0..WEEK {
-        let day = week_start + Duration::days(column as i64);
+    for column in 0..days {
+        let day = first_day + Duration::days(column as i64);
         let midnight = day.and_time(NaiveTime::MIN);
         let mut pieces: Vec<Block> = events
             .iter()
@@ -371,7 +376,7 @@ mod tests {
         assert_eq!(overnight.last_day(), day(11, 4));
         let instant = timed(at(day(11, 3), 9, 0), at(day(11, 3), 9, 0));
         assert_eq!(instant.last_day(), day(11, 3));
-        let row = lay_out_row(&keyed(&[one_day, to_midnight, overnight]), day(11, 2));
+        let row = lay_out_row(&keyed(&[one_day, to_midnight, overnight]), day(11, 2), WEEK);
         assert_eq!(bar(&row, 0).span, 1);
         assert_eq!(bar(&row, 1).span, 1);
         assert_eq!(bar(&row, 2).span, 2);
@@ -380,7 +385,7 @@ mod tests {
     #[test]
     fn events_that_began_before_the_row_start_at_its_first_day() {
         let events = keyed(&[all_day(day(10, 20), day(11, 3))]);
-        let row = lay_out_row(&events, day(11, 2));
+        let row = lay_out_row(&events, day(11, 2), WEEK);
         assert_eq!(
             row.bars,
             [Bar {
@@ -392,7 +397,7 @@ mod tests {
                 continues_after: false,
             }]
         );
-        assert!(lay_out_row(&events, day(11, 9)).bars.is_empty());
+        assert!(lay_out_row(&events, day(11, 9), WEEK).bars.is_empty());
     }
 
     #[test]
@@ -407,7 +412,7 @@ mod tests {
             // A later single day under the first bar.
             timed(at(day(11, 4), 8, 0), at(day(11, 4), 9, 0)),
         ]);
-        let row = lay_out_row(&events, day(11, 2));
+        let row = lay_out_row(&events, day(11, 2), WEEK);
         assert_eq!(bar(&row, 2).lane, 0);
         assert_eq!(bar(&row, 3).lane, 1);
         assert_eq!((bar(&row, 3).column, bar(&row, 3).span), (2, 3));
@@ -429,7 +434,7 @@ mod tests {
             all_day(day(11, 3), day(11, 4)),
             all_day(day(11, 3), day(11, 6)),
         ]);
-        let row = lay_out_row(&events, day(11, 2));
+        let row = lay_out_row(&events, day(11, 2), WEEK);
         assert_eq!(bar(&row, 2).lane, 0);
         assert_eq!(bar(&row, 1).lane, 1);
         assert_eq!(bar(&row, 0).lane, 2);
@@ -451,7 +456,7 @@ mod tests {
             // Ends at midnight: one box, to the end of the day.
             timed(at(day(11, 5), 23, 0), at(day(11, 6), 0, 0)),
         ]);
-        let blocks = lay_out_hours(&events, day(11, 2));
+        let blocks = lay_out_hours(&events, day(11, 2), WEEK);
         let spans: Vec<_> = blocks
             .iter()
             .map(|block| {
@@ -476,6 +481,40 @@ mod tests {
     }
 
     #[test]
+    fn one_day_has_only_what_it_covers() {
+        let events = keyed(&[
+            all_day(day(11, 2), day(11, 14)),
+            all_day(day(11, 4), day(11, 4)),
+            all_day(day(11, 5), day(11, 5)),
+            timed(at(day(11, 3), 22, 0), at(day(11, 4), 2, 30)),
+            timed(at(day(11, 5), 9, 0), at(day(11, 5), 10, 0)),
+        ]);
+        let row = lay_out_row(&events[..3], day(11, 4), 1);
+        let bars: Vec<_> = row
+            .bars
+            .iter()
+            .map(|bar| {
+                (
+                    bar.event,
+                    bar.column,
+                    bar.span,
+                    bar.lane,
+                    bar.continues_before,
+                    bar.continues_after,
+                )
+            })
+            .collect();
+        assert_eq!(bars, [(0, 0, 1, 0, true, true), (1, 0, 1, 1, false, false)]);
+        assert_eq!(row.lanes, 2);
+        assert_eq!(row.from_lane[0], [2, 1, 0]);
+
+        let blocks = lay_out_hours(&events, day(11, 4), 1);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].event, blocks[0].column), (3, 0));
+        assert_eq!((blocks[0].start_minutes, blocks[0].end_minutes), (0, 150));
+    }
+
+    #[test]
     fn overlapping_events_share_their_column() {
         let monday = day(11, 2);
         let events = keyed(&[
@@ -486,7 +525,7 @@ mod tests {
             // Starts as the group's last event ends: a group of its own.
             timed(at(monday, 12, 0), at(monday, 13, 0)),
         ]);
-        let blocks = lay_out_hours(&events, monday);
+        let blocks = lay_out_hours(&events, monday, WEEK);
         let lanes: Vec<_> = blocks
             .iter()
             .map(|block| (block.event, block.lane, block.lanes, block.lane_span))
@@ -513,7 +552,7 @@ mod tests {
             timed(at(monday, 9, 30), at(monday, 9, 40)),
             timed(at(monday, 23, 50), at(monday, 23, 55)),
         ]);
-        let blocks = lay_out_hours(&events, monday);
+        let blocks = lay_out_hours(&events, monday, WEEK);
         let lanes: Vec<_> = blocks
             .iter()
             .map(|block| (block.lane, block.lanes))

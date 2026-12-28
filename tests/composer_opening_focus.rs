@@ -40,6 +40,10 @@ slint::slint! {
     export component MainWindowComposer inherits Window {
         in property <bool> compact;
         out property <int> presses-behind;
+        // Something over the message that has the keyboard.
+        in property <bool> covered;
+        out property <string> typed-over;
+        public function take-keyboard() { over.focus(); }
         preferred-width: 1320px;
         preferred-height: 800px;
 
@@ -49,8 +53,18 @@ slint::slint! {
             }
         }
 
+        over := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(event) => {
+                root.typed-over += event.text;
+                accept
+            }
+        }
+
         if ComposerUi.open : ComposeDialog {
             compact: root.compact;
+            covered: root.covered;
             width: parent.width;
             height: parent.height;
         }
@@ -418,6 +432,47 @@ fn a_minimized_message_comes_back_in_its_body() {
             "{} at {}",
             message.mode, message.caret
         );
+    }
+}
+
+/// What lies over a message keeps the keyboard, both as the message opens and
+/// as a minimized one comes back up. The message has it afterwards.
+#[test]
+fn a_message_beneath_something_waits_for_the_keyboard() {
+    let goes_to = |message: Message, comes_back: bool| {
+        let (ui, draw) = shown!(MainWindowComposer, 1320, 800);
+        let composer = ui.global::<ComposerUi>();
+        if comes_back {
+            open(&composer, message);
+            draw();
+            composer.set_minimized(true);
+            draw();
+        }
+        ui.set_covered(true);
+        ui.invoke_take_keyboard();
+        draw();
+        if comes_back {
+            composer.set_minimized(false);
+        } else {
+            open(&composer, message);
+        }
+        draw();
+        draw();
+        type_key(ui.window(), &draw, "x");
+        assert_eq!(ui.get_typed_over(), "x", "{}", message.mode);
+        ui.set_covered(false);
+        draw();
+        draw();
+        where_typed(&composer, ui.window(), &draw, message)
+    };
+    for (message, opens_in) in CASES {
+        for (comes_back, expected) in [(false, opens_in), (true, "body")] {
+            let went = std::thread::spawn(move || goes_to(message, comes_back))
+                .join()
+                .unwrap();
+            let which = format!("{}, comes back {comes_back}", message.mode);
+            assert_eq!(went, expected, "{which}");
+        }
     }
 }
 

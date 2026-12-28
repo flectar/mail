@@ -136,22 +136,31 @@ impl ComposeSession {
     }
 }
 
-/// Where the signature is in `text`: the `managed` one the composer put in, or one that came
-/// with a draft, from its `-- ` line to the quotation below it.
-fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops::Range<usize>> {
+/// Where the signature is in `text`: the `managed` one the composer put in, or one it doesn't
+/// know, such as an edited one, from its `-- ` line to the quotation below it. The signature in
+/// a forwarded message is part of that message.
+pub(super) fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops::Range<usize>> {
+    use flectar_mail_core::signatures::insertion_point;
+    let original = insertion_point(text);
+    let forwards = text[original..].trim_start().starts_with("---------- ");
+    let own = &text[..if forwards { original } else { text.len() }];
     if let Some(block) = managed
         && let Some(start) = account_mail_preferences::managed_signature(text, block)
+        && start < own.len()
     {
         return Some(start..start + block.len());
     }
-    let start = text.rfind("\n-- \n")? + 1;
-    let quotation = flectar_mail_core::signatures::insertion_point(text);
-    let end = if quotation > start {
-        quotation
-    } else {
-        text.len()
-    };
-    Some(start..end)
+    let start = own.rfind("\n-- \n")? + 1;
+    let signature = &own[start..start + insertion_point(&own[start..])];
+    // Quoted lines end it too where no empty line or no name is left above them.
+    let quoted = signature
+        .match_indices('\n')
+        .map(|(at, _)| at)
+        .find(|at| signature[at + 1..].starts_with(['>', '│']));
+    let end = quoted.map_or(signature.len(), |at| {
+        signature[..at].trim_end_matches('\n').len()
+    });
+    Some(start..start + end)
 }
 
 #[cfg(all(test, desktop))]
@@ -376,6 +385,27 @@ mod tests {
     #[test]
     fn replace_all_leaves_a_signature_that_was_typed() {
         assert_replaces_above_the_signature(None);
+    }
+
+    #[test]
+    fn replace_all_leaves_the_signature_above_a_forwarded_message() {
+        assert_replaces_above_a_forward("\n\n-- \nAna A.", None);
+    }
+
+    /// A forwarded message can end with a signature too, even with the same one.
+    #[test]
+    fn replace_all_leaves_the_same_signature_in_a_forwarded_message() {
+        assert_replaces_above_a_forward("", Some("\n\n-- \nAna"));
+    }
+
+    fn assert_replaces_above_a_forward(own: &str, managed: Option<&str>) {
+        let forwarded = "---------- Forwarded message ----------\nFrom: Pat\n\nHi\n\n-- \nAna";
+        let writing = Writing::new(&format!("Ana writes{own}\n\n{forwarded}"));
+        *writing.session.signature.borrow_mut() = managed.map(Into::into);
+        writing
+            .find()
+            .invoke_replace_all("ana".into(), "Eve".into());
+        assert_eq!(writing.body(), format!("Eve writes{own}\n\n{forwarded}"));
     }
 
     fn assert_replaces_above_the_signature(managed: Option<&str>) {

@@ -168,6 +168,7 @@ pub use qr_scanner::{
 mod quick_reply;
 mod read_marking;
 mod read_receipts;
+mod refused_recipients;
 mod remote_images;
 mod reader_clipboard;
 mod reader_host;
@@ -5939,6 +5940,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             undo::sends_uncertain(&app);
         }
+        if pending.recipients_refused
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::recipients_refused(&app);
+        }
         if let Some(requests) = pending.send_permissions
             && let Some(app) = mail_update_app.upgrade()
         {
@@ -6591,7 +6597,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
-                StartupUpdate::Calendar { generation, month, snapshot: StartupCalendarSnapshot {
+                StartupUpdate::Calendar { generation, month, date, snapshot: StartupCalendarSnapshot {
                     calendar_connections,
                     carddav_connections,
                     jmap_contacts,
@@ -6614,7 +6620,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     let editor_asked = {
                         let mut calendar = startup_calendar.borrow_mut();
-                        calendar.events = calendar_events;
+                        calendar.take_events(month, date, calendar_events);
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
                         calendar.keep_hidden(hidden_calendars);
@@ -6785,15 +6791,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         } else if view == "calendar" {
             // The line for the current time shows again with the events.
             app.set_calendar_now_minutes(-1);
-            let month = product_calendar.borrow().visible_month;
+            let (month, date) = {
+                let calendar = product_calendar.borrow();
+                (calendar.visible_month, calendar.selected_date)
+            };
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
-                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month).await;
+                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month, date).await;
                 let _ = updates
                     .send(StartupUpdate::Calendar {
                         generation,
                         month,
+                        date,
                         snapshot,
                     })
                     .await;
@@ -7203,10 +7213,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if let Some(removal) = update.account_removal.as_ref() {
                 let mut calendar = removal_calendar.borrow_mut();
-                if calendar.visible_month == removal.calendar_month
-                    && let Some(events) = removal.calendar_events.as_ref()
-                {
-                    calendar.events = events.clone();
+                // What another day read meanwhile can be from before the removal.
+                let gone = removal.removed_accounts();
+                calendar.events.retain(|event| !gone.contains(&event.account_id));
+                if let Some(events) = removal.calendar_events.as_ref() {
+                    calendar.take_events(
+                        removal.calendar_month,
+                        removal.calendar_date,
+                        events.clone(),
+                    );
                 }
                 if let Some(sources) = removal.calendar_sources.as_ref() {
                     calendar.sources = sources.clone();
@@ -7330,7 +7345,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         let account_id = i64::from(account_id);
-        let calendar_month = calendar_for_account_delete.borrow().visible_month;
         let (core, view, local, shared_mailboxes) = {
             let state = state_for_account_delete.borrow();
             let Some(core) = state.core.clone() else {
@@ -7370,7 +7384,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .collect::<Vec<_>>();
             (
                 core,
-                RemovalView::of(&state, &going, calendar_month),
+                RemovalView::of(&state, &going, &calendar_for_account_delete.borrow()),
                 local,
                 shared_mailboxes,
             )

@@ -3,7 +3,7 @@
 //! happens when it loses it, though the menu has the keys meanwhile.
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::items::AccessibleRole;
+use i_slint_core::items::{AccessibleRole, TextInput};
 use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use slint::platform::{
     Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -312,6 +312,37 @@ fn a_right_click_offers_what_a_field_can_do() {
         right_click(&ui, y);
         assert!(offers(&ui).is_empty(), "{field} has nothing to offer");
     }
+}
+
+/// A line that is longer than its field scrolls sideways, and shows its start
+/// once something else has the keyboard. Its menu isn't something else.
+#[test]
+fn a_long_line_stays_in_place_under_its_menu() {
+    platform();
+    let ui = fields();
+    let name = "Ada Lovelace, ".repeat(12);
+    ui.set_name(name.as_str().into());
+    let start = || {
+        let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+        let line = root.visit_descendants(|item| match item.downcast::<TextInput>() {
+            Some(input) if input.as_pin_ref().text() == name.as_str() => {
+                ControlFlow::Break(item.map_to_window(item.geometry().origin).x)
+            }
+            _ => ControlFlow::Continue(()),
+        });
+        line.expect("the name shows")
+    };
+    let unscrolled = start();
+    click(&ui, PointerEventButton::Left, 100.0, 20.0);
+    key(&ui, Key::End);
+    let scrolled = start();
+    assert!(scrolled < unscrolled, "{scrolled} of {unscrolled}");
+
+    right_click(&ui, 20.0);
+    assert!(!offers(&ui).is_empty());
+    assert_eq!(start(), scrolled, "with the menu open");
+    key(&ui, Key::Escape);
+    assert_eq!(start(), scrolled, "after it closed");
 }
 
 #[test]

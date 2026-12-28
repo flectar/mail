@@ -37,6 +37,7 @@ import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { QuickReply, QuickReplyCard } from "../quick-reply.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
+import { RefusedRecipients, RefusedRecipientList } from "../refused-recipients.slint";
 import { GoogleTranslateBadge, Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
@@ -1424,16 +1425,21 @@ export component MailReadingPane inherits FocusScope {
         // the layout's 6px spacing before it.
         ? 8px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 10px)
         : 0px;
-    // The read receipts that came back for a message the user sent follow
-    // its attachments, one line each and a button past three.
+    // Whom the server refused of a message the user sent follows its
+    // attachments.
+    private property <length> refused-section-height: RefusedRecipients.groups.length > 0 ? refused-section.preferred-height : 0px;
+    private property <length> refused-section-y: root.attachment-flow-y + root.attachment-section-height
+        + (MailAttachments.rows.length > 0 ? 12px : 0px);
+    // The read receipts that came back for it come next, one line each and a
+    // button past three.
     private property <length> returned-row-height: max(root.compact ? 32px : 26px, returned-row-probe.preferred-height + 8px);
     private property <length> returned-button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     private property <length> returned-section-height: ReadReceipts.returned.length > 0
         ? 8px + root.attachment-heading-line + ReadReceipts.returned.length * root.returned-row-height
             + (ReadReceipts.more-returned > 0 ? root.returned-button-height + 8px : 0px)
         : 0px;
-    private property <length> returned-section-y: root.attachment-flow-y + root.attachment-section-height
-        + (MailAttachments.rows.length > 0 ? 12px : 0px);
+    private property <length> returned-section-y: root.refused-section-y + root.refused-section-height
+        + (RefusedRecipients.groups.length > 0 ? 12px : 0px);
     // Normal HTML uses its intrinsic rendered height. Alternate surfaces own
     // their scrolling. Fit their body, footer and the scroll's end gap in the
     // outer viewport when possible so a short reader view cannot scroll its
@@ -1441,6 +1447,7 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-body-content-height: root.alternate-body-active
         ? max(40px, root.email-viewport-height - root.scroll-end-gap - root.attachment-section-height
             - (MailAttachments.rows.length > 0 ? 12px : 0px)
+            - root.refused-section-height - (RefusedRecipients.groups.length > 0 ? 12px : 0px)
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
             - root.message-actions-height)
         : root.rendered-email-height;
@@ -3651,8 +3658,18 @@ export component MailReadingPane inherits FocusScope {
                                                 }
                                             }
 
-                                            // Then the read receipts that came back for a message
-                                            // the user sent, lined up with the attachments.
+                                            // Then whom the server refused of a message the user
+                                            // sent, lined up with the attachments.
+                                            refused-section := RefusedRecipientList {
+                                                visible: RefusedRecipients.groups.length > 0;
+                                                x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
+                                                y: root.message-body-y + root.refused-section-y;
+                                                width: max(0px, root.email-viewport-width - 2 * root.card-padding);
+                                                height: root.refused-section-height;
+                                                text-color: root.heading;
+                                            }
+
+                                            // And the read receipts that came back for it.
                                             if ReadReceipts.returned.length > 0 : ReturnedReceiptList {
                                                 x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
                                                 y: root.message-body-y + root.returned-section-y;

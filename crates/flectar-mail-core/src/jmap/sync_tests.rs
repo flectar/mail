@@ -195,6 +195,8 @@ struct MockJmap {
     /// The server takes no second Email with a Message-ID (RFC 8621 section
     /// 4.8). It takes the last by its id for the one that is there.
     one_per_message: bool,
+    /// The uploads with a Message-ID that none of its Emails had at the start.
+    own_ids: std::sync::Mutex<HashSet<String>>,
     /// It doesn't say which one is there, though it must.
     hides_existing: bool,
     /// Its search doesn't know the Emails that it took since the start.
@@ -240,6 +242,16 @@ struct MockJmap {
     /// The server gets to the submission of an earlier request only right
     /// before the next EmailSubmission/set, which asks for the same.
     submitted_meanwhile: Arc<AtomicBool>,
+    /// The recipients it refuses once it took the submission, with its reply
+    /// to each. It then says of every submission whom it goes to and what
+    /// became of each (RFC 8621 section 7).
+    refuse_recipients: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
+    /// What EmailSubmission/get answers for a submission it has, in place of
+    /// that.
+    broken_look: Option<fn() -> std::result::Result<Value, Value>>,
+    /// The connection ends at the next request that calls this method, which
+    /// then changes nothing.
+    cut_at: Arc<std::sync::Mutex<Option<&'static str>>>,
     /// EmailSubmission/get fails, until a test ends it.
     submissions_down: Arc<AtomicBool>,
     /// What goes wrong with every Email/set, until a test ends it.
@@ -349,6 +361,7 @@ impl Default for MockJmap {
             imported: None,
             lose_import: Arc::default(),
             one_per_message: false,
+            own_ids: std::sync::Mutex::default(),
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
@@ -366,6 +379,9 @@ impl Default for MockJmap {
             mail_log: None,
             filed_meanwhile: None,
             submitted_meanwhile: Arc::default(),
+            refuse_recipients: Arc::default(),
+            broken_look: None,
+            cut_at: Arc::default(),
             submissions_down: Arc::default(),
             trouble: Arc::default(),
             guard_scheduled: false,
@@ -394,6 +410,7 @@ struct Mock {
     connections: Arc<std::sync::atomic::AtomicUsize>,
     /// The EmailSubmissions the server keeps.
     submissions: Arc<std::sync::Mutex<Vec<Value>>>,
+    refuse_recipients: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
     /// The blobs downloaded, in order.
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where the server keeps the Emails it tracks, and what changed there.
@@ -507,6 +524,7 @@ impl MockJmap {
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
+        let refuse_recipients = self.refuse_recipients.clone();
         let places = self.places.clone();
         let originals = self.originals.clone();
         let mail_log = self.mail_log.clone();
@@ -545,6 +563,7 @@ impl MockJmap {
             calls,
             connections,
             submissions,
+            refuse_recipients,
             downloads,
             places,
             originals,
@@ -652,6 +671,10 @@ impl MockJmap {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
                 let uploads = calls.iter().filter(|(name, _)| name == "upload").count();
+                if !String::from_utf8_lossy(&body).contains("<plans@mail.example>") {
+                    let own = format!("uploaded-{uploads}");
+                    self.own_ids.lock().unwrap().insert(own);
+                }
                 json!({
                     "accountId": account, "type": "message/rfc822",
                     "blobId": format!("uploaded-{uploads}"), "size": body.len()
@@ -676,6 +699,19 @@ impl MockJmap {
                     })
                     .to_string()
                 } else {
+                    let cut = {
+                        let mut cut_at = self.cut_at.lock().unwrap();
+                        let calls = request["methodCalls"].as_array().unwrap();
+                        let cut = cut_at.is_some_and(|at| calls.iter().any(|call| call[0] == at));
+                        if cut {
+                            *cut_at = None;
+                        }
+                        cut
+                    };
+                    if cut {
+                        self.answering.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    }
                     // Requests are recorded as calls of "request".
                     calls
                         .lock()
@@ -958,6 +994,7 @@ impl MockJmap {
                     if let Some(imported) = &self.imported {
                         let mut places = self.places.lock().unwrap();
                         if self.one_per_message
+                            && !self.own_ids.lock().unwrap().contains(blob)
                             && let Some((id, _)) = places
                                 .iter()
                                 .filter(|(_, place)| !place.is_null())
@@ -1143,6 +1180,9 @@ impl MockJmap {
                     .iter()
                     .filter(|submission| ids.contains(&submission["id"]))
                     .collect::<Vec<_>>();
+                if let Some(broken) = self.broken_look.filter(|_| !list.is_empty()) {
+                    return broken();
+                }
                 let not_found = ids
                     .iter()
                     .filter(|id| !list.iter().any(|submission| &submission["id"] == *id))
@@ -1177,12 +1217,47 @@ impl MockJmap {
                         .unwrap_or(0);
                     let send_at = chrono::Utc::now() + chrono::Duration::seconds(hold_for);
                     let id = format!("S{}", submissions.len() + 1);
-                    let status = if hold_for > 0 { "pending" } else { "final" };
+                    let refused = self.refuse_recipients.lock().unwrap().clone();
+                    let mut envelope = submission["envelope"].clone();
+                    let mut delivery = Value::Null;
+                    let mut nobody = false;
+                    if !refused.is_empty() {
+                        if envelope.is_null() {
+                            envelope = json!({
+                                "mailFrom": {"email": "reader@mail.example"},
+                                "rcptTo": [{"email": "alice@mail.example"},
+                                           {"email": "boss@mail.example"}]
+                            });
+                        }
+                        let taken = if hold_for > 0 { "queued" } else { "yes" };
+                        let to = envelope["rcptTo"].as_array().unwrap().iter();
+                        delivery = to
+                            .map(|to| {
+                                let email = to["email"].as_str().unwrap();
+                                let refused = refused.iter().find(|(refused, _)| *refused == email);
+                                let (delivered, reply) =
+                                    refused.map_or((taken, "250 2.1.5 OK"), |(_, reply)| ("no", *reply));
+                                let status = json!({
+                                    "delivered": delivered, "smtpReply": reply, "displayed": "unknown"
+                                });
+                                (email.to_owned(), status)
+                            })
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                        let mut all = delivery.as_object().unwrap().values();
+                        nobody = all.all(|status| status["delivered"] == "no");
+                    }
+                    let status = if hold_for > 0 && !nobody {
+                        "pending"
+                    } else {
+                        "final"
+                    };
                     submissions.push(json!({
                         "id": id, "emailId": submission["emailId"],
                         "identityId": submission["identityId"],
-                        "envelope": submission["envelope"],
+                        "envelope": envelope,
                         "undoStatus": status,
+                        "deliveryStatus": delivery,
                         "sendAt": send_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
                     }));
                     created.insert(create_id.clone(), json!({"id": id}));
@@ -12621,6 +12696,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "mute_tests.rs"]
 mod mute_tests;
+#[path = "refused_tests.rs"]
+mod refused_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
 #[path = "sends_tests.rs"]

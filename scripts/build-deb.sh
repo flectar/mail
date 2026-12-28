@@ -78,5 +78,6 @@ sed \
   "$project_dir/resources/debian/control.in" \
   > "$package_root/DEBIAN/control"
 
-dpkg-deb --root-owner-group --build "$package_root" "$output_path"
+# xz makes a smaller package than the zstd that dpkg-deb takes on Ubuntu.
+dpkg-deb --root-owner-group -Zxz -z9 --build "$package_root" "$output_path"
 printf 'Built %s\n' "$output_path"

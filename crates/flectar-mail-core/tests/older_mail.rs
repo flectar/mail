@@ -71,9 +71,6 @@ async fn a_jmap_folder_synced_again_is_completed_after_a_restart() {
         let server = app_server;
         let account_id = add_account(core, MailProtocol::Jmap, server.port).await;
         complete(core, account_id, &["Inbox", "Lists"], &server.subjects()).await;
-        // The check that the account's interval asked for is over too. One that
-        // still runs would take the folder along.
-        core.sync_accounts(Some(&[account_id])).await.unwrap();
         let lists = folder_id(core, "Lists").await;
         core.set_folder_synced(lists, false).await.unwrap();
         for (subject, days_old) in [("list-1", 8), ("list-2", 7), ("list-3", 6), ("list-4", 5)] {
@@ -106,6 +103,50 @@ async fn a_jmap_folder_synced_again_is_completed_after_a_restart() {
         assert_eq!(server.jmap_fetched("receivedAt"), ["list-1", "list-2"]);
     })
     .await;
+}
+
+/// The user leaves a folder out while a check runs that began before. The
+/// check stores no new mail of the folder, neither what the server lists after
+/// the change nor what it is sending already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_jmap_check_brings_nothing_of_a_folder_left_out_meanwhile() {
+    for sending in [false, true] {
+        let server = jmap_server(&["Inbox", "Lists"]).await;
+        server.receive("Inbox", "hello", 1);
+        server.receive("Lists", "list-0", 9);
+        let profile = tempfile::tempdir().unwrap();
+        app(profile.path(), async move |core| {
+            let account_id = add_account(core, MailProtocol::Jmap, server.port).await;
+            complete(core, account_id, &["Inbox", "Lists"], &server.subjects()).await;
+            let lists = folder_id(core, "Lists").await;
+            let held = server.hold(move |line| {
+                if sending {
+                    line.contains(" Email/get ") && line.contains("\"receivedAt\"")
+                } else {
+                    line.contains(" Email/changes ")
+                }
+            });
+            server.receive("Lists", "list-1", 8);
+            server.receive("Inbox", "lunch", 0);
+            let change = async {
+                held.reached().await;
+                core.set_folder_synced(lists, false).await.unwrap();
+                server.receive("Lists", "list-2", 7);
+                held.release();
+            };
+            let accounts = [account_id];
+            let (checked, ()) = tokio::join!(core.sync_accounts(Some(&accounts)), change);
+            checked.unwrap();
+            // The check that the change of the setting asked for is over too.
+            core.sync_accounts(Some(&accounts)).await.unwrap();
+            assert_eq!(stored(core).await, ["hello", "list-0", "lunch"]);
+
+            // The mail comes once the user opens the folder.
+            core.check_folder(lists).await.unwrap();
+            complete(core, account_id, &["Inbox"], &server.subjects()).await;
+        })
+        .await;
+    }
 }
 
 /// A shorter history keeps the mail that is here, and the next check gets only

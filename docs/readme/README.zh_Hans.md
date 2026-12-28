@@ -47,7 +47,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
   <thead>
     <tr>
       <th width="50%">Windows 风格</th>
-      <th width="50%">Material 风格</th>
+      <th width="50%">平板电脑上的 Material 风格</th>
     </tr>
   </thead>
   <tbody>
@@ -63,7 +63,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Material 风格的 Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="平板电脑上 Material 风格的 Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -210,6 +210,7 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 | [无边框窗口](../features.md#frameless-window) | 窗口控制按钮位于工具栏中，并保留各平台的原生行为。 |
 | [日历、联系人与文件](../features.md#calendar-contacts-and-files) | CalDAV 与 CardDAV 同步、JMAP 与 WebDAV 文件、附件搜索、离线文件与文件预览。 |
 | [签名与 OpenPGP](../features.md#signatures-and-openpgp) | 具名签名，以及桌面端通过 GnuPG 实现的 OpenPGP/MIME 签名与加密。 |
+| [翻译](../features.md#translation) | 使用你选择的服务翻译邮件，例如通过 [Cloud Translation API](https://cloud.google.com/translate) 使用 Google 翻译。 |
 | [存储与备份](../features.md#storage-and-backups) | 按类型显示的空间占用、数据库快照、账户备份以及 POP3 服务器保留规则。 |
 | [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、Outlook `.msg`、maildir、Apple Mail 以及 ZIP 归档。 |
 | [HTML 渲染](../features.md#html-rendering) | 使用以 Rust 编写的 Blitz 渲染邮件 HTML，可在 CPU 或 GPU 上运行。 |

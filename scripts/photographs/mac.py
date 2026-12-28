@@ -18,7 +18,9 @@ from pathlib import Path
 
 from PIL import Image
 
-PICTURES = {"apple": ["looks/apple"], "flectar": ["desktop", "frameless/macos"]}
+PICTURES = {"apple": ["looks/apple"], "flectar": [
+    "desktop", "frameless/macos", "desktop-green", "desktop-purple", "desktop-teal", "desktop-minimal", "desktop-profiles", "desktop-tabs",
+    "desktop-storage", "desktop-calendar", "desktop-contacts", "desktop-files", "desktop-thread"]}
 SEEN = (2640, 1600)
 DATA = Path.home() / "Library/Application Support/flectar-mail"
 CACHE = Path.home() / "Library/Caches/flectar-mail"
@@ -83,6 +85,8 @@ def prepare(app):
     for name in ("reduceTransparency", "reduceMotion"):
         run("defaults", "write", "com.apple.universalaccess", name, "-bool", "false")
     run("defaults", "write", "-g", "AppleShowScrollBars", "WhenScrolling")
+    # If the app ends early, no message about it over the next start.
+    run("defaults", "write", "com.apple.CrashReporter", "DialogType", "none")
     run("killall", "universalaccessd", "cfprefsd", "Dock", "Finder", "ControlCenter", "SystemUIServer", "WindowManager", must=False)
     time.sleep(4)
     transparency, motion, allowed = desk("settings").split()
@@ -133,22 +137,31 @@ def theme(name):
         State.backdrop = keep("backdrop", WALLPAPER)
 
 
+def runner(signal):
+    """GitHub's own programs wait while the clock is wrong. On that day no certificate
+    of GitHub's is valid yet, and once a connection of theirs fails for that they don't
+    come back."""
+    run("sudo", "pkill", f"-{signal}", "-f", "Runner[.](Listener|Worker)", must=False)
+
+
 def clock(moment):
     if moment is None:
         if State.moved:
             right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
             run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
+            runner("CONT")
         return
+    runner("STOP")
     if not State.moved:
         State.moved = time.time(), time.monotonic()
         run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
 
-def password(number, secret):
+def password(number, secret, kind):
     """Into a keychain of its own, the only one the app then sees, under the
     service the app named at its first start."""
-    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:password"
+    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:{kind}"
     if not KEYCHAIN.exists():
         run("security", "create-keychain", "-p", secret, KEYCHAIN)
         # Never locked by itself.
@@ -206,6 +219,33 @@ def pointer():
     desk("pointer", SCREEN[0] - 12, SCREEN[1] // 2)
 
 
+def click(x, y):
+    left, top, _, _ = place()
+    desk("click", left / 2 + x, top / 2 + y)
+    pointer()
+
+
+def top(x, y):
+    left, top, _, _ = place()
+    desk("up", left / 2 + x, top / 2 + y)
+    pointer()
+
+
+def choose(file):
+    """The dialog takes a path after Shift, Command and G. macOS makes it in a process
+    of its own, which can take most of a minute on these machines."""
+    rows = [line.split() for line in desk("windows", pid() or 0).splitlines()]
+    if not any(number != State.number and float(width) > 400 and float(height) > 200 for number, _, _, _, width, height in rows):
+        return False
+    time.sleep(5)
+    desk("choose", file)
+    return True
+
+
+def escape():
+    desk("escape")
+
+
 def windows():
     """The app's own windows, without its menus: number and place, in points."""
     rows = [line.split() for line in desk("windows", pid()).splitlines()]
@@ -230,8 +270,9 @@ def active():
         return False
     for line in desk("above", State.number).splitlines():
         *place, owner = line.split(maxsplit=5)[1:]
-        # The Dock has a window as large as the screen, which shows nothing.
-        if owner != "Dock" or tuple(map(float, place[2:])) != SCREEN:
+        # The Dock has a window that shows nothing, as large as the screen or as the
+        # one the machine had first.
+        if owner != "Dock" or any(float(mine) < whole for mine, whole in zip(place[2:], SCREEN)):
             print("over the window:", line, flush=True)
             return False
     return True
@@ -257,10 +298,14 @@ def place():
     return tuple(round(2 * value) for value in (x, y, x + width, y + height))
 
 
-def outline(place):
-    """From macOS's own photograph of the window, without its shadow, which is
-    clear outside of the round corners."""
-    alpha = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
-    if alpha.size != (place[2] - place[0], place[3] - place[1]):
-        sys.exit(f"macOS's photograph of the window is {alpha.size}, not as large as {place}")
-    return (0, 0, *alpha.size), alpha
+def cut(whole, place):
+    """macOS's own photograph of the window has its round corners, and no shadow.
+    What covers the desktop whole comes from the photograph of the screen, since
+    glass shows what is behind it only there."""
+    window = photograph("-o", f"-l{State.number}").convert("RGBA")
+    solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    left, top, right, bottom = solid.getbbox()
+    if (right - left, bottom - top) != SEEN:
+        sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
+    return window, (left, top)
