@@ -470,6 +470,9 @@ what stands beside the sidebar reads that.
   above Cancel. A narrow window or a long translation stacks the buttons in the
   same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
+- A name a little too wide for its place gets smaller, such as those in the bar at
+  the bottom. `FittingSize` says by how much. It measures the smaller name too,
+  since small letters can stand wider apart.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 - The app draws behind the system's own bars, as

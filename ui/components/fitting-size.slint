@@ -1,0 +1,51 @@
+// The size at which a name shows whole where its room is too narrow for it.
+//
+// A name of half the size isn't half as wide. The systems' fonts set small
+// letters wider apart, and a look's own spacing stays as it is. So the smaller
+// name is measured as well. Nothing of this is drawn.
+export component FittingSize {
+    in property <string> text;
+    // What it has where there is room.
+    in property <length> size;
+    in property <int> weight;
+    in property <length> letter-spacing;
+    in property <length> room;
+    // The part of that size it never goes below. It ends in "…" then.
+    in property <float> least;
+    // It may wrap, so only its longest word needs the room.
+    in property <bool> wraps;
+
+    out property <length> fitted: root.near == root.size || smaller.min-width <= root.room ? root.near
+        : max(1px, max(root.size * root.least, root.near - (smaller.min-width - root.room) * root.per-pixel));
+    // How tall a line of it is at its full size.
+    out property <length> line: whole.preferred-height;
+
+    private property <length> near: max(1px, root.size * clamp(root.room / max(1px, whole.min-width), root.least, 1));
+    // How much smaller it has to be for each pixel. Both widths are rounded up,
+    // so the difference may be a pixel less.
+    private property <float> per-pixel: (root.size - root.near) / max(1px, whole.min-width - smaller.min-width - 1px);
+
+    whole := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.text;
+        font-size: root.size;
+        font-weight: root.weight;
+        letter-spacing: root.letter-spacing;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        accessible-role: none;
+    }
+
+    smaller := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.text;
+        font-size: root.near;
+        font-weight: root.weight;
+        letter-spacing: root.letter-spacing;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        accessible-role: none;
+    }
+}

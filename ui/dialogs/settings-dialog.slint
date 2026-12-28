@@ -48,6 +48,7 @@ import { IconButton, LineEdit, RadioButton, Switch } from "../components/control
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
+import { FittingSize } from "../components/fitting-size.slint";
 import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink, GmailAppPasswordNeeded } from "../components/gmail-app-password.slint";
@@ -193,18 +194,16 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
             x: 8px; y: 47px; width: parent.width - 16px; height: max(17px, self.preferred-height);
             text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
             // A name a little wider than its card gets smaller.
-            font-size: TypeScale.caption * clamp((root.width - 16px) / max(1px, layout-width.preferred-width), 0.75, 1);
+            font-size: layout-size.fitted;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        layout-width := Text {
-            x: 0px;
-            y: 0px;
-            visible: false;
+        layout-size := FittingSize {
             text: root.name;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            accessible-role: none;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 16px;
+            least: 0.75;
         }
         layout-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
