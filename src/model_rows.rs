@@ -1,14 +1,15 @@
 //! Bringing a list's rows up to date without starting the list over.
 
 use slint::{Model, VecModel};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Reconcile a retained Slint model by stable row id.
 ///
 /// Keeping the same `VecModel` lets `ListView` retain its virtualization and
 /// scroll anchor. The common pagination path is one batched tail insertion;
 /// live updates near the top use granular insert/remove notifications so the
-/// row currently under the pointer does not move on screen.
+/// row currently under the pointer does not move on screen. A row that moves
+/// goes and comes back alone, whichever way it goes.
 pub(super) fn reconcile_model_rows<T>(model: &VecModel<T>, rows: Vec<T>, key: impl Fn(&T) -> i32)
 where
     T: Clone + PartialEq + 'static,
@@ -67,52 +68,74 @@ pub(super) fn reconcile_model_rows_by<T: Clone + 'static, K: Eq + std::hash::Has
     // Only row identities are needed for reordering. Keeping whole rows here
     // would deep-clone every retained string and selected body until refresh
     // completes.
-    let mut current_keys = model.iter().map(|row| key(&row)).collect::<Vec<_>>();
+    let places = rows
+        .iter()
+        .enumerate()
+        .map(|(place, row)| (key(row), place))
+        .collect::<HashMap<_, _>>();
+    let places = model
+        .iter()
+        .map(|row| places.get(&key(&row)).copied())
+        .collect::<Vec<_>>();
     // Unrelated result sets should reset in one notification. Related sets
     // (new mail inserted, a thread removed, or rows reordered) are edited by
     // id so Slint can keep the visible delegate anchored.
-    let current_ids = current_keys.iter().collect::<HashSet<_>>();
-    let overlap = rows
-        .iter()
-        .filter(|row| current_ids.contains(&key(row)))
-        .count();
-    if overlap.saturating_mul(2) < current_keys.len().min(rows.len()) {
+    let overlap = places.iter().flatten().count();
+    if overlap.saturating_mul(2) < current_len.min(rows.len()) {
         model.set_vec(rows);
         return;
     }
 
-    let mut index = 0;
-    while index < rows.len() {
-        if index >= current_keys.len() {
+    // A row that moved, as a conversation does when a reply comes, goes and
+    // comes back alone. The rows it passes stay, or a scrolled list would lose
+    // the row it is at.
+    let staying = longest_in_order(&places);
+    let mut kept = staying.iter().rev().copied().peekable();
+    for index in (0..current_len).rev() {
+        if kept.next_if_eq(&index).is_none() {
+            model.remove(index);
+        }
+    }
+    let mut kept = staying.iter().filter_map(|&index| places[index]).peekable();
+    for (index, row) in rows.iter().enumerate() {
+        if kept.next_if_eq(&index).is_some() {
+            let old = model.row_data(index).expect("the row stayed");
+            if !same(&old, row) {
+                model.set_row_data(index, row.clone());
+            }
+        } else if kept.peek().is_none() {
             model.extend(rows[index..].iter().cloned());
             break;
+        } else {
+            model.insert(index, row.clone());
         }
-        if current_keys[index] == key(&rows[index]) {
-            let old = model.row_data(index).expect("index is within row_count");
-            if !same(&old, &rows[index]) {
-                model.set_row_data(index, rows[index].clone());
-            }
-            index += 1;
+    }
+}
+
+/// The most rows that can stay where they are, by their index now. `places`
+/// has the place each of them is to have, or none for a row that goes, and
+/// these are the longest run of them that rises.
+fn longest_in_order(places: &[Option<usize>]) -> Vec<usize> {
+    // The row that ends the best run of each length, and the row before each
+    // one in its run.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![None; places.len()];
+    for (index, place) in places.iter().enumerate() {
+        if place.is_none() {
             continue;
         }
-        if let Some(relative) = current_keys[index + 1..]
-            .iter()
-            .position(|old_key| *old_key == key(&rows[index]))
-        {
-            let found = index + 1 + relative;
-            for _ in index..found {
-                current_keys.remove(index);
-                model.remove(index);
-            }
+        let length = ends.partition_point(|&end| places[end] < *place);
+        before[index] = length.checked_sub(1).map(|shorter| ends[shorter]);
+        if length == ends.len() {
+            ends.push(index);
         } else {
-            current_keys.insert(index, key(&rows[index]));
-            model.insert(index, rows[index].clone());
+            ends[length] = index;
         }
     }
-    while current_keys.len() > rows.len() {
-        current_keys.pop();
-        model.remove(current_keys.len());
-    }
+    let mut run =
+        std::iter::successors(ends.last().copied(), |&index| before[index]).collect::<Vec<_>>();
+    run.reverse();
+    run
 }
 
 #[cfg(test)]
@@ -137,6 +160,30 @@ mod tests {
 
         reconcile_model_rows(&model, vec![0, 2, 3, 4], |value| *value);
         assert_eq!(model_values(&model), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rows_come_out_as_asked_however_they_change() {
+        let before = [1, 2, 3, 4, 5, 6];
+        for after in [
+            vec![5, 1, 2, 3, 4, 6],
+            vec![2, 3, 4, 5, 1, 6],
+            vec![7, 5, 1, 3, 4, 6, 8, 9],
+            vec![6, 5, 4, 3, 2, 1],
+            vec![4, 2, 6],
+            vec![9, 8, 3, 7],
+            vec![1, 2, 3, 6],
+        ] {
+            let model = VecModel::from(before.to_vec());
+            reconcile_model_rows(&model, after.clone(), |value| *value);
+            assert_eq!(model_values(&model), after);
+        }
+        // Rows that appear twice.
+        let model = VecModel::from(vec![1, 2, 2, 3]);
+        for after in [vec![2, 1, 2, 3], vec![3, 3, 2, 1, 1], vec![1, 2, 3]] {
+            reconcile_model_rows(&model, after.clone(), |value| *value);
+            assert_eq!(model_values(&model), after);
+        }
     }
 
     #[test]
