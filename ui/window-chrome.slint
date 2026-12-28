@@ -1,4 +1,4 @@
-import { AppTheme, ControlMetrics, MotionSettings, LayoutMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, MotionSettings, LayoutMetrics, TabStripMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Window frame state shared by the window controls, the toolbars that make
@@ -58,20 +58,26 @@ export global WindowChrome {
     out property <length> trailing-width: !root.controls-visible ? 0px
         : root.platform == "windows" ? 3 * root.caption-button-width + 8px
         : root.platform == "linux" ? root.linux-cluster-width(root.trailing-controls.length)
+        : root.platform == "macos" && root.traffic-lights-trail ? root.traffic-lights-width
         : 0px;
     // Leading controls sit in the window's top-left corner, above the
     // product rail, centred on the toolbar row like the trailing controls.
     out property <length> leading-width: !root.controls-visible ? 0px
-        // The gap after the traffic lights matches their inset from the
-        // window edge, so the cluster sits evenly before the tabs.
-        : root.platform == "macos" ? 2 * root.traffic-light-x + 2 * root.traffic-light-spacing + root.traffic-light-size
+        : root.platform == "macos" && !root.traffic-lights-trail ? root.traffic-lights-width
         : root.platform == "linux" ? root.linux-cluster-width(root.leading-controls.length)
         : 0px;
     // AppKit places the macOS traffic lights, and Rust reports where: 14pt
-    // buttons 20pt apart before macOS 26, 23pt apart from macOS 26 Tahoe.
+    // buttons 20pt apart before macOS 26, 23pt apart from macOS 26 Tahoe. It
+    // has them on the right where the Mac's own language reads from right to
+    // left, which the app's needn't do.
     in property <length> traffic-light-x: 19px;
+    in property <bool> traffic-lights-on-right;
     in property <length> traffic-light-spacing: 23px;
     in property <length> traffic-light-size: 14px;
+    private property <bool> traffic-lights-trail: root.traffic-lights-on-right != UiDirection.right-to-left;
+    // The gap after the traffic lights matches their inset from the window
+    // edge, so the cluster sits evenly before the tabs.
+    private property <length> traffic-lights-width: 2 * root.traffic-light-x + 2 * root.traffic-light-spacing + root.traffic-light-size;
 
     pure function linux-cluster-width(count: int) -> length {
         // 8px from the window edge and 8px before the toolbar content.

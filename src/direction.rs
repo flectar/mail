@@ -39,6 +39,30 @@ pub(crate) fn apply(ui: &UiDirection<'_>, right_to_left: bool) {
     ui.set_right_to_left(right_to_left);
 }
 
+/// How far from the left edge of `window` something of that width is, which
+/// `.slint` code has at `x` from the side the interface starts at. The system
+/// counts from the left in every language.
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) fn from_the_left(window: &slint::Window, x: f32, width: f32) -> f32 {
+    if i_slint_core::mirroring::is_right_to_left() {
+        window.size().to_logical(window.scale_factor()).width - x - width
+    } else {
+        x
+    }
+}
+
+/// The same direction for a part of AppKit's, which goes the way of the Mac's
+/// language otherwise.
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit() -> objc2_app_kit::NSUserInterfaceLayoutDirection {
+    use objc2_app_kit::NSUserInterfaceLayoutDirection as Direction;
+    if i_slint_core::mirroring::is_right_to_left() {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    }
+}
+
 /// Whether a line of `text` starts on the side where the interface ends. One
 /// without letters, such as a phone number, goes from left to right, and an
 /// empty one starts where the interface does.
