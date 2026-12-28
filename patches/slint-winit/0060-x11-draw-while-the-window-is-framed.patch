@@ -114,7 +114,7 @@ index ad3fc69..83b9255 100644
 +    }
  }
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 8e32123..94a79e6 100644
+index 91f044b..13e1a13 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
 @@ -721,6 +721,10 @@ pub struct WinitWindowAdapter {
@@ -137,7 +137,7 @@ index 8e32123..94a79e6 100644
              renderer,
              #[cfg(target_arch = "wasm32")]
              virtual_keyboard_helper: Default::default(),
-@@ -1319,6 +1325,14 @@ impl WinitWindowAdapter {
+@@ -1322,6 +1328,14 @@ impl WinitWindowAdapter {
          }
          if matches!(outcome?, DrawOutcome::Success) {
              self.has_presentable_frame.set(true);
@@ -152,7 +152,7 @@ index 8e32123..94a79e6 100644
          } else {
              // Frame was skipped (e.g. surface occluded). pending_redraw was already
              // cleared above, so re-arm it so we try again.
-@@ -2343,7 +2357,27 @@ impl WinitWindowAdapter {
+@@ -2359,7 +2373,27 @@ impl WinitWindowAdapter {
              // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
              // rendering before the initial configure makes the compositor mis-size the window.
              if !self.has_presentable_frame.get() && !self.shared_backend_data.is_wayland {
@@ -180,7 +180,7 @@ index 8e32123..94a79e6 100644
                  #[cfg(target_os = "macos")]
                  if !self.has_presentable_frame.get() {
                      *self.reveal_on_first_frame.borrow_mut() =
-@@ -2441,6 +2475,20 @@ impl WinitWindowAdapter {
+@@ -2457,6 +2491,20 @@ impl WinitWindowAdapter {
          }
      }
  

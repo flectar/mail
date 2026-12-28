@@ -1325,6 +1325,9 @@ impl WinitWindowAdapter {
         // and the redraw that requests borrows `winit_window_or_none`.
         self.renderer().suspend()?;
 
+        #[cfg(accesskit_unix)]
+        self.leave_accesskit();
+
         let mut attributes = Self::window_attributes().unwrap_or_default();
         attributes.inner_size = Some(physical_size_to_winit(self.size.get()).into());
         attributes.position = last_window_rc.outer_position().ok().map(|pos| pos.into());
@@ -1793,6 +1796,19 @@ impl WinitWindowAdapter {
             },
         )
         .ok()
+    }
+
+    #[cfg(accesskit_unix)]
+    fn leave_accesskit(&self) {
+        let Some(winit_window) = self.winit_window() else { return };
+        let title = WindowInner::from_pub(self.window())
+            .window_item()
+            .map(|window_item| window_item.as_pin_ref().title());
+        if let Some(adapter) = self.accesskit_adapter()
+            && let Ok(mut adapter) = adapter.try_borrow_mut()
+        {
+            adapter.leave(&winit_window, title);
+        }
     }
 
     #[cfg(enable_accesskit)]
@@ -3234,6 +3250,9 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 
 impl Drop for WinitWindowAdapter {
     fn drop(&mut self) {
+        #[cfg(accesskit_unix)]
+        self.leave_accesskit();
+
         self.shared_backend_data.unregister_window(
             self.winit_window_or_none.borrow().as_window().map(|winit_window| winit_window.id()),
         );

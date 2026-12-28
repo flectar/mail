@@ -463,8 +463,7 @@ wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
 core's patch 0032 has the glide that follows.
 
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
-between two updates of the tree. The first change after a pause is sent at once.
-So are a change of focus, coming back to the window, and what changes in the
+between two updates of the tree. Sent at once are a change of focus, coming back to the window, and what changes in the
 control with the focus, such as typed text and the cursor in it, also while the
 window moves. Until a program asks for the tree, no change starts anything. The
 same code runs on Windows, macOS, Linux and iOS. Slint #14852 moves this code
@@ -527,6 +526,19 @@ than without one. The answers now arrive while the app prepares, and the event
 loop applies them on its first turn. The changes that follow, the 500 ms after
 which the window shows without answers, and the settings themselves stay as they
 were.
+
+`0058-less-work-while-a-program-reads-the-window.patch` goes on from 0031. Of the
+control with the focus only what it says is sent at once. Where it lies on the
+screen waits its turn like every other change. Before, a control that moved with
+the content had an update in every turn of the event loop, and each one moved the
+content again, so the loop never slept while a message glided. The first change
+after a pause now waits 30 ms, and an update waits for a frame that is still to
+be drawn, both together never longer than 150 ms. A window that goes first
+removes its nodes on Linux, because accesskit_unix otherwise keeps them on the
+accessibility bus for good
+([AccessKit #877](https://github.com/AccessKit/accesskit/issues/877)). Without
+any such program, the loop no longer asks in every turn whether a window with a
+running animation is minimized when its next frame is already on its way.
 
 `0059-windows-make-the-device-beside-the-window.patch` makes the Direct3D device
 that patch 0004 presents with on a thread of its own while Windows creates the
@@ -727,17 +739,22 @@ Patch 0034 stays until a Slint release turns these reports off, and patch 0035
 until one tells the filter of these frames. Its test is
 `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
 Patch 0038 goes with patch 0007.
-Patch 0040 goes with patch 0040 of the software renderer, and its test is in
-`tests/fades.rs`. Patch 0041 goes with the patched softbuffer and patch 0042.
-Patch 0042 goes with patch 0011, and its test is `tests/window_surfaces.rs`.
-Patch 0043 goes with patch 0004, and patch 0044 with patch 0042. Patch 0045 only
-saves time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with
-the core's 0048. Patches 0060 to 0063 only save time. The test of 0060 is in
+Patch 0040 goes with
+patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
+Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
+patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
+patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
+time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
+core's 0048. Patches 0060 to 0063 only save time. The test of the first is in
 `tests/window_buffers.rs` too. Patch 0065 stays until the Mutter and KWin of all
-supported systems know the size. Patch 0054 stays until a Slint release empties
-the cache when the app leaves. Patch 0057 stays until a Slint release asks
-before the event loop turns. Its test, `tests/portal_settings.rs`, uses the
-patched module directly. Patch 0056 only saves time, and its tests are in
-`tests/pointer_moves.rs`. Patch 0059 goes with 0004. Patch 0066 goes with the
-core's 0076.
+supported systems know the size.
+Patch 0054 stays until a Slint release empties the cache when the
+app leaves.
+Patch 0057 stays until a Slint release asks before the event loop turns. Its
+test, `tests/portal_settings.rs`, uses the patched module directly.
+Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
+Patch 0058 goes with 0031, except the removed nodes, which stay until AccessKit
+#877 is fixed, and the question whether a window is minimized, which stays until a
+Slint release asks it last. Patch 0059 goes with 0004.
+Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.

@@ -6,16 +6,39 @@
 #[path = "../crates/i-slint-backend-winit/accesskit_pace.rs"]
 mod accesskit_pace;
 
-use accesskit_pace::{PACE, wait};
+use accesskit_pace::{GATHER, PACE, wait, wait_for_frame};
 use std::time::Duration;
 
 const FRAME: Duration = Duration::from_millis(16);
 
 #[test]
-fn the_first_change_is_sent_at_once() {
-    assert_eq!(wait(None), Duration::ZERO);
-    assert_eq!(wait(Some(PACE)), Duration::ZERO);
-    assert_eq!(wait(Some(Duration::from_secs(60))), Duration::ZERO);
+fn the_first_change_waits_for_the_frame() {
+    assert_eq!(wait(None), GATHER);
+    assert_eq!(wait(Some(PACE)), GATHER);
+    assert_eq!(wait(Some(Duration::from_secs(60))), GATHER);
+
+    // The frame that shows the change is drawn after 50 ms.
+    let mut now = wait(None);
+    while let Some(more) = wait_for_frame(now < Duration::from_millis(50), now) {
+        now += more;
+    }
+    assert!(
+        (Duration::from_millis(50)..Duration::from_millis(60)).contains(&now),
+        "{now:?}"
+    );
+}
+
+#[test]
+fn no_change_waits_longer_than_the_pace() {
+    // A frame is always still to be drawn, in a window nobody can see for example.
+    for since_last_update in (0..400).step_by(7).map(Duration::from_millis) {
+        let mut now = wait(Some(since_last_update));
+        while let Some(more) = wait_for_frame(true, now) {
+            assert!(!more.is_zero());
+            now += more;
+        }
+        assert_eq!(now, PACE);
+    }
 }
 
 #[test]

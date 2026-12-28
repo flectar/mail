@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 94a79e6..452c229 100644
+index 13e1a13..f42b6ec 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
 @@ -467,6 +467,27 @@ fn icon_to_winit(
@@ -68,7 +68,7 @@ index 94a79e6..452c229 100644
          // The renderer took the transparency of its frames from the window's attributes.
          #[cfg(target_os = "macos")]
          if self.transparent.get()
-@@ -2644,8 +2685,14 @@ impl WindowAdapter for WinitWindowAdapter {
+@@ -2660,8 +2701,14 @@ impl WindowAdapter for WinitWindowAdapter {
              let icon_image = window_item.icon();
              if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
                  *self.window_icon.borrow_mut() = icon_image.clone();

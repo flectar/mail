@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
-index 659c033173..8c8bac06a5 100644
+index c5576fb187..b41fd68b2e 100644
 --- a/crates/i-slint-backend-winit/winitwindowadapter.rs
 +++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
 @@ -761,8 +761,12 @@ pub struct WinitWindowAdapter {
@@ -51,7 +51,7 @@ index 659c033173..8c8bac06a5 100644
          let resizable = window_attributes.resizable;
  
          let overriding_scale_factor = overriding_scale_factor();
-@@ -1412,6 +1424,13 @@ impl WinitWindowAdapter {
+@@ -1415,6 +1427,13 @@ impl WinitWindowAdapter {
                  use winit::platform::x11::WindowExtX11;
                  window.set_background(None);
              }
