@@ -6536,7 +6536,8 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
 /// Searches the account's mail on its JMAP server for `tree` from `cursor`:
 /// the newest `limit` emails it finds that aren't kept here, which are
 /// fetched as their headers and kept, and the ones kept here already that it
-/// passes. Their bodies come when opened.
+/// passes. Their bodies come when opened. The server leaves out the emails in
+/// the folders that `cursor` leaves out.
 async fn search_server(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -6545,7 +6546,8 @@ async fn search_server(
     cursor: &ServerSearchCursor,
     limit: usize,
 ) -> Result<ServerHits> {
-    use crate::search::server::{JmapSearch, jmap};
+    use crate::search::server::{JmapFilter, JmapSearch, jmap};
+    use jmap_client::email::query::Filter as Condition;
     let account_id = config.id;
     let (folders, archived) = ctx
         .db
@@ -6570,6 +6572,21 @@ async fn search_server(
             });
         }
         JmapSearch::Filter(filter) => filter,
+    };
+    let hidden = folders
+        .iter()
+        .filter(|folder| cursor.left_out.contains(&folder.id))
+        .filter_map(|folder| folder.jmap_id.as_deref())
+        .map(Condition::in_mailbox)
+        .collect::<Vec<_>>();
+    let filter = if hidden.is_empty() {
+        filter
+    } else {
+        let away = JmapFilter::not(hidden);
+        Some(match filter {
+            Some(filter) => JmapFilter::and([filter, away]),
+            None => away,
+        })
     };
     let c = body_session(ctx, config, session).await?;
     // The server's results a page at a time, until a page of them isn't kept

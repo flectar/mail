@@ -7,7 +7,7 @@
 use crate::Core;
 use crate::db::repo::{self, folders::Folder};
 use crate::error::Result;
-use crate::models::{MessageSummary, ServerSearchCursor, ServerSearchPage, roles};
+use crate::models::{MessageSummary, ServerSearchCursor, ServerSearchPage};
 use crate::search::{Expr, Filter};
 use std::collections::HashSet;
 use std::future::Future;
@@ -232,18 +232,13 @@ impl Core {
                 next: None,
             });
         }
-        let hidden_roles = hidden
-            .iter()
-            .filter_map(|folder| folder.role.as_deref())
-            .collect::<Vec<_>>();
-        let Some(tree) = agent_tree(query, &hidden_roles) else {
+        let Some(tree) = agent_tree(query) else {
             return Ok(Asked::Found {
                 messages: Vec::new(),
                 next: None,
             });
         };
-        // The IMAP search looks there only for copies of what it finds, and
-        // Microsoft Graph's leaves out what is there.
+        // The searches keep no mail of these folders here, and don't count it.
         cursor.left_out = hidden.iter().map(|folder| folder.id).collect();
 
         let page: ServerSearchPage = self
@@ -308,29 +303,15 @@ impl Core {
     }
 }
 
-/// What to ask a server for `query`, when the agent may not read the folders
-/// with `hidden_roles`. As in `search_messages_in_folders`, a query that names
-/// no folder looks in each folder that the agent may read, also in Trash and
-/// Spam. `None` when the query has nothing to search for.
-fn agent_tree(query: &str, hidden_roles: &[&str]) -> Option<Expr> {
+/// What to ask a server for `query`. As in `search_messages_in_folders`, a
+/// query that names no folder looks in each folder that the agent may read,
+/// also in Trash and Spam. `None` when the query has nothing to search for.
+fn agent_tree(query: &str) -> Option<Expr> {
     let tree = crate::search::parse(query).tree?;
-    let mut parts = Vec::new();
-    if !tree.names_folder() {
-        parts.push(Expr::Filter(Filter::Anywhere));
+    if tree.names_folder() {
+        return Some(tree);
     }
-    // Not the archive, which is no folder on Gmail. What a server still finds
-    // in a hidden folder is left out later.
-    for role in [
-        roles::INBOX,
-        roles::SENT,
-        roles::DRAFTS,
-        roles::TRASH,
-        roles::SPAM,
-    ] {
-        if hidden_roles.contains(&role) {
-            parts.push(Expr::Not(Box::new(Expr::Filter(Filter::In(role)))));
-        }
-    }
+    let mut parts = vec![Expr::Filter(Filter::Anywhere)];
     match tree {
         Expr::And(all) => parts.extend(all),
         other => parts.push(other),
@@ -634,36 +615,12 @@ mod tests {
     }
 
     #[test]
-    fn hidden_folders_stay_out_of_what_a_server_is_asked() {
-        let gmail = |query: &str, hidden: &[&str]| {
-            crate::search::server::gmail(&agent_tree(query, hidden).unwrap())
-        };
-        assert_eq!(
-            gmail("invoice from:ana", &[roles::TRASH, roles::SPAM]),
-            "in:anywhere -in:trash -in:spam invoice from:ana"
-        );
-        // As in search_messages, Trash that agents can read is searched too.
-        assert_eq!(
-            gmail("invoice", &[roles::SPAM]),
-            "in:anywhere -in:spam invoice"
-        );
-        // A query keeps to the folder it names.
-        assert_eq!(
-            gmail("in:sent plan", &[roles::TRASH]),
-            "-in:trash in:sent plan"
-        );
-        assert_eq!(
-            gmail("in:trash plan", &[roles::TRASH]),
-            "-in:trash in:trash plan"
-        );
-        // The words of the query can't join the parts before them.
-        assert_eq!(
-            gmail("OR plan OR report", &[roles::SPAM]),
-            "in:anywhere -in:spam (plan OR report)"
-        );
-        // Gmail has no archive folder to leave out.
-        assert_eq!(gmail("plan", &[roles::ARCHIVE]), "in:anywhere plan");
-        assert_eq!(agent_tree("  ", &[roles::TRASH]), None);
+    fn a_server_is_asked_for_mail_in_every_folder_unless_the_query_names_one() {
+        let gmail = |query: &str| crate::search::server::gmail(&agent_tree(query).unwrap());
+        assert_eq!(gmail("invoice from:ana"), "in:anywhere invoice from:ana");
+        assert_eq!(gmail("in:sent plan"), "in:sent plan");
+        assert_eq!(gmail("OR plan OR report"), "in:anywhere (plan OR report)");
+        assert_eq!(agent_tree("  "), None);
     }
 
     /// What a server found follows the rules of a search on this device.

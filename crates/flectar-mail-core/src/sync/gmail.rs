@@ -43,7 +43,7 @@ mod stand_in;
 mod versions;
 
 use changes::Labels;
-use filing::LabelMap;
+use filing::{HiddenLabels, LabelMap};
 use history::History;
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -2355,6 +2355,13 @@ struct ParsedResource {
     raw_headers: Vec<u8>,
 }
 
+/// The ids of the labels that a message has on Gmail.
+fn label_ids(value: &Value) -> impl Iterator<Item = String> {
+    let labels = value.get("labelIds").and_then(Value::as_array);
+    let labels = labels.into_iter().flatten().filter_map(Value::as_str);
+    labels.map(str::to_owned)
+}
+
 fn parse_resource(value: &Value) -> Result<ParsedResource> {
     let provider_id = required_string(value, "id")?.to_owned();
     let thread_id = required_string(value, "threadId")?.to_owned();
@@ -2397,14 +2404,7 @@ fn parse_resource(value: &Value) -> Result<ParsedResource> {
     Ok(ParsedResource {
         provider_id,
         thread_id,
-        labels: value
-            .get("labelIds")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
+        labels: label_ids(value).collect(),
         headers,
         internal_date,
         size: value.get("sizeEstimate").and_then(Value::as_i64),
@@ -6800,7 +6800,7 @@ async fn read_bodies<F, Fut>(
 /// endpoint): the newest `limit` messages it finds that aren't kept here,
 /// which are fetched as their headers and kept, and the ones kept here
 /// already that it passes. Gmail's pages are taken whole. Bodies come when
-/// opened.
+/// opened. Mail in a folder that `cursor` leaves out isn't kept.
 async fn search_server(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -6811,8 +6811,13 @@ async fn search_server(
     limit: usize,
 ) -> Result<ServerHits> {
     let (base, batch) = endpoints;
-    let query = crate::search::server::gmail(tree);
     let account_id = config.id;
+    let left_out = cursor.left_out.clone();
+    let hidden = ctx
+        .db
+        .read(move |conn| HiddenLabels::load(conn, account_id, &left_out))
+        .await?;
+    let query = crate::search::server::gmail(tree) + &hidden.query;
     // Gmail's results a page at a time, until a page of them isn't kept here
     // or they end.
     let mut token = cursor.page_token.clone().filter(|token| !token.is_empty());
@@ -6858,6 +6863,7 @@ async fn search_server(
     for chunk in missing.chunks(BATCH_SIZE) {
         resources.extend(api.batch_metadata_at(batch, chunk).await?);
     }
+    resources.retain(|resource| !hidden.hide(&label_ids(resource).collect()));
     if !resources.is_empty() {
         // Found mail notifies of nothing, isn't new mail for rules, and
         // leaves the rest of its conversation as it is.
@@ -9189,6 +9195,52 @@ mod search_tests {
         assert_eq!(second_found, [inbox("Invoice m2"), inbox("Invoice m1")]);
     }
 
+    #[tokio::test]
+    async fn a_search_leaves_out_the_labels_of_hidden_folders() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path) VALUES
+                       (6, 1, 'Health/Ana (old)'), (7, 1, 'To do'), (8, 1, 'To-do');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id) VALUES
+                       (1, 'Label_1', 'Health/Ana (old)', 6), (1, 'Label_2', 'To do', 7),
+                       (1, 'Label_3', 'To-do', 8);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let hidden = async |left_out: &'static [i64]| {
+            let hidden = ctx.db.read(|conn| HiddenLabels::load(conn, 1, left_out));
+            hidden.await.unwrap()
+        };
+        let labels = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+
+        // A search of the user leaves out nothing.
+        let none = hidden(&[]).await;
+        assert_eq!(none.query, "");
+        assert!(!none.hide(&labels(&["SPAM", "Label_1"])) && !none.hide(&labels(&[])));
+
+        let some = hidden(&[2, 6]).await;
+        assert_eq!(some.query, " -in:spam -label:health-ana--old-");
+        assert!(some.hide(&labels(&["INBOX", "Label_1"])));
+        assert!(!some.hide(&labels(&["INBOX", "Label_2"])) && !some.hide(&labels(&[])));
+
+        // A search can't tell these two names apart, and agents can read one.
+        let alike = hidden(&[7]).await;
+        assert_eq!(alike.query, "");
+        assert!(alike.hide(&labels(&["Label_2"])) && !alike.hide(&labels(&["Label_3"])));
+
+        // Archive has no label, and every message is in All Mail (4).
+        let archive = hidden(&[3, 4]).await;
+        assert_eq!(
+            archive.query,
+            " (in:inbox OR in:sent OR in:drafts OR in:trash OR in:spam)"
+        );
+        assert!(archive.hide(&labels(&["Label_1"])) && !archive.hide(&labels(&["INBOX"])));
+    }
+
     /// Does the commands of the account's reader with Gmail at `origin`. The
     /// reader itself asks only Google's own addresses.
     async fn read_from(
@@ -9359,9 +9411,16 @@ mod search_tests {
         assert_eq!(here().await, ["Invoice m3", "Invoice m1"]);
         let asked = requests.lock().unwrap()[0].1.clone();
         assert!(
-            asked.ends_with("&q=in%3Aanywhere+-in%3Aspam+invoice"),
+            asked.ends_with("&q=in%3Aanywhere+invoice+-in%3Aspam+-label%3Aprivate"),
             "{asked}"
         );
+        // This Gmail gave m2 for all that. It isn't kept here either.
+        let kept = async |id: &'static str| {
+            let row = ctx.db.read(|conn| repo::messages::by_gm_msgid(conn, 1, id));
+            row.await.unwrap().is_some()
+        };
+        assert!(kept("m1").await && kept("m3").await);
+        assert!(!kept("m2").await);
 
         // The first read starts the download of the text, and a later one has
         // it.
@@ -9385,6 +9444,7 @@ mod search_tests {
         let first = search(None, &[1, 3, 4, 5, 6]).await;
         assert_eq!(subjects(&first), ["Invoice m3"]);
         assert!(first.next.is_some());
+        assert!(kept("m2").await);
         let second = search(Some(first), &readable).await;
         assert_eq!(subjects(&second), ["Invoice m1"]);
         assert!(second.next.is_none());
