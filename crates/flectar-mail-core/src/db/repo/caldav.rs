@@ -117,6 +117,8 @@ pub fn update_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<()
                 AND principal_url IS ?4 THEN schedule_addresses END,
             schedule_checked_at = CASE WHEN base_url IS ?2 AND username IS ?3
                 AND principal_url IS ?4 THEN schedule_checked_at END,
+            schedule_state = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_state END,
             base_url = ?2, username = ?3, principal_url = ?4, home_set_url = ?5,
             enabled = ?6, last_error = NULL
          WHERE id = ?1",
@@ -175,18 +177,22 @@ pub fn scheduling(
 }
 
 /// Keeps what the principal of `connection` schedules for, as its server
-/// said at `checked_at`. False, with nothing changed, when the connection
-/// signs in to another server, as another user or to another principal
-/// since it asked (see [`update_connection`]), or is gone.
+/// said at `checked_at`, and for a JMAP server the `state` of the
+/// participant identities it said it from (see [`identities_seen`]). False,
+/// with nothing changed, when the connection signs in to another server, as
+/// another user or to another principal since it asked (see
+/// [`update_connection`]), or is gone.
 pub fn set_scheduling(
     conn: &Connection,
     connection: &ConnectionConfig,
     scheduling: &crate::caldav::discovery::Scheduling,
+    state: Option<&str>,
     checked_at: i64,
 ) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE calendar_connections
-         SET auto_schedule = ?2, schedule_addresses = ?3, schedule_checked_at = ?4
+         SET auto_schedule = ?2, schedule_addresses = ?3, schedule_checked_at = ?4,
+             schedule_state = ?8
          WHERE id = ?1 AND base_url IS ?5 AND username IS ?6 AND principal_url IS ?7",
         params![
             connection.id,
@@ -196,7 +202,24 @@ pub fn set_scheduling(
             connection.base_url,
             connection.username,
             connection.principal_url,
+            state,
         ],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Notes that the participant identities of the JMAP connection
+/// `connection_id` are at `state` on its server. When its answer to whom it
+/// schedules for was given at another state, or at none known, the identities
+/// may have changed since, and the answer is due to be asked again (see
+/// [`crate::caldav::task::refresh_jmap_scheduling`]); it holds until then.
+/// True when it is.
+pub fn identities_seen(conn: &Connection, connection_id: i64, state: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE calendar_connections SET schedule_checked_at = 0
+         WHERE id = ?1 AND schedule_checked_at IS NOT NULL AND schedule_checked_at != 0
+           AND schedule_state IS NOT ?2",
+        params![connection_id, state],
     )?;
     Ok(changed > 0)
 }

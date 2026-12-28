@@ -180,6 +180,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
     Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
+    Migration::Plain(include_str!("migrations/calendar_024_scheduling_state.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

@@ -744,7 +744,10 @@ async fn a_shared_account_schedules_for_whoever_owns_it() {
         ]);
         server.owner = owner;
         let mock = server.start().await;
-        let scheduling = calendars::scheduling(&mock.connected).await.unwrap();
+        let (scheduling, state) = calendars::scheduling(&mock.connected).await.unwrap();
+        // Whoever owns the account has no participant identities in it to
+        // follow.
+        assert_eq!(state, None);
         let known = matches!(
             owner,
             Some(Owner::Principal(address) | Owner::Session(address)) if address == team
