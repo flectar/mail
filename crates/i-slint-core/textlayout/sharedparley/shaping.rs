@@ -135,6 +135,11 @@ impl LayoutWithoutLineBreaksBuilder {
             }
             if let Some(letter_spacing) = font_request.letter_spacing {
                 builder.push_default(parley::StyleProperty::LetterSpacing(letter_spacing.get()));
+                if letter_spacing != LogicalLength::zero() {
+                    for joined in joined_letters(text) {
+                        builder.push(parley::StyleProperty::LetterSpacing(0.), joined);
+                    }
+                }
             }
             builder.push_default(parley::StyleProperty::FontStyle(if font_request.italic {
                 parley::style::FontStyle::Italic
@@ -286,6 +291,33 @@ impl LayoutWithoutLineBreaksBuilder {
             builder.build(text)
         })
     }
+}
+
+/// The parts of `text` in a script whose letters join. A text's letter spacing leaves them alone,
+/// as CSS Text asks and as parley does from 0.14 on. It would tear the letters apart.
+fn joined_letters(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    // The blocks of the scripts in CSS Text's list of cursive scripts
+    let joins = |character: &str| {
+        character.starts_with(|c| {
+            matches!(c,
+                '\u{600}'..='\u{77f}' // Arabic, Syriac
+                | '\u{7c0}'..='\u{7ff}' // N'Ko
+                | '\u{840}'..='\u{8ff}' // Mandaic, Syriac, Arabic
+                | '\u{1800}'..='\u{18af}' // Mongolian
+                | '\u{a840}'..='\u{a87f}' // Phags-pa
+                | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}' // Arabic
+                | '\u{10d00}'..='\u{10d3f}' // Hanifi Rohingya
+                | '\u{10ec0}'..='\u{10eff}' // Arabic
+                | '\u{11660}'..='\u{1167f}' // Mongolian
+            )
+        })
+    };
+    let mut characters = text.grapheme_indices(true);
+    core::iter::from_fn(move || {
+        let (start, _) = characters.find(|(_, character)| joins(character))?;
+        let next = characters.find(|(_, character)| !joins(character));
+        Some(start..next.map_or(text.len(), |(end, _)| end))
+    })
 }
 
 /// The line-height ratio, relative to the font size, that every shaped line gets.
