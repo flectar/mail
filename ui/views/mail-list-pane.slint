@@ -1175,6 +1175,7 @@ export component MailListPane inherits FocusScope {
         // re-arms a timer that has run before.
         restore-refine.start();
         restore-refine.restart();
+        root.settles-request = TabsUi.list-restore-request;
         restore-settle.start();
         restore-settle.restart();
         // A position past the loaded rows asks for the next page.
@@ -1196,6 +1197,8 @@ export component MailListPane inherits FocusScope {
         mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
     }
     private property <int> restore-request: TabsUi.list-restore-request;
+    // The request that the wait for its rows belongs to.
+    private property <int> settles-request;
     out property <length> list-content-height: mail-list-scroll.content-height;
     // The last tab's wait for its rows does not end this one's.
     changed restore-request => {
@@ -1217,7 +1220,11 @@ export component MailListPane inherits FocusScope {
         running: false;
         // The list, or a page the restore asked for, may still be on its way.
         triggered => {
-            if !root.loading && !root.loading_more {
+            // Timers come before `changed`, so the next tab can be there
+            // already, and the position is its own.
+            if root.settles-request != TabsUi.list-restore-request {
+                self.stop();
+            } else if !root.loading && !root.loading_more {
                 self.stop();
                 TabsUi.list-restore = -1px;
                 // Back at the list, keys act on the open message, which

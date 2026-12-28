@@ -233,3 +233,22 @@ fn a_list_restored_behind_a_message_goes_to_the_open_one() {
         assert!(place.contains(&offset), "{offset} after {saved}");
     }
 }
+
+/// The wait of one tab for its rows can be over just when the next tab shows,
+/// which has a place of its own.
+#[test]
+fn a_tab_keeps_its_place_when_the_last_ones_wait_ends() {
+    let h = Harness::new();
+    resize(&h.entries, 50);
+    h.advance(Duration::from_millis(8));
+    h.restore(1500.0);
+    h.advance(Duration::from_millis(8));
+    assert_eq!(h.ui.get_offset(), 1500.0);
+    h.now.set(h.now.get() + Duration::from_secs(1));
+    h.restore(700.0);
+    h.advance(Duration::from_millis(8));
+    assert_eq!(h.ui.get_offset(), 700.0);
+    // Its own wait ends as before.
+    h.advance(Duration::from_secs(1));
+    assert!(h.ui.global::<TabsUi>().get_list_restore() < 0.0);
+}
