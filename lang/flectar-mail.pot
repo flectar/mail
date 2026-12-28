@@ -2699,6 +2699,7 @@ msgid "No events found in this file."
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/import-dialog.slint
 msgid "This file is larger than {} MB."
 msgstr ""
 
@@ -3903,6 +3904,7 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/app.slint
+#: ui/dialogs/import-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to {}"
 msgstr ""
@@ -5829,6 +5831,16 @@ msgid "Server allows any address at this domain"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+msgid ""
+"Restored from a backup. Replies will go to {}. Edit and save this address to "
+"use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid "Restored from a backup. Edit and save this address to use it."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
 msgid "Awaiting verification by the provider; cannot be selected yet"
 msgstr ""
 
@@ -6039,6 +6051,7 @@ msgid "New signature"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/dialogs/import-dialog.slint
 msgid "New messages"
 msgstr ""
 
@@ -6047,6 +6060,7 @@ msgid "Signature inserted when you start a message."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/dialogs/import-dialog.slint
 msgid "Replies & forwards"
 msgstr ""
 
@@ -11774,15 +11788,15 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Replies will come to this address, not to {}."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-msgid "A signature larger than 32 KB was not imported."
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "The settings file is too large."
+msgid "A signature larger than {} KiB was not imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11827,6 +11841,12 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid ""
+"Accounts, signatures and templates were restored, but not all preferences: "
+"{}. Restore the same backup again to add the rest."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
 msgstr ""
 
@@ -11838,6 +11858,10 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup partly restored"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -11918,6 +11942,10 @@ msgid "Choose file…"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Restore backup"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "Next"
 msgstr ""
 
@@ -11940,11 +11968,19 @@ msgid "Choose accounts to import"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "Review outgoing mail"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "Choose mail to import"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import stopped"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Backup restored"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -12002,6 +12038,94 @@ msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Review which sender addresses to import and where replies go. You can add "
+"others later in Settings → Accounts."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Choose what to add automatically to mail you send. Copies you leave "
+"unchecked aren't restored."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Choose what to add automatically to mail you send."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Send automatic copies from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies of every message"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Copies when sending from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Bcc: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Display name: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Otherwise mail is sent from {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} as the default sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Import {0} as a sender for {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Default sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Sender: {}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"Signatures are saved even if you leave them off. Pictures and formatting "
+"don't show here."
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for all messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for new messages from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Use {0} for replies and forwards from {1}"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "All messages"
+msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid ""
+"This signature is too long to show in full. It will be saved, and you can "
+"turn it on in Settings → Accounts → Signatures."
+msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12070,6 +12194,12 @@ msgid "No accounts were imported."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
+msgid "One existing account kept its settings."
+msgid_plural "{n} existing accounts kept their settings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
@@ -12111,6 +12241,39 @@ msgstr[1] ""
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
 msgstr ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one signature."
+msgid_plural "Added {n} signatures."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Check one restored sender address in Settings before using it."
+msgid_plural ""
+"Check {n} restored sender addresses in Settings before using them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "Added one email template."
+msgid_plural "Added {n} email templates."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "One signature wasn't added because its account has 20 already."
+msgid_plural ""
+"{n} signatures weren't added because their accounts have 20 already."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/import-dialog.slint
+msgid "One sender address wasn't added because its account has 1,000 already."
+msgid_plural ""
+"{n} sender addresses weren't added because their accounts have 1,000 already."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -14081,6 +14244,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Old mail stays in Trash and Junk of {}: the mail server can't delete single "
+"messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
@@ -14576,8 +14745,8 @@ msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Passwords and OAuth tokens stay in the system keyring. A restored device "
-"asks you to sign in securely."
+"The backup is unencrypted and includes signatures, sender addresses and "
+"email templates. Passwords and OAuth tokens stay in the system keyring."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
