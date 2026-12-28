@@ -947,7 +947,8 @@ Its scroll bars are WinUI's (`ScrollBarFace`). They show as a thin line while
 the pointer moves over the window, widen to a bar with arrow buttons once it
 rests on them, and go two seconds after it stopped, unless the user has Windows
 always show them. The mark beside the chosen folder slides from the last one to
-the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`).
+the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`), and that row's
+label keeps its weight.
 
 The content stands on a layer over the ground, as in a WinUI navigation view.
 The layer is the window's: `SwitcherSlot` draws it under the workspaces, so

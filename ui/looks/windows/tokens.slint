@@ -325,8 +325,8 @@ export global SidebarMetrics {
     out property <length> row-gap: 4px;
     // The weight of a row's label while the row isn't the selected one.
     out property <int> label-weight: 400;
-    // The chosen row's label is semibold.
-    out property <int> selected-label-weight: 600;
+    // The chosen row keeps it. Its ground and the pill mark it alone.
+    out property <int> selected-label-weight: 400;
     // The accent's pill slides from the last chosen row to the next
     // (selection-pill.slint), over the rows between them.
     out property <bool> mark-slides: true;
