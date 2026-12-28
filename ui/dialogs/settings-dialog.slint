@@ -4179,6 +4179,8 @@ export component SettingsDialog inherits Rectangle {
                                     // buttons keep their own clicks.
                                     TouchArea {
                                         enabled: !drop-target.single;
+                                        // Slint centers what has a height and no place.
+                                        y: 0px;
                                         width: parent.width;
                                         height: drop-target.collapsed-height;
                                         mouse-cursor: self.enabled ? ControlMetrics.press-cursor : MouseCursor.default;

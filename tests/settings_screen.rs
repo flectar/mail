@@ -1498,6 +1498,77 @@ fn an_accounts_card_turns_its_notifications_off() {
     app.hide().unwrap();
 }
 
+/// An account's card opens and closes by its header, on a phone too. A click
+/// elsewhere in it, or on a switch that is closed, leaves it open.
+#[test]
+fn only_its_header_folds_an_accounts_card() {
+    let (app, window) = window(1320, 3000);
+    app.global::<SystemNotifications>()
+        .set_availability("allowed".into());
+    app.set_notifications_enabled(false);
+    app.set_unread_badge_enabled(false);
+    let accounts = ["one@example.com", "two@example.com"];
+    app.set_connected_accounts(ModelRc::new(VecModel::from_iter((1..).zip(accounts).map(
+        |(id, email)| AccountRow {
+            id,
+            email: email.into(),
+            mail_protocol: "imap".into(),
+            ..Default::default()
+        },
+    ))));
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let is_open = |app: &AppWindow| shown(app, "Hide account settings");
+
+    for width in [1320, 390] {
+        app.window().set_size(slint::PhysicalSize::new(width, 3000));
+        let draw = show(&window, &app);
+        draw();
+        assert!(!is_open(&app), "{width}");
+        // In the middle of the header, clear of its buttons.
+        let mut header = centre(&labelled(&app, "Show account settings"));
+        header.x = width as f32 / 2.0;
+        click(&app, header);
+        draw();
+        assert!(is_open(&app), "a click on the header opens at {width}");
+
+        // Down the card's edge, where it has no controls.
+        let inner = WindowInner::from_pub(app.window());
+        let card = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::TabPanel && item.is_visible() {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("the open card");
+        let size = card.geometry();
+        let top = card.map_to_window(size.origin);
+        let below = (header.y - top.y) * 2.0 + 8.0;
+        assert!(size.height() > 600.0, "{width}: {size:?}");
+        for y in (below as i32..size.height() as i32).step_by(10) {
+            click(&app, LogicalPosition::new(top.x + 6.0, top.y + y as f32));
+            assert!(is_open(&app), "{width}: a click {y} px down folds the card");
+        }
+
+        let closed = switch(&app, "New mail notifications");
+        assert_eq!(
+            closed
+                .accessible_string_property(AccessibleStringProperty::Enabled)
+                .as_deref(),
+            Some("false")
+        );
+        click(&app, centre(&closed));
+        assert!(is_open(&app), "{width}: the closed switch folds the card");
+
+        click(&app, header);
+        draw();
+        assert!(!is_open(&app), "a click on the header folds at {width}");
+    }
+    app.hide().unwrap();
+}
+
 /// A build without AI features has no pages for them.
 #[test]
 fn a_build_without_ai_has_no_pages_for_it() {
