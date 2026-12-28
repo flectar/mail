@@ -127,7 +127,7 @@ def clock(moment):
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
 
-def password(number, secret):
+def password(number, secret, kind):
     """The simulator has them all since `prepare`."""
 
 
@@ -177,9 +177,9 @@ def place():
     return 0, 0, *SEEN
 
 
-def outline(place):
+def cut(whole, place):
     """All of the display, which has nothing in its corners."""
-    return place, screen().getchannel("A")
+    return whole, None
 
 
 def finish():

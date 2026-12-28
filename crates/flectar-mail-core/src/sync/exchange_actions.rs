@@ -6,7 +6,8 @@
 //!
 //! Nothing marked read here sends the read receipt its sender asked for:
 //! the app asks the user first, and sends its own (see
-//! [`crate::exchange::changes`]).
+//! [`crate::exchange::changes`]). A server that doesn't let it take the
+//! receipt back keeps the message unread, and it is read only here.
 
 use super::exchange::{Mailbox, item_now};
 use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
@@ -214,7 +215,24 @@ async fn mark_folder_read(
         return Ok(());
     };
     let client = match client {
-        Mailbox::Graph(graph) => return graph.mark_folder_read(&folder, before).await,
+        Mailbox::Graph(graph) => {
+            let mut left = Vec::new();
+            let went = graph.mark_folder_read(&folder, before, &mut left).await;
+            if left.is_empty() {
+                return went;
+            }
+            let noted = ctx.db.write(move |conn| {
+                let tx = conn.transaction()?;
+                for id in left {
+                    if let Some(message) = repo::ews::message(&tx, account_id, &id)? {
+                        repo::ews::note_read_only_here(&tx, message.id)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            });
+            return noted.await.and(went);
+        }
         Mailbox::Ews(client) => client,
     };
     let mut previous = Vec::new();

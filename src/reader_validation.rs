@@ -1240,6 +1240,7 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
             target: "ar".to_owned(),
             right_to_left: true,
             partial: false,
+            service: "deepl".to_owned(),
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));
@@ -1253,6 +1254,41 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_selected_plain_text().contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
+    view.app.hide().unwrap();
+}
+
+/// Google's badge goes with the translations Google Translate made, whichever service is chosen
+/// by then.
+#[test]
+fn the_badge_belongs_to_the_service_that_made_the_translation() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE, MessageTranslation};
+
+    let message = blocks_message();
+    let id = i64::from(message.id);
+    let view = SoftwareReader::new(vec![message]);
+    crate::translation::install(&view.app, &view.state, view.runtime.handle());
+    view.render();
+    let ui = view.app.global::<Translation>();
+    for (made_by, chosen) in [(GOOGLE, DEEPL), (DEEPL, GOOGLE)] {
+        crate::translation::chosen_for_test(&view.app, chosen);
+        crate::translation::shown(
+            id,
+            Ok(MessageTranslation {
+                html: Some("<p>Hello</p>".into()),
+                text: None,
+                source: Some("de".to_owned()),
+                target: "en".to_owned(),
+                right_to_left: false,
+                partial: false,
+                service: made_by.to_owned(),
+            }),
+        );
+        assert_eq!(ui.get_google_attribution(), made_by == GOOGLE);
+        assert_eq!(crate::translation::by_google(id), made_by == GOOGLE);
+        ui.invoke_show_original();
+        assert!(!ui.get_google_attribution());
+        assert!(!crate::translation::by_google(id));
+    }
     view.app.hide().unwrap();
 }
 
@@ -1278,6 +1314,7 @@ fn a_translation_with_parts_missing_can_be_tried_again_or_undone() {
                 target: "en".to_owned(),
                 right_to_left: false,
                 partial,
+                service: "deepl".to_owned(),
             }),
         );
     };

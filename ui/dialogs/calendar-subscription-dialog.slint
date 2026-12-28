@@ -1,0 +1,156 @@
+import { FormCard } from "../components/form-card.slint";
+import { LineEdit } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { Select } from "../components/select.slint";
+import { FormField } from "../components/settings-components.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FormTitle } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
+
+// Subscribes to a calendar published on the web, by its address or as the
+// public holidays of a country (src/calendar_subscriptions.rs).
+export component CalendarSubscriptionDialog inherits Rectangle {
+    in property <bool> compact;
+    private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <string> title: CalendarSubscriptions.signs-in ? @tr("Sign in again") : @tr("Subscribe to a calendar");
+    private property <bool> can-subscribe: address-field.has-text && !CalendarSubscriptions.busy;
+
+    function subscribe() {
+        if root.can-subscribe {
+            CalendarSubscriptions.subscribe();
+        }
+    }
+
+    background: AppTheme.scrim;
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { CalendarSubscriptions.close(); }
+
+    InputShield { }
+
+    FormCard {
+        name: root.title;
+        // The address in a link is there already.
+        typing: CalendarSubscriptions.address == "";
+        gives-back: true;
+        // Without the address, the first field to type in takes the focus.
+        enter => { if !CalendarSubscriptions.signs-in { address-field.focus(); } }
+        leave => { CalendarSubscriptions.close(); }
+        width: min(460px, parent.width - 32px);
+        height: min(self.form-height, parent.height - 16px);
+        form-height: card.preferred-height;
+        form-foot: subscription-answers.foot;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+
+        card := VerticalLayout {
+            padding: 22px;
+            padding-top: 20px;
+            spacing: 12px;
+
+            FormTitle {
+                text: root.title;
+                color: AppTheme.title;
+                wrap: word-wrap;
+            }
+            if !CalendarSubscriptions.signs-in : Text {
+                text: @tr("Calendars published on the web, such as a team's games. They're read-only and stay on this device.");
+                color: AppTheme.body;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
+
+            address-field := LineEdit {
+                height: root.control-height;
+                text <=> CalendarSubscriptions.address;
+                placeholder-text: @tr("Address, such as webcal://… or https://…");
+                input-label: CalendarSubscriptions.signs-in ? @tr("Calendar") : self.placeholder-text;
+                enabled: !CalendarSubscriptions.busy && !CalendarSubscriptions.signs-in;
+                edited => { CalendarSubscriptions.holidays-in = -1; }
+                accepted => { root.subscribe(); }
+            }
+
+            if CalendarSubscriptions.regions.length > 0 && !CalendarSubscriptions.signs-in : VerticalLayout {
+                spacing: 4px;
+                Select {
+                    height: root.control-height;
+                    compact: root.compact;
+                    model: CalendarSubscriptions.regions;
+                    current-index <=> CalendarSubscriptions.holidays-in;
+                    placeholder: @tr("Public holidays in…");
+                    accessible-label: self.placeholder;
+                    enabled: !CalendarSubscriptions.busy;
+                    selected => { CalendarSubscriptions.choose-region(self.current-index); }
+                }
+                Text {
+                    text: @tr("Public holidays come from Google.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+
+            if !CalendarSubscriptions.signs-in : LineEdit {
+                height: root.control-height;
+                text <=> CalendarSubscriptions.name;
+                placeholder-text: @tr("Name (optional)");
+                input-label: self.placeholder-text;
+                enabled: !CalendarSubscriptions.busy;
+                accepted => { root.subscribe(); }
+            }
+
+            if CalendarSubscriptions.asks-login : FormField {
+                // The server just asked for it.
+                init => {
+                    if CalendarSubscriptions.username == "" { self.focus(); }
+                }
+                label: @tr("Username");
+                value <=> CalendarSubscriptions.username;
+                label-color: AppTheme.secondary;
+                enabled: !CalendarSubscriptions.busy;
+                accepted => { root.subscribe(); }
+            }
+            if CalendarSubscriptions.asks-login : FormField {
+                label: @tr("Password");
+                value <=> CalendarSubscriptions.password;
+                input-type: password;
+                label-color: AppTheme.secondary;
+                enabled: !CalendarSubscriptions.busy;
+                accepted => { root.subscribe(); }
+            }
+
+            // It stays while it says nothing, so that a screen reader hears
+            // of what it says next.
+            Text {
+                private property <string> explained: CalendarSubscriptions.explained(CalendarSubscriptions.form-error);
+                height: self.text == "" ? 0px : self.preferred-height;
+                text: CalendarSubscriptions.busy ? @tr("Reading the calendars…")
+                    : CalendarSubscriptions.form-error == "asks_login" ? @tr("Sign-in required")
+                    : CalendarSubscriptions.form-error == "offline" ? @tr("Couldn't reach the calendar's server. Try again later.")
+                    : self.explained != "" ? self.explained
+                    : CalendarSubscriptions.form-error;
+                color: CalendarSubscriptions.busy ? AppTheme.secondary : AppTheme.destructive-text;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+
+            subscription-answers := FormAnswers {
+                above: 12px;
+                below: 22px;
+                grows: true;
+                even: true;
+                button-height: root.control-height;
+                cancel-label: @tr("Cancel");
+                confirm-label: CalendarSubscriptions.signs-in ? @tr("Sign in")
+                    : @tr("a calendar on the web" => "Subscribe");
+                can-confirm: root.can-subscribe;
+                cancelled => { CalendarSubscriptions.close(); }
+                confirmed => { root.subscribe(); }
+            }
+        }
+    }
+}

@@ -311,6 +311,17 @@ pub(crate) fn body_hash(entry: &Entry) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// In place of the hash of an item that is here, but whose record this version
+/// can't take on: the hash of no body. A change here doesn't go up over the
+/// record, and the device tries it again at every run, but once the item is
+/// deleted here it goes for the group too (see [`track`]).
+pub(crate) const UNREADABLE: [u8; 32] = [0; 32];
+
+/// Whether this device has taken the record on, or made it.
+pub(crate) fn taken_on(hashes: &BTreeMap<RecordId, [u8; 32]>, id: &RecordId) -> bool {
+    hashes.get(id).is_some_and(|hash| *hash != UNREADABLE)
+}
+
 pub(crate) fn load_local_hashes(conn: &Connection) -> Result<BTreeMap<RecordId, [u8; 32]>> {
     let mut statement = conn.prepare("SELECT record_id, hash FROM device_sync_local")?;
     let rows = statement.query_map([], |row| {
@@ -345,9 +356,33 @@ pub(crate) fn set_local_hash(
     Ok(())
 }
 
+/// This device's id in the group, from its own record: the only one of them
+/// it keeps in step. `None` before it uploaded that.
+pub(crate) fn own_device(conn: &Connection) -> Result<Option<RecordId>> {
+    Ok(conn
+        .query_row(
+            "SELECT own.record_id FROM device_sync_local own
+             JOIN device_sync_mirror m ON m.record_id = own.record_id
+             WHERE m.collection = 'device' AND m.body IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Keep the latest stamp `clock` issued, for the next start to go on from.
+pub(crate) fn save_clock(conn: &Connection, clock: &Clock) -> Result<()> {
+    let floor = clock.floor();
+    conn.execute(
+        "UPDATE device_sync SET clock_ms = ?1, clock_counter = ?2 WHERE id = 1",
+        params![to_i64(floor.ms), i64::from(floor.counter)],
+    )?;
+    Ok(())
+}
+
 /// Forget that this device had the sends in the account that other devices
-/// scheduled, so that [`track`] doesn't upload their deletion once they are
-/// gone here: that would cancel a send on the device where it waits. This
+/// scheduled, as the account goes from here, so that [`track`] doesn't upload
+/// their deletion: they are those devices' to send or cancel. This
 /// device is the one whose own record it keeps in step.
 pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
@@ -363,7 +398,54 @@ pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Resu
     Ok(())
 }
 
-/// The server's version of one record, if it has one.
+/// The items that `ended` names go from here as their time passed, or a reply
+/// came, and nobody deleted them: `ended` is SQL for their sync ids, with
+/// `params`. Where this version can't read the group's record, that may have
+/// another time by now. Called before they go, this has [`track`] not upload
+/// their deletion, and the record comes back once this device can read it.
+pub(crate) fn leave_unreadable(
+    conn: &Connection,
+    ended: &str,
+    params: impl rusqlite::Params,
+) -> Result<()> {
+    // The hash is `UNREADABLE`.
+    conn.execute(
+        &format!(
+            "DELETE FROM device_sync_local
+             WHERE hash = zeroblob(32) AND lower(hex(record_id)) IN ({ended})"
+        ),
+        params,
+    )?;
+    Ok(())
+}
+
+/// What the server says of a record that was deleted: its collection, and when
+/// which device deleted it.
+pub(crate) fn mirrored_deletion(
+    conn: &Connection,
+    id: &RecordId,
+) -> Result<Option<(String, Stamp)>> {
+    let row = conn
+        .query_row(
+            "SELECT collection, stamp_ms, stamp_counter, stamp_device FROM device_sync_mirror
+             WHERE record_id = ?1 AND body IS NULL",
+            params![&id[..]],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    row.map(|(collection, ms, counter, device)| Ok((collection, stamp(ms, counter, device)?)))
+        .transpose()
+}
+
+/// Whether `other` was deleted together with what was deleted at `stamp`: by
+/// the same device, in the same look for what is gone (see [`track`]).
+pub(crate) fn deleted_together(stamp: &Stamp, other: &Stamp) -> bool {
+    stamp.device == other.device && stamp.ms.abs_diff(other.ms) <= TOGETHER_MS
+}
+
+/// The longest that one look for what is gone takes to stamp all of it.
+const TOGETHER_MS: u64 = 2_000;
+
 /// When the server's version of a record was written, in ms since the epoch.
 pub(crate) fn mirrored_stamp_ms(conn: &Connection, id: &RecordId) -> Result<Option<i64>> {
     Ok(conn
@@ -376,6 +458,7 @@ pub(crate) fn mirrored_stamp_ms(conn: &Connection, id: &RecordId) -> Result<Opti
         .flatten())
 }
 
+/// The server's version of one record, if it has one.
 pub(crate) fn mirrored_entry(conn: &Connection, id: &RecordId) -> Result<Option<Entry>> {
     let row = conn
         .query_row(
@@ -415,7 +498,7 @@ fn awaits_group_copy(
     hashes: &BTreeMap<RecordId, [u8; 32]>,
     mirror: &BTreeMap<RecordId, Mirrored>,
 ) -> bool {
-    !hashes.contains_key(id)
+    !taken_on(hashes, id)
         && mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
@@ -451,13 +534,73 @@ pub(crate) fn track(
     let mirror = load_mirror(conn)?;
     let outbox = load_outbox(conn)?;
     let base_seq = |id: &RecordId| mirror.get(id).map_or(0, |mirrored| mirrored.seq);
+    let mut queued = queue_changed(conn, local, clock, &hashes, &mirror, &outbox)?;
+    // The deletion names the collection of what it deletes: as the server has
+    // it, or as it waits to go up.
+    let mut gone: Vec<(&RecordId, &str)> = hashes
+        .keys()
+        .filter(|id| !local.contains_key(*id))
+        .map(|id| {
+            let collection = mirror
+                .get(id)
+                .map(|mirrored| mirrored.content.collection())
+                .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
+                .unwrap_or_default();
+            (id, collection)
+        })
+        .collect();
+    // An account's before those of what went with it, so that the devices
+    // that keep the account can tell why the rest went.
+    gone.sort_by_key(|(_, collection)| *collection != super::collections::ACCOUNT);
+    for (id, collection) in gone {
+        let collection = collection.to_owned();
+        save_outbox_entry(
+            conn,
+            &Pending {
+                record_id: *id,
+                base_seq: outbox.get(id).map_or_else(|| base_seq(id), |p| p.base_seq),
+                stamp: clock.now(),
+                content: Content::Deleted { collection },
+            },
+        )?;
+        set_local_hash(conn, id, None)?;
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+/// Queue an upload for each of the items `local` that changed since the last
+/// check, and none for what isn't among them.
+pub(crate) fn track_only(
+    conn: &Connection,
+    local: &BTreeMap<RecordId, Entry>,
+    clock: &Clock,
+) -> Result<usize> {
+    let hashes = load_local_hashes(conn)?;
+    let (mirror, outbox) = (load_mirror(conn)?, load_outbox(conn)?);
+    queue_changed(conn, local, clock, &hashes, &mirror, &outbox)
+}
+
+fn queue_changed(
+    conn: &Connection,
+    local: &BTreeMap<RecordId, Entry>,
+    clock: &Clock,
+    hashes: &BTreeMap<RecordId, [u8; 32]>,
+    mirror: &BTreeMap<RecordId, Mirrored>,
+    outbox: &BTreeMap<RecordId, Pending>,
+) -> Result<usize> {
+    let base_seq = |id: &RecordId| mirror.get(id).map_or(0, |mirrored| mirrored.seq);
     let mut queued = 0;
     for (id, entry) in local {
         let hash = body_hash(entry);
         if hashes.get(id) == Some(&hash) {
             continue;
         }
-        if !outbox.contains_key(id) && awaits_group_copy(id, entry, &hashes, &mirror) {
+        // A change that waits to go up over a record this version can't take on
+        // was written with what the group had, and stays as it is.
+        let unreadable = hashes.get(id) == Some(&UNREADABLE);
+        if (unreadable || !outbox.contains_key(id)) && awaits_group_copy(id, entry, hashes, mirror)
+        {
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
@@ -491,34 +634,16 @@ pub(crate) fn track(
         }
         set_local_hash(conn, id, Some(hash))?;
     }
-    for id in hashes.keys().filter(|id| !local.contains_key(*id)) {
-        // The deletion names the collection of what it deletes: as the
-        // server has it, or as it waits to go up.
-        let collection = mirror
-            .get(id)
-            .map(|mirrored| mirrored.content.collection())
-            .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
-            .unwrap_or_default()
-            .to_owned();
-        save_outbox_entry(
-            conn,
-            &Pending {
-                record_id: *id,
-                base_seq: outbox.get(id).map_or_else(|| base_seq(id), |p| p.base_seq),
-                stamp: clock.now(),
-                content: Content::Deleted { collection },
-            },
-        )?;
-        set_local_hash(conn, id, None)?;
-        queued += 1;
-    }
     Ok(queued)
 }
 
 /// A record change the app must take on after a run.
 #[derive(Clone, Debug)]
 pub(crate) struct Incoming {
-    /// The record as this device knew it, to find what a deletion removes.
+    /// The record as this device knew it, to find what a deletion removes. A
+    /// deleted scheduled send has the last version the server held, which
+    /// tells whether it still waited; `None` when this device may have missed
+    /// that one.
     pub previous: Option<Entry>,
     /// `None` deletes the item.
     pub next: Option<Entry>,
@@ -531,9 +656,18 @@ pub(crate) struct RunStore {
     pub mirror: BTreeMap<RecordId, Mirrored>,
     pub outbox: BTreeMap<RecordId, Pending>,
     pub incoming: BTreeMap<RecordId, Incoming>,
+    /// Records that were deleted, came back and were deleted again before this
+    /// device heard of it.
+    pub deleted_again: Vec<RecordId>,
     pub chain: Option<Vec<ChainOp>>,
     pub secrets: Option<Secrets>,
     clock: Arc<Clock>,
+    /// The newest change this run read, and the newest that it didn't get to
+    /// see: the server gives only the last version of each record, so a
+    /// sequence number it leaves out was that of an earlier one.
+    /// One that this device couldn't read is only remembered for the run.
+    read: u64,
+    left_out: u64,
     /// The mirror and outbox as loaded: [`RunStore::save`] writes only what
     /// the run changed.
     loaded_mirror: BTreeMap<RecordId, Mirrored>,
@@ -552,10 +686,37 @@ impl RunStore {
             mirror,
             outbox,
             incoming: BTreeMap::new(),
+            deleted_again: Vec::new(),
             chain: None,
             secrets: None,
             clock,
+            read: row.cursor,
+            left_out: 0,
         })
+    }
+
+    /// Whether every version of a record since `known` was read, now that its
+    /// version at `seq` came.
+    fn read_all(&mut self, known: u64, seq: u64) -> bool {
+        if seq <= self.read {
+            // The whole group is read again, as when the server lost changes
+            // and gives their numbers to others.
+            self.left_out = u64::MAX;
+        } else if seq > self.read + 1 {
+            self.left_out = self.left_out.max(seq - 1);
+        }
+        self.read = self.read.max(seq);
+        self.left_out <= known
+    }
+
+    /// The deletion of an account got a new stamp: so do those of what went
+    /// with it, for the other devices to see that they belong together.
+    fn restamp_what_went_with(&mut self, account: &Stamp) {
+        for pending in self.outbox.values_mut() {
+            if pending.content.is_deleted() && deleted_together(account, &pending.stamp) {
+                pending.stamp = self.clock.now();
+            }
+        }
     }
 
     fn take(&mut self, id: RecordId, previous: Option<Entry>, next: Option<Entry>) {
@@ -669,10 +830,23 @@ impl Store for RunStore {
     fn apply(&mut self, changes: &[Remote], cursor: u64) -> std::result::Result<(), StoreError> {
         for change in changes {
             let id = change.record_id;
+            let known = self.mirror.get(&id).map_or(0, |mirrored| mirrored.seq);
+            let read_all = self.read_all(known, change.seq);
             let base_entry = self
                 .mirror
                 .get(&id)
                 .and_then(|mirrored| mirrored.content.entry().cloned());
+            if change.content.is_deleted()
+                && self.mirror.get(&id).is_some_and(|mirrored| {
+                    mirrored.content.is_deleted() && mirrored.stamp < change.stamp
+                })
+            {
+                self.deleted_again.push(id);
+            }
+            let known_deletion = change.content.is_deleted()
+                && self.mirror.get(&id).is_some_and(|mirrored| {
+                    mirrored.content.is_deleted() && mirrored.stamp == change.stamp
+                });
             self.mirror.insert(
                 id,
                 Mirrored {
@@ -682,13 +856,31 @@ impl Store for RunStore {
                     compacted: false,
                 },
             );
+            // A deletion that isn't news, as this device mirrors it or made it
+            // itself: an item it shares again since then stays.
+            let shares_again = self.outbox.get_mut(&id).filter(|pending| {
+                !pending.content.is_deleted()
+                    && (known_deletion || pending.stamp.device == change.stamp.device)
+            });
+            if change.content.is_deleted()
+                && let Some(pending) = shares_again
+            {
+                pending.base_seq = change.seq;
+                continue;
+            }
             let pending = self.outbox.get(&id).cloned();
             match (&change.content, pending) {
                 // Another device sealed its deletion, which wins over local
                 // edits.
                 (Content::Deleted { .. }, _) => {
                     self.outbox.remove(&id);
+                    let last = base_entry.clone().filter(|_| read_all);
                     self.take(id, base_entry, None);
+                    if change.content.collection() == super::collections::SCHEDULED
+                        && let Some(incoming) = self.incoming.get_mut(&id)
+                    {
+                        incoming.previous = last;
+                    }
                 }
                 (Content::Entry(remote), None) => self.take(id, base_entry, Some(remote.clone())),
                 // A local deletion wins over the other device's edit. It
@@ -704,7 +896,10 @@ impl Store for RunStore {
                     if let Some(pending) = self.outbox.get_mut(&id) {
                         pending.base_seq = change.seq;
                         if pending.stamp < change.stamp {
-                            pending.stamp = self.clock.now();
+                            let before = std::mem::replace(&mut pending.stamp, self.clock.now());
+                            if pending.content.collection() == super::collections::ACCOUNT {
+                                self.restamp_what_went_with(&before);
+                            }
                         }
                     }
                 }
@@ -751,6 +946,11 @@ impl Store for RunStore {
                     }
                 }
             }
+        }
+        // Those after the last change, which this device couldn't read.
+        if cursor > self.read {
+            self.left_out = self.left_out.max(cursor);
+            self.read = cursor;
         }
         self.cursor = cursor;
         Ok(())
@@ -1121,6 +1321,111 @@ mod tests {
         assert_eq!(run.compactable(100, 10).unwrap(), vec![(old, 2)]);
     }
 
+    /// Both devices are new to a preference. On one of them somebody chose,
+    /// the other one's app was closed all the while and only updated.
+    #[test]
+    fn a_chosen_preference_wins_over_the_default_of_a_device_that_updated() {
+        let id = [4u8; 16];
+        let reply = |value: bool| Entry {
+            collection: "pref".into(),
+            schema: 1,
+            body: json!({"key": "replyUnderMessage", "value": value}),
+        };
+        for (here, there, there_ms, joined) in [
+            (false, true, 20, true),
+            (false, true, u64::MAX >> 8, true),
+            (true, false, 20, true),
+            (true, false, u64::MAX >> 8, true),
+            (false, false, 20, false),
+        ] {
+            let conn = testutil::conn();
+            create_row(&conn, "https://sync.test", &[], false, 1).unwrap();
+            let clock = Arc::new(Clock::new([7; 16], None));
+            // The first run looks for changes before it pulls.
+            let local = BTreeMap::from([(id, reply(here))]);
+            assert_eq!(track(&conn, &local, &clock).unwrap(), 1);
+            let row = load_row(&conn).unwrap().unwrap();
+            let mut run = RunStore::load(&conn, &row, clock).unwrap();
+            let change = Remote {
+                record_id: id,
+                seq: 1,
+                stamp: stamp(there_ms, 8),
+                content: Content::Entry(reply(there)),
+            };
+            run.apply(&[change], 1).unwrap();
+            let case = format!("{here} {there} {there_ms}");
+            assert_eq!(run.incoming[&id].next, Some(reply(joined)), "{case}");
+            assert_eq!(run.outbox.contains_key(&id), joined != there, "{case}");
+        }
+    }
+
+    /// The server gives the last version of each record, so a number missing
+    /// between two changes was that of a version this device never sees.
+    #[test]
+    fn a_deleted_send_has_its_last_version_unless_one_was_missed() {
+        let id = [4u8; 16];
+        let sent = |state: &str| Entry {
+            collection: "scheduled".into(),
+            schema: 1,
+            body: json!({ "state": state }),
+        };
+        let gone = Content::Deleted {
+            collection: "scheduled".into(),
+        };
+        let waiting = sent("scheduled");
+        let cancelled = sent("cancelled");
+        let (this, other) = ([4u8; 16], [5u8; 16]);
+        let theme = || Content::Entry(pref("snow"));
+        // The device read up to 3, and saw the send in version 3.
+        for (changes, last) in [
+            (vec![(this, 4, gone.clone())], Some(&waiting)),
+            (
+                vec![(other, 4, theme()), (this, 5, gone.clone())],
+                Some(&waiting),
+            ),
+            (
+                vec![(this, 4, gone.clone()), (other, 9, theme())],
+                Some(&waiting),
+            ),
+            (vec![(this, 5, gone.clone())], None),
+            (vec![(other, 5, theme()), (this, 6, gone.clone())], None),
+            // Everything is read again.
+            (vec![(this, 2, gone.clone())], None),
+        ] {
+            let conn = testutil::conn();
+            let (mut run, _) = run_with(&conn, id, Content::Entry(waiting.clone()));
+            run.read = 3;
+            let changes: Vec<_> = changes
+                .into_iter()
+                .map(|(record_id, seq, content)| Remote {
+                    record_id,
+                    seq,
+                    stamp: stamp(20 + seq, 8),
+                    content,
+                })
+                .collect();
+            run.apply(&changes, 9).unwrap();
+            let incoming = &run.incoming[&id];
+            assert!(incoming.next.is_none());
+            assert_eq!(incoming.previous.as_ref(), last, "{changes:?}");
+        }
+
+        // Cancelled and then forgotten, both heard of in one run.
+        let conn = testutil::conn();
+        let (mut run, _) = run_with(&conn, id, Content::Entry(waiting));
+        run.read = 3;
+        for (seq, content) in [(4, Content::Entry(cancelled.clone())), (5, gone)] {
+            let change = Remote {
+                record_id: id,
+                seq,
+                stamp: stamp(20 + seq, 8),
+                content,
+            };
+            run.apply(&[change], seq).unwrap();
+        }
+        assert_eq!(run.incoming[&id].previous, Some(cancelled));
+    }
+
     #[test]
     fn a_local_deletion_names_what_it_deletes() {
         let conn = testutil::conn();
@@ -1130,6 +1435,97 @@ mod tests {
         track(&conn, &BTreeMap::from([(id, pref("carbon"))]), &clock).unwrap();
         track(&conn, &BTreeMap::new(), &clock).unwrap();
         assert_eq!(load_outbox(&conn).unwrap()[&id].content, deleted());
+    }
+
+    #[test]
+    fn an_account_is_deleted_before_what_went_with_it() {
+        let conn = testutil::conn();
+        create_row(&conn, "https://sync.test", &[], false, 1).unwrap();
+        let clock = Clock::new([7; 16], None);
+        let of = |collection: &str| Entry {
+            collection: collection.into(),
+            schema: 1,
+            body: json!({}),
+        };
+        let account = [9u8; 16];
+        let local = BTreeMap::from([
+            ([1u8; 16], of("signature")),
+            (account, of("account")),
+            ([12u8; 16], of("snooze")),
+        ]);
+        track(&conn, &local, &clock).unwrap();
+        track(&conn, &BTreeMap::new(), &clock).unwrap();
+        let outbox = load_outbox(&conn).unwrap();
+        let first = outbox.values().min_by_key(|pending| pending.stamp).unwrap();
+        assert_eq!(first.record_id, account);
+        for pending in outbox.values() {
+            assert!(deleted_together(&first.stamp, &pending.stamp));
+        }
+
+        // Another device changed the account meanwhile: its deletion is dated
+        // anew, and so are the others.
+        let row = load_row(&conn).unwrap().unwrap();
+        let mut run = RunStore::load(&conn, &row, Arc::new(clock)).unwrap();
+        let later = first.stamp.ms + 60_000;
+        let edit = Remote {
+            record_id: account,
+            seq: 4,
+            stamp: stamp(later, 8),
+            content: Content::Entry(of("account")),
+        };
+        run.clock.observe(&edit.stamp);
+        run.apply(&[edit], 4).unwrap();
+        for pending in run.outbox.values() {
+            assert!(pending.stamp.ms >= later, "{:?}", pending.stamp);
+        }
+    }
+
+    #[test]
+    fn an_item_shared_again_outlives_the_deletion_before_it() {
+        let conn = testutil::conn();
+        let id = [4u8; 16];
+        // The deletion that this device mirrors, dated 10, comes once more,
+        // or its own comes that it didn't hear the server took. A newer one
+        // is another device's.
+        for (ms, device, stays) in [(10, 8, true), (12, 7, true), (20, 8, false)] {
+            let (mut run, _) = run_with(&conn, id, deleted());
+            let again = Pending {
+                record_id: id,
+                base_seq: 3,
+                stamp: stamp(15, 7),
+                content: Content::Entry(pref("carbon")),
+            };
+            run.outbox.insert(id, again.clone());
+            let change = Remote {
+                record_id: id,
+                seq: 6,
+                stamp: stamp(ms, device),
+                content: deleted(),
+            };
+            run.apply(&[change], 6).unwrap();
+            let mut expected = again;
+            expected.base_seq = 6;
+            assert_eq!(run.outbox.get(&id), stays.then_some(&expected));
+            assert_eq!(run.incoming.is_empty(), stays);
+        }
+    }
+
+    #[test]
+    fn a_record_deleted_again_while_this_device_was_away_is_noted() {
+        let conn = testutil::conn();
+        let id = [4u8; 16];
+        // The mirrored deletion is dated 10: read again, it is the same one.
+        for (ms, again) in [(10, vec![]), (20, vec![id])] {
+            let (mut run, _) = run_with(&conn, id, deleted());
+            let change = Remote {
+                record_id: id,
+                seq: 6,
+                stamp: stamp(ms, 8),
+                content: deleted(),
+            };
+            run.apply(&[change], 6).unwrap();
+            assert_eq!(run.deleted_again, again);
+        }
     }
 
     #[test]

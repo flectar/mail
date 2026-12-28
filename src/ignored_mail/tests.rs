@@ -78,3 +78,40 @@ fn checked_conversations_are_ignored_together_and_undone_together() {
     menu.invoke_ignore_row(row, true);
     until(&inbox, &events, || marked() == 1);
 }
+
+/// The row in the list says that its conversation is ignored, and stops
+/// saying it once it isn't.
+#[test]
+fn the_row_of_an_ignored_conversation_says_so() {
+    let (inbox, events) = inbox_with_events();
+    let named = "UPDATE messages SET message_id = 'mail-' || id || '@example.test'";
+    write(&inbox, named);
+    let (app, state) = (&inbox.app, &inbox.state);
+    crate::undo::install(
+        app,
+        state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    install(app, state, inbox.runtime.handle());
+    let list = Rc::clone(&state.borrow().mail_list_entries);
+    let says = || {
+        list.iter()
+            .filter(|entry| !entry.is_header)
+            .map(|entry| (entry.email.id, entry.email.ignored))
+            .collect::<Vec<_>>()
+    };
+    let ids = says().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let [first, second] = ids[..] else {
+        panic!("the inbox has two conversations");
+    };
+    assert_eq!(says(), [(first, false), (second, false)]);
+
+    let menu = app.global::<IgnoreMail>();
+    menu.invoke_ignore_row(first, true);
+    until(&inbox, &events, || marked() == 1);
+    assert_eq!(says(), [(first, true), (second, false)]);
+    menu.invoke_ignore_row(first, false);
+    until(&inbox, &events, || marked() == 0);
+    assert_eq!(says(), [(first, false), (second, false)]);
+}

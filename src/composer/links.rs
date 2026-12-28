@@ -17,7 +17,9 @@ pub(super) struct LinkedFile {
     pub(super) name: String,
     pub(super) size: u64,
     pub(super) state: LinkState,
-    /// The picked document's copy, kept until its upload ends.
+    /// The file itself, while it isn't up.
+    path: Option<PathBuf>,
+    /// The picked document's copy, kept until it is up.
     _import: Option<documents::ImportedDocument>,
 }
 
@@ -25,6 +27,14 @@ pub(super) enum LinkState {
     Uploading(Arc<Progress>),
     Shared(SharedLink),
     Failed(String),
+}
+
+impl LinkedFile {
+    /// It couldn't go up, and is still here to try again.
+    fn can_go_up(&self) -> bool {
+        matches!(self.state, LinkState::Failed(_))
+            && self.path.as_deref().is_some_and(std::path::Path::is_file)
+    }
 }
 
 impl Composers {
@@ -114,43 +124,94 @@ impl ComposeSession {
                 .unwrap_or_default();
             let id = self.next_link.get();
             self.next_link.set(id + 1);
-            let observer = Arc::new(Progress::default());
             self.links.borrow_mut().push(LinkedFile {
                 id,
-                name: name.clone(),
+                name,
                 size,
-                state: LinkState::Uploading(Arc::clone(&observer)),
+                state: LinkState::Uploading(Arc::default()),
+                path: Some(file.path),
                 _import: file.import,
             });
-            self.count_own_files(true);
-            let core = core.clone();
-            let path = file.path.clone();
-            let request: documents::DocumentFuture<_> = Box::pin(async move {
-                Ok(progress::track(observer, core.share_by_link(service, path, name)).await)
-            });
-            let weak = Rc::downgrade(self);
-            let started_in = self.generation.get();
-            documents::run_request(&composers.runtime, request, move |shared| {
-                let Some(session) = weak.upgrade() else {
-                    return;
-                };
-                if session.generation.get() != started_in {
-                    // The message is gone: so is what went up for it.
-                    if let Ok(Ok(link)) = shared {
-                        session.unshare_later(link);
-                    }
-                    return;
-                }
-                session.count_own_files(false);
-                session.link_finished(id, shared.and_then(|shared| shared));
-            });
+            self.upload(id, &core, service);
         }
         self.refresh_links();
         self.watch_link_progress();
     }
 
+    /// Whether a file that couldn't go up by link can be sent up again.
+    pub(super) fn can_retry_links(&self) -> bool {
+        self.link_service().is_some() && self.links.borrow().iter().any(LinkedFile::can_go_up)
+    }
+
+    /// Sends up again what couldn't go up by link.
+    pub(super) fn retry_links(self: &Rc<Self>) {
+        let Some(core) = self.composers().and_then(|composers| composers.core()) else {
+            return;
+        };
+        let Some(service) = self.link_service().map(|service| service.id) else {
+            return;
+        };
+        let failed: Vec<_> = {
+            let links = self.links.borrow();
+            let failed = links.iter().filter(|file| file.can_go_up());
+            failed.map(|file| file.id).collect()
+        };
+        if failed.is_empty() {
+            return;
+        }
+        // It said that one of them couldn't.
+        if let Some(host) = self.host() {
+            host.ui().set_notice(UiMessage::EMPTY, false);
+        }
+        for id in failed {
+            self.upload(id, &core, service);
+        }
+        self.refresh_links();
+        self.watch_link_progress();
+    }
+
+    /// Sends the file with `id` up to the storage service.
+    fn upload(self: &Rc<Self>, id: u64, core: &CoreMailSource, service: i64) {
+        let Some(composers) = self.composers() else {
+            return;
+        };
+        let observer = Arc::new(Progress::default());
+        let (path, name) = {
+            let mut links = self.links.borrow_mut();
+            let Some(file) = links.iter_mut().find(|file| file.id == id) else {
+                return;
+            };
+            let Some(path) = file.path.clone() else {
+                return;
+            };
+            file.state = LinkState::Uploading(Arc::clone(&observer));
+            (path, file.name.clone())
+        };
+        self.count_own_files(true);
+        let core = core.clone();
+        let request: documents::DocumentFuture<_> = Box::pin(async move {
+            Ok(progress::track(observer, core.share_by_link(service, path, name)).await)
+        });
+        let weak = Rc::downgrade(self);
+        let started_in = self.generation.get();
+        documents::run_request(&composers.runtime, request, move |shared| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            if session.generation.get() != started_in {
+                // The message is gone: so is what went up for it.
+                if let Ok(Ok(link)) = shared {
+                    session.unshare_later(link);
+                }
+                return;
+            }
+            session.count_own_files(false);
+            session.link_finished(id, shared.and_then(|shared| shared));
+        });
+    }
+
     /// Records how the upload of the file with `id` ended.
-    fn link_finished(&self, id: u64, shared: Result<SharedLink, String>) {
+    pub(super) fn link_finished(&self, id: u64, shared: Result<SharedLink, String>) {
         let mut notice = None;
         {
             let mut links = self.links.borrow_mut();
@@ -184,7 +245,11 @@ impl ComposeSession {
                     LinkState::Failed(error)
                 }
             };
-            file._import = None;
+            // One that couldn't go up may be sent up again.
+            if matches!(file.state, LinkState::Shared(_)) {
+                file.path = None;
+                file._import = None;
+            }
         }
         if let (Some((message, error)), Some(host)) = (notice, self.host()) {
             host.ui().set_notice(message, error);
@@ -212,6 +277,7 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
+        self.sent_without.borrow_mut().clear();
         let (removed, links) = {
             let mut links = self.links.borrow_mut();
             let removed = (index < links.len()).then(|| links.remove(index));
@@ -284,20 +350,24 @@ impl ComposeSession {
                     detail,
                     failed,
                     attached: false,
+                    why: SharedString::default(),
                 }
             })
             .chain(
                 self.failed_originals()
                     .into_iter()
-                    .map(|(name, error)| ComposeLink {
+                    .map(|(name, why)| ComposeLink {
                         name: name.into(),
-                        detail: error.into(),
+                        detail: SharedString::default(),
                         failed: true,
                         attached: true,
+                        why: originals::why_word(why).into(),
                     }),
             )
             .collect::<Vec<_>>();
-        host.ui().set_links(ModelRc::new(VecModel::from(rows)));
+        let ui = host.ui();
+        ui.set_links(ModelRc::new(VecModel::from(rows)));
+        ui.set_missing(self.missing_summary());
     }
 
     /// Keeps the progress of files on their way up to date while any are.
@@ -332,12 +402,16 @@ impl ComposeSession {
             .collect()
     }
 
-    /// The first file that couldn't go up, which the message can't be sent with.
-    pub(super) fn failed_link(&self) -> Option<String> {
-        self.links
-            .borrow()
+    /// The files the message would go out without: those that couldn't go up by link and those
+    /// of the forwarded message that couldn't be fetched.
+    pub(super) fn absent_files(&self) -> Vec<String> {
+        let links = self.links.borrow();
+        links
             .iter()
-            .find_map(|file| matches!(file.state, LinkState::Failed(_)).then(|| file.name.clone()))
+            .filter(|file| matches!(file.state, LinkState::Failed(_)))
+            .map(|file| file.name.clone())
+            .chain(self.failed_originals().into_iter().map(|(name, _)| name))
+            .collect()
     }
 
     /// The message's links as blocks for after what's written: HTML, kept in a draft with
@@ -393,6 +467,7 @@ impl ComposeSession {
                     name: link.name.clone(),
                     size: link.size,
                     state: LinkState::Shared(link),
+                    path: None,
                     _import: None,
                 });
             }

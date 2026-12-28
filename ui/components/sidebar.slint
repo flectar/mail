@@ -165,6 +165,15 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     // Gmail's label list shows a Gmail label, or not (#253).
     callback request-set-label-listed(int, bool);
 
+    // Whether the row at `index` is the first or the last of the favorites.
+    pure function first-favorite(index: int) -> bool {
+        index > 0 && root.rows[index - 1].kind == SidebarRowKind.favorites-section
+    }
+    pure function last-favorite(index: int) -> bool {
+        index + 1 >= root.rows.length || (root.rows[index + 1].kind != SidebarRowKind.favorite
+            && root.rows[index + 1].kind != SidebarRowKind.favorite-label)
+    }
+
     surface-color: root.background-color;
     clip: true;
     // A phone's drawer is flat in every look.
@@ -281,7 +290,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 // a layout disables virtualization. Rust supplies only expanded rows.
                 for entry[index] in root.rows: Rectangle {
                     private property <bool> reveal-ready: !entry.reveal_row;
-                    private property <length> open-height: entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                    private property <length> open-height: entry.kind == SidebarRowKind.unified-heading
+                        ? (index == 0 ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height
                         : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;
@@ -303,11 +313,29 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         triggered => { parent.reveal-ready = true; }
                     }
 
+                    if entry.kind == SidebarRowKind.favorites-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("favorite folders" => "Favorites");
+                        icon: SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.title-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.starred;
+                        open: entry.open;
+                        takes-folders: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
                     if entry.kind == SidebarRowKind.unified-heading: SidebarGroupLabel {
                         x: 0px;
                         y: 0px;
                         width: parent.width;
-                        first: true;
+                        first: index == 0;
                         label: SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts");
                     }
 
@@ -689,7 +717,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         sign-in => { root.sign-in-account(entry.mailbox.account_id); }
                     }
 
-                    if entry.kind == SidebarRowKind.folder: SidebarItem {
+                    // A favorite is its folder's row once more, with the
+                    // account it's in.
+                    if entry.kind == SidebarRowKind.folder || entry.kind == SidebarRowKind.favorite: SidebarItem {
+                        private property <string> favorite-account: entry.kind != SidebarRowKind.favorite ? ""
+                            : entry.mailbox.account_id == LocalMailUi.account-id ? @tr("On this device") : entry.mailbox.context;
                         x: 0px;
                         interactive: entry.show_row;
                         y: 0px;
@@ -713,6 +745,13 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-rename: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_rename;
                         can-delete: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete;
                         can-hide: entry.mailbox.can_hide;
+                        accessible-name: self.favorite-account == "" ? self.label : @tr("{}, {}", self.label, self.favorite-account);
+                        account-name: self.favorite-account;
+                        can-favorite: entry.mailbox.folder_id >= 0 && entry.mailbox.is_selectable;
+                        is-favorite: entry.mailbox.favorite;
+                        favorite-row: entry.kind == SidebarRowKind.favorite;
+                        first-favorite: root.first-favorite(index);
+                        last-favorite: root.last-favorite(index);
                         can-empty-trash: entry.mailbox.role == MailboxRole.trash
                             && entry.mailbox.folder_id >= 0 && !entry.mailbox.no_removing;
                         mail-drop-enabled: entry.mailbox.is_selectable
@@ -788,7 +827,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         toggled(open) => { root.toggle-section(entry.key, open); }
                     }
 
-                    if entry.kind == SidebarRowKind.account-label: SidebarItem {
+                    if entry.kind == SidebarRowKind.account-label || entry.kind == SidebarRowKind.favorite-label: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
                         y: 0px;
@@ -799,8 +838,14 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         accessible-name: @tr("{} label, {} account", entry.label.name, entry.label.account_name);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent
-                            + entry.label.depth * SidebarStyle.branch-indent;
+                        account-name: entry.mailbox.context;
+                        can-favorite: entry.label.gmail;
+                        is-favorite: entry.mailbox.favorite;
+                        favorite-row: entry.kind == SidebarRowKind.favorite-label;
+                        first-favorite: root.first-favorite(index);
+                        last-favorite: root.last-favorite(index);
+                        left-padding: SidebarStyle.icon-left
+                            + (self.favorite-row ? 0 : entry.label.depth + 1) * SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         has-children: entry.label.has_children;
                         expanded: entry.label.expanded;
@@ -808,10 +853,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         editable-color: entry.label.color;
                         scope: "AccountLabel:" + entry.label.id;
                         account-id: entry.label.account_id;
-                        label-manageable: true;
+                        label-manageable: !self.favorite-row;
                         label-can-create-child: entry.label.can_create_children;
-                        label-can-hide: entry.label.gmail && entry.label.listing != LabelListing.hidden;
-                        label-can-show: entry.label.gmail && entry.label.listing != LabelListing.shown;
+                        label-can-hide: self.label-manageable && entry.label.gmail && entry.label.listing != LabelListing.hidden;
+                        label-can-show: self.label-manageable && entry.label.gmail && entry.label.listing != LabelListing.shown;
                         label-account-name: entry.label.account_name;
                         mail-drop-enabled: true;
                         mail-drop-copies: true;

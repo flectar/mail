@@ -355,6 +355,7 @@ impl ComposeSession {
             };
             session.photo_shrunk(photo, shrunk.ok());
             session.refresh_photos();
+            session.go_on_sending();
         });
     }
 

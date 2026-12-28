@@ -1,7 +1,7 @@
 //! Where the cursor is in a saved message that opens again (#1843).
 
 use super::kept_drafts_tests::{drafts, setup_with_core};
-use super::tests::{Setup, config, identities, on_screen, press_key, settle, signature};
+use super::tests::{Setup, config, identities, on_screen, pick_time, press_key, settle, signature};
 use super::*;
 
 const ORIGINAL: &str = "Hello\n\nMarta\nRegards";
@@ -247,7 +247,7 @@ fn a_message_taken_back_has_its_cursor_where_it_was() {
             host.ui().set_subject("Plans".into());
             let body = host.ui().get_body();
             match at {
-                Some(at) => session.time_picked(TimeFor::Send, Some(at)),
+                Some(at) => pick_time(session, TimeFor::Send, Some(at)),
                 None => session.save(1, "ben@example.test", "", "", "Plans", &body, true),
             }
             assert!(session.disposed.get(), "{}", host.ui().get_message().key);

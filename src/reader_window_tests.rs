@@ -317,6 +317,84 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// Settings names the language messages are translated into from the start, and
+/// also while the service can't be asked for its own.
+#[test]
+fn settings_names_the_chosen_language_without_the_service() {
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+        libretranslate_url: "http://localhost:9".into(),
+        target: "de".into(),
+        ..Default::default()
+    };
+    inbox
+        .runtime
+        .block_on(core.set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let german_shows = || {
+        let choices = ui.get_target_choices();
+        let chosen = usize::try_from(ui.get_target_index()).unwrap();
+        choices.row_count() == 2
+            && choices
+                .row_data(chosen)
+                .is_some_and(|name| name == "German")
+    };
+    assert_eq!(ui.get_target_choices().row_count(), 0);
+    crate::translation::core_ready(core);
+    until(&inbox, &events, german_shows);
+
+    ui.set_target_choices(ModelRc::default());
+    ui.invoke_refresh();
+    until(&inbox, &events, german_shows);
+}
+
+/// The languages of the server asked last stay when an earlier one, asked
+/// before its address was changed, fails after that.
+#[test]
+fn an_earlier_server_s_late_answer_leaves_the_languages_alone() {
+    use std::io::{Read, Write};
+
+    let (inbox, events) = inbox_with_events();
+    let core = inbox.core.file_core();
+    crate::translation::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<Translation>();
+    let ask = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = flectar_mail_core::models::TranslationSettings {
+            service: flectar_mail_core::translate::LIBRETRANSLATE.into(),
+            libretranslate_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        inbox
+            .runtime
+            .block_on(core.set_translation_settings(settings))
+            .unwrap();
+        ui.invoke_refresh();
+        let (mut request, _) = listener.accept().unwrap();
+        assert!(request.read(&mut [0; 4096]).unwrap() > 0);
+        request
+    };
+    let earlier = ask();
+    let mut latest = ask();
+    let languages = r#"[{"code":"fr","name":"French"},{"code":"de","name":"German"}]"#;
+    write!(
+        latest,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{languages}",
+        languages.len()
+    )
+    .unwrap();
+    until(&inbox, &events, || ui.get_target_choices().row_count() == 3);
+
+    drop(earlier);
+    let late = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    late();
+    assert_eq!(ui.get_target_choices().row_count(), 3);
+}
+
 /// A translation belongs to its message. Every reader that has it open shows
 /// that it is under way and how it ended, also after another message, and
 /// Cancel in any of them ends it.
@@ -388,10 +466,126 @@ fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
         target: "en".into(),
         right_to_left: false,
         partial: false,
+        service: "libretranslate".into(),
     };
     crate::translation::ended(id, task.id(), Ok(translation));
     assert_eq!(states(), ["", ""]);
     assert_eq!(crate::translation::shown_html(id), None);
+}
+
+/// The buttons that translate name Google while it is the service, in windows that are open
+/// already and in those that open later.
+#[test]
+fn every_reader_hears_that_google_translates() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE};
+
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::translation::install(app, &inbox.state, inbox.runtime.handle());
+    let rows = inbox.state.borrow().messages.clone();
+    let main = ReaderRef::main(app);
+    crate::translation::project(&main, &rows[0]);
+    let named = |reader: &ReaderRef| reader.global::<Translation>().get_with_google();
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main));
+
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let other = reader_window::host(1)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    crate::translation::project(&other, &rows[0]);
+    assert!(!named(&other));
+    crate::translation::chosen_for_test(app, GOOGLE);
+    assert!(named(&main) && named(&other));
+
+    app.global::<ReaderWindows>().invoke_open(rows[1].id);
+    let later = reader_window::host(2)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    assert!(named(&later));
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main) && !named(&other));
+}
+
+/// Settings saves the service that was picked in its list, and shows the saved one in it.
+#[test]
+fn settings_saves_google_when_it_is_picked() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE};
+    use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use slint::platform::{Key, WindowEvent};
+
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::translation::install(app, &inbox.state, inbox.runtime.handle());
+    app.window().set_size(slint::PhysicalSize::new(1320, 1600));
+    app.set_startup_hydrated(true);
+    // Settings has no page before there is an account.
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Translation".into());
+    app.invoke_open_settings();
+    app.show().unwrap();
+    let picker = || {
+        slint::platform::update_timers_and_animations();
+        let window = i_slint_core::window::WindowInner::from_pub(app.window());
+        ItemRc::new_root(window.component())
+            .visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == AccessibleRole::Combobox
+                    && label.as_deref() == Some("Translate with")
+                {
+                    std::ops::ControlFlow::Break(item.clone())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+            .expect("the list of services")
+    };
+    let shown = || {
+        let value = picker().accessible_string_property(AccessibleStringProperty::Value);
+        value.unwrap_or_default().to_string()
+    };
+
+    // The list of a build without AI leaves out the model alone.
+    for offered in [true, false] {
+        app.global::<Ai>().set_offered(offered);
+        let none = flectar_mail_core::models::TranslationSettings::default();
+        let core = inbox.core.file_core();
+        inbox
+            .runtime
+            .block_on(core.set_translation_settings(none))
+            .unwrap();
+        crate::translation::chosen_for_test(app, "");
+        assert_eq!(shown(), "None");
+        picker().accessible_action(&AccessibilityAction::Default);
+        slint::platform::update_timers_and_animations();
+        // Past DeepL and Microsoft Translator.
+        for key in [Key::DownArrow, Key::DownArrow, Key::DownArrow, Key::Return] {
+            let text = slint::SharedString::from(key);
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert_eq!(shown(), "Google Translate");
+        let saved = || {
+            let settings = inbox.core.file_core();
+            inbox.runtime.block_on(async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                settings.translation_settings().await.unwrap().service
+            })
+        };
+        assert!((0..1_000).any(|_| saved() == GOOGLE), "{:?}", saved());
+
+        crate::translation::chosen_for_test(app, DEEPL);
+        assert_eq!(shown(), "DeepL");
+        crate::translation::chosen_for_test(app, GOOGLE);
+        assert_eq!(shown(), "Google Translate");
+    }
 }
 
 #[test]
@@ -1110,8 +1304,9 @@ fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_messag
 
 /// Deleting all local data empties what the app read from the store at its
 /// start as well: the rules and the blocked senders in Settings, how the
-/// lists are ordered, the saved searches, and the servers for AI and
-/// translation. It forgets what it kept of messages by their numbers too.
+/// lists are ordered and their columns, the saved searches, and the servers
+/// for AI and translation. It forgets what it kept of messages by their
+/// numbers too.
 #[test]
 fn nothing_read_at_the_start_outlives_deleting_all_data() {
     let (inbox, events) = inbox_with_events();
@@ -1171,6 +1366,8 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             .unwrap();
     });
     inbox.core.set_order(scope, ListOrder::OldestFirst);
+    let columns = list_columns::Columns::parse("sender");
+    inbox.core.set_columns(scope, columns);
     list(&inbox, scope);
     state
         .borrow_mut()
@@ -1197,6 +1394,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         target: "en".into(),
         right_to_left: false,
         partial: false,
+        service: "libretranslate".into(),
     };
     translation::shown(2, Ok(translated));
     main.email().set_message_id(2);
@@ -1228,18 +1426,163 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             ai_features::ready(),
             translation::ready(),
             app.get_mail_oldest_first(),
+            app.global::<ListColumnsUi>().get_columns().row_count() > 0,
             !state.borrow().saved_searches.is_empty(),
             translation::shown_html(2).is_some(),
             plain_text_view::shows_plain(&asks),
             !receipts.get_available(),
         ]
     };
-    until(&inbox, &events, || kept() == [true; 9]);
+    until(&inbox, &events, || kept() == [true; 10]);
 
     app.invoke_delete_all_data();
-    until(&inbox, &events, || kept() == [false; 9]);
+    until(&inbox, &events, || kept() == [false; 10]);
     assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
+}
+
+/// The tables take the width they need together, and the last one gives it
+/// back unless somebody chose another one meanwhile, also in the next session.
+#[test]
+fn the_last_table_gives_the_lists_old_width_back() {
+    use mail_scope::StandardMailbox;
+    let (inbox, _events) = inbox_with_events();
+    let (app, runtime) = (&inbox.app, &inbox.runtime);
+    list_columns::install(app, &inbox.state, runtime.handle());
+    let ui = app.global::<ListColumnsUi>();
+    let saved = |width, before| {
+        for _ in 0..200 {
+            let settings = runtime
+                .block_on(inbox.core.file_core().get_settings())
+                .unwrap();
+            let kept = (
+                settings.workspace_list_pane_width,
+                settings.list_pane_width_before_table,
+            );
+            if kept == (width, before) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    let go_to = |scope| {
+        inbox.state.borrow_mut().scope = scope;
+        list_columns::show(app, &inbox.state.borrow());
+    };
+    let sent = Scope::Unified(StandardMailbox::Sent);
+    let width = || app.get_workspace_list_pane_width();
+    app.set_workspace_list_pane_width(420.0);
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(600.0);
+    assert!(saved(600, Some(420)));
+    ui.invoke_make_room(720.0);
+    assert_eq!(width(), 720.0);
+    assert!(saved(720, Some(420)), "the width from before them all");
+
+    // One list of two is a table no more, and the other still is.
+    go_to(sent);
+    ui.invoke_show_table(true);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    go_to(Scope::UNIFIED_INBOX);
+    assert!(ui.get_columns().row_count() > 0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 420.0);
+    assert!(saved(420, None));
+
+    // So does giving every list the view of one without columns.
+    ui.invoke_show_table(true);
+    ui.invoke_make_room(720.0);
+    assert!(saved(720, Some(420)));
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 720.0, "they are all tables");
+    go_to(sent);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 720.0);
+    ui.invoke_show_everywhere();
+    assert_eq!(width(), 420.0);
+    assert!(saved(420, None));
+
+    // After a drag there is nothing to give back.
+    ui.invoke_show_table(true);
+    ui.set_width_before(0.0);
+    app.set_workspace_list_pane_width(800.0);
+    ui.invoke_show_table(false);
+    assert_eq!(width(), 800.0);
+}
+
+/// Sent shows the recipients under the senders' head, and keeps the saved
+/// column that names them in other lists.
+#[test]
+fn a_change_in_sent_keeps_the_recipients_of_other_lists() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    list_columns::install(app, state, inbox.runtime.handle());
+    let sent = Scope::Unified(mail_scope::StandardMailbox::Sent);
+    let columns = list_columns::Columns::parse("sender:210,recipient:90,subject:0");
+    inbox.core.set_columns(sent, columns);
+    state.borrow_mut().scope = sent;
+    let ui = app.global::<ListColumnsUi>();
+    ui.invoke_resize("sender".into(), 150.0);
+    assert_eq!(ui.get_columns().row_count(), 2);
+    let kept = || inbox.core.columns(Scope::UNIFIED_INBOX).to_string();
+    let saved = inbox.core.columns(sent).to_string();
+    assert_eq!(saved, "sender:150,recipient:90,subject:0");
+    ui.invoke_show_everywhere();
+    assert_eq!(kept(), saved);
+}
+
+/// The date's column keeps the room of the longest date there can be in its
+/// list, on the clock that is chosen.
+#[test]
+fn a_table_knows_the_longest_dates_of_its_list() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let ui = app.global::<ListColumnsUi>();
+    let longest = |scope| {
+        let columns = list_columns::Columns::parse("subject:0,date:120");
+        inbox.core.set_columns(scope, columns);
+        state.borrow_mut().scope = scope;
+        list_columns::show(app, &state.borrow());
+        ui.get_longest_dates().to_string()
+    };
+    let shows = |texts: &str, text: &str| texts.lines().any(|line| line == text);
+    app.set_time_format("24h".into());
+    crate::date_format::reload(app);
+    let received = longest(Scope::UNIFIED_INBOX);
+    assert!(shows(&received, "Sep 88, 8888"), "{received}");
+    let snoozed = longest(Scope::Snoozed);
+    assert!(!shows(&snoozed, "Sep 88, 8888"), "{snoozed}");
+    assert!(snoozed.contains("Sep 88, 8888"), "with a time: {snoozed}");
+    longest(Scope::UNIFIED_INBOX);
+    app.set_time_format("12h".into());
+    crate::date_format::reload(app);
+    refresh_message_dates(app, state, inbox.runtime.handle());
+    let received = ui.get_longest_dates();
+    assert!(shows(&received, "88:88 PM"), "{received}");
+}
+
+/// Columns that can't be saved are gone in the next session, so it says so.
+#[test]
+fn a_list_says_that_its_columns_were_not_saved() {
+    let (inbox, events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    crate::undo::install(
+        app,
+        state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    list_columns::install(app, state, inbox.runtime.handle());
+    state.borrow_mut().scope = Scope::Folder(404);
+    app.global::<ListColumnsUi>().invoke_show_table(true);
+    let notice = app.global::<Notice>();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(
+        notice.get_message().key,
+        "Could not save the columns of this list: {}"
+    );
 }
 
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
@@ -1655,7 +1998,8 @@ fn an_unsent_reply_leaves_its_conversation_to_the_mail() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&row, None))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.message_id, 1);
 }
 
@@ -1777,6 +2121,55 @@ fn a_draft_thrown_away_opens_from_trash_alone() {
     assert!(crate::body_prefetch::take(&row).is_none());
 }
 
+/// Delete in a window of its own is for what it is in the main window: from
+/// Trash the part of the conversation in there, and elsewhere the rest.
+#[test]
+fn delete_in_a_window_is_for_what_its_list_shows() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_answer(&inbox);
+    add_trash_and_undo(&inbox);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=5");
+    let for_good = |reader: &ReaderRef| {
+        let limits = reader.global::<MailLimitsUi>().get_selected();
+        limits.deletes_for_good
+    };
+    for (scope, expected) in [
+        (Scope::UNIFIED_INBOX, false),
+        (Scope::Unified(StandardMailbox::Trash), true),
+    ] {
+        let row = list(&inbox, scope);
+        open_in_main(&inbox, &row);
+        assert_eq!(for_good(&ReaderRef::main(&inbox.app)), expected);
+        reader_window::close_all();
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        let key = (1..10)
+            .find(|id| reader_window::host(*id).is_some())
+            .unwrap();
+        reader_window::load_now(key, &inbox.runtime);
+        let own = reader_window::host(key).unwrap().upgrade().unwrap();
+        assert_eq!(for_good(&own), expected, "in a window of its own");
+        if expected {
+            window(key).invoke_message_action("delete_permanently".into());
+        }
+    }
+    let deleted = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.read(|conn| {
+                let mut deleted = conn.prepare(
+                    "SELECT message_id FROM pending_actions WHERE kind = 'delete_permanently'",
+                )?;
+                Ok(deleted
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    until(&inbox, &events, || !deleted().is_empty());
+    assert_eq!(deleted(), [5]);
+}
+
 /// A conversation of drafts alone has nothing else to open on.
 #[test]
 fn a_conversation_of_drafts_alone_opens_on_the_newest() {
@@ -1831,7 +2224,7 @@ fn a_reply_that_may_be_out_opens_from_the_inbox() {
     let marked = messages.iter().filter(|message| message.is_unsent_draft());
     assert!(marked.map(|message| message.id).eq([4]));
     let source = inbox.core.load_compose_source(&row, None);
-    let source = inbox.runtime.block_on(source).unwrap();
+    let source = inbox.runtime.block_on(source).unwrap().source;
     assert_eq!(source.message_id, 1);
 
     // Thrown away, it leaves the conversation to the mail.
@@ -1969,13 +2362,16 @@ fn a_folder_or_a_label_named_drafts_lists_conversations() {
         assert_eq!(row.folder, "Drafts");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(1)));
         assert!(row.rights.archive && !row.in_drafts);
+        assert!(!row.is_unsent(), "its people can be saved as contacts");
     }
+    assert!(list(&inbox, Scope::Unified(StandardMailbox::Drafts)).is_unsent());
 }
 
-/// Drafts offers neither Archive nor Spam, and in Gmail no other folder. The
-/// keys for them do nothing there.
+/// Drafts offers neither Archive nor Spam nor a copy, and in Gmail no other
+/// folder. The keys for them do nothing there.
 #[test]
 fn drafts_offers_only_where_a_draft_can_go() {
+    use crate::mail_drop_tests::mailbox;
     let inbox = inbox();
     add_two_drafts(&inbox);
     write(
@@ -1986,8 +2382,12 @@ fn drafts_offers_only_where_a_draft_can_go() {
     let drafts = Scope::Unified(StandardMailbox::Drafts);
     let row = list(&inbox, drafts);
     let limits = crate::mail_limits::of(&row);
-    assert!(limits.no_archive && limits.no_spam);
+    assert!(limits.no_archive && limits.no_spam && limits.no_copying);
     assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+    // A folder that other mail could be copied to.
+    let mut elsewhere = mailbox(Scope::Folder(30), 30, "Travel");
+    elsewhere.account_id = 2;
+    inbox.state.borrow_mut().mailboxes = vec![elsewhere];
     let handle = inbox.runtime.handle();
     inbox.app.global::<ReaderWindows>().invoke_open(row.id);
     for action in ["archive", "spam"] {
@@ -1995,8 +2395,15 @@ fn drafts_offers_only_where_a_draft_can_go() {
         window(1).invoke_message_action(action.into());
         assert!(reader_window::row(1).is_some());
     }
+    let reader = window(1);
+    let picker = reader.global::<MovePickerUi>();
+    picker.invoke_request("copy".into(), "open".into(), -1);
+    assert!(!picker.get_open());
     assert!(!inbox.app.global::<Notice>().get_shown());
     assert_eq!(list(&inbox, drafts).id, row.id);
+    // Its received mail can be copied, from the lists that show it.
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert!(!crate::mail_limits::of(&row).no_copying);
 
     write(
         &inbox,
@@ -2056,6 +2463,60 @@ fn a_draft_offers_neither_archive_nor_spam_in_any_list() {
         assert_eq!(row.rights, RowRights::ALL);
         assert_eq!(row.archives(), Some(ArchiveFrom::Wherever));
     }
+}
+
+/// A window shows its conversation wherever that went since it was opened, so
+/// it moves from there, without the reply in Sent.
+#[test]
+fn a_window_moves_its_conversation_from_where_it_went() {
+    use crate::mail_drop_tests::mailbox;
+    let inbox = inbox();
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Projects',NULL), (6,1,'Sent','sent'),
+                (7,1,'Receipts',NULL);
+         UPDATE messages SET folder_id=5 WHERE id=1;
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,6,3,'Re: Quarterly plan','fixture@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2 WHERE id=1;",
+    );
+    let projects = Scope::Folder(5);
+    inbox.state.borrow_mut().mailboxes = vec![
+        mailbox(projects, 5, "Projects"),
+        mailbox(Scope::Folder(7), 7, "Receipts"),
+    ];
+    let row = list(&inbox, projects);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=1");
+
+    let reader = window(1);
+    let picker = reader.global::<MovePickerUi>();
+    picker.invoke_request("move".into(), "open".into(), -1);
+    assert!(picker.get_open());
+    let find = |label: &str| {
+        let rows = picker.get_rows();
+        rows.iter().find(|row| row.key >= 0 && row.label == label)
+    };
+    // It left Projects, so it can go back there too.
+    assert!(find("Projects").is_some());
+    picker.invoke_choose(find("Receipts").unwrap().key);
+    let homes = || {
+        let sql = "SELECT group_concat(folder_id) FROM
+                   (SELECT folder_id FROM messages WHERE thread_id=1 ORDER BY id)";
+        let db = &inbox.core.file_core().db;
+        let read = db.read(move |conn| Ok(conn.query_row(sql, [], |row| row.get::<_, String>(0))?));
+        inbox.runtime.block_on(read).unwrap()
+    };
+    for _ in 0..400 {
+        if homes() != "4,6" {
+            break;
+        }
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    assert_eq!(homes(), "7,6");
 }
 
 /// A saved search opens from the Inbox, so one that began in Drafts names it.
@@ -3213,6 +3674,7 @@ fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
 fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
     for _ in 0..2_000 {
         if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            assert!(crate::repeated_ends::compared());
             return;
         }
         inbox
@@ -3684,7 +4146,8 @@ fn reply_to_list_answers_older_mail_from_its_kept_original() {
     let source = inbox
         .runtime
         .block_on(inbox.core.load_compose_source(&listed, Some(3)))
-        .unwrap();
+        .unwrap()
+        .source;
     assert_eq!(source.reply_list.as_deref(), Some(list));
 
     // A message that isn't to the list, and one's own to it, which Reply
@@ -3692,4 +4155,84 @@ fn reply_to_list_answers_older_mail_from_its_kept_original() {
     let own = "fixture@example.test";
     assert_eq!(open(4, "ana@example.org", own).reply_list, None);
     assert_eq!(open(5, own, list).reply_list, None);
+}
+
+/// "Save as template…" (#1668) opens the main window's template editor on the
+/// message a conversation's window shows. Nothing is kept before it's saved
+/// there, and a template with changes isn't replaced by another message's.
+#[test]
+fn a_windows_message_opens_in_the_template_editor() {
+    let (inbox, events) = inbox_with_events();
+    let app = &inbox.app;
+    let runtime = inbox.runtime.handle();
+    undo::install(app, &inbox.state, runtime, ExternalUrlOpener::default());
+    composer::install(
+        app,
+        &inbox.state,
+        runtime,
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        true,
+    );
+    write(
+        &inbox,
+        "INSERT INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,'Here is the plan.'||char(10)||'Hi','<p>Here is the plan.</p><img src=\"cid:plan\"><blockquote>Hi</blockquote>'),
+                (2,'-----BEGIN PGP MESSAGE-----',NULL);
+         INSERT INTO attachments (message_id,filename,mime_type,size)
+         VALUES (1,'plan.pdf','application/pdf',3);
+         UPDATE messages SET subject='Re: Quarterly plan' WHERE id=1;",
+    );
+    let mut rows = inbox.state.borrow().messages.clone();
+    rows.sort_by_key(|row| row.thread_id);
+    for row in &rows {
+        app.global::<ReaderWindows>().invoke_open(row.id);
+    }
+    let make = |id| window(id).global::<MessageTemplate>().invoke_create();
+    let made = app.global::<MessageTemplate>();
+    let form = app.global::<TemplateForm>();
+    let told = |key: &str| app.global::<Notice>().get_message().key == key;
+    let kept = || {
+        let templates = inbox.runtime.block_on(inbox.core.list_email_templates());
+        templates.unwrap().len()
+    };
+
+    make(1);
+    until(&inbox, &events, || form.get_from_message());
+    assert_eq!(form.get_name(), "Quarterly plan");
+    assert_eq!(form.get_subject(), "Quarterly plan");
+    assert_eq!(form.get_body(), "Here is the plan.");
+    assert!(made.get_leaves_out());
+    assert_eq!(kept(), 0);
+
+    form.set_name("Plan".into());
+    make(1);
+    until(&inbox, &events, || {
+        told("Save or close the template you're editing first.")
+    });
+    assert_eq!(form.get_name(), "Plan");
+
+    let save = |name: &str| {
+        made.invoke_save(
+            name.into(),
+            "/plan".into(),
+            form.get_subject(),
+            form.get_body(),
+        )
+    };
+    assert!(!save(" "));
+    assert_eq!(made.get_error().key, "Enter a template name.");
+    assert!(save("Plan") && told("Email template saved."));
+    assert_eq!(kept(), 1);
+    form.set_editing(false);
+    form.set_from_message(false);
+
+    make(2);
+    until(&inbox, &events, || {
+        told(
+            "An encrypted message can't be saved as a template, as templates are stored unencrypted.",
+        )
+    });
+    assert!(!form.get_from_message());
+    reader_window::close_all();
 }
