@@ -186,6 +186,25 @@ fn a_found_word_is_marked_in_its_own_message_alone() {
         open(1, first, false);
         nothing_marked();
         find("1 / 1");
+        // The same message with other words there, as after it was translated.
+        open(1, "<p>Der Hafen macht um neun auf.</p>", true);
+        assert_eq!(host.ui().get_selected_text(), "");
+        assert!(!host.ui().get_has_selection());
+        assert!(!reader.get_selection_start().valid && !reader.get_selection_end().valid);
+        assert_eq!(reader.get_selection_rects().row_count(), 0);
+
+        // Nothing is painted while the window is hidden, but what is selected
+        // still follows the message.
+        open(1, first, false);
+        find("1 / 1");
+        renderer.borrow_mut().set_suspended(true);
+        open(1, first, true);
+        assert_eq!(host.ui().get_selected_text(), "harbor");
+        assert!(reader.get_selection_start().valid && reader.get_selection_end().valid);
+        open(2, second, false);
+        nothing_marked();
+        assert!(!host.ui().get_has_selection());
+        renderer.borrow_mut().set_suspended(false);
     }
 }
 

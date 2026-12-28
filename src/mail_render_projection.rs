@@ -531,7 +531,14 @@ pub(super) fn apply_email(
         let rendered =
             match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
                 Ok(Some(frame)) => frame,
-                Ok(None) => return Ok(()),
+                // Nothing is painted while the window is hidden. What is
+                // selected is still that of this message.
+                Ok(None) => {
+                    publish_selection(&reader, &renderer);
+                    drop(renderer);
+                    update_email_selection(host, email_renderer);
+                    return Ok(());
+                }
                 Err(error) => {
                     clear_reader_projection(host);
                     reader.set_notice(error.into());
