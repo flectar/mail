@@ -2387,7 +2387,11 @@ pub(crate) mod tests {
         let error = db.read(|conn| by_thread(conn)).await.unwrap_err();
         assert_eq!(error.damaged_store(), Some(StoreKind::Mail), "{error}");
         assert!(db.damage().is_some());
+        // Whoever waits for a write looks again: the store can hold less now.
+        let mut writes = db.writes();
+        writes.mark_unchanged();
         whole(db.rebuild().await.unwrap());
+        assert!(writes.has_changed().unwrap());
         assert_eq!(db.read(|conn| by_thread(conn)).await.unwrap(), 241);
     }
 

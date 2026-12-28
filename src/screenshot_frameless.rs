@@ -1,6 +1,6 @@
-//! Screenshots of the integrated window frame on Linux and in Settings. Those
-//! on macOS and Windows are photographs of the released app
-//! (`scripts/photographs`).
+//! Draws the integrated window frame on Linux and in Settings, to see a change
+//! before it is released. The README's pictures are photographs of the released
+//! app instead (`scripts/photographs`).
 //!
 //! `scripts/generate-screenshots.sh` runs this ignored test with
 //! `FLECTAR_FRAMELESS_SCREENSHOTS` set to the output directory. The real

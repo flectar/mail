@@ -1,5 +1,6 @@
 //! The files of the message a draft forwards that weren't here yet when it
-//! was saved: which those are, and getting them once the draft opens again.
+//! was saved: which those are, getting them once the draft opens again, and
+//! why one couldn't be had.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,7 +10,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Core;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
-use crate::models::MissingFile;
+use crate::jmap::sync::DOWNLOAD_REFUSED;
+use crate::models::{MessageDetail, MissingFile};
+use crate::sync::body_failures::BodyFailure;
+use crate::sync::pop3::MISSING_ORIGINAL;
 
 /// A file of a forwarded message, here now.
 pub struct FetchedFile {
@@ -21,10 +25,75 @@ pub struct FetchedFile {
     pub temporary: Option<tempfile::TempPath>,
 }
 
+/// Why a missing file couldn't be fetched, as far as the user does something
+/// else about each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyMissing {
+    /// The account needs a sign-in first.
+    SignIn,
+    /// The server couldn't be reached.
+    Unreachable,
+    /// The server was reached and didn't send it, or this device couldn't
+    /// read or keep it. It may come later.
+    Failed,
+    /// The original is gone from here, its server said that it doesn't have
+    /// the file, or it was imported and its file is lost.
+    Gone,
+}
+
+impl WhyMissing {
+    fn of(error: &CoreError, signed_out: bool) -> Self {
+        if is_gone(error) {
+            return Self::Gone;
+        }
+        if signed_out || needs_sign_in(error) {
+            return Self::SignIn;
+        }
+        match BodyFailure::of(error) {
+            BodyFailure::Unreachable => Self::Unreachable,
+            BodyFailure::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Whether an error says that the server doesn't have the file: a POP3 server
+/// no longer lists the message, and a JMAP server answers 404 for a blob it
+/// doesn't have (RFC 8620 section 6.2). A worker's error comes as its words.
+/// Any other "not found" may only be for now, as for mail just moved, whose
+/// new place on the server isn't known yet.
+fn is_gone(error: &CoreError) -> bool {
+    let no_blob = |reason: &str| {
+        reason
+            .strip_prefix(DOWNLOAD_REFUSED)
+            .is_some_and(|status| status.starts_with("404"))
+    };
+    match error {
+        CoreError::NotFound(what) => what == MISSING_ORIGINAL,
+        CoreError::Jmap(reason) => no_blob(reason),
+        CoreError::Other(words) => match words.split_once(": ") {
+            Some(("not found", what)) => what == MISSING_ORIGINAL,
+            Some(("jmap error", reason)) => no_blob(reason),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn needs_sign_in(error: &CoreError) -> bool {
+    match error {
+        CoreError::NeedsReauth | CoreError::Auth(_) => true,
+        CoreError::NotConnected(error) => needs_sign_in(error),
+        CoreError::Other(words) => {
+            *words == CoreError::NeedsReauth.to_string() || words.starts_with("auth failed: ")
+        }
+        _ => false,
+    }
+}
+
 /// Where a missing file is now. Mail stored again since the draft was saved
 /// has other ids, so the message is found by its Message-ID then, and the
 /// file by its name and size.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     Message(i64),
     Attachment(i64),
@@ -42,7 +111,9 @@ fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
         .optional()?
         .is_some();
     let mut messages = Vec::new();
-    if same {
+    // A draft is no original: its own files that went with a mailbox no
+    // longer shared are kept under its id, and only their names are left.
+    if same && (file.attachment_id.is_some() || !is_draft(conn, file.message_id)?) {
         messages.push(file.message_id);
     }
     if let Some(header_id) = &file.header_id {
@@ -93,31 +164,140 @@ fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
     Ok(None)
 }
 
+fn is_draft(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT is_draft FROM messages WHERE id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Where what was found comes from.
+#[derive(Default)]
+struct Origin {
+    /// Its account waits for a sign-in.
+    signed_out: bool,
+    /// Its account has no server, so the file here is the only one.
+    local: bool,
+    /// The file here of its whole message.
+    original: Option<String>,
+}
+
+impl Origin {
+    fn of(conn: &Connection, place: &Found) -> Result<Self> {
+        let sql = match place {
+            Found::Message(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
+            }
+            Found::Attachment(_) => {
+                "SELECT a.sync_state IS 'needs_reauth', a.mail_protocol IS 'local', m.raw_path
+                 FROM attachments f
+                 JOIN messages m ON m.id = f.message_id
+                 JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
+            }
+        };
+        let (Found::Message(id) | Found::Attachment(id)) = place;
+        Ok(conn
+            .query_row(sql, [id], |row| {
+                Ok(Self {
+                    signed_out: row.get(0)?,
+                    local: row.get(1)?,
+                    original: row.get(2)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Whether nothing can bring the message any more.
+    async fn is_lost(&self) -> bool {
+        self.local
+            && match &self.original {
+                Some(path) => !tokio::fs::try_exists(path).await.unwrap_or(true),
+                None => true,
+            }
+    }
+}
+
 impl Core {
+    /// The message whose text `missing` stands for, if this device still has it.
+    pub async fn original_of(&self, missing: &MissingFile) -> Option<i64> {
+        match self.place_of(missing).await {
+            Ok(Some(Found::Message(id))) => Some(id),
+            _ => None,
+        }
+    }
+
+    async fn place_of(&self, missing: &MissingFile) -> Result<Option<Found>> {
+        let looked_for = missing.clone();
+        self.db.read(move |conn| find(conn, &looked_for)).await
+    }
+
+    /// The message whose text `missing` stands for, once all of it is on this
+    /// device, for as long as its download takes. A download that failed
+    /// before isn't tried once more unless `again`.
+    pub async fn fetch_original_text(
+        &self,
+        missing: &MissingFile,
+        again: bool,
+    ) -> std::result::Result<MessageDetail, WhyMissing> {
+        let id = match self.place_of(missing).await {
+            Ok(Some(Found::Message(id))) => id,
+            Ok(_) => return Err(WhyMissing::Gone),
+            Err(error) => {
+                tracing::warn!(%error, "the original of a message could not be looked for");
+                return Err(WhyMissing::Failed);
+            }
+        };
+        if again {
+            self.forget_body_failure(id);
+        }
+        let error = match self.wait_for_body(id).await {
+            Ok(detail) if detail.body_state == "cached" => return Ok(detail),
+            Ok(detail) => match detail.body_failure {
+                Some(BodyFailure::Unreachable) => CoreError::Offline,
+                // Its account has nothing running that could ask for it.
+                Some(BodyFailure::Failed) | None => {
+                    CoreError::Other("the text could not be downloaded".into())
+                }
+            },
+            Err(error) => error,
+        };
+        tracing::warn!(%error, "the text of an original could not be fetched");
+        // It may have been deleted meanwhile.
+        if matches!(self.place_of(missing).await, Ok(None)) {
+            return Err(WhyMissing::Gone);
+        }
+        Err(self.why_missing(&error, Some(Found::Message(id))).await)
+    }
+
     /// Gets each of `files`, downloading what isn't here. One that holds
     /// others, such as a winmail.dat, comes as those (#257). The answers are
-    /// in the order asked.
+    /// in the order asked, and the log has the errors.
+    /// [`Self::fetch_original_text`] gets a text, which is no file.
     pub async fn fetch_missing_files(
         &self,
         files: Vec<MissingFile>,
-    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>>)> {
+    ) -> Vec<(
+        MissingFile,
+        std::result::Result<Vec<FetchedFile>, WhyMissing>,
+    )> {
         let mut found = Vec::with_capacity(files.len());
-        for file in files {
+        for file in files.into_iter().filter(|file| !file.is_text()) {
             let looked_for = file.clone();
-            let place = self
-                .db
-                .read(move |conn| find(conn, &looked_for))
-                .await
-                .and_then(|place| {
-                    place.ok_or_else(|| CoreError::NotFound("the original message".into()))
-                });
+            let place = self.db.read(move |conn| find(conn, &looked_for)).await;
             found.push((file, place));
         }
         // Whole messages come together, over one connection.
         let messages: Vec<i64> = found
             .iter()
             .filter_map(|(_, place)| match place {
-                Ok(Found::Message(id)) => Some(*id),
+                Ok(Some(Found::Message(id))) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -131,18 +311,43 @@ impl Core {
         };
         let mut fetched = Vec::with_capacity(found.len());
         for (file, place) in found {
+            let account = place.as_ref().ok().copied().flatten();
             let result = match place {
-                Ok(Found::Message(id)) => match originals.remove(&id) {
+                Ok(None) => {
+                    tracing::warn!("the original of a file of a forwarded message is gone");
+                    fetched.push((file, Err(WhyMissing::Gone)));
+                    continue;
+                }
+                Ok(Some(Found::Message(id))) => match originals.remove(&id) {
                     Some(Ok(path)) => whole_message(&file, path).await,
                     Some(Err(error)) => Err(error),
                     None => Err(CoreError::NotFound("the original message".into())),
                 },
-                Ok(Found::Attachment(id)) => self.original_attachment(id, &file).await,
+                Ok(Some(Found::Attachment(id))) => self.original_attachment(id, &file).await,
                 Err(error) => Err(error),
+            };
+            let result = match result {
+                Ok(files) => Ok(files),
+                Err(error) => {
+                    tracing::warn!(%error, "a file of a forwarded message could not be fetched");
+                    Err(self.why_missing(&error, account).await)
+                }
             };
             fetched.push((file, result));
         }
         fetched
+    }
+
+    async fn why_missing(&self, error: &CoreError, place: Option<Found>) -> WhyMissing {
+        let origin = match place {
+            Some(place) => self.db.read(move |conn| Origin::of(conn, &place)).await,
+            None => Ok(Origin::default()),
+        }
+        .unwrap_or_default();
+        if origin.is_lost().await {
+            return WhyMissing::Gone;
+        }
+        WhyMissing::of(error, origin.signed_out)
     }
 
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
@@ -252,6 +457,7 @@ mod tests {
                             attachment_id: Some(row.get(0)?),
                             filename: Some("report.pdf".into()),
                             size: Some(6),
+                            text_beside: None,
                         })
                     },
                 )?)
@@ -355,9 +561,188 @@ mod tests {
         core.queue_send(send()).await.unwrap();
     }
 
+    #[test]
+    fn a_missing_file_says_what_the_user_can_do() {
+        for (error, why) in [
+            (
+                CoreError::NotFound(MISSING_ORIGINAL.into()),
+                WhyMissing::Gone,
+            ),
+            // The message was moved and has no UID yet.
+            (
+                CoreError::NotFound("remote attachment location".into()),
+                WhyMissing::Failed,
+            ),
+            // The account's worker is being replaced.
+            (CoreError::NotFound("account 1".into()), WhyMissing::Failed),
+            (
+                CoreError::Jmap(format!("{DOWNLOAD_REFUSED}404 Not Found")),
+                WhyMissing::Gone,
+            ),
+            (
+                CoreError::Jmap(format!("{DOWNLOAD_REFUSED}503 Service Unavailable")),
+                WhyMissing::Failed,
+            ),
+            (CoreError::NeedsReauth, WhyMissing::SignIn),
+            (CoreError::Auth("refused".into()), WhyMissing::SignIn),
+            (CoreError::Offline, WhyMissing::Unreachable),
+            (
+                CoreError::Imap("connect 127.0.0.1:1143: Connection refused".into()),
+                WhyMissing::Unreachable,
+            ),
+            (CoreError::Mime("no such part".into()), WhyMissing::Failed),
+        ] {
+            assert_eq!(WhyMissing::of(&error, false), why, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(WhyMissing::of(&words, false), why, "{error}");
+        }
+        // A signed-out account is asked for its sign-in first, unless the file
+        // is gone in any case.
+        assert_eq!(
+            WhyMissing::of(&CoreError::Offline, true),
+            WhyMissing::SignIn
+        );
+        assert_eq!(
+            WhyMissing::of(&CoreError::NotFound(MISSING_ORIGINAL.into()), true),
+            WhyMissing::Gone
+        );
+    }
+
+    /// A draft moved out of a mailbox no longer shared keeps only the names of
+    /// files that were on its server. The draft itself isn't their original.
+    #[tokio::test]
+    async fn a_file_lost_with_a_shared_mailbox_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        let mut lost = MissingFile {
+            message_id: 0,
+            header_id: None,
+            attachment_id: None,
+            filename: Some("report.pdf".into()),
+            size: None,
+            text_beside: None,
+        };
+        lost.message_id = core
+            .save_incomplete_draft(forward(None), UnfinishedRecipients::default(), Vec::new())
+            .await
+            .unwrap();
+        let looked_for = lost.clone();
+        let place = core.db.read(move |conn| find(conn, &looked_for)).await;
+        assert_eq!(place.unwrap(), None, "the draft is no original");
+        let fetched = core.fetch_missing_files(vec![lost]).await;
+        assert_eq!(fetched[0].1.as_ref().err(), Some(&WhyMissing::Gone));
+    }
+
+    /// Imported mail has no server, so nothing brings it once its file here is
+    /// gone.
+    #[tokio::test]
+    async fn imported_mail_whose_file_is_lost_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &temp.path().join("not-here.pdf")).await;
+        let kept = temp.path().join("original.eml");
+        std::fs::write(&kept, "Subject: Report\r\n\r\nNo files.\r\n").unwrap();
+        let raw_path = kept.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE accounts
+                     SET mail_protocol = 'local', email = NULL, provider = NULL, auth_kind = NULL,
+                         username = NULL, incoming_host = NULL, incoming_port = NULL,
+                         smtp_host = NULL, smtp_port = NULL, settings_json = NULL",
+                    [],
+                )?;
+                conn.execute("UPDATE messages SET raw_path = ?1", [raw_path])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let file = second_file(&core, 50).await;
+        let whole = MissingFile {
+            attachment_id: None,
+            ..file.clone()
+        };
+        let unread = core.fetch_missing_files(vec![file.clone()]).await;
+        assert_eq!(unread[0].1.as_ref().err(), Some(&WhyMissing::Failed));
+
+        std::fs::remove_file(&kept).unwrap();
+        for (file, answer) in core.fetch_missing_files(vec![file, whole]).await {
+            assert_eq!(answer.err(), Some(WhyMissing::Gone), "{file:?}");
+        }
+    }
+
+    /// The text of the message a reply or forward shows is missing in its
+    /// draft as a file is, and is never taken for the message as a file.
+    #[tokio::test]
+    async fn a_draft_that_lacks_a_text_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("report.pdf");
+        std::fs::write(&path, "report").unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &path).await;
+        let text = MissingFile::text_of(50, vec!["report.pdf".into()]);
+        let id = core
+            .save_incomplete_draft(
+                forward(None),
+                UnfinishedRecipients::default(),
+                vec![text.clone()],
+            )
+            .await
+            .unwrap();
+        let kept = core.missing_files(id).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text_beside, text.text_beside);
+        assert_eq!(kept[0].header_id.as_deref(), Some("report@example.test"));
+        assert!(core.fetch_missing_files(kept.clone()).await.is_empty());
+        let refused = core
+            .queue_send(QueueSendArgs {
+                draft_id: id,
+                send_at: None,
+                remind_at: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("text of the original"));
+
+        // The account has no worker to ask for it.
+        let failed = core.fetch_original_text(&kept[0], false).await;
+        assert_eq!(failed.err(), Some(WhyMissing::Failed));
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = 50",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let here = core.fetch_original_text(&kept[0], false).await;
+        assert_eq!(here.unwrap().id, 50);
+        core.db
+            .write(|conn| {
+                conn.execute("DELETE FROM messages WHERE id = 50", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let gone = core.fetch_original_text(&kept[0], true).await;
+        assert_eq!(gone.err(), Some(WhyMissing::Gone));
+
+        // As earlier versions noted a file.
+        let earlier = r#"{"messageId":50,"headerId":null,"attachmentId":null,"filename":"Plan.eml","size":null}"#;
+        let earlier: MissingFile = serde_json::from_str(earlier).unwrap();
+        assert!(!earlier.is_text());
+        assert!(
+            !serde_json::to_string(&earlier)
+                .unwrap()
+                .contains("textBeside")
+        );
+    }
+
     /// Mail stored again has other ids. The file is still found, by its
-    /// message's Message-ID, its name and its size, and one that is gone
-    /// says so.
+    /// message's Message-ID, its name and its size. It is gone only once
+    /// its message is.
     #[tokio::test]
     async fn a_missing_file_is_found_in_mail_stored_again() {
         let temp = tempfile::tempdir().unwrap();
@@ -384,6 +769,11 @@ mod tests {
         };
         assert_eq!(found(whole.clone()).await, Some(Found::Message(50)));
 
+        // The copy here is lost, and the account has no worker to ask for it.
+        std::fs::remove_file(&path).unwrap();
+        let later = core.fetch_missing_files(vec![missing.clone()]).await;
+        assert_eq!(later[0].1.as_ref().err(), Some(&WhyMissing::Failed));
+
         core.db
             .write(|conn| {
                 conn.execute("DELETE FROM messages WHERE id = 50", [])?;
@@ -393,7 +783,7 @@ mod tests {
             .unwrap();
         assert_eq!(found(missing.clone()).await, None);
         let gone = core.fetch_missing_files(vec![missing.clone()]).await;
-        assert!(gone[0].1.is_err());
+        assert_eq!(gone[0].1.as_ref().err(), Some(&WhyMissing::Gone));
 
         // Another message has the id now, and the original one of its own.
         original(&core, 70, &path).await;

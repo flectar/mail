@@ -12,7 +12,7 @@
 //! a save, the draft shows once here, and the server ends up with one version.
 
 use super::actions;
-use crate::error::Result;
+use crate::error::{CoreError, Result, SENT_ALREADY};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Note that the server is about to get a new version of the draft from the
@@ -187,6 +187,84 @@ pub fn went_out(conn: &Connection, draft_id: i64) -> Result<bool> {
         params![draft_id, crate::models::roles::SCHEDULED],
         |row| row.get(0),
     )?)
+}
+
+/// The Message-ID for a new draft that a save of draft `open` makes, as that one
+/// isn't a draft of the account any more: its own, when its message went out or
+/// waits for that on the server. By that a send of the new draft asks first. When
+/// a sync deleted the draft, another message has to show that it went out with the
+/// Message-ID it had, `gone`.
+///
+/// Only for JMAP. With it, Gmail would count the new text as sent, and IMAP would
+/// send it without asking.
+pub fn sent_as(
+    conn: &Connection,
+    account_id: i64,
+    open: i64,
+    gone: Option<String>,
+) -> Result<Option<String>> {
+    let own: Option<Option<String>> = conn
+        .query_row(
+            "SELECT message_id FROM messages WHERE id = ?1 AND account_id = ?2 AND is_draft = 0",
+            params![open, account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(own) = own {
+        return Ok(own);
+    }
+    let Some(gone) = gone.filter(|gone| !gone.is_empty()) else {
+        return Ok(None);
+    };
+    let out: bool = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM messages o LEFT JOIN folders f ON f.id = o.folder_id
+           WHERE o.account_id = ?1 AND o.message_id = ?2 AND (o.is_draft = 0 OR f.role = ?3))",
+        params![account_id, gone, crate::models::roles::SCHEDULED],
+        |row| row.get(0),
+    )?;
+    Ok(out.then_some(gone))
+}
+
+/// The server takes no second Email with the draft's Message-ID, and its message
+/// [`went_out`]. The draft gets another one, so that it is on the server at all,
+/// unless a send of it waits. Returns whether it did.
+pub fn part_from_sent(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(went_out(conn, draft_id)? && super::messages::set_apart_unless_sending(conn, draft_id)?)
+}
+
+/// What scheduling a draft whose message [`went_out`] ends with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parted {
+    /// Its send that waited for another time.
+    pub send: Option<i64>,
+    pub thread: Option<i64>,
+}
+
+/// Before the draft is scheduled: when its message [`went_out`], end a send of it
+/// that waits, and make the draft a message of its own, saved as such. None when
+/// it didn't, or while a send of the draft is on its way.
+pub fn part_if_out(conn: &Connection, draft_id: i64) -> Result<Option<Parted>> {
+    let sends: Vec<(i64, bool)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, state = 'inflight' OR {} FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             ORDER BY id",
+            actions::SEND_TAKEN
+        ))?
+        .query_map(params![draft_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if sends.iter().any(|(_, leaving)| *leaving) || !went_out(conn, draft_id)? {
+        return Ok(None);
+    }
+    let error = CoreError::SendUncertain(SENT_ALREADY.into());
+    actions::end_sends(conn, draft_id, &error)?;
+    actions::save_with_new_id(conn, draft_id)?;
+    forget_import(conn, draft_id)?;
+    Ok(Some(Parted {
+        send: sends.last().map(|(id, _)| *id),
+        thread: super::messages::get_row(conn, draft_id)?.and_then(|row| row.thread_id),
+    }))
 }
 
 /// Link the draft to its version on the server, Email `email_id`. When that
