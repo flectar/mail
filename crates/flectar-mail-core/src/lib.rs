@@ -3227,6 +3227,24 @@ impl Core {
             .await
     }
 
+    /// Choose whether new mail in an account shows notifications and counts
+    /// on the app icon (#1926). The account syncs as before, so its worker
+    /// isn't told. Shown notifications of an account turned off are among
+    /// [`Self::stale_notifications`].
+    pub async fn set_account_notifications(&self, account_id: i64, enabled: bool) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut config = repo::accounts::get_config(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                config.settings.notifications = enabled;
+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Set how long an IMAP, POP3 or JMAP account waits for its servers
     /// before it gives up, in seconds, one of [`net::timeouts::CHOICES`]
     /// (#252). The account's work starts over, so every connection and wait
@@ -17831,8 +17849,9 @@ impl Core {
         self.db
             .read(move |conn| {
                 let badges = repo::counts::mailbox_badge_counts(conn, grouping)?;
+                let quiet = repo::accounts::quiet(conn)?;
                 Ok(Some((
-                    repo::counts::notified_unread(&badges, &settings),
+                    repo::counts::notified_unread(&badges, &settings, &quiet),
                     grouping,
                 )))
             })
@@ -18592,7 +18611,7 @@ impl Core {
 
     /// Shown notifications whose mail is no longer new: read, moved out of the
     /// Inbox, snoozed or deleted, here or on another device, or whose account
-    /// was removed; and those shown a week ago. The host takes them back and
+    /// was removed or shows none anymore; and those shown a week ago. The host takes them back and
     /// then calls [`Self::notifications_withdrawn`].
     pub async fn stale_notifications(&self) -> Result<Withdrawal> {
         let now = now_ms();

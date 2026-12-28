@@ -714,6 +714,11 @@ pub struct AccountSettings {
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
+    /// New mail in the account shows notifications and counts on the app icon,
+    /// as far as the app's own settings have them (#1926). Each device keeps
+    /// its own. Read in SQL too (`repo::accounts::NOTIFIES`).
+    #[serde(default = "notifications_default")]
+    pub notifications: bool,
     /// Copies every message written from the account starts with, whichever
     /// sender identity it's from (#252).
     #[serde(default)]
@@ -811,6 +816,10 @@ const fn push_default() -> bool {
     true
 }
 
+const fn notifications_default() -> bool {
+    true
+}
+
 impl AccountSettings {
     /// Settings of a newly created account. Connection security has no
     /// default: every account records the modes it was configured with.
@@ -835,6 +844,7 @@ impl AccountSettings {
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
             push: push_default(),
+            notifications: notifications_default(),
             folder_roles: std::collections::BTreeMap::new(),
             hidden_folders: std::collections::BTreeSet::new(),
             favorite_folders: std::collections::BTreeMap::new(),
@@ -1171,6 +1181,17 @@ mod account_settings_tests {
         }
         assert!(!CheckInterval::Minutes(0).is_offered());
         assert!(!CheckInterval::Minutes(7).is_offered());
+    }
+
+    /// Also from a backup made before there was a choice.
+    #[test]
+    fn accounts_notify_until_turned_off() {
+        let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
+        assert!(settings.notifications);
+        settings.notifications = false;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: AccountSettings = serde_json::from_str(&json).unwrap();
+        assert!(!restored.notifications);
     }
 
     #[test]
