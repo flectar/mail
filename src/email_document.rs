@@ -1214,7 +1214,7 @@ impl TakenPictures {
 
 /// `html` with its style sheets' rules copied onto the elements they match,
 /// or `None` when it has no sheet or is too big to do that as a reply opens.
-fn inline_style_sheets(html: &str) -> Option<String> {
+pub(crate) fn inline_style_sheets(html: &str) -> Option<String> {
     if !contains_ascii_case_insensitive(html, b"<style") {
         return None;
     }
