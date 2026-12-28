@@ -144,20 +144,27 @@ def theme(name):
 def runner(signal):
     """GitHub's own programs wait while the clock is wrong. On that day no certificate
     of GitHub's is valid yet, and once a connection of theirs fails for that they don't
-    come back."""
-    run("sudo", "pkill", f"-{signal}", "-f", "Runner[.](Listener|Worker)", must=False)
+    come back. macOS's pkill leaves out the programs it was started from, which these
+    are, unless it has `-a`."""
+    run("sudo", "pkill", f"-{signal}", "-a", "-f", "Runner[.](Listener|Worker)", must=False)
 
 
 def clock(moment):
     if moment is None:
         if State.moved:
             right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
-            run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
-            runner("CONT")
+            try:
+                run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
+            finally:
+                # Paused for good they would end the job without its pictures and its log.
+                runner("CONT")
         return
-    runner("STOP")
-    if not State.moved:
+    first = not State.moved
+    if first:
+        # Before the pause, so that whatever fails after it is followed by the end of it.
         State.moved = time.time(), time.monotonic()
+    runner("STOP")
+    if first:
         run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 

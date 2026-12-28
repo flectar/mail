@@ -15,6 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 import demo_mailbox as demo
+from mac import clock  # noqa: F401  The simulator has the Mac's.
 
 PICTURES = {"apple": ["looks/apple-mobile"]}
 ID = "com.flectar.mail"
@@ -25,8 +26,6 @@ LIBRARY = "FlectarMailLook.framework"
 class State:
     """What this module keeps from one call to the next."""
     device = number = None
-    # The right time and the monotonic clock's, from before the clock was set.
-    moved = None
 
 
 def run(*command, must=True, **environment):
@@ -112,19 +111,6 @@ def theme(name):
     now = phone("ui", "appearance")
     if now != name:
         sys.exit(f"iOS isn't {name}: {now}")
-
-
-def clock(moment):
-    """The simulator has the Mac's."""
-    if moment is None:
-        if State.moved:
-            right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
-            run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
-        return
-    if not State.moved:
-        State.moved = time.time(), time.monotonic()
-        run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
-    run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
 
 def password(number, secret, kind):
