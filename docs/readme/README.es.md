@@ -58,7 +58,7 @@ tiene un solo estilo, que fija una
   <thead>
     <tr>
       <th width="50%">Estilo Windows</th>
-      <th width="50%">Estilo Material</th>
+      <th width="50%">Estilo Material, en una tableta</th>
     </tr>
   </thead>
   <tbody>
@@ -74,7 +74,7 @@ tiene un solo estilo, que fija una
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
-          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail con el estilo Material" width="100%">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail en una tableta con el estilo Material" width="100%">
         </picture>
       </td>
     </tr>
@@ -237,6 +237,7 @@ correo.
 | [Ventana sin marco](../features.md#frameless-window) | Controles de ventana en la barra de herramientas que conservan el comportamiento de cada plataforma. |
 | [Calendario, contactos y archivos](../features.md#calendar-contacts-and-files) | Sincronización CalDAV y CardDAV, archivos JMAP y WebDAV, búsqueda de adjuntos, archivos sin conexión y vistas previas. |
 | [Firmas y OpenPGP](../features.md#signatures-and-openpgp) | Firmas con nombre, además de firma y cifrado OpenPGP/MIME en el escritorio mediante GnuPG. |
+| [Traducción](../features.md#translation) | Traduce mensajes con el servicio que elijas, como el Traductor de Google a través de la [Cloud Translation API](https://cloud.google.com/translate). |
 | [Almacenamiento y copias de seguridad](../features.md#storage-and-backups) | Espacio ocupado por tipo, instantáneas de las bases de datos, copias de seguridad de cuentas y reglas para eliminar del servidor el correo POP3. |
 | [Importación de cuentas y correo](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` de Outlook, maildir, Apple Mail y archivos ZIP. |
 | [Renderizado HTML](../features.md#html-rendering) | El HTML del correo se renderiza en Rust con Blitz, por CPU o por GPU. |

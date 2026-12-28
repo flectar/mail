@@ -1,4 +1,6 @@
-//! Screenshots of the look this build is drawn in, for the README's Looks.
+//! Draws the look of this build, to see a change before it is released. The
+//! README's pictures are photographs of the released app instead
+//! (`scripts/photographs`).
 //!
 //! `scripts/generate-look-screenshots.sh` runs this ignored test with
 //! `FLECTAR_LOOK_SCREENSHOTS` set to the output directory, once for each look
@@ -8,9 +10,7 @@
 //! in `screenshot_frameless`, so the images follow the shipping layout.
 //!
 //! The module is part of a build that can take its look's pictures: the
-//! script refuses the others before it builds them. The Windows-style and the
-//! Apple-style look's are photographs of the released app
-//! (`scripts/photographs`).
+//! script refuses the others before it builds them.
 //!
 //! - Omarchy's look is the default build's on Linux. It shows two of the
 //!   themes Omarchy ships, read from a directory laid out as Omarchy keeps
