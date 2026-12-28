@@ -10,6 +10,7 @@ use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedS
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 #[path = "../src/mail_navigation.rs"]
@@ -84,10 +85,17 @@ slint::slint! {
 
 use SidebarRowKind as Kind;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+/// Its clock goes on by a frame for each one drawn, however long that takes.
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    now: Rc<Cell<Duration>>,
+}
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
+        Ok(self.window.clone())
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.now.get()
     }
 }
 
@@ -147,6 +155,7 @@ fn rows() -> Vec<SidebarRow> {
 
 struct App {
     software: Rc<MinimalSoftwareWindow>,
+    now: Rc<Cell<Duration>>,
     ui: SidebarHarness,
     rows: Rc<VecModel<SidebarRow>>,
     done: Rc<RefCell<Vec<String>>>,
@@ -155,7 +164,12 @@ struct App {
 impl App {
     fn new() -> Self {
         let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+        let now = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless {
+            window: software.clone(),
+            now: Rc::clone(&now),
+        }))
+        .unwrap();
         let ui = SidebarHarness::new().unwrap();
         ui.global::<MotionSettings>().set_enabled(false);
         let navigation = ui.global::<SidebarNavigation>();
@@ -172,6 +186,7 @@ impl App {
         ui.show().unwrap();
         let app = Self {
             software,
+            now,
             ui,
             rows: model,
             done,
@@ -185,6 +200,7 @@ impl App {
 
     fn draw(&self) {
         for _ in 0..2 {
+            self.now.set(self.now.get() + Duration::from_millis(16));
             slint::platform::update_timers_and_animations();
             self.software.request_redraw();
             self.software.draw_if_needed(|renderer| {
