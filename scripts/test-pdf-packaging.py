@@ -176,6 +176,7 @@ class PackagingTests(unittest.TestCase):
                 "scripts/package-macos.sh",
                 "scripts/macos-disk-image.sh",
                 "platform/macos/Info.plist.in",
+                "platform/macos/com.flectar.mail.start.plist",
                 "platform/macos/com.flectar.mail.login.plist",
                 "platform/macos/flectar-mail.entitlements",
                 "LICENSE",
@@ -281,9 +282,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertTrue((app / "Resources/FlectarMail.icns").is_file())
                     self.assertTrue((app / "Resources/Licenses/PDFium/build.json").is_file())
                     self.assertFalse((app / "MacOS/libpdfium.dylib").exists())
-                    self.assertTrue(
-                        (app / "Library/LaunchAgents/com.flectar.mail.login.plist").is_file()
-                    )
+                    for agent in ("start", "login"):
+                        self.assertTrue((app / f"Library/LaunchAgents/com.flectar.mail.{agent}.plist").is_file())
                     self.assertTrue((output_dir / f"flectar-mail-macos-{architecture}.zip").is_file())
                     self.assertTrue((output_dir / f"flectar-mail-macos-{architecture}.dmg").is_file())
                     signatures = codesign_log.read_text().splitlines()
