@@ -46,6 +46,7 @@ export component NoticeToast inherits NoticeSurface {
         : Notice.action == "allow-send" ? @tr("Allow")
         : Notice.action == "cancel-allow" || Notice.action == "cancel-save" ? @tr("Cancel")
         : Notice.action == "show-calendar" ? @tr("Show")
+        : Notice.action == "edit-as-new" ? @tr("Edit as new")
         : "";
 
     height: max(48px, layout.preferred-height);
