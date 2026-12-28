@@ -107,9 +107,7 @@ fn run_app(app: slint::android::AndroidApp) {
         app_cache_dir(&app).expect("Android did not provide an app-private cache directory");
     let oauth_redirects = oauth::AndroidOAuthBroker::global(&app, &internal)
         .expect("failed to initialize Android OAuth services");
-    if oauth::route_callback_activity(&app, &oauth_redirects) {
-        return;
-    }
+    oauth::take_callback(&app, &oauth_redirects);
     // A store opened for a background check closes before the window opens
     // its own: two would sync the same accounts.
     flectar_mail::window_starting();

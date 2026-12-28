@@ -478,6 +478,8 @@ pub(crate) enum Request {
     OpenMailLinks(Vec<String>),
     /// Start a message with what another app shared.
     OpenShared(crate::mailto_links::Shared),
+    /// Say that a browser sign-in ended with the app that began it.
+    SignInCutOff,
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -883,6 +885,12 @@ pub(crate) fn open_mail_links(links: Vec<String>) {
 /// for the window as links do.
 pub(crate) fn open_shared(shared: crate::mailto_links::Shared) {
     request(Request::OpenShared(shared));
+}
+
+/// Say that a browser sign-in was cut off, from any thread. It waits for the
+/// window as links do.
+pub(crate) fn sign_in_cut_off() {
+    request(Request::SignInCutOff);
 }
 
 /// Requests go to a handler while this is kept, and then wait for the next.
