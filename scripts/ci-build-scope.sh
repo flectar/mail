@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ci-build-scope.sh COMMAND [ARG...]
 #
-# The app crate's release build peaks near 15 GiB on a 16 GiB hosted Linux
-# runner and spills several GiB into swap (scripts/ci-swap.sh). Left to
+# The app crate's release build peaks near 25 GiB on a 16 GiB hosted Linux
+# runner and spills the rest into swap (scripts/ci-swap.sh). Left to
 # itself, the kernel then swaps out the runner's own agent too, until it
 # misses its heartbeats and GitHub drops the job as "lost communication".
 #

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ci-swap.sh on [GIB] | off
 #
-# A release build of the app crate peaks near 15 GiB, about all the memory a
-# hosted Linux runner has, and the kernel then kills rustc. Swap gives it
-# room, and scripts/ci-build-scope.sh keeps the build from swapping out the
-# runner's agent. "on" adds a swap file of GIB gibibytes (8 by default) when
-# the disk can spare it with plenty left for the build. Where the kernel has
-# zram, it first adds 12 GiB of compressed swap in memory: the build's pages
-# compress about 4:1, so the overflow stays off the disk, and the runner no
+# A release build of the app crate peaks near 25 GiB, and a hosted Linux runner
+# has 16, so without swap the kernel kills rustc. Swap gives it room, and
+# scripts/ci-build-scope.sh keeps the build from swapping out the runner's
+# agent. "on" adds a swap file of GIB gibibytes (8 by default) when the disk
+# can spare it with plenty left for the build. Where the kernel has zram, it
+# first adds 12 GiB of compressed swap in memory: the build's pages compress
+# about 4:1, so most of the overflow stays off the disk, and the runner no
 # longer stalls on swap I/O near the peak. The file stays behind it. "off"
 # removes both again, for steps that measure memory and must not use swap.
 #
