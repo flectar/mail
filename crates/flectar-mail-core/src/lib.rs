@@ -561,7 +561,7 @@ mod address_book_name_tests {
     }
 }
 
-pub use crate::answered_archive::ArchiveAnswered;
+pub use crate::answered_archive::{ArchiveAnswered, NotArchived};
 pub use crate::db::repo::notifications::{
     NewMailNotification, NotificationBatch, NotificationOutcome, ShownNotification, Withdrawal,
 };
