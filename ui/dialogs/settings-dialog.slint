@@ -926,6 +926,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_notifications(int, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
     callback save_account_download(int, string);
@@ -1375,6 +1376,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("signature separator line dashes --")
                 + " " + @tr("sender name your name display name full name")
                 + " " + @tr("Connect Google Contacts") + " " + @tr("Connect Outlook Contacts")
+                + (SystemNotifications.availability != "" ? " " + @tr("New mail notifications") : "")
                 + " Microsoft 365 Microsoft Graph"
             : section == "Sync"
             ? @tr("sync devices phone computer pair qr code recovery code encrypted backup setup server subscription billing trial plan price redeem passwords sign-ins")
@@ -4067,6 +4069,8 @@ export component SettingsDialog inherits Rectangle {
                                 // Exchange account for its server's streaming notifications
                                 // (#809). POP3 servers don't push.
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                // Not where the app shows no notifications.
+                                private property <bool> has-notifications: SystemNotifications.availability != "";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
                                 private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
@@ -4137,7 +4141,8 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;
                                 private property <length> check-end: check-row.y + check-row.height - self.select-end;
                                 private property <length> checks-end: self.has-push ? push-row.y + push-row.height - self.switch-end : self.check-end;
-                                private property <length> timeout-end: self.has-timeout ? timeout-row.y + timeout-row.height - self.select-end : self.checks-end;
+                                private property <length> notifications-end: self.has-notifications ? notifications-row.y + notifications-row.height - self.switch-end : self.checks-end;
+                                private property <length> timeout-end: self.has-timeout ? timeout-row.y + timeout-row.height - self.select-end : self.notifications-end;
                                 private property <length> sent-copy-end: self.has-sent-copy ? sent-copy-row.y + sent-copy-row.height - self.select-end : self.timeout-end;
                                 // Where the settings of the account's kind end.
                                 private property <length> kind-end: self.has-subscriptions
@@ -4456,10 +4461,32 @@ export component SettingsDialog inherits Rectangle {
                                                 description-color: root.faint-text;
                                                 toggled(checked) => { root.save_account_push(account.id, checked); }
                                             }
+                                            notifications-row := SettingsSwitchRow {
+                                                // The app icon counts the mail that notifies, also
+                                                // while no notifications show.
+                                                private property <bool> counts: SystemNotifications.badge-supported && root.unread_badge_enabled;
+                                                private property <string> when-off: @tr("With this switch off, the account's mail still arrives but counts only in the sidebar.");
+                                                private property <string> all-off: @tr("Notifications are off for all accounts.");
+                                                visible: drop-target.has-notifications;
+                                                x: push-row.x;
+                                                y: drop-target.checks-end + drop-target.gap - 16px;
+                                                width: push-row.width;
+                                                compact: root.compact;
+                                                title: @tr("New mail notifications");
+                                                control-shift: drop-target.switch-shift;
+                                                description: root.notifications_enabled ? self.when-off
+                                                    : self.counts ? self.all-off + " " + self.when-off
+                                                    : self.all-off;
+                                                checked: account.notifications && self.enabled;
+                                                enabled: root.notifications_enabled || self.counts;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                toggled(checked) => { root.save_account_notifications(account.id, checked); }
+                                            }
                                             timeout-row := SettingsSelectRow {
                                                 visible: drop-target.has-timeout;
                                                 x: history-row.x;
-                                                y: drop-target.checks-end + drop-target.gap - drop-target.select-top;
+                                                y: drop-target.notifications-end + drop-target.gap - drop-target.select-top;
                                                 width: history-row.width;
                                                 compact: root.compact;
                                                 title: @tr("Server timeout");

@@ -292,6 +292,7 @@ fixture_row!(AccountRow {
     mail_history,
     check_interval,
     push,
+    notifications,
     server_timeout,
     calendar_connections,
     provider_calendar_connected,

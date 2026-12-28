@@ -6,7 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
+    TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -1425,6 +1426,75 @@ fn about_writes_to_the_contact_address() {
     );
     contact.accessible_action(&AccessibilityAction::Default);
     assert_eq!(*opened.borrow(), ["mailto:hello@flectar.com"]);
+    app.hide().unwrap();
+}
+
+/// Every account's card has a switch for its notifications (#1926). It saves
+/// the choice, and is closed while it would change nothing.
+#[test]
+fn an_accounts_card_turns_its_notifications_off() {
+    const TITLE: &str = "New mail notifications";
+    const ALL_OFF: &str = "Notifications are off for all accounts.";
+    let has_switch = |app: &AppWindow| switch(app, TITLE).is_visible();
+    let open = |app: &AppWindow| {
+        switch(app, TITLE)
+            .accessible_string_property(AccessibleStringProperty::Enabled)
+            .as_deref()
+            == Some("true")
+    };
+
+    let (app, window) = window(1320, 2400);
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let log = saved.clone();
+    app.on_save_account_notifications(move |account, on| log.borrow_mut().push((account, on)));
+    let system = app.global::<SystemNotifications>();
+    system.set_availability("allowed".into());
+    system.set_badge_supported(true);
+    app.set_notifications_enabled(true);
+    app.set_unread_badge_enabled(true);
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    let account = |protocol: &str, notifications: bool| {
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            mail_protocol: protocol.into(),
+            notifications,
+            ..Default::default()
+        }])));
+        draw();
+    };
+
+    // POP3 has no instant updates, whose place the switch follows.
+    for protocol in ["imap", "pop3", "graph"] {
+        account(protocol, true);
+        assert!(checked(&switch(&app, TITLE)), "{protocol}");
+    }
+    assert!(!shown(&app, ALL_OFF));
+    switch(&app, TITLE).accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*saved.borrow(), [(1, false)]);
+    account("imap", false);
+    assert!(!checked(&switch(&app, TITLE)));
+
+    // The app icon still counts, which the switch decides too.
+    app.set_notifications_enabled(false);
+    account("imap", true);
+    assert!(open(&app) && checked(&switch(&app, TITLE)));
+    app.set_unread_badge_enabled(false);
+    account("imap", true);
+    assert!(!open(&app) && !checked(&switch(&app, TITLE)));
+    assert!(shown(&app, ALL_OFF));
+
+    // The search keeps the page.
+    search_settings(&app, TITLE);
+    draw();
+    assert!(has_switch(&app));
+
+    // Nothing to choose where the app shows no notifications.
+    system.set_availability("".into());
+    draw();
+    assert!(!has_switch(&app));
     app.hide().unwrap();
 }
 
