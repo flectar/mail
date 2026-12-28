@@ -415,7 +415,9 @@ On a computer the sidebar of Mail, Calendar, Files and Contacts is as wide as
 somebody drags its edge (`SidebarResizeHandle`), between the look's
 `sidebar-pane-min-width` and what the list and the message leave. Until then it
 has the look's `sidebar-width`. `SidebarPane.width` is the width it has now, so
-what stands beside the sidebar reads that.
+what stands beside the sidebar reads that. Where a list and a message wouldn't
+keep the least they need beside it, as on a small tablet in the Material look,
+it starts folded away (`SidebarPane.fits`).
 
 - The top holds the workspace's primary button, such as New email, and
   `SidebarSearch` when the sidebar can be searched. Settings has no primary
