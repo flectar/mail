@@ -1,3 +1,6 @@
+#[path = "../thread-keys/link.rs"]
+mod thread_keys;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // Android's loader knows a loaded library by its SONAME, and rustc gives
@@ -11,5 +14,6 @@ fn main() {
             "libflectar_mail_android.so"
         };
         println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,{library}");
+        thread_keys::share_one_key("..");
     }
 }

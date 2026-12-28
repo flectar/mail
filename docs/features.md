@@ -289,11 +289,19 @@ or in folders it doesn't download. Each account's server brings up to 25 such
 messages, newest first, with any of its matches here that it passed on the
 way, and **Search further** brings the next. The messages come as their
 headers, and a message's text when it's opened. The list then shows them with
-the results here, in date order, until Flectar Mail quits. IMAP, JMAP and
-Gmail accounts can be searched this way, but not POP3 accounts or mail kept
-only on this device. IMAP servers can't look for attachments or file names,
-so with `has:attachment` or `filename:` their results also have mail without
-them.
+the results here, in date order, until Flectar Mail quits. IMAP, JMAP, Gmail
+and Microsoft Graph accounts can be searched this way, Graph's shared
+mailboxes too, but not Exchange Server or POP3 accounts, or mail kept only on
+this device. IMAP servers can't look for attachments or file names, so with
+`has:attachment` or `filename:` their results also have mail without them.
+
+Microsoft Graph finds words, names, addresses and file names by whole words or
+the start of one, so `from:` with letters from the middle of an address finds
+nothing more there. It can't look for words and for unread mail, starred mail or
+a Message-ID at once, so Flectar Mail checks those in what it finds, and a
+search with them can take more than one **Search further**. When `OR` joins one
+of them, or a folder, to a word, as in `invoice OR is:unread`, the results also
+have mail that matches neither.
 
 **Save search…** in the menu beside the search field keeps the search in the
 sidebar, under **Saved searches**, with a name. Its row counts the unread mail
@@ -670,7 +678,8 @@ and forwards go from the address the message reached either way.
 
 New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
 Flectar checks each folder for changes. It searches on this device, so
-results depend on the mail history and bodies you've downloaded. Graph
+results depend on the mail history and bodies you've downloaded, and **Search
+on server** at the end of the results [finds the rest](#search). Graph
 downloads each message with all its attachments. With **Messages** selected,
 messages with attachments wait until you open them. Choose **Messages and
 attachments** to download whole messages up to 25 MiB ahead of time. Drafts
@@ -1227,7 +1236,9 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
-In the week view, a line across today shows the current time.
+On a computer, or a tablet held sideways, the calendar shows a day, a week, a
+month or an agenda. **Day** has the hours of one day, and the arrows move by a
+day. In the day and week views, a line across today shows the current time.
 
 The filter button beside **Today**, or below it on a phone held upright, chooses
 which calendars every view shows. The button stays marked while any are hidden.
@@ -1333,7 +1344,8 @@ home, but a link in a message leads only to one on the public internet.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
-**PNG image**, and the day it last changed.
+**PNG image**, and the day it last changed. A file that comes without its type,
+here or in a message, previews by the ending of its name.
 
 An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
 **OneDrive** under the account in Files, then **Connect OneDrive**, and allow
@@ -1603,6 +1615,12 @@ original's images, and a message edited as new keeps its images and
 formatting, also when another app wrote it. Images and attachments can take up
 to 25 MB in all, the size most mail servers accept.
 
+A reply or forward can start before all of the original has loaded. Its text
+goes in once it's here, and a message sent sooner waits a few seconds for it.
+When that takes longer, or the original can't be downloaded, Flectar Mail asks
+before it sends the message without it. A draft saved without it gets it the
+next time you open it.
+
 A selected image gets a bar of its own. **Size** makes it small, medium or large,
 or its own size again, and only changes how wide it shows, so the file goes
 out as it is. **Alt text** gives the words screen readers read in its place,
@@ -1742,15 +1760,16 @@ message edited as new and a draft take that text too, with the `.eml` file
 carrying its files inside it.
 
 **Email templates** keep a subject and message to start from, which the
-composer's template list inserts at the cursor. **Insert placeholder** in a
-template's editor adds placeholders, such as `{{recipient.first_name}}`,
-`{{sender.name}}` or `{{date}}`, that the template fills in as it's inserted,
-from the first person in To, by the name the message shows or their
-contact's, from the address the message is sent from, and with today's date.
-`{{recipient.first_name | 'there'}}` names what to put when the name isn't
-known. A placeholder the message can't fill, or one of your own such as
-`{{company}}`, stays for you to fill in, and sending a message that still has
-one asks once to send it as it is.
+composer's template list inserts at the cursor. **New template** starts with
+the text of the message you're writing, without its signature. **Insert
+placeholder** in a template's editor adds placeholders, such as
+`{{recipient.first_name}}`, `{{sender.name}}` or `{{date}}`, that the template
+fills in as it's inserted, from the first person in To, by the name the
+message shows or their contact's, from the address the message is sent from,
+and with today's date. `{{recipient.first_name | 'there'}}` names what to put
+when the name isn't known. A placeholder the message can't fill, or one of
+your own such as `{{company}}`, stays for you to fill in, and sending a
+message that still has one asks once to send it as it is.
 
 **Save as template…** in a message's **More** menu opens the template editor
 with the message's subject and what its sender wrote, without the messages it
@@ -1862,10 +1881,15 @@ with **Undo send** in Settings → General → Composing. With it off, the compo
 stays open until the message is sent, and keeps it to fix if sending fails.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
-and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
-during the delay sends the waiting messages right away rather than at the next
-start. So does logging out or shutting down, for as long as the system waits,
-and what hasn't left by then goes at the next start.
+and **Open draft** brings it back to fix and send again. A server can also take
+a message and refuse some of its recipients. The notice then names them with the
+server's reason and stays until you close it, and the message in Sent names them
+as well on that device. **Edit as new** in the notice opens the message again
+for them alone.
+
+Quitting Flectar Mail during the delay sends the waiting messages right away
+rather than at the next start. So does logging out or shutting down, for as long
+as the system waits, and what hasn't left by then goes at the next start.
 
 ## Snooze
 
@@ -2520,9 +2544,30 @@ has been imported there, since mail kept only on a phone is easily lost.
 
 Settings → Storage shows how much space mail, attachments, offline files, and
 databases use on the device. From the same page, you can export verified database
-snapshots or transfer connected-account setup and preferences through a backup.
+snapshots or transfer connected accounts, preferences, profiles, signatures,
+manual sender addresses and email templates through a backup. Keep the
+unencrypted JSON file private.
 Passwords and OAuth tokens stay in the system keyring, so a restored device asks
 you to sign in again.
+
+A restored account's signatures and automatic copies are shown before they
+are used. Choose which signatures to add to new messages and replies and
+whether to restore the listed Cc and Bcc recipients for each new account.
+Unchecked signatures are saved for manual use. Unchecked copies are omitted.
+You can review long signatures in full in Settings and choose them there.
+Existing accounts keep their choices. Choose the default sender address
+again after you restore an account.
+
+Backups can hold up to 16 MB, including signature pictures, and up to
+1,000 email templates with names of up to 256 characters.
+Restoring the same backup again adds no duplicate signatures or templates.
+If a local template already uses a shortcut, the imported template is
+available without that shortcut.
+
+To use a restored sender address, open **Settings → Accounts**, choose the
+account and go to **Signatures**. Choose **Edit**, check the name and where
+replies go, then save the address. You can then choose it as the default.
+Addresses your provider manages come from the provider when you sign in.
 
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
@@ -2561,7 +2606,7 @@ It is in `flectar-mail.log`, with the part before that in
 - **macOS**: `~/Library/Logs/Flectar Mail`
 - **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
   `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
-  for a new install from the Microsoft Store
+  for a new install from the Microsoft Store or a managed package
 
 Each file holds up to 512 KB and about a week. Deleting all data in Settings →
 Storage deletes them as well. On Linux and macOS, the app shows warnings and
@@ -2614,6 +2659,13 @@ explained instead of changed silently, and POP3 accounts keep their rule for
 removing mail from the server. Thunderbird identities set to leave out the
 `-- ` line above signatures keep doing so. Existing accounts are never
 modified, and passwords are never imported.
+
+For each new account, review the sender addresses and where replies go.
+Extra addresses start checked unless they would become the default sender
+or send replies somewhere other than that address or the account address.
+You can add others later in Settings → Accounts.
+Signatures are saved for manual use. Only the ones you select appear
+automatically on new messages and replies.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or

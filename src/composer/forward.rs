@@ -144,6 +144,7 @@ impl Composers {
                 attachment_id: None,
                 filename: Some(name),
                 size: None,
+                text_beside: None,
             })
             .collect();
         session.attach_originals(&core, files);

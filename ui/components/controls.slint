@@ -1,4 +1,5 @@
 import { ScrollView } from "../scroll-view.slint";
+import { LineInput } from "line-input.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
@@ -617,6 +618,8 @@ export component LineEdit inherits Rectangle {
         }
     }
 
+    changed revealed => { editor.follow-caret(); }
+
     // What the clear button and Escape do. The list hears it as an edit.
     function clear() {
         root.text = "";
@@ -656,45 +659,50 @@ export component LineEdit inherits Rectangle {
             overflow: elide;
         }
 
-        editor := TextInput {
+        // Text longer than the field scrolls sideways under the caret.
+        Rectangle {
             x: root.text-inset;
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
-            text <=> root.text;
-            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
-            selection-background-color: AppTheme.text-selection;
-            selection-foreground-color: AppTheme.on-text-selection;
-            font-size: TypeScale.body;
-            single-line: true;
-            vertical-alignment: center;
-            input-type: root.revealed ? InputType.text : root.input-type;
-            // The macOS backend also keeps Dictation out of a revealed
-            // password. Keep the field's hints when only its mask changes.
-            input-method-hints: {
-                capitalization: root.input-type == InputType.password
-                    ? CapitalizationMode.none : CapitalizationMode.sentences,
-                auto-correct: root.input-type != InputType.password,
-                auto-complete: root.input-type != InputType.password,
-            };
-            accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
-            accessible-description: root.input-description;
-            enabled: root.enabled;
-            read-only: root.read-only;
-            edited => {
-                root.text = self.text;
-                root.edited(self.text);
-            }
-            accepted => { root.accepted(self.text); }
-            // Escape clears a search field with text and passes on otherwise.
-            key-pressed(event) => {
-                if root.can-clear && event.text == Key.Escape
-                    && !event.modifiers.control && !event.modifiers.alt
-                    && !event.modifiers.meta && !event.modifiers.shift {
-                    root.clear();
-                    return accept;
+            clip: true;
+
+            editor := LineInput {
+                view-width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
+                font-size: TypeScale.body;
+                input-type: root.revealed ? InputType.text : root.input-type;
+                // The macOS backend also keeps Dictation out of a revealed
+                // password. Keep the field's hints when only its mask changes.
+                input-method-hints: {
+                    capitalization: root.input-type == InputType.password
+                        ? CapitalizationMode.none : CapitalizationMode.sentences,
+                    auto-correct: root.input-type != InputType.password,
+                    auto-complete: root.input-type != InputType.password,
+                };
+                accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
+                accessible-description: root.input-description;
+                enabled: root.enabled;
+                read-only: root.read-only;
+                edited => {
+                    root.text = self.text;
+                    root.edited(self.text);
                 }
-                reject
+                accepted => { root.accepted(self.text); }
+                // Escape clears a search field with text and passes on otherwise.
+                key-pressed(event) => {
+                    if root.can-clear && event.text == Key.Escape
+                        && !event.modifiers.control && !event.modifiers.alt
+                        && !event.modifiers.meta && !event.modifiers.shift {
+                        root.clear();
+                        return accept;
+                    }
+                    reject
+                }
             }
         }
 

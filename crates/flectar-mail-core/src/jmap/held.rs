@@ -12,6 +12,7 @@
 //! each of them, and any of them cancels it on the server.
 
 use super::client::{self, ConnectedClient};
+use super::refused::{self, Refusals};
 use super::sync::{
     draft_sending_identity, ensure_role_mailbox, file_sent_email, filing_request,
     finish_sent_locally, map_submission_error, mark_submission_accepted, prepared_email,
@@ -23,6 +24,7 @@ use crate::events::CoreEvent;
 use crate::models::{AccountConfig, Address as MailAddress, now_ms, roles};
 use crate::sync::engine::SyncCtx;
 use jmap_client::core::error::MethodErrorType;
+use jmap_client::core::get::GetResponse;
 use jmap_client::core::response::{
     EmailSetResponse, EmailSubmissionGetResponse, EmailSubmissionSetResponse,
 };
@@ -97,11 +99,40 @@ pub(super) async fn send(
 
 /// What the server says of a submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Submission {
+pub(super) struct Submission {
     undo: UndoStatus,
     /// When it was or will be released, in ms.
     send_at: i64,
     email_id: Option<String>,
+    pub(super) refused: Refusals,
+}
+
+impl Submission {
+    /// Reads one with its id. Only its `undoStatus` has to be right: what
+    /// becomes of the message depends on it.
+    fn read(submission: &serde_json::Value) -> Result<Option<(String, Self)>> {
+        let (Some(id), false) = (
+            submission["id"].as_str(),
+            submission["undoStatus"].is_null(),
+        ) else {
+            return Ok(None);
+        };
+        let undo = serde_json::from_value(submission["undoStatus"].clone())
+            .map_err(|error| CoreError::Jmap(format!("unknown undoStatus: {error}")))?;
+        let send_at = submission["sendAt"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map_or(0, |at| at.timestamp().saturating_mul(1000));
+        Ok(Some((
+            id.to_owned(),
+            Self {
+                undo,
+                send_at,
+                email_id: submission["emailId"].as_str().map(str::to_owned),
+                refused: Refusals::read(submission),
+            },
+        )))
+    }
 }
 
 async fn submissions(c: &ConnectedClient, ids: &[String]) -> Result<HashMap<String, Submission>> {
@@ -113,49 +144,44 @@ async fn submissions(c: &ConnectedClient, ids: &[String]) -> Result<HashMap<Stri
         .get_email_submission()
         .account_id(&c.account_id)
         .ids(ids.iter().map(String::as_str));
-    let mut response = c
-        .send_single::<EmailSubmissionGetResponse>(request)
+    let response = c
+        .send_single::<GetResponse<serde_json::Value>>(request)
         .await
         .map_err(client::map_error)?;
-    Ok(response
-        .take_list()
-        .into_iter()
-        .filter_map(|submission| {
-            Some((
-                submission.id()?.to_owned(),
-                Submission {
-                    undo: *submission.undo_status()?,
-                    send_at: submission
-                        .send_at()
-                        .unwrap_or_default()
-                        .saturating_mul(1000),
-                    email_id: submission.email_id().map(str::to_owned),
-                },
-            ))
-        })
-        .collect())
+    response
+        .list()
+        .iter()
+        .filter_map(|submission| Submission::read(submission).transpose())
+        .collect()
 }
 
-/// The submissions of the Email that send or sent it. A cancelled one never
-/// went out, so the Email may still be sent.
-async fn live_submissions(
-    c: &ConnectedClient,
-    email_id: &str,
-) -> Result<HashMap<String, Submission>> {
+/// The submissions of an Email but the cancelled ones, which never went out.
+#[derive(Debug, Default)]
+pub(super) struct Submitted {
+    /// Those that send or sent it.
+    pub(super) live: HashMap<String, Submission>,
+    /// Those that the server refused to everyone. The Email may be sent again.
+    pub(super) refused: HashMap<String, Submission>,
+}
+
+pub(super) async fn submitted(c: &ConnectedClient, email_id: &str) -> Result<Submitted> {
     let ids = c
         .email_submission_query(Filter::email_ids([email_id.to_owned()]))
         .await
         .map_err(client::map_error)?
         .ids()
         .to_vec();
-    let mut live = submissions(c, &ids).await?;
-    live.retain(|_, submission| submission.undo != UndoStatus::Canceled);
-    Ok(live)
+    let (refused, live) = submissions(c, &ids)
+        .await?
+        .into_iter()
+        .filter(|(_, submission)| submission.undo != UndoStatus::Canceled)
+        .partition(|(_, submission)| submission.refused.everyone);
+    Ok(Submitted { live, refused })
 }
 
-/// One of [`live_submissions`].
+/// A submission that sends or sent the Email.
 pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Result<Option<String>> {
-    Ok(live_submissions(c, email_id).await?.into_keys().next())
+    Ok(submitted(c, email_id).await?.live.into_keys().next())
 }
 
 /// Whether the Email went out though it is still in Scheduled. A final
@@ -163,7 +189,7 @@ pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Resu
 /// message went out (RFC 8621 section 7).
 async fn went_from_scheduled(c: &ConnectedClient, email_id: &str) -> Result<bool> {
     let now = now_ms();
-    let live = live_submissions(c, email_id).await?;
+    let live = submitted(c, email_id).await?.live;
     Ok(live
         .values()
         .any(|submission| submission.undo != UndoStatus::Pending || submission.send_at <= now))
@@ -197,7 +223,7 @@ pub(super) async fn submission_state(c: &ConnectedClient) -> Result<Option<Strin
 
 /// Where the server keeps an Email.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
+pub(super) struct Place {
     /// The ids of its mailboxes.
     mailboxes: Vec<String>,
     /// It has the `$draft` keyword.
@@ -211,7 +237,7 @@ impl Place {
 }
 
 /// Where the server keeps Email `email_id`, `None` once it has none.
-async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
+pub(super) async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     let mut request = c.request();
     request
         .get_email()
@@ -290,6 +316,8 @@ pub(super) async fn standing(
             }
         }
         Some(place) if place.draft => Standing::Draft,
+        // Its submission moved it, and the server refused everyone.
+        Some(_) if refused::never_went_out(ctx, account_id, c, email_id).await? => Standing::Draft,
         Some(_) => Standing::Sent,
     })
 }
@@ -346,9 +374,21 @@ async fn hold(
     // A lost response must not hand it over twice. The state comes first, so
     // a submission made after this check makes the server refuse this one.
     let state = submission_state(c).await?;
-    let submission_id = match live_submission(c, &remote_email).await? {
+    let before = submitted(c, &remote_email).await?;
+    let submission_id = match before.live.into_keys().next() {
         Some(id) => id,
         None => {
+            if let Some(refused) = refused::of_earlier_try(action, &before.refused) {
+                return Err(refused::nobody(
+                    ctx,
+                    config,
+                    c,
+                    (action_id, Some(draft_id)),
+                    &remote_email,
+                    &refused,
+                )
+                .await?);
+            }
             let (sender, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
             let recipients = recipients(ctx, draft_id).await?;
             if recipients.is_empty() {
@@ -356,6 +396,8 @@ async fn hold(
                     "the scheduled message has no recipients".into(),
                 ));
             }
+            let known = before.refused.into_keys().collect();
+            refused::note_handing_over(ctx, action, &remote_email, known).await?;
             let hold_for = ((send_at - now_ms()) / 1000).max(1);
             let mut request = c.request();
             let set = request.set_email_submission().account_id(&c.account_id);
@@ -403,7 +445,24 @@ async fn hold(
     let status = submissions(c, std::slice::from_ref(&submission_id))
         .await?
         .remove(&submission_id);
+    let refused = status
+        .as_ref()
+        .map(|status| status.refused.clone())
+        .unwrap_or_default();
     match status {
+        // A server checks the recipients when it takes the message, not only
+        // when it lets it go.
+        Some(status) if status.undo != UndoStatus::Canceled && refused.everyone => {
+            Err(refused::nobody(
+                ctx,
+                config,
+                c,
+                (action_id, Some(draft_id)),
+                &remote_email,
+                &refused,
+            )
+            .await?)
+        }
         Some(status)
             if status.undo == UndoStatus::Pending && status.send_at > now_ms() + HELD_SLACK_MS =>
         {
@@ -418,11 +477,13 @@ async fn hold(
                 })
                 .await?;
             changed(ctx, action_id, "pending", thread);
+            refused::note_some(ctx, action_id, Some(draft_id), refused).await;
             Ok(Finish::Waiting)
         }
         Some(status) if status.undo == UndoStatus::Canceled => Ok(Finish::Cancelled),
         // It went out now: from here no one takes it back or sends it again.
         _ => {
+            refused::note_some(ctx, action_id, Some(draft_id), refused).await;
             mark_submission_accepted(ctx, action).await?;
             sent(ctx, config, c, Some(draft_id), &remote_email).await
         }
@@ -498,12 +559,29 @@ async fn unhold(
         Err(jmap_client::Error::Set(error)) => {
             let status = submissions(c, &[submission_id.to_owned()])
                 .await?
-                .remove(submission_id)
-                .map(|status| status.undo);
-            match status {
+                .remove(submission_id);
+            let refused = status
+                .as_ref()
+                .map(|status| status.refused.clone())
+                .unwrap_or_default();
+            match status.map(|status| status.undo) {
                 Some(UndoStatus::Canceled) => Ended::Cancelled,
                 None => Ended::Forgotten,
+                // Nobody got it, so it is cancelled all the same.
+                Some(UndoStatus::Final) if refused.everyone => {
+                    refused::nobody(
+                        ctx,
+                        config,
+                        c,
+                        (action.id, action.message_id),
+                        email_id,
+                        &refused,
+                    )
+                    .await?;
+                    return Ok(Finish::Cancelled);
+                }
                 Some(UndoStatus::Final) => {
+                    refused::note_some(ctx, action.id, action.message_id, refused).await;
                     return sent(ctx, config, c, action.message_id, email_id).await;
                 }
                 Some(UndoStatus::Pending) => {
@@ -620,7 +698,9 @@ async fn settle(
 /// where this moves it from `place`. Where the server refuses the move, as
 /// Cyrus does for mail in Scheduled once no submission takes it out, the
 /// message stays where the server keeps it, here too.
-async fn back_to_drafts(
+///
+/// Returns whether it is one there, or gone.
+pub(super) async fn back_to_drafts(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
@@ -628,7 +708,7 @@ async fn back_to_drafts(
     email_id: &str,
     drafts: String,
     place: Option<Place>,
-) -> Result<()> {
+) -> Result<bool> {
     let in_drafts = match place {
         // Gone, so the next sync takes it away here too, or its cancel put it
         // there and the server didn't say more.
@@ -664,12 +744,10 @@ async fn back_to_drafts(
         let thread = ctx
             .db
             .write(move |conn| {
-                let Some(folder) = repo::folders::by_jmap_role(conn, account_id, roles::DRAFTS)?
-                else {
-                    return Ok(None);
-                };
-                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
-                move_locally(conn, draft_id, folder.id)
+                let tx = conn.transaction()?;
+                let thread = show_in_drafts(&tx, account_id, draft_id)?;
+                tx.commit()?;
+                Ok(thread)
             })
             .await?;
         if let Some(thread) = thread {
@@ -678,7 +756,22 @@ async fn back_to_drafts(
             });
         }
     }
-    Ok(())
+    Ok(in_drafts)
+}
+
+/// Show the message as a draft in Drafts, of which nobody was refused any more.
+/// Returns its conversation.
+pub(super) fn show_in_drafts(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    draft_id: i64,
+) -> Result<Option<i64>> {
+    let Some(folder) = repo::folders::by_jmap_role(conn, account_id, roles::DRAFTS)? else {
+        return Ok(None);
+    };
+    conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
+    repo::refused_recipients::forget(conn, draft_id)?;
+    move_locally(conn, draft_id, folder.id)
 }
 
 /// Show the message in `folder` until the next sync says so too. Returns
@@ -754,14 +847,28 @@ pub(super) async fn reconcile(
             continue;
         }
         let status = statuses.get(&held.submission_id);
+        let refused = status
+            .map(|status| status.refused.clone())
+            .unwrap_or_default();
         let ended = match status.map(|status| status.undo) {
-            Some(UndoStatus::Pending) => continue,
+            Some(UndoStatus::Pending) if !refused.everyone => continue,
+            // Nobody is left whom it could still go to.
+            Some(UndoStatus::Pending) => None,
             Some(UndoStatus::Final) => None,
             Some(UndoStatus::Canceled) => Some(Ended::Cancelled),
             None => Some(Ended::Forgotten),
         };
         let end = match ended {
-            None => sent(ctx, config, c, held.draft_id, &held.email_id).await,
+            None if refused.everyone => {
+                if let Err(error) = nobody_took(ctx, config, c, held, &refused).await {
+                    tracing::warn!(account_id, %error, "could not follow a held JMAP send");
+                }
+                continue;
+            }
+            None => {
+                refused::note_some(ctx, held.action_id, held.draft_id, refused).await;
+                sent(ctx, config, c, held.draft_id, &held.email_id).await
+            }
             Some(ended) => {
                 settle(
                     ctx,
@@ -828,6 +935,32 @@ pub(super) async fn reconcile(
         }
     }
     Ok(())
+}
+
+/// The server let the message go and refused everyone: its send failed.
+async fn nobody_took(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    held: &repo::actions::HeldSubmission,
+    refused: &Refusals,
+) -> Result<()> {
+    let action_id = held.action_id;
+    let error = refused::nobody(
+        ctx,
+        config,
+        c,
+        (action_id, held.draft_id),
+        &held.email_id,
+        refused,
+    )
+    .await?;
+    let action = ctx
+        .db
+        .read(move |conn| repo::actions::get(conn, action_id))
+        .await?
+        .ok_or_else(|| CoreError::NotFound(format!("action {action_id}")))?;
+    crate::queue::fail_action(ctx, &action, &error).await
 }
 
 fn holds_mail(conn: &rusqlite::Connection, folder: i64) -> Result<bool> {

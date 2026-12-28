@@ -94,6 +94,7 @@ const PHRASES: &[&str] = &[
     "closed the connection",
     "connection closed before message completed",
     "closed before the IMAP greeting",
+    "didn't answer as an IMAP server does",
     "connection lost",
     "broken pipe",
     "not connected",
@@ -679,6 +680,10 @@ mod tests {
                 "imap error: Server closed before the IMAP greeting.",
                 "imap, closed before the IMAP greeting",
             ),
+            (
+                "imap error: The server didn't answer as an IMAP server does. If this account worked before, the server may have a problem. Otherwise check the server port and security mode.",
+                "imap, didn't answer as an IMAP server does",
+            ),
             ("auth failed: sign-in cancelled", "auth, sign-in cancelled"),
             (
                 "auth failed: sign-in was cancelled",
@@ -955,6 +960,7 @@ mod tests {
             CoreError::NotSent(crate::error::CHANGED_ELSEWHERE),
             CoreError::NotSent(crate::error::VERSION_NOT_KEPT),
             CoreError::Smtp(text()),
+            CoreError::RecipientsRefused(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
                 protocol: "IMAP",
@@ -1049,6 +1055,7 @@ mod tests {
             | CoreError::ScheduledElsewhere
             | CoreError::NotSent(_)
             | CoreError::Smtp(_)
+            | CoreError::RecipientsRefused(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
             | CoreError::KeyExchange(_)

@@ -25,6 +25,20 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
         // As when another window comes to the front and this one returns.
         window.set_active(false);
         window.set_active(true);
+        // A one-line field shows its start without the keyboard. The word went
+        // in then, so say again where the cursor is.
+        if let Some(item) = focused
+            && let Some(field) = item.downcast::<TextInput>()
+            && field.as_pin_ref().single_line()
+        {
+            let field = field.as_pin_ref();
+            field.set_selection_offsets(
+                &window.window_adapter(),
+                &item,
+                field.anchor_position_byte_offset(),
+                field.cursor_position_byte_offset(),
+            );
+        }
     }
     unfinished
 }

@@ -765,6 +765,26 @@ pub(super) fn outside(away: &str) -> String {
     format!("NOT {}", filed_in(&away, "+mf.folder_id"))
 }
 
+/// The messages that the star of a conversation can go to, the newest by date
+/// first: those in neither Trash nor Spam, as Starred lists only such mail,
+/// or all of them when it has no others.
+pub fn starrable(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
+    let away = super::folders::id_list(&super::folders::trash_and_spam(conn)?);
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.id, {} FROM messages m
+         WHERE m.thread_id = ?1 AND m.is_draft = 0
+         ORDER BY m.date DESC, m.id DESC",
+        outside(&away)
+    ))?;
+    let mut messages = stmt
+        .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    if messages.iter().any(|(_, kept)| *kept) {
+        messages.retain(|(_, kept)| *kept);
+    }
+    Ok(messages.into_iter().map(|(id, _)| id).collect())
+}
+
 /// Message `m` is in Sent as its list shows mail.
 fn in_sent() -> String {
     let sent = format!(

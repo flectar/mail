@@ -20,6 +20,9 @@ export component MenuButton inherits Rectangle {
     // It stands on a bar, such as the one at the window's top, where a look
     // may draw it as that bar's own buttons.
     in property <bool> on-bar: false;
+    // It stands in a toolbar beside its icon buttons, as a Button's `toolbar`
+    // says it, and a look may draw it as those.
+    in property <bool> toolbar: false;
     // The choice narrows what the view shows, as a filter that is on does,
     // which a look may mark.
     in property <bool> selected: false;
@@ -74,6 +77,7 @@ export component MenuButton inherits Rectangle {
         text: root.text;
         dot: root.dot;
         on-bar: root.on-bar;
+        toolbar: root.toolbar;
         selected: root.selected;
         enabled: root.enabled;
         hovered: area.has-hover && root.enabled;

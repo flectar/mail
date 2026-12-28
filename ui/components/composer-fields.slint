@@ -1,4 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
+import { LineInput } from "line-input.slint";
 import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
@@ -6,7 +7,6 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
-import { TemplateForm } from "../template-form.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
@@ -764,6 +764,8 @@ export component ComposerFromRow inherits Rectangle {
 
 export component ComposerRecipients inherits Rectangle {
     in property <bool> open: false;
+    // Something lies over the message and has the keyboard.
+    in property <bool> covered: false;
     in property <int> openings: 0;
     in-out property <string> to;
     in-out property <string> cc;
@@ -899,18 +901,19 @@ export component ComposerRecipients inherits Rectangle {
     }
 
     private property <bool> focus-waits;
-    private property <bool> covered: TemplateForm.from-message;
-    changed covered => {
-        if !root.covered && root.focus-waits && root.open { root.take-opening-focus(); }
+    // What lay over the message has given the focus back by then.
+    Timer {
+        interval: 0ms;
+        running: root.focus-waits && root.open && !root.covered;
+        triggered => { root.take-opening-focus(); }
     }
 
     // A message that already has recipients, such as a reply, a draft or
     // one moved into its own window, goes on in its body.
     function take-opening-focus() {
         root.active-recipient = 0;
-        // The editor of a template made from a message lies over this one, and
-        // keeps the keyboard until it closes.
-        if TemplateForm.from-message {
+        // What lies over the message keeps the keyboard until it closes.
+        if root.covered {
             root.focus-waits = true;
             return;
         }
@@ -1085,33 +1088,37 @@ export component ComposerSubject inherits Rectangle {
                 overflow: elide;
             }
 
-            subject-input := TextInput {
+            Rectangle {
                 x: subject-label.x + subject-label.width + 12px;
                 width: parent.width - self.x - 12px;
                 height: parent.height;
-                text <=> root.subject;
-                accessible-label: subject-label.text;
-                color: root.title-color;
-                selection-background-color: AppTheme.text-selection;
-                selection-foreground-color: AppTheme.on-text-selection;
-                font-size: TypeScale.body-large;
-                font-weight: 600;
-                single-line: true;
-                vertical-alignment: center;
-                accepted => { root.finished(); }
-                key-pressed(event) => {
-                    if self.preedit-text == "" && FindInText.is-asked-by(event) {
-                        FindInText.show();
-                        return accept;
+                clip: true;
+
+                subject-input := LineInput {
+                    view-width: parent.width;
+                    height: parent.height;
+                    text <=> root.subject;
+                    accessible-label: subject-label.text;
+                    color: root.title-color;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
+                    font-size: TypeScale.body-large;
+                    font-weight: 600;
+                    accepted => { root.finished(); }
+                    key-pressed(event) => {
+                        if self.preedit-text == "" && FindInText.is-asked-by(event) {
+                            FindInText.show();
+                            return accept;
+                        }
+                        // Tab goes on to the text too, past the toolbar, which
+                        // Shift+Tab reaches from there.
+                        if self.preedit-text == "" && event.text == Key.Tab && !event.modifiers.shift
+                            && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                            root.finished();
+                            return accept;
+                        }
+                        reject
                     }
-                    // Tab goes on to the text too, past the toolbar, which
-                    // Shift+Tab reaches from there.
-                    if self.preedit-text == "" && event.text == Key.Tab && !event.modifiers.shift
-                        && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
-                        root.finished();
-                        return accept;
-                    }
-                    reject
                 }
             }
 }

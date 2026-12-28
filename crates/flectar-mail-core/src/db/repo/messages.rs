@@ -790,6 +790,21 @@ pub fn set_apart(conn: &Connection, id: i64) -> Result<()> {
     renew_message_id(conn, id)
 }
 
+/// Whether another message than `id` has this Message-ID and is no draft.
+pub fn another_went_out(
+    conn: &Connection,
+    account_id: i64,
+    message_id: &str,
+    id: i64,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages
+           WHERE account_id = ?1 AND message_id = ?2 AND id <> ?3 AND is_draft = 0)",
+        params![account_id, message_id, id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Give a draft a new Message-ID. What the server has of it stays its own.
 pub fn renew_message_id(conn: &Connection, id: i64) -> Result<()> {
     let (account_id, old): (i64, Option<String>) = conn.query_row(
@@ -809,12 +824,15 @@ pub fn renew_message_id(conn: &Connection, id: i64) -> Result<()> {
         params![id, domain],
         |row| row.get(0),
     )?;
-    // Its reply reminder stays with it. The other devices know its send by
-    // the Message-ID that is the other message's now, so that ends for them.
-    conn.execute(
-        "UPDATE reply_reminders SET message_id = ?3 WHERE account_id = ?1 AND message_id = ?2",
-        params![account_id, old, new],
-    )?;
+    // Its reply reminder stays with it, unless a message went out with the old
+    // one: the reminder is that one's. The other devices know its send by the
+    // Message-ID that is the other message's now, so that ends for them.
+    if !another_went_out(conn, account_id, &old, id)? {
+        conn.execute(
+            "UPDATE reply_reminders SET message_id = ?3 WHERE account_id = ?1 AND message_id = ?2",
+            params![account_id, old, new],
+        )?;
+    }
     super::synced_sends::let_go(conn, id, now_ms())
 }
 
@@ -2494,6 +2512,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
+        refused_recipients: Vec::new(),
         shows_messages_inside: row.get("shows_messages_inside")?,
         text_repair,
     })
@@ -2739,6 +2758,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     }
     drop_unanswerable_receipt_requests(conn, std::slice::from_mut(&mut detail))?;
     super::returned_receipts::attach(conn, std::slice::from_mut(&mut detail))?;
+    super::refused_recipients::attach(conn, std::slice::from_mut(&mut detail))?;
     Ok(detail)
 }
 
@@ -2910,6 +2930,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
     }
     drop_unanswerable_receipt_requests(conn, &mut out)?;
     super::returned_receipts::attach(conn, &mut out)?;
+    super::refused_recipients::attach(conn, &mut out)?;
     Ok(out)
 }
 
@@ -2930,6 +2951,7 @@ pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop_unanswerable_receipt_requests(conn, &mut out)?;
     super::returned_receipts::attach(conn, &mut out)?;
+    super::refused_recipients::attach(conn, &mut out)?;
     Ok(out)
 }
 
@@ -5507,7 +5529,14 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(reminds_of, message_id);
+            // That of a message that went out stays with it.
+            let of_draft = other_is_draft || !stays;
+            let of = if of_draft {
+                message_id.as_str()
+            } else {
+                "plans@test.dev"
+            };
+            assert_eq!(reminds_of, of, "{kind}, a draft: {other_is_draft}");
         }
     }
 
